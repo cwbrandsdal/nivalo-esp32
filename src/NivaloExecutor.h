@@ -69,6 +69,9 @@ enum NivaloOtaPhase
     NIVALO_OTA_PHASE_RESTARTING = 2
 };
 
+// NivaloDevice::onOta(): OTA progress, for an application that must hold its outputs safe.
+typedef void (*NivaloOtaHook)(void *context, NivaloOtaPhase phase);
+
 enum NivaloRefreshOutcome
 {
     // Every packet of the catalog was published.

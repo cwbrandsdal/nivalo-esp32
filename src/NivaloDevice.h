@@ -114,9 +114,6 @@ struct NivaloDeviceConfig
 
 #define NIVALO_MIN_WATCHDOG_SECONDS 50
 
-// NivaloDevice::onOta(): OTA progress, for an application that must hold its outputs safe.
-typedef void (*NivaloOtaHook)(void *context, NivaloOtaPhase phase);
-
 class NivaloDevice
 {
 public:
