@@ -155,6 +155,9 @@ public:
     const NivaloJournal &journal() const { return _journal; }
     bool hasPending() const { return _hasPending; }
     const NivaloPendingRecord &pending() const { return _pending; }
+    // The precheck of the last OTA operation validated (OK when none ran), kept so a refusal can be
+    // reported without verifying its signature again.
+    NivaloOtaPrecheck lastOtaPrecheck() const { return _otaPrecheck; }
 
 private:
     enum Reconcile
@@ -213,6 +216,7 @@ private:
     NivaloDeadline _deadline;
     // The active operation.
     NivaloOtaManifest _manifest;
+    NivaloOtaPrecheck _otaPrecheck = NIVALO_OTA_PRECHECK_OK;
 };
 
 #endif

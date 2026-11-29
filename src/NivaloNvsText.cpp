@@ -1,6 +1,5 @@
 #include "NivaloNvsText.h"
 
-#include <nvs.h>
 #include <string.h>
 
 #include <new>
@@ -26,17 +25,15 @@ bool readRecord(const char *text, size_t length, void *context)
 }
 } // namespace
 
-NivaloStoreRead nivaloReadNvsText(const char *space, const char *key, NivaloNvsTextSink sink, void *context)
+NivaloStoreRead nivaloReadNvsText(nvs_handle_t handle, const char *key, NivaloNvsTextSink sink, void *context)
 {
-    nvs_handle_t handle = 0;
-    const esp_err_t opened = nvs_open(space, NVS_READONLY, &handle);
-    if (opened != ESP_OK)
-    {
-        return opened == ESP_ERR_NVS_NOT_FOUND ? NIVALO_STORE_MISSING : NIVALO_STORE_UNREADABLE;
-    }
     size_t length = 0U;
     const esp_err_t lookup = nvs_get_str(handle, key, NULL, &length);
-    NivaloStoreRead result = lookup == ESP_ERR_NVS_NOT_FOUND ? NIVALO_STORE_MISSING : NIVALO_STORE_UNREADABLE;
+    if (lookup == ESP_ERR_NVS_NOT_FOUND)
+    {
+        return NIVALO_STORE_MISSING;
+    }
+    NivaloStoreRead result = NIVALO_STORE_UNREADABLE;
     if (lookup == ESP_OK && length > 0U)
     {
         char *buffer = new (std::nothrow) char[length];
@@ -56,15 +53,27 @@ NivaloStoreRead nivaloReadNvsText(const char *space, const char *key, NivaloNvsT
             delete[] buffer;
         }
     }
+    return result;
+}
+
+NivaloStoreRead nivaloReadNvsTextIn(const char *space, const char *key, NivaloNvsTextSink sink, void *context)
+{
+    nvs_handle_t handle = 0;
+    const esp_err_t opened = nvs_open(space, NVS_READONLY, &handle);
+    if (opened != ESP_OK)
+    {
+        return opened == ESP_ERR_NVS_NOT_FOUND ? NIVALO_STORE_MISSING : NIVALO_STORE_UNREADABLE;
+    }
+    const NivaloStoreRead result = nivaloReadNvsText(handle, key, sink, context);
     nvs_close(handle);
     return result;
 }
 
-NivaloStoreRead nivaloLoadNvsRecord(const char *space, const char *key, const char *tombstone,
+NivaloStoreRead nivaloLoadNvsRecord(nvs_handle_t handle, const char *key, const char *tombstone,
                                     NivaloNvsRecordParser parse, void *context)
 {
     RecordRead record = {tombstone, parse, context, false, false};
-    const NivaloStoreRead read = nivaloReadNvsText(space, key, readRecord, &record);
+    const NivaloStoreRead read = nivaloReadNvsText(handle, key, readRecord, &record);
     if (read != NIVALO_STORE_OK)
     {
         return read;

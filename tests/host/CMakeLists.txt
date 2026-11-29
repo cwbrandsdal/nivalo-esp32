@@ -161,9 +161,10 @@ target_compile_definitions(nivalo_v11_store_tests PRIVATE NIVALO_PROTOCOL_DIR="$
 nivalo_warnings(nivalo_v11_store_tests)
 add_test(NAME nivalo_v11_store_tests COMMAND nivalo_v11_store_tests)
 
-# Optional provisioning records (USB provisioning stage, pending claim, slot selector, setup code)
-# read through NivaloNvsText on the same stand-in: absent, valid, superseded, damaged, unreadable.
-add_executable(nivalo_provisioning_records_tests test_provisioning_records.cpp ../../src/NivaloNvsText.cpp)
+# The provisioning boot decision and credential commit over the real record reads on the same
+# stand-in (slot B active, each read failing), the optional records, and console URL hosts.
+add_executable(nivalo_provisioning_records_tests test_provisioning_records.cpp ../../src/NivaloNvsText.cpp
+    ../../src/NivaloProvisioningRecords.cpp ../../src/NivaloUrlHost.cpp)
 target_include_directories(nivalo_provisioning_records_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
 target_link_libraries(nivalo_provisioning_records_tests PRIVATE nivalo_v11)
 nivalo_warnings(nivalo_provisioning_records_tests)

@@ -49,6 +49,8 @@ struct FakeNvs
     std::set<std::string> unreadable;
     // Namespaces whose open fails with this error.
     std::map<std::string, esp_err_t> openErrors;
+    // Keys whose string write (nvs_set_str) fails with this error, writing nothing.
+    std::map<std::string, esp_err_t> writeErrors;
     // Namespaces opened for writing at least once.
     std::set<std::string> created;
     // Every write, as "namespace/key".
@@ -220,6 +222,11 @@ inline esp_err_t nvs_set_str(nvs_handle_t handle, const char *key, const char *v
     if (!nvs.path(handle, key, &where) || value == NULL)
     {
         return ESP_ERR_NVS_INVALID_HANDLE;
+    }
+    std::map<std::string, esp_err_t>::const_iterator error = nvs.writeErrors.find(where);
+    if (error != nvs.writeErrors.end())
+    {
+        return error->second;
     }
     FakeNvs::Entry entry;
     entry.isText = true;

@@ -181,10 +181,18 @@ boolean NivaloDevice::begin(unsigned long baud)
 boolean NivaloDevice::startFailed(NivaloStartResult result, const char *format, ...)
 {
     _startResult = result;
-    va_list arguments;
-    va_start(arguments, format);
-    _log.vline(result == NIVALO_START_PERMANENT ? NIVALO_LOG_ERROR : NIVALO_LOG_WARNING, format, arguments);
-    va_end(arguments);
+    const NivaloLogLevel level = result == NIVALO_START_PERMANENT ? NIVALO_LOG_ERROR : NIVALO_LOG_WARNING;
+    if (_log.enabled(level))
+    {
+        char reason[NivaloConsole::LineCapacity];
+        va_list arguments;
+        va_start(arguments, format);
+        vsnprintf(reason, sizeof(reason), format, arguments);
+        va_end(arguments);
+        _log.line(level, "%s (%s)", reason,
+                  result == NIVALO_START_PERMANENT ? "permanent: starting again will fail the same way"
+                                                   : "temporary: a later start may succeed");
+    }
     return false;
 }
 
@@ -446,8 +454,11 @@ void NivaloDevice::reportOtaOutcome()
     }
     else
     {
+        // The running image did not match the update, or its slot could not be read to check:
+        // either way the install is not confirmed (the previous image may be running).
         _log.line(NIVALO_LOG_WARNING,
-                  "OTA: the new firmware is not running; the board started its previous image (security version %lu)",
+                  "OTA: the update is unconfirmed: this image could not be shown to be the new one (running "
+                  "security version %lu)",
                   running);
     }
 }

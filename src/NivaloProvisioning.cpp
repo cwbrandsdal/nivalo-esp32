@@ -4,6 +4,7 @@
 #include "NivaloConnection.h"
 #include "NivaloJsonStrict.h"
 #include "NivaloNvsText.h"
+#include "NivaloProvisioningBoot.h"
 #include "NivaloProvisioningTimePolicy.h"
 #include "NivaloSystemClock.h"
 #include "NivaloWire.h"
@@ -143,12 +144,6 @@ static bool parsePendingRecord(const char *text, size_t length, void *context)
 {
     return parsePending(text, length, *static_cast<NivaloPendingClaimAttempt *>(context));
 }
-static bool keepText(const char *text, size_t length, void *context)
-{
-    String &value = *static_cast<String *>(context);
-    value = text;
-    return value.length() == length;
-}
 
 static bool pendingIdentityWasCommitted(const NivaloRuntimeCredentials &credentials,
                                         const NivaloPendingClaimAttempt &attempt)
@@ -175,44 +170,49 @@ bool NivaloProvisioningStore::begin(bool allowPlaintextNvs)
 {
     _protected = nvsEncrypted();
     if (!_protected && !allowPlaintextNvs) return false;
-    _opened = _preferences.begin("nivalo-prov", false);
+    // Preferences creates the namespace; the records' own handle on it reads without an error log
+    // for absent keys and tells a failed read from an absent key.
+    _opened = _preferences.begin("nivalo-prov", false) && _records.open("nivalo-prov");
     return _opened;
 }
 bool NivaloProvisioningStore::storageProtected() const { return _protected; }
 
-// Optional keys (absent on an erased or a never-claimed board) are read with the native API
-// (NivaloNvsText): Preferences would log an error for every absent key.
-static const char ProvisioningSpace[] = "nivalo-prov";
-
-String NivaloProvisioningStore::readSelector()
+NivaloStoreRead NivaloProvisioningStore::readActive(NivaloRuntimeCredentials &credentials)
 {
-    String active;
-    const NivaloStoreRead read = nivaloReadNvsText(ProvisioningSpace, "active", keepText, &active);
-    if (read == NIVALO_STORE_UNREADABLE && _console != NULL)
-        _console->line(NIVALO_LOG_WARNING, "storage: the active credential slot selector could not be read; using slot A");
-    return read == NIVALO_STORE_OK ? active : String("A");
+    credentials = NivaloRuntimeCredentials();
+    if (!_opened) return NIVALO_STORE_UNREADABLE;
+    NivaloStoreRead selector = NIVALO_STORE_MISSING;
+    char slot = 'A';
+    const NivaloStoreRead read = _records.loadActive(parseCredentialsRecord, &credentials, &selector, &slot);
+    if (read != NIVALO_STORE_OK) credentials = NivaloRuntimeCredentials();
+    if ((read == NIVALO_STORE_UNREADABLE || read == NIVALO_STORE_CORRUPT) && _console != NULL)
+    {
+        if (selector != NIVALO_STORE_OK && selector != NIVALO_STORE_MISSING)
+            _console->line(NIVALO_LOG_ERROR, "storage: the active credential slot selector %s",
+                           selector == NIVALO_STORE_CORRUPT ? "is damaged" : "could not be read");
+        else
+            _console->line(NIVALO_LOG_ERROR, "storage: the saved credentials (slot %c) %s", slot,
+                           read == NIVALO_STORE_CORRUPT ? "are damaged or missing" : "could not be read");
+    }
+    return read;
 }
 bool NivaloProvisioningStore::load(NivaloRuntimeCredentials &credentials)
 {
-    if (!_opened) return false;
-    const char *slot = readSelector() == "B" ? "slotB" : "slotA";
-    const NivaloStoreRead read = nivaloLoadNvsRecord(ProvisioningSpace, slot, NULL, parseCredentialsRecord, &credentials);
-    if ((read == NIVALO_STORE_UNREADABLE || read == NIVALO_STORE_CORRUPT) && _console != NULL)
-        _console->line(NIVALO_LOG_WARNING, "storage: the saved credentials (%s) %s", slot,
-                       read == NIVALO_STORE_CORRUPT ? "are damaged" : "could not be read");
-    return read == NIVALO_STORE_OK;
+    return readActive(credentials) == NIVALO_STORE_OK;
 }
 bool NivaloProvisioningStore::commit(const NivaloRuntimeCredentials &credentials)
 {
     if (!_opened || !credentials.valid()) return false;
-    String current = readSelector();
-    const char *next = current == "A" ? "B" : "A";
-    const char *key = next[0] == 'B' ? "slotB" : "slotA";
-    String encoded = serializeCredentials(credentials);
-    if (_preferences.putString(key, encoded) != encoded.length() || _preferences.getString(key, "") != encoded)
+    const String encoded = serializeCredentials(credentials);
+    const NivaloSlotCommit written = _records.commit(encoded.c_str());
+    if (written == NIVALO_SLOT_SELECTOR_UNREADABLE)
+    {
+        // Which slot is active is unknown, so either could be the one in use: write neither.
+        if (_console != NULL)
+            _console->line(NIVALO_LOG_ERROR, "storage: the credential slot selector could not be read; nothing was written");
         return false;
-    if (_preferences.putString("active", next) != 1U || _preferences.getString("active", "") != next)
-        return false;
+    }
+    if (written != NIVALO_SLOT_COMMITTED) return false;
     NivaloRuntimeCredentials committed;
     return load(committed) && serializeCredentials(committed) == encoded;
 }
@@ -223,8 +223,7 @@ NivaloStoreRead NivaloProvisioningStore::loadPending(NivaloPendingClaimAttempt &
     a = NivaloPendingClaimAttempt();
     if (!_opened) return NIVALO_STORE_UNREADABLE;
     // Superseded (cleared) is absent; anything else that does not parse is not.
-    const NivaloStoreRead read =
-        nivaloLoadNvsRecord(ProvisioningSpace, "pending", PendingClaimTombstone, parsePendingRecord, &a);
+    const NivaloStoreRead read = _records.loadRecord("pending", PendingClaimTombstone, parsePendingRecord, &a);
     if (read != NIVALO_STORE_OK) a = NivaloPendingClaimAttempt();
     return read;
 }
@@ -240,15 +239,19 @@ bool NivaloProvisioningStore::clearPending()
     return _preferences.putString("pending", PendingClaimTombstone) == length &&
            _preferences.getString("pending", "") == PendingClaimTombstone;
 }
-NivaloStoreRead NivaloProvisioningStore::loadCliStaged(NivaloRuntimeCredentials &credentials)
+NivaloStoreRead NivaloProvisioningStore::readCliStaged(NivaloRuntimeCredentials &credentials)
 {
+    credentials = NivaloRuntimeCredentials();
     if (!_opened) return NIVALO_STORE_UNREADABLE;
     // Absent on every board that was never provisioned over USB, and the tombstone once a USB
     // provisioning finished.
-    const NivaloStoreRead read =
-        nivaloLoadNvsRecord(ProvisioningSpace, "cliStage", CliStageTombstone, parseCredentialsRecord, &credentials);
+    const NivaloStoreRead read = _records.loadRecord("cliStage", CliStageTombstone, parseCredentialsRecord, &credentials);
     if (read != NIVALO_STORE_OK) credentials = NivaloRuntimeCredentials();
     return read;
+}
+bool NivaloProvisioningStore::loadCliStaged(NivaloRuntimeCredentials &credentials)
+{
+    return readCliStaged(credentials) == NIVALO_STORE_OK;
 }
 bool NivaloProvisioningStore::stageCli(const NivaloRuntimeCredentials &credentials)
 {
@@ -311,6 +314,7 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
                                _deviceState.initializeIdentity(_credentials.deviceId.c_str()));
         _deviceState.end();
         if (!prepared) { setError("Device state belongs to another identity or is unreadable; claim the device"); return false; }
+        _credentialRead = NIVALO_STORE_OK;
         startWifi(_credentials.wifiSsid, _credentials.wifiPassword); return true;
     }
     if (!storeAvailable)
@@ -320,7 +324,7 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
     if (_config.setupButtonPin >= 0)
         pinMode(_config.setupButtonPin, _config.setupButtonActiveLow ? INPUT_PULLUP : INPUT_PULLDOWN);
     NivaloRuntimeCredentials cliStaged;
-    const NivaloStoreRead stageRead = _store.loadCliStaged(cliStaged);
+    const NivaloStoreRead stageRead = _store.readCliStaged(cliStaged);
     if (stageRead == NIVALO_STORE_OK)
     {
         _log.line(NIVALO_LOG_INFO, "USB: finishing an interrupted USB provisioning");
@@ -329,6 +333,7 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
             setError("Interrupted CLI provisioning recovery failed; restart the board, or provision it over USB again");
             return false;
         }
+        _credentialRead = NIVALO_STORE_OK;
         startWifi(_credentials.wifiSsid, _credentials.wifiPassword);
         return true;
     }
@@ -341,43 +346,56 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
                   "used (provisioning over USB again replaces it)",
                   stageRead == NIVALO_STORE_CORRUPT ? "is damaged" : "could not be read");
     }
-    bool hasCredentials = _store.load(_credentials);
-    const NivaloStoreRead pendingRead = _store.loadPending(_claimAttempt);
-    const bool hasPendingAttempt = pendingRead == NIVALO_STORE_OK;
-    if (pendingRead == NIVALO_STORE_UNREADABLE || pendingRead == NIVALO_STORE_CORRUPT)
+    // A pending claim that cannot be read is possibly the recovery marker of an interrupted claim
+    // commit: never taken as absent, and left as it is. Credentials whose protocol state reads back
+    // need nothing from it; anything else waits for a restart that can read it (or the setup
+    // button, which starts over with a new claim). Saved credentials that cannot be read are never
+    // taken as absent either: the unit may be claimed, so nothing is claimed or written over.
+    struct BootOperations
     {
-        // Possibly the recovery marker of an interrupted claim commit: never taken as absent, and
-        // left as it is. Credentials whose protocol state reads back need nothing from it;
-        // anything else waits for a restart that can read it (or the setup button, which starts
-        // over with a new claim).
-        if (!hasCredentials || !protocolStateReady(_credentials.deviceId))
+        NivaloProvisioning &provisioning;
+        NivaloStoreRead loadCredentials()
         {
-            setError("Pending claim record unreadable; restart the unit, or hold the setup button to claim it again");
-            return false;
+            provisioning._credentialRead = provisioning._store.readActive(provisioning._credentials);
+            return provisioning._credentialRead;
         }
-        startWifi(_credentials.wifiSsid, _credentials.wifiPassword);
-        return true;
-    }
-    if (hasCredentials && hasPendingAttempt && pendingIdentityWasCommitted(_credentials, _claimAttempt))
+        NivaloStoreRead loadPending() { return provisioning._store.loadPending(provisioning._claimAttempt); }
+        bool protocolStateReady() { return provisioning.protocolStateReady(provisioning._credentials.deviceId); }
+        bool pendingWasCommitted()
+        {
+            return pendingIdentityWasCommitted(provisioning._credentials, provisioning._claimAttempt);
+        }
+        bool prepareClaimedState() { return provisioning.prepareClaimedState(provisioning._credentials.deviceId); }
+        bool clearPending() { return provisioning._store.clearPending(); }
+    } operations = {*this};
+    switch (NivaloProvisioningBoot::decide(operations))
     {
-        // The A/B selector is the commit point. A reset can occur after it is
-        // switched but before the protocol state or the pending cleanup; never exchange that
-        // claim again, finish it.
-        if (!prepareClaimedState(_credentials.deviceId) || !_store.clearPending())
-        {
-            setError("Committed claim cleanup recovery failed; restart the board");
-            return false;
-        }
+    case NivaloProvisioningBoot::STORAGE_UNAVAILABLE:
+        setError("The saved credentials could not be read; nothing was changed. Restart the board; if this "
+                 "persists, provision its identity over USB again");
+        return false;
+    case NivaloProvisioningBoot::PENDING_UNREADABLE:
+        setError("Pending claim record unreadable; restart the unit, or hold the setup button to claim it again");
+        return false;
+    case NivaloProvisioningBoot::CLAIM_CLEANUP_FAILED:
+        setError("Committed claim cleanup recovery failed; restart the board");
+        return false;
+    case NivaloProvisioningBoot::CLAIM_FINISHED:
         _claimAttempt = NivaloPendingClaimAttempt();
         startWifi(_credentials.wifiSsid, _credentials.wifiPassword);
-    }
-    else if (hasPendingAttempt)
-    {
+        break;
+    case NivaloProvisioningBoot::RESUME_CLAIM:
         _pendingClaimCode=_claimAttempt.claimCode; _pending.wifiSsid=_claimAttempt.wifiSsid; _pending.wifiPassword=_claimAttempt.wifiPassword;
         startWifi(_claimAttempt.wifiSsid,_claimAttempt.wifiPassword);
+        break;
+    case NivaloProvisioningBoot::SAVED_CREDENTIALS:
+        startWifi(_credentials.wifiSsid, _credentials.wifiPassword);
+        break;
+    case NivaloProvisioningBoot::UNCLAIMED:
+    default:
+        startPortal();
+        break;
     }
-    else if (hasCredentials) startWifi(_credentials.wifiSsid, _credentials.wifiPassword);
-    else startPortal();
     return true;
 }
 
@@ -604,6 +622,7 @@ void NivaloProvisioning::loop()
                 _pendingClaimCode = "";
                 _claimAttempt = NivaloPendingClaimAttempt();
                 _state = NIVALO_PROVISIONING_READY;
+                _credentialRead = NIVALO_STORE_OK;
                 _log.line(NIVALO_LOG_INFO, "claim: claimed as device %s", _credentials.deviceId.c_str());
                 reportReady();
                 if (_cliClaimRequestId.length() > 0U)
@@ -874,6 +893,9 @@ bool NivaloProvisioning::handleCliClaim(JsonObject root, const String &requestId
         return true;
     }
     claimReceipt = "";
+    // A new factory claim only on a unit whose saved identity read as never written: one that
+    // could not be read may be claimed, and a claim here would replace it.
+    if (!NivaloProvisioningBoot::admitsFactoryClaim(_credentialRead)) return false;
 
     _pending = NivaloRuntimeCredentials();
     _pending.wifiSsid = wifiSsid;
@@ -1011,11 +1033,11 @@ static bool keepSetupCode(const char *text, size_t length, void *context)
     return true;
 }
 
-NivaloStoreRead NivaloProvisioning::loadSetupCode(char code[17])
+NivaloStoreRead NivaloProvisioning::readSetupCode(char code[17])
 {
     memset(code, 0, 17U);
     // The namespace and the key are both absent until a code is stored over USB.
-    const NivaloStoreRead read = nivaloReadNvsText("nivalo-fact", "setupCode", keepSetupCode, code);
+    const NivaloStoreRead read = nivaloReadNvsTextIn("nivalo-fact", "setupCode", keepSetupCode, code);
     if (read != NIVALO_STORE_OK) return read;
     if (code[16] == '\0' && NivaloCliProvisioningPolicy::isSetupCode(code, 16U)) return NIVALO_STORE_OK;
     memset(code, 0, 17U);
@@ -1057,6 +1079,8 @@ bool NivaloProvisioning::handleCliSetupCode(JsonObject root)
 void NivaloProvisioning::sendCliResponse(const char *schema, const String &requestId, bool ok, bool includeIdentity)
 {
     if (_cliSerial == NULL) return;
+    // The frame goes before any queued console line and never continues a partly written one.
+    nivaloConsoleBeforeFrame(_cliSerial);
     StaticJsonDocument<384> response;
     response["schema"] = schema;
     response["requestId"] = requestId;
@@ -1084,6 +1108,7 @@ void NivaloProvisioning::sendCliResponse(const char *schema, const String &reque
 void NivaloProvisioning::sendCliClaimResponse(const String &requestId, bool ok)
 {
     if (_cliSerial == NULL) return;
+    nivaloConsoleBeforeFrame(_cliSerial);
     StaticJsonDocument<256> response;
     response["schema"] = "nivalo.cli.claim.v1";
     response["requestId"] = requestId;
@@ -1122,8 +1147,20 @@ void NivaloProvisioning::startPortal(bool keepStation)
     failCliClaim();
     // The setup access point is WPA2-protected by the unit's setup code; there is no open
     // fallback. The portal itself is plain HTTP on that isolated network (see README).
+    if (!_credentials.valid() && !NivaloProvisioningBoot::admitsFactoryClaim(_credentialRead))
+    {
+        // The setup page of a unit without readable credentials takes a claim, which could replace
+        // an identity that is only unreadable for now: it stays closed.
+        stopPortal();
+        _lastError = "Saved credentials unreadable; setup stays closed until a restart reads them";
+        _state = NIVALO_PROVISIONING_ERROR;
+        _stateStartedAt = millis();
+        _log.state(NIVALO_LOG_ERROR, "setup: the saved credentials could not be read, so the setup Wi-Fi stays off; "
+                                     "restart the board");
+        return;
+    }
     char setupCode[17] = {0};
-    const NivaloStoreRead codeRead = loadSetupCode(setupCode);
+    const NivaloStoreRead codeRead = readSetupCode(setupCode);
     if (codeRead != NIVALO_STORE_OK)
     {
         stopPortal();
@@ -1241,7 +1278,14 @@ bool NivaloProvisioning::fromSetupNetwork()
     return ap != 0U && mask != 0U && local == ap && remote != ap && (remote & mask) == (ap & mask);
 }
 void NivaloProvisioning::enterSetupMode() { _log.line(NIVALO_LOG_INFO, "setup: setup mode requested"); _outagePortal = false; _changingWifiOnly = _credentials.valid(); startPortal(); }
-bool NivaloProvisioning::factoryReset() { bool ok = _store.clear(); _log.line(ok ? NIVALO_LOG_INFO : NIVALO_LOG_ERROR, ok ? "setup: credentials erased" : "setup: erasing the credentials failed"); _credentials = NivaloRuntimeCredentials(); _outagePortal = false; _changingWifiOnly = false; startPortal(); return ok; }
+bool NivaloProvisioning::factoryReset()
+{
+    bool ok = _store.clear();
+    _log.line(ok ? NIVALO_LOG_INFO : NIVALO_LOG_ERROR, ok ? "setup: credentials erased" : "setup: erasing the credentials failed");
+    // After a failed erase the old identity may still be there: no claim setup page then.
+    _credentialRead = ok ? NIVALO_STORE_MISSING : NIVALO_STORE_UNREADABLE;
+    _credentials = NivaloRuntimeCredentials(); _outagePortal = false; _changingWifiOnly = false; startPortal(); return ok;
+}
 
 void NivaloProvisioning::refuseOffSetupNetwork()
 {

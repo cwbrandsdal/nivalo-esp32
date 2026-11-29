@@ -25,10 +25,11 @@ static constexpr int32_t HttpConnectTimeoutMs = 5000;
 static constexpr uint16_t HttpReadTimeoutMs = 8000U;
 } // namespace
 
-// Serial console lines only: nothing below changes what the device decides or does.
+// Serial console lines only: nothing below changes what the device decides or does, and with
+// these lines filtered out (or logging off) nothing below runs at all. The lines are only queued.
 void NivaloDevice::reportOtaAck(const NivaloAck &ack)
 {
-    if (ack.operationClass != NIVALO_OPERATION_OTA)
+    if (ack.operationClass != NIVALO_OPERATION_OTA || !_log.enabled(NIVALO_LOG_WARNING))
     {
         return;
     }
@@ -72,8 +73,8 @@ void NivaloDevice::reportOtaAck(const NivaloAck &ack)
             snprintf(reason, sizeof(reason), "the image was rejected (see above)");
             break;
         }
-        // Not accepted: a precheck refused it. Run the same pure check again to name which one.
-        switch (nivaloOtaPrecheck(_ota, _working))
+        // Not accepted: a precheck refused it; the executor kept which one (no second verification).
+        switch (_executor.lastOtaPrecheck())
         {
         case NIVALO_OTA_PRECHECK_KEY:
             snprintf(reason, sizeof(reason), "it is signed with key \"%s\", which this firmware does not trust",
@@ -100,9 +101,14 @@ void NivaloDevice::reportOtaAck(const NivaloAck &ack)
                      (unsigned long)_working.manifest.sizeBytes, (unsigned long)_ota.maxImageBytes);
             break;
         case NIVALO_OTA_PRECHECK_ORIGIN:
+        {
+            // The configured origin's host only; the download URL (signed) is never shown.
+            char host[96];
+            nivaloUrlHost(_ota.apiOrigin, host, sizeof(host));
             snprintf(reason, sizeof(reason), "the download is not on %s",
-                     _ota.apiOrigin != NULL ? _ota.apiOrigin : "a configured API origin");
+                     host[0] != '\0' ? host : "a configured API origin");
             break;
+        }
         default:
             snprintf(reason, sizeof(reason), "the update was rejected");
             break;
@@ -120,11 +126,15 @@ void NivaloDevice::reportOtaAck(const NivaloAck &ack)
     case NIVALO_CODE_INVALID_COMMAND:
         snprintf(reason, sizeof(reason), "the update message is invalid");
         break;
+    case NIVALO_CODE_EXECUTION_UNKNOWN:
+        snprintf(reason, sizeof(reason), "whether the new image runs could not be confirmed");
+        break;
     default:
         snprintf(reason, sizeof(reason), "%s", nivaloAckCodeName(result.code));
         break;
     }
-    _log.line(NIVALO_LOG_WARNING, "OTA: update %s: %s", accepted ? "failed" : "refused", reason);
+    _log.line(NIVALO_LOG_WARNING, "OTA: update %s: %s",
+              result.status == NIVALO_ACK_INDETERMINATE ? "unconfirmed" : (accepted ? "failed" : "refused"), reason);
 }
 
 NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &operation)
@@ -168,7 +178,8 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     // An exact Content-Length is required: a chunked body would be read with its framing.
     if (status != HTTP_CODE_OK || contentLength < 0 || (uint32_t)contentLength != manifest.sizeBytes)
     {
-        if (status < 0)
+        // Only when the line is wanted: errorToString() builds a String.
+        if (status < 0 && _log.enabled(NIVALO_LOG_WARNING))
             _log.line(NIVALO_LOG_WARNING, "OTA: download failed: %s", HTTPClient::errorToString(status).c_str());
         else if (status != HTTP_CODE_OK)
             _log.line(NIVALO_LOG_WARNING, "OTA: download refused (HTTP %d)", status);
@@ -242,11 +253,14 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         scanner.update(chunk, (size_t)read);
         received += (uint32_t)read;
         lastData = millis();
-        const uint32_t quarters = (uint32_t)(((uint64_t)received * 4U) / manifest.sizeBytes);
-        if (quarters > quartersReported && quarters < 4U)
+        if (_log.enabled(NIVALO_LOG_INFO))
         {
-            quartersReported = quarters;
-            _log.line(NIVALO_LOG_INFO, "OTA: downloaded %lu%%", (unsigned long)(quarters * 25U));
+            const uint32_t quarters = (uint32_t)(((uint64_t)received * 4U) / manifest.sizeBytes);
+            if (quarters > quartersReported && quarters < 4U)
+            {
+                quartersReported = quarters;
+                _log.line(NIVALO_LOG_INFO, "OTA: downloaded %lu%%", (unsigned long)(quarters * 25U));
+            }
         }
     }
     // Exactly sizeBytes: anything after them is ignored only if it never arrives.
@@ -314,6 +328,9 @@ NivaloActivationOutcome NivaloDevice::Platform::activateImage()
     if (result == ESP_OK)
     {
         _device._log.line(NIVALO_LOG_INFO, "OTA: new image selected; restarting");
+        // Hands Serial what it takes now, so the lines can go out during the shutdown before the
+        // restart; nothing waits for it.
+        _device._log.pump();
         return NIVALO_ACTIVATION_SELECTED;
     }
     // Validation and argument errors happen before otadata is touched: definitely not selected.
@@ -325,6 +342,7 @@ NivaloActivationOutcome NivaloDevice::Platform::activateImage()
     }
     _device._log.line(NIVALO_LOG_WARNING,
                       "OTA: selecting the new image may have failed; restarting to find out which image runs");
+    _device._log.pump();
     return NIVALO_ACTIVATION_UNCERTAIN;
 }
 

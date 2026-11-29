@@ -359,20 +359,26 @@ runs or the board started its previous one. Messages are shown only for what
 actually happened.
 
 - **No secrets.** The Wi-Fi password, claim and setup codes, MQTT password,
-  keys, request and response bodies are never printed. SSIDs, the access point
-  name, the device ID and host names are.
-- **USB frames stay intact.** Lines start with `Nivalo `, are whole lines
-  (control bytes replaced) and are written from the task that runs `begin()`
-  and `loop()`, never inside a CLI frame. The CLI ignores every line that is
-  not its NDJSON response.
+  keys, request and response bodies and signed download URLs are never
+  printed. SSIDs, the access point name, the device ID and host names are; a
+  configured URL is reduced to its host (no user information, port, path or
+  query).
+- **Nothing waits for the console.** Reporting code only formats a whole line,
+  with its line ending, into an eight-line queue. `loop()` (and the OTA
+  download loop) hands `Serial` only as many bytes as it accepts at once
+  (`availableForWrite()`), so a full UART, an absent USB host or one that
+  stopped reading never holds anything up. A full queue drops whole lines;
+  once it drains, the board says how many were dropped and prints the banner
+  and the current phase again. A `sink` or another `output` is called only
+  from `loop()`, never inside an operation.
+- **CLI frames come first.** A CLI response is written before any queued line,
+  and a line partly written when a response is due is ended first, so every
+  frame starts on a line of its own. Lines start with `Nivalo ` and have
+  control bytes replaced; the CLI ignores every line that is not its NDJSON
+  response.
 - **No flooding.** A line prints when something changes, not for every retry:
   a reconnect loop prints its reason once and once more when the back-off
-  reaches its longest wait, and the same line is never printed twice in a row.
-- **No waiting for a USB host.** On the ESP32-S3's native USB console a line
-  is dropped, after at most 20 ms, rather than waited on when an attached host
-  stops reading; without a host the core keeps only the newest output. When a
-  host attaches after output was lost, the banner and the current phase are
-  printed again.
+  reaches its longest wait, and the same line is never queued twice in a row.
 
 `NivaloProvisioningConfig::log` and `NivaloDeviceConfig::log`
 (`NivaloLogConfig`) control it; the default is `NIVALO_LOG_INFO` on `Serial`.
@@ -389,14 +395,29 @@ deviceConfig.log.sink = consoleLine;
 `NivaloDevice::startResult()` says whether a failed `begin()` may succeed later
 (`NIVALO_START_RETRY`, for example out of memory) or not
 (`NIVALO_START_PERMANENT`: invalid configuration, or a device that must be
-claimed again); `Esp32Only` retries only the first.
+claimed again); `Esp32Only` retries only the first. The console line says
+which.
 
 Optional storage keys (the USB provisioning stage, the pending claim, the slot
-selector, the setup code) are read with the native NVS API, so an erased or an
-ordinarily claimed board no longer logs `nvs_get_str len fail: cliStage
-NOT_FOUND`. A stage or slot that is damaged or cannot be read is reported and
-left as it is: a later start that can read it finishes it, and provisioning
-over USB again replaces it.
+selector, the slots, the setup code) are read with the native NVS API on one
+handle the store opens at `begin()` (the selector into a two-byte buffer), so
+an erased or an ordinarily claimed board no longer logs `nvs_get_str len fail:
+cliStage NOT_FOUND`, and a failed read is never taken for an absent key.
+
+**Unreadable credentials are not "unclaimed".** The saved identity reads as
+absent only when no slot selector was ever written and slot A is absent. A
+selector that cannot be read or holds neither `A` nor `B`, an active slot that
+is missing (the selector is written only after it) or cannot be read or
+parsed, all stop provisioning with "the saved credentials could not be read;
+nothing was changed": no setup access point opens, a USB or setup-page factory
+claim is refused, and nothing is written. A restart that reads them carries on;
+if the failure persists, manual USB provisioning of the unit's own identity
+(admitted by its journal) writes the inactive slot and selects it, leaving the
+unreadable one in place. A credential commit (claim, Wi-Fi change, USB
+provisioning) is refused before it writes anything when the selector cannot
+be read, so the active slot is never written over. A damaged or unreadable USB
+provisioning stage is reported and kept, with the saved credentials used as
+before.
 
 ## MQTT session (protocol v1.1)
 
@@ -709,11 +730,14 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   stand-in for the native NVS API (`tests/host/fakes`) with injectable lookup
   and read errors: what a credential change may do to the journal and the boot
   counter, and unreadable floor, journal, pending and catalog records;
-- `nivalo_provisioning_records_tests`: the provisioning store's optional
-  records through `NivaloNvsText` on the same stand-in: absent (erased or
-  claimed board), valid, superseded, damaged and unreadable USB provisioning
-  stage, pending claim, slot selector and setup code, with nothing written by a
-  read and a record that failed to read still there afterwards;
+- `nivalo_provisioning_records_tests`: the boot decision
+  (`NivaloProvisioningBoot`) and the credential commit over the real
+  `NivaloProvisioningRecords` reads on the same stand-in, with slot B active
+  and the selector, slot A or slot B failing to read (or damaged): never
+  "unclaimed", never a write to the active slot, a commit refused before it
+  writes; the optional records (absent, valid, superseded, damaged,
+  unreadable, nothing written by a read); and console URLs reduced to their
+  host;
 - `nivalo_v11_claim_tests`: claim exchange responses through
   `NivaloClaimResponse` (validation and credential extraction, with the
   response buffer wiped before any value is read).

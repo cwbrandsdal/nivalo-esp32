@@ -43,6 +43,8 @@ void NivaloDevice::processInbox()
 void NivaloDevice::serviceWhileBusy()
 {
     feedWatchdog();
+    // Console lines go to Serial only as far as it takes them now; a sink waits for loop().
+    _log.pump();
     serviceConnection();
     processInbox();
     drainAcks();

@@ -1,7 +1,5 @@
 #include "NivaloConsole.h"
 
-#include <ctype.h>
-#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -9,11 +7,42 @@
 
 namespace
 {
-// FNV-1a of the last line any console wrote: the same line straight after it is dropped, so a step
+// One queued line: the text, its "\r\n" and a NUL; where it goes; how much of it Serial has taken.
+struct QueuedLine
+{
+    Print *output;
+    NivaloLogSink sink;
+    void *sinkContext;
+    NivaloLogLevel level;
+    uint16_t textLength;
+    uint16_t length;
+    uint16_t written;
+    char text[NivaloConsole::LineCapacity + 3U];
+};
+
+// Enough for a boot (banner, setup phases) or an OTA (accepted, three progress steps, verified,
+// selected) between two drains; about 1.9 KB.
+const size_t QueueCapacity = 8U;
+QueuedLine queue[QueueCapacity];
+size_t queueHead = 0U;
+size_t queueCount = 0U;
+
+// Whole lines dropped (a full queue, or the rest of a line cut short by a CLI frame) since the
+// last notice, and where the last one was going.
+uint32_t droppedLines = 0U;
+Print *droppedOutput = NULL;
+NivaloLogSink droppedSink = NULL;
+void *droppedSinkContext = NULL;
+// Advanced when a notice is queued; every console then queues its banner and phase again.
+uint32_t replayGeneration = 0U;
+
+// FNV-1a of the last queued line: the same line straight after it is not queued again, so a step
 // that is retried and fails the same way prints once.
 uint32_t lastLineHash = 0U;
 bool bannerPrinted = false;
 char bannerLines[2][NivaloConsole::LineCapacity] = {{0}};
+
+Print *serialPort() { return static_cast<Print *>(&Serial); }
 
 uint32_t hashLine(const char *text)
 {
@@ -53,147 +82,130 @@ void formatInto(char *output, size_t capacity, const char *format, ...)
     va_end(arguments);
 }
 
-#if ARDUINO_USB_CDC_ON_BOOT
-// The native USB console (ESP32-S3 USB-Serial/JTAG or TinyUSB CDC). Without a host the core keeps
-// the newest bytes in its 256-byte ring buffer and never waits. A host that is attached but has
-// stopped reading would hold every write for up to 100 ms, so a reading host gets up to 20 ms to
-// make room once, and after that lines are dropped until it reads again.
-const size_t UsbRingBytes = 256U;
-const unsigned long UsbStallWaitMs = 20UL;
-const unsigned long UsbWatchIntervalMs = 250UL;
-bool usbHostAttached = false;
-bool usbHostStalled = false;
-// Bytes written while no host was attached; more than the ring holds means some were lost.
-size_t usbUnseenBytes = 0U;
-uint32_t usbReplayGeneration = 0U;
-unsigned long usbLastWatch = 0U;
-
-bool usbRoomFor(size_t length)
+void pushLine(Print *output, NivaloLogSink sink, void *sinkContext, NivaloLogLevel level, const char *text)
 {
-    if (!Serial)
+    if (queueCount == QueueCapacity)
     {
-        usbUnseenBytes += length;
-        return true;
-    }
-    if ((size_t)Serial.availableForWrite() >= length)
-    {
-        return true;
-    }
-    if (!usbHostStalled)
-    {
-        const unsigned long started = millis();
-        while ((size_t)Serial.availableForWrite() < length && millis() - started < UsbStallWaitMs)
-        {
-            delay(1);
-        }
-        if ((size_t)Serial.availableForWrite() >= length)
-        {
-            return true;
-        }
-    }
-    usbHostStalled = true;
-    return false;
-}
-
-// A host that attached after more output than the ring holds, or that reads again after lines
-// were dropped, is sent the banner and the current phases again.
-void usbWatchHost()
-{
-    const unsigned long now = millis();
-    if (now - usbLastWatch < UsbWatchIntervalMs)
-    {
+        droppedLines++;
+        droppedOutput = output;
+        droppedSink = sink;
+        droppedSinkContext = sinkContext;
         return;
     }
-    usbLastWatch = now;
-    const bool attached = (bool)Serial;
-    if (attached && !usbHostAttached && usbUnseenBytes > UsbRingBytes)
+    QueuedLine &line = queue[(queueHead + queueCount) % QueueCapacity];
+    size_t length = strlen(text);
+    if (length > NivaloConsole::LineCapacity - 1U)
     {
-        usbReplayGeneration++;
+        length = NivaloConsole::LineCapacity - 1U;
     }
-    if (attached)
-    {
-        usbUnseenBytes = 0U;
-        if (usbHostStalled && (size_t)Serial.availableForWrite() >= UsbRingBytes / 2U)
-        {
-            usbHostStalled = false;
-            usbReplayGeneration++;
-        }
-    }
-    usbHostAttached = attached;
+    memcpy(line.text, text, length);
+    line.text[length] = '\r';
+    line.text[length + 1U] = '\n';
+    line.text[length + 2U] = '\0';
+    line.output = output;
+    line.sink = sink;
+    line.sinkContext = sinkContext;
+    line.level = level;
+    line.textLength = (uint16_t)length;
+    line.length = (uint16_t)(length + 2U);
+    line.written = 0U;
+    queueCount++;
 }
-#endif
 
-void writeLine(Print &output, const char *text)
+void popLine()
 {
-    const size_t length = strlen(text);
-#if ARDUINO_USB_CDC_ON_BOOT
-    if (&output == static_cast<Print *>(&Serial) && !usbRoomFor(length + 2U))
+    queueHead = (queueHead + 1U) % QueueCapacity;
+    queueCount--;
+}
+
+// Serial takes only what it accepts now: a full port, an absent USB host or one that stopped
+// reading leaves the rest queued. Lines for a sink or another output are delivered only when
+// synchronous (from service()); until then they hold the lines behind them, keeping the order.
+void drain(bool synchronous)
+{
+    while (queueCount > 0U)
     {
-        return;
+        QueuedLine &line = queue[queueHead];
+        if (line.sink != NULL || line.output != serialPort())
+        {
+            if (!synchronous)
+            {
+                return;
+            }
+            // Taken off the queue first: the callee may queue lines or drain itself.
+            char text[NivaloConsole::LineCapacity + 3U];
+            memcpy(text, line.text, sizeof(text));
+            const NivaloLogSink sink = line.sink;
+            void *const sinkContext = line.sinkContext;
+            Print *const output = line.output;
+            const NivaloLogLevel level = line.level;
+            const size_t textLength = line.textLength;
+            const size_t length = line.length;
+            popLine();
+            if (sink != NULL)
+            {
+                text[textLength] = '\0';
+                sink(level, text, sinkContext);
+            }
+            else
+            {
+                output->write(reinterpret_cast<const uint8_t *>(text), length);
+            }
+            continue;
+        }
+        const int room = Serial.availableForWrite();
+        if (room <= 0)
+        {
+            return;
+        }
+        size_t count = (size_t)(line.length - line.written);
+        if ((size_t)room < count)
+        {
+            count = (size_t)room;
+        }
+        line.written = (uint16_t)(line.written + Serial.write(reinterpret_cast<const uint8_t *>(line.text) + line.written, count));
+        if (line.written < line.length)
+        {
+            return;
+        }
+        popLine();
     }
-#endif
-    output.write(reinterpret_cast<const uint8_t *>(text), length);
-    output.write(reinterpret_cast<const uint8_t *>("\r\n"), 2U);
+    if (droppedLines > 0U)
+    {
+        char notice[NivaloConsole::LineCapacity];
+        formatInto(notice, sizeof(notice), "console: %lu line%s dropped while the port was busy; current status follows",
+                   (unsigned long)droppedLines, droppedLines == 1U ? "" : "s");
+        droppedLines = 0U;
+        pushLine(droppedOutput, droppedSink, droppedSinkContext, NIVALO_LOG_WARNING, notice);
+        replayGeneration++;
+    }
 }
 } // namespace
 
-void nivaloUrlHost(const char *url, char *output, size_t capacity)
+void nivaloConsoleBeforeFrame(Print *port)
 {
-    if (capacity == 0U)
+    if (queueCount == 0U)
     {
         return;
     }
-    output[0] = '\0';
-    if (url == NULL)
+    QueuedLine &line = queue[queueHead];
+    if (line.sink != NULL || line.output != port || line.written == 0U)
     {
         return;
     }
-    const char *scheme = strstr(url, "://");
-    const char *start = scheme == NULL ? url : scheme + 3;
-    size_t length = strcspn(start, ":/?#");
-    if (length >= capacity)
-    {
-        length = capacity - 1U;
-    }
-    for (size_t index = 0U; index < length; ++index)
-    {
-        output[index] = (char)tolower((unsigned char)start[index]);
-    }
-    output[length] = '\0';
-}
-
-void nivaloDescribeEnvironment(const char *apiUrl, char *output, size_t capacity)
-{
-    char host[96];
-    nivaloUrlHost(apiUrl, host, sizeof(host));
-    static const char Domain[] = ".nivalo.io";
-    const size_t length = strlen(host);
-    const size_t domain = sizeof(Domain) - 1U;
-    const bool nivalo = length > domain && strcmp(host + length - domain, Domain) == 0;
-    if (host[0] == '\0')
-    {
-        snprintf(output, capacity, "no API origin");
-    }
-    else if (nivalo && strstr(host, "staging") != NULL)
-    {
-        snprintf(output, capacity, "staging");
-    }
-    else if (nivalo)
-    {
-        snprintf(output, capacity, "production");
-    }
-    else
-    {
-        snprintf(output, capacity, "API %s", host);
-    }
+    // A complete line is popped as soon as its last byte is taken, so this one is cut short.
+    port->write('\n');
+    popLine();
+    droppedLines++;
+    droppedOutput = line.output;
+    droppedSink = NULL;
+    droppedSinkContext = NULL;
 }
 
 void NivaloConsole::configure(const NivaloLogConfig &config)
 {
     _config = config;
-#if ARDUINO_USB_CDC_ON_BOOT
-    _replayed = usbReplayGeneration;
-#endif
+    _replayed = replayGeneration;
 }
 
 bool NivaloConsole::enabled(NivaloLogLevel level) const
@@ -217,7 +229,7 @@ void NivaloConsole::vline(NivaloLogLevel level, const char *format, va_list argu
     }
     char text[LineCapacity];
     formatLine(text, sizeof(text), format, arguments);
-    emit(level, text, false);
+    enqueue(level, text, false);
 }
 
 void NivaloConsole::state(NivaloLogLevel level, const char *format, ...)
@@ -240,7 +252,7 @@ void NivaloConsole::state(NivaloLogLevel level, const char *format, ...)
     _stateLevel = level;
     if (enabled(level))
     {
-        emit(level, text, false);
+        enqueue(level, text, false);
     }
 }
 
@@ -276,40 +288,38 @@ void NivaloConsole::banner(const NivaloBannerInfo &info)
     {
         formatInto(bannerLines[1], sizeof(bannerLines[1]), "%s", product);
     }
-    emit(NIVALO_LOG_INFO, bannerLines[0], true);
-    emit(NIVALO_LOG_INFO, bannerLines[1], true);
+    enqueue(NIVALO_LOG_INFO, bannerLines[0], true);
+    enqueue(NIVALO_LOG_INFO, bannerLines[1], true);
 }
 
+// The queue is shared: any console's loop drains it, also for a console that is off. With every
+// console off nothing is ever queued, and these touch no port.
 void NivaloConsole::service()
 {
-#if ARDUINO_USB_CDC_ON_BOOT
-    if (_config.sink != NULL || (_config.output != NULL && _config.output != static_cast<Print *>(&Serial)))
+    if (_config.level != NIVALO_LOG_OFF && _replayed != replayGeneration)
     {
-        return;
-    }
-    usbWatchHost();
-    if (_replayed != usbReplayGeneration)
-    {
-        _replayed = usbReplayGeneration;
+        _replayed = replayGeneration;
         replay();
     }
-#endif
+    drain(true);
 }
+
+void NivaloConsole::pump() { drain(false); }
 
 void NivaloConsole::replay()
 {
     if (_ownsBanner && enabled(NIVALO_LOG_INFO))
     {
-        emit(NIVALO_LOG_INFO, bannerLines[0], true);
-        emit(NIVALO_LOG_INFO, bannerLines[1], true);
+        enqueue(NIVALO_LOG_INFO, bannerLines[0], true);
+        enqueue(NIVALO_LOG_INFO, bannerLines[1], true);
     }
     if (_state[0] != '\0' && enabled(_stateLevel))
     {
-        emit(_stateLevel, _state, true);
+        enqueue(_stateLevel, _state, true);
     }
 }
 
-void NivaloConsole::emit(NivaloLogLevel level, const char *text, bool repeat)
+void NivaloConsole::enqueue(NivaloLogLevel level, const char *text, bool repeat)
 {
     const uint32_t hash = hashLine(text);
     if (!repeat && hash == lastLineHash)
@@ -317,10 +327,6 @@ void NivaloConsole::emit(NivaloLogLevel level, const char *text, bool repeat)
         return;
     }
     lastLineHash = hash;
-    if (_config.sink != NULL)
-    {
-        _config.sink(level, text, _config.sinkContext);
-        return;
-    }
-    writeLine(_config.output != NULL ? *_config.output : static_cast<Print &>(Serial), text);
+    pushLine(_config.sink != NULL ? NULL : (_config.output != NULL ? _config.output : serialPort()), _config.sink,
+             _config.sinkContext, level, text);
 }
