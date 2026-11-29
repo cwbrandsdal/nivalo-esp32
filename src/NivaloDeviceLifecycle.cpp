@@ -178,12 +178,30 @@ boolean NivaloDevice::begin(unsigned long baud)
 #endif
 }
 
+boolean NivaloDevice::startFailed(NivaloStartResult result, const char *format, ...)
+{
+    _startResult = result;
+    va_list arguments;
+    va_start(arguments, format);
+    _log.vline(result == NIVALO_START_PERMANENT ? NIVALO_LOG_ERROR : NIVALO_LOG_WARNING, format, arguments);
+    va_end(arguments);
+    return false;
+}
+
 boolean NivaloDevice::begin(const NivaloDeviceConfig &config)
 {
+    _startResult = NIVALO_START_OK;
+    _log.configure(config.log);
+    // Printed here only when no NivaloProvisioning printed it first.
+    NivaloBannerInfo banner;
+    banner.firmwareVersion = config.mqtt.firmwareVersion;
+    banner.hardware = config.mqtt.hardwareName;
+    banner.apiUrl = config.mqtt.apiOrigin;
+    _log.banner(banner);
     if (config.watchdogEnabled && config.watchdogTimeoutSeconds < NIVALO_MIN_WATCHDOG_SECONDS)
     {
-        Serial.println("Nivalo: watchdogTimeoutSeconds must be at least 50 (one connect can block about 45 s)");
-        return false;
+        return startFailed(NIVALO_START_PERMANENT,
+                           "device: watchdogTimeoutSeconds must be at least 50 (one connect can block about 45 s)");
     }
     _pins = config.pins;
     _hardSerial = config.secondarySerial;
@@ -196,7 +214,11 @@ boolean NivaloDevice::begin(const NivaloDeviceConfig &config)
     bool deviceReady = config.secondarySerial != NULL
                            ? begin(*config.secondarySerial, config.secondaryBaud)
                            : begin(config.secondaryBaud);
-    if (deviceReady && beginMqtt(config.mqtt))
+    if (!deviceReady)
+    {
+        startFailed(NIVALO_START_RETRY, "device: the secondary MCU link could not start");
+    }
+    else if (beginMqtt(config.mqtt))
     {
         return true;
     }
@@ -212,36 +234,37 @@ boolean NivaloDevice::begin(const NivaloDeviceConfig &config)
 
 boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
 {
+    _startResult = NIVALO_START_OK;
     if (config.deviceId == NULL || !nivaloIsUuid(config.deviceId) ||
         config.clientId == NULL || strlen(config.clientId) == 0U ||
         config.username == NULL || strlen(config.username) == 0U ||
         config.password == NULL || strlen(config.password) == 0U ||
         config.host == NULL || strlen(config.host) == 0U || config.port == 0U)
     {
-        Serial.println("MQTT configuration rejected: required value missing or device ID not canonical");
-        return false;
+        return startFailed(NIVALO_START_PERMANENT,
+                           "device: MQTT configuration rejected: required value missing or device ID not canonical");
     }
     NivaloFirmwareInfo firmware;
     firmware.version = config.firmwareVersion;
     firmware.hardware = config.hardwareName;
     if (!nivaloValidFirmwareInfo(firmware))
     {
-        Serial.println("MQTT configuration rejected: firmware version and hardware must be 1-64 bytes of text");
-        return false;
+        return startFailed(NIVALO_START_PERMANENT,
+                           "device: MQTT configuration rejected: firmware version and hardware must be 1-64 bytes of text");
     }
     NivaloOrigin origin;
     if (config.apiOrigin != NULL && !nivaloParseHttpsOrigin(config.apiOrigin, false, &origin))
     {
-        Serial.println("MQTT configuration rejected: apiOrigin must be https://host[:port]");
-        return false;
+        return startFailed(NIVALO_START_PERMANENT,
+                           "device: MQTT configuration rejected: apiOrigin must be https://host[:port]");
     }
 
     if (config.transport == NIVALO_MQTT_TRANSPORT_PLAINTEXT_LOCAL)
     {
         if (isProductionMqttHost(config.host) || !isLocalBrokerHost(config.host))
         {
-            Serial.println("MQTT configuration rejected: plaintext is restricted to local brokers");
-            return false;
+            return startFailed(NIVALO_START_PERMANENT,
+                               "device: MQTT configuration rejected: plaintext is restricted to local brokers");
         }
         _connection.usePlaintext();
     }
@@ -249,15 +272,13 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     {
         if (config.caCertificate != NULL && strlen(config.caCertificate) == 0U)
         {
-            Serial.println("MQTT configuration rejected: CA certificate is empty");
-            return false;
+            return startFailed(NIVALO_START_PERMANENT, "device: MQTT configuration rejected: CA certificate is empty");
         }
         _connection.useTls(config.caCertificate != NULL ? config.caCertificate : NivaloConnection::defaultCaCertificate());
     }
     else
     {
-        Serial.println("MQTT configuration rejected: unsupported transport");
-        return false;
+        return startFailed(NIVALO_START_PERMANENT, "device: MQTT configuration rejected: unsupported transport");
     }
 
     for (size_t i = 0; i < config.firmwareSigningKeyCount; i++)
@@ -268,15 +289,15 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
             config.firmwareSigningKeys[i].publicKeyPem == NULL ||
             config.firmwareSigningKeys[i].publicKeyPem[0] == '\0')
         {
-            Serial.println("MQTT configuration rejected: invalid firmware signing key entry");
-            return false;
+            return startFailed(NIVALO_START_PERMANENT,
+                               "device: MQTT configuration rejected: invalid firmware signing key entry");
         }
         for (size_t prior = 0; prior < i; prior++)
         {
             if (strcmp(config.firmwareSigningKeys[prior].keyId, config.firmwareSigningKeys[i].keyId) == 0)
             {
-                Serial.println("MQTT configuration rejected: duplicate firmware signing keyId");
-                return false;
+                return startFailed(NIVALO_START_PERMANENT,
+                                   "device: MQTT configuration rejected: duplicate firmware signing keyId");
             }
         }
     }
@@ -286,8 +307,7 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     _sessionReady = false;
     if (!_connection.reserve(MqttPacketBufferSize))
     {
-        Serial.println("Nivalo: MQTT packet buffer could not be allocated");
-        return false;
+        return startFailed(NIVALO_START_RETRY, "device: MQTT packet buffer could not be allocated (out of memory)");
     }
     if (!copied(_deviceId, config.deviceId) || !copied(_clientId, config.clientId) ||
         !copied(_username, config.username) || !copied(_password, config.password) ||
@@ -295,8 +315,7 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
         !copied(_hardwareName, config.hardwareName) ||
         !copied(_apiOrigin, config.apiOrigin == NULL ? "" : config.apiOrigin) || !_topics.configure(_deviceId.c_str()))
     {
-        Serial.println("Nivalo: MQTT settings could not be copied (out of memory)");
-        return false;
+        return startFailed(NIVALO_START_RETRY, "device: MQTT settings could not be copied (out of memory)");
     }
 
     _statusPixel.set(255, 0, 0);
@@ -322,23 +341,32 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
                                _topics.commandsFilter(), _topics.otaFilter(), _topics.availability(),
                                &NivaloDevice::buildWill, this))
     {
-        Serial.println("Nivalo: MQTT settings could not be copied (out of memory)");
-        return false;
+        return startFailed(NIVALO_START_RETRY, "device: MQTT settings could not be copied (out of memory)");
     }
 
     // Persistent protocol state. The boot counter is advanced once per boot, before any MQTT
     // connection, and the epoch it starts never repeats for this device ID (section 8.1).
     if (!_store.begin())
     {
-        Serial.println("Nivalo: device state storage could not be opened");
-        return false;
+        return startFailed(NIVALO_START_RETRY, "device: device state storage could not be opened");
     }
     uint32_t boot = 0U;
     const NivaloStoreRead bootRead = _store.loadBoot(&boot);
-    if (bootRead != NIVALO_STORE_OK || boot >= 0xFFFFFFFEUL || !_store.writeBoot(boot + 1U))
+    if (bootRead != NIVALO_STORE_OK || boot >= 0xFFFFFFFEUL)
     {
-        Serial.println("Nivalo: boot counter missing or unwritable; the device must be re-claimed");
-        return false;
+        // A read that failed may succeed later; a missing, damaged or exhausted counter does not.
+        if (bootRead == NIVALO_STORE_UNREADABLE)
+        {
+            return startFailed(NIVALO_START_RETRY, "device: the boot counter could not be read");
+        }
+        return startFailed(NIVALO_START_PERMANENT, "device: the boot counter is %s; the device must be claimed again",
+                           bootRead == NIVALO_STORE_MISSING   ? "missing"
+                           : bootRead == NIVALO_STORE_CORRUPT ? "damaged"
+                                                              : "exhausted");
+    }
+    if (!_store.writeBoot(boot + 1U))
+    {
+        return startFailed(NIVALO_START_RETRY, "device: the boot counter could not be written");
     }
     _epoch.boot = boot + 1U;
     _epoch.connection = 0U;
@@ -358,20 +386,31 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     // claim depends on it.
     NivaloJournal journal;
     const NivaloStoreRead journalRead = _store.loadJournal(&journal);
+    // An OTA that restarted the board is decided by the reconciliation below (reported only).
+    const bool otaInterrupted = journalRead == NIVALO_STORE_OK && journal.hasLast &&
+                                journal.phase == NIVALO_PHASE_CLAIMED && journal.operationClass == NIVALO_OPERATION_OTA;
     _executor.begin(_deviceId.c_str(), journalRead == NIVALO_STORE_OK ? &journal : NULL, &_ota, running);
     _reconcileRetryAtUs = monotonicUs();
     if (!_ota.floorReadable)
     {
-        Serial.println("Nivalo: committed OTA floor unreadable; OTA is disabled and the record is kept");
+        _log.line(NIVALO_LOG_WARNING, "OTA: committed OTA floor unreadable; OTA is disabled and the record is kept");
     }
     if (_executor.blocked())
     {
-        Serial.println("Nivalo: command journal missing or unusable; commands are refused until re-claimed");
+        _log.line(NIVALO_LOG_ERROR,
+                  "device: command journal missing or unusable; commands are refused until the device is claimed again");
     }
     else if (_executor.reconciling())
     {
-        Serial.println("Nivalo: interrupted OTA cannot be reconciled yet (record unreadable); retrying");
+        _log.line(NIVALO_LOG_WARNING, "OTA: interrupted update cannot be reconciled yet (record unreadable); retrying");
     }
+    else if (otaInterrupted)
+    {
+        reportOtaOutcome();
+    }
+    // Results journaled before now (republished after every birth) were reported already.
+    _otaReportedSeq = _executor.journal().hasLast ? _executor.journal().seq : 0U;
+    _otaAcceptedSeq = _otaReportedSeq;
     NivaloCatalogState catalog;
     _catalogReady = false;
     _catalogRead = _store.loadCatalog(&catalog);
@@ -383,7 +422,34 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     _connection.client().setCallback([this](char *topic, byte *payload, unsigned int length)
                                      { this->mqttCallback(topic, payload, length); });
     _sessionReady = true;
+    _mqttOnline = false;
+    _mqttFailuresSeen = _connection.failures();
+    _mqttReportedFailure = 0;
+    _mqttReportedAtMaximum = false;
+    _log.state(NIVALO_LOG_INFO, "MQTT: connecting to %s:%u as device %s", _mqttHost.c_str(), (unsigned)_mqttPort,
+               _deviceId.c_str());
     return true;
+}
+
+void NivaloDevice::reportOtaOutcome()
+{
+    const NivaloJournal &journal = _executor.journal();
+    if (_executor.blocked() || _executor.reconciling() || !journal.hasLast ||
+        journal.operationClass != NIVALO_OPERATION_OTA || journal.phase != NIVALO_PHASE_DONE)
+    {
+        return;
+    }
+    const unsigned long running = (unsigned long)nivaloRunningImageIdentity().securityVersion;
+    if (journal.result.status == NIVALO_ACK_SUCCEEDED)
+    {
+        _log.line(NIVALO_LOG_INFO, "OTA: update installed and confirmed; now running security version %lu", running);
+    }
+    else
+    {
+        _log.line(NIVALO_LOG_WARNING,
+                  "OTA: the new firmware is not running; the board started its previous image (security version %lu)",
+                  running);
+    }
 }
 
 void NivaloDevice::setColor(NivaloStatusColor color)

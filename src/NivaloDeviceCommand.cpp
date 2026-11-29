@@ -87,6 +87,7 @@ NivaloClockReading NivaloDevice::Platform::readClock()
 
 void NivaloDevice::Platform::publishAck(const NivaloAck &ack)
 {
+    _device.reportOtaAck(ack);
     char bytes[AckEnvelopeCapacity];
     uint16_t length = 0U;
     if (!_device.publishAck(ack, bytes, sizeof(bytes), &length))

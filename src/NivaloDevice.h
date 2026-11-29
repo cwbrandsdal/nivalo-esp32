@@ -14,6 +14,7 @@
 #include "NivaloCatalog.h"
 #include "NivaloClock.h"
 #include "NivaloConnection.h"
+#include "NivaloConsole.h"
 #include "NivaloDeviceStore.h"
 #include "NivaloDownlink.h"
 #include "NivaloExecutor.h"
@@ -108,9 +109,23 @@ struct NivaloDeviceConfig
     // up to about 45 s (DNS 15 s, TCP 5 s, TLS handshake 10 s, MQTT/HTTP response 5-8 s, request
     // write 5 s), and the loop cannot feed the watchdog inside it.
     uint16_t watchdogTimeoutSeconds = 60;
+    // The serial console: connection phases, OTA progress and start failures (README, "What the
+    // serial console shows"). On by default, on Serial.
+    NivaloLogConfig log;
 };
 
 #define NIVALO_MIN_WATCHDOG_SECONDS 50
+
+// How the last begin() ended.
+typedef enum
+{
+    NIVALO_START_OK = 0,
+    // Out of memory or a storage error: a later begin() may succeed.
+    NIVALO_START_RETRY,
+    // The configuration is invalid, or the device must be claimed again: begin() fails the same
+    // way until the firmware or the stored state changes, so retrying does not help.
+    NIVALO_START_PERMANENT
+} NivaloStartResult;
 
 class NivaloDevice
 {
@@ -121,6 +136,8 @@ public:
     boolean begin(HardwareSerial &hardSerial, unsigned long baud = 115200);
     boolean begin(const NivaloDeviceConfig &config);
     boolean beginMqtt(const NivaloMqttConfig &config);
+    // Why the last begin()/beginMqtt() failed; the reason itself is on the serial console.
+    NivaloStartResult startResult() const { return _startResult; }
     void setColor(NivaloStatusColor color);
 
     // --- Telemetry (batched; section 5) ---------------------------------------------------------
@@ -234,6 +251,11 @@ private:
     NivaloRefreshOutcome publishCatalog();
     NivaloDownloadOutcome downloadFirmware(const NivaloOperation &operation);
     bool advanceConnection();
+    // Serial console reports.
+    boolean startFailed(NivaloStartResult result, const char *format, ...) __attribute__((format(printf, 3, 4)));
+    void reportConnection();
+    void reportOtaAck(const NivaloAck &ack);
+    void reportOtaOutcome();
 
     // UART bridge input (secondary MCU over UART).
     void serviceUart();
@@ -332,6 +354,16 @@ private:
 
     // OTA: the inactive slot written by the current job, for the single activation call.
     const esp_partition_t *_otaTarget = NULL;
+
+    // Serial console: what was last reported, so each change prints once.
+    NivaloConsole _log;
+    NivaloStartResult _startResult = NIVALO_START_OK;
+    bool _mqttOnline = false;
+    uint32_t _mqttFailuresSeen = 0U;
+    int _mqttReportedFailure = 0;
+    bool _mqttReportedAtMaximum = false;
+    uint32_t _otaAcceptedSeq = 0U;
+    uint32_t _otaReportedSeq = 0U;
 
     bool _watchdogEnabled = false;
     HardwareSerial *_hardSerial;

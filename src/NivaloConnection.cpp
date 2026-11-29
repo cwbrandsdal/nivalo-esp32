@@ -133,14 +133,14 @@ void NivaloConnection::service(unsigned long now)
                                                         2U + strlen(will) + field(_username) + field(_password);
     if (will == NULL || connectBytes > _mqtt.getBufferSize())
     {
-        _retryPolicy.onFailure(nowMs, esp_random());
+        fail(nowMs, will == NULL ? NoSessionMessage : ConnectTooLarge);
         return;
     }
     const bool ok = _mqtt.connect(_clientId.c_str(), _username.c_str(), _password.c_str(),
                                   _availabilityTopic.c_str(), 1, true, will, true);
     if (!ok)
     {
-        _retryPolicy.onFailure(nowMs, esp_random());
+        fail(nowMs, _mqtt.state());
         return;
     }
     // CONNECT took its bounded share of the watchdog budget; the SUBSCRIBE writes get their own.
@@ -151,11 +151,38 @@ void NivaloConnection::service(unsigned long now)
     {
         // Without both subscriptions the device would announce a session it cannot serve.
         _mqtt.disconnect();
-        _retryPolicy.onFailure(nowMs, esp_random());
+        fail(nowMs, SubscribeFailed);
         return;
     }
     _retryPolicy.onSuccess(nowMs);
     _justConnected = true;
+}
+
+void NivaloConnection::fail(uint32_t now, int reason)
+{
+    _retryPolicy.onFailure(now, esp_random());
+    _lastFailure = reason;
+    _failures++;
+}
+
+const char *NivaloConnection::describeState(int state)
+{
+    switch (state)
+    {
+    case MQTT_CONNECTION_TIMEOUT: return "no answer from the broker";
+    case MQTT_CONNECTION_LOST: return "the connection dropped";
+    case MQTT_CONNECT_FAILED: return "the network or TLS connection failed";
+    case MQTT_DISCONNECTED: return "disconnected";
+    case MQTT_CONNECT_BAD_PROTOCOL: return "the broker refused the protocol version";
+    case MQTT_CONNECT_BAD_CLIENT_ID: return "the broker refused the client ID";
+    case MQTT_CONNECT_UNAVAILABLE: return "the broker is unavailable";
+    case MQTT_CONNECT_BAD_CREDENTIALS: return "the broker refused the credentials";
+    case MQTT_CONNECT_UNAUTHORIZED: return "the broker refused this device (it may be retired or disabled)";
+    case NoSessionMessage: return "the session could not be prepared (clock or boot counter)";
+    case ConnectTooLarge: return "the connect message is too large";
+    case SubscribeFailed: return "subscribing to commands failed";
+    default: return "unknown error";
+    }
 }
 
 bool NivaloConnection::connected() { return _mqtt.connected(); }

@@ -3,6 +3,7 @@
 #include "NivaloCliClaimRecoveryPolicy.h"
 #include "NivaloConnection.h"
 #include "NivaloJsonStrict.h"
+#include "NivaloNvsText.h"
 #include "NivaloProvisioningTimePolicy.h"
 #include "NivaloSystemClock.h"
 #include "NivaloWire.h"
@@ -105,10 +106,10 @@ static String serializeCredentials(const NivaloRuntimeCredentials &c)
 static const char CliStageTombstone[] = "superseded";
 static const char PendingClaimTombstone[] = "superseded";
 
-static bool parseCredentials(const String &json, NivaloRuntimeCredentials &c)
+static bool parseCredentials(const char *json, size_t length, NivaloRuntimeCredentials &c)
 {
     DynamicJsonDocument doc(4096);
-    if (deserializeJson(doc, json) != DeserializationError::Ok) return false;
+    if (deserializeJson(doc, json, length) != DeserializationError::Ok) return false;
     c.wifiSsid = doc["wifiSsid"] | ""; c.wifiPassword = doc["wifiPassword"] | "";
     c.deviceId = doc["deviceId"] | ""; c.mqttHost = doc["mqttHost"] | ""; c.mqttPort = doc["mqttPort"] | 0;
     c.mqttClientId = doc["mqttClientId"] | ""; c.mqttUsername = doc["mqttUsername"] | "";
@@ -125,12 +126,28 @@ static String serializePending(const NivaloPendingClaimAttempt &a)
     d["mqttCredential"]=a.mqttCredential; d["credentialSha256"]=a.credentialSha256; d["signatureBase64"]=a.signatureBase64;
     String out; serializeJson(d,out); return out;
 }
-static bool parsePending(const String &json, NivaloPendingClaimAttempt &a)
+static bool parsePending(const char *json, size_t length, NivaloPendingClaimAttempt &a)
 {
-    DynamicJsonDocument d(4096); if(deserializeJson(d,json)!=DeserializationError::Ok)return false;
+    DynamicJsonDocument d(4096); if(deserializeJson(d,json,length)!=DeserializationError::Ok)return false;
     a.wifiSsid=d["wifiSsid"]|""; a.wifiPassword=d["wifiPassword"]|""; a.claimCode=d["claimCode"]|"";
     a.attemptId=d["attemptId"]|""; a.nonce=d["nonce"]|""; a.publicKeyPem=d["publicKeyPem"]|""; a.privateKeyPem=d["privateKeyPem"]|"";
     a.mqttCredential=d["mqttCredential"]|""; a.credentialSha256=d["credentialSha256"]|""; a.signatureBase64=d["signatureBase64"]|""; return a.valid();
+}
+
+// Parsers of NivaloNvsText records, straight from its wiped read buffer.
+static bool parseCredentialsRecord(const char *text, size_t length, void *context)
+{
+    return parseCredentials(text, length, *static_cast<NivaloRuntimeCredentials *>(context));
+}
+static bool parsePendingRecord(const char *text, size_t length, void *context)
+{
+    return parsePending(text, length, *static_cast<NivaloPendingClaimAttempt *>(context));
+}
+static bool keepText(const char *text, size_t length, void *context)
+{
+    String &value = *static_cast<String *>(context);
+    value = text;
+    return value.length() == length;
 }
 
 static bool pendingIdentityWasCommitted(const NivaloRuntimeCredentials &credentials,
@@ -162,17 +179,33 @@ bool NivaloProvisioningStore::begin(bool allowPlaintextNvs)
     return _opened;
 }
 bool NivaloProvisioningStore::storageProtected() const { return _protected; }
+
+// Optional keys (absent on an erased or a never-claimed board) are read with the native API
+// (NivaloNvsText): Preferences would log an error for every absent key.
+static const char ProvisioningSpace[] = "nivalo-prov";
+
+String NivaloProvisioningStore::readSelector()
+{
+    String active;
+    const NivaloStoreRead read = nivaloReadNvsText(ProvisioningSpace, "active", keepText, &active);
+    if (read == NIVALO_STORE_UNREADABLE && _console != NULL)
+        _console->line(NIVALO_LOG_WARNING, "storage: the active credential slot selector could not be read; using slot A");
+    return read == NIVALO_STORE_OK ? active : String("A");
+}
 bool NivaloProvisioningStore::load(NivaloRuntimeCredentials &credentials)
 {
     if (!_opened) return false;
-    String active = _preferences.getString("active", "A");
-    String value = _preferences.getString(active == "B" ? "slotB" : "slotA", "");
-    return value.length() > 0U && parseCredentials(value, credentials);
+    const char *slot = readSelector() == "B" ? "slotB" : "slotA";
+    const NivaloStoreRead read = nivaloLoadNvsRecord(ProvisioningSpace, slot, NULL, parseCredentialsRecord, &credentials);
+    if ((read == NIVALO_STORE_UNREADABLE || read == NIVALO_STORE_CORRUPT) && _console != NULL)
+        _console->line(NIVALO_LOG_WARNING, "storage: the saved credentials (%s) %s", slot,
+                       read == NIVALO_STORE_CORRUPT ? "are damaged" : "could not be read");
+    return read == NIVALO_STORE_OK;
 }
 bool NivaloProvisioningStore::commit(const NivaloRuntimeCredentials &credentials)
 {
     if (!_opened || !credentials.valid()) return false;
-    String current = _preferences.getString("active", "A");
+    String current = readSelector();
     const char *next = current == "A" ? "B" : "A";
     const char *key = next[0] == 'B' ? "slotB" : "slotA";
     String encoded = serializeCredentials(credentials);
@@ -184,48 +217,16 @@ bool NivaloProvisioningStore::commit(const NivaloRuntimeCredentials &credentials
     return load(committed) && serializeCredentials(committed) == encoded;
 }
 bool NivaloProvisioningStore::clear() { return _opened && _preferences.clear(); }
-// A string of the namespace, read with the native API: Preferences reports a failed read as an
-// absent key. Only ESP_ERR_NVS_NOT_FOUND is MISSING.
-static NivaloStoreRead readNvsString(const char *space, const char *key, String &value)
-{
-    nvs_handle_t handle = 0;
-    const esp_err_t opened = nvs_open(space, NVS_READONLY, &handle);
-    if (opened != ESP_OK) return opened == ESP_ERR_NVS_NOT_FOUND ? NIVALO_STORE_MISSING : NIVALO_STORE_UNREADABLE;
-    size_t length = 0U;
-    const esp_err_t lookup = nvs_get_str(handle, key, NULL, &length);
-    NivaloStoreRead result = lookup == ESP_ERR_NVS_NOT_FOUND ? NIVALO_STORE_MISSING : NIVALO_STORE_UNREADABLE;
-    if (lookup == ESP_OK && length > 0U)
-    {
-        char *buffer = new (std::nothrow) char[length];
-        if (buffer != NULL)
-        {
-            size_t read = length;
-            if (nvs_get_str(handle, key, buffer, &read) == ESP_OK && read == length && buffer[length - 1U] == '\0')
-            {
-                value = buffer;
-                // A failed String allocation is a failed read too.
-                result = value.length() == length - 1U ? NIVALO_STORE_OK : NIVALO_STORE_UNREADABLE;
-            }
-            memset(buffer, 0, length);
-            delete[] buffer;
-        }
-    }
-    nvs_close(handle);
-    return result;
-}
 
 NivaloStoreRead NivaloProvisioningStore::loadPending(NivaloPendingClaimAttempt &a)
 {
     a = NivaloPendingClaimAttempt();
     if (!_opened) return NIVALO_STORE_UNREADABLE;
-    String encoded;
-    const NivaloStoreRead read = readNvsString("nivalo-prov", "pending", encoded);
-    if (read != NIVALO_STORE_OK) return read;
     // Superseded (cleared) is absent; anything else that does not parse is not.
-    if (encoded == PendingClaimTombstone) return NIVALO_STORE_MISSING;
-    if (parsePending(encoded, a)) return NIVALO_STORE_OK;
-    a = NivaloPendingClaimAttempt();
-    return NIVALO_STORE_CORRUPT;
+    const NivaloStoreRead read =
+        nivaloLoadNvsRecord(ProvisioningSpace, "pending", PendingClaimTombstone, parsePendingRecord, &a);
+    if (read != NIVALO_STORE_OK) a = NivaloPendingClaimAttempt();
+    return read;
 }
 bool NivaloProvisioningStore::savePending(const NivaloPendingClaimAttempt &a)
 {
@@ -239,9 +240,15 @@ bool NivaloProvisioningStore::clearPending()
     return _preferences.putString("pending", PendingClaimTombstone) == length &&
            _preferences.getString("pending", "") == PendingClaimTombstone;
 }
-bool NivaloProvisioningStore::loadCliStaged(NivaloRuntimeCredentials &credentials)
+NivaloStoreRead NivaloProvisioningStore::loadCliStaged(NivaloRuntimeCredentials &credentials)
 {
-    return _opened && parseCredentials(_preferences.getString("cliStage", CliStageTombstone), credentials);
+    if (!_opened) return NIVALO_STORE_UNREADABLE;
+    // Absent on every board that was never provisioned over USB, and the tombstone once a USB
+    // provisioning finished.
+    const NivaloStoreRead read =
+        nivaloLoadNvsRecord(ProvisioningSpace, "cliStage", CliStageTombstone, parseCredentialsRecord, &credentials);
+    if (read != NIVALO_STORE_OK) credentials = NivaloRuntimeCredentials();
+    return read;
 }
 bool NivaloProvisioningStore::stageCli(const NivaloRuntimeCredentials &credentials)
 {
@@ -268,12 +275,24 @@ NivaloProvisioning::~NivaloProvisioning() { delete[] _cliLine; }
 bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
 {
     _config = config;
+    _log.configure(_config.log);
+    _store.setConsole(&_log);
+    NivaloBannerInfo banner;
+    banner.firmwareVersion = _config.firmwareVersion;
+    banner.hardware = _config.hardwareType;
+    banner.apiUrl = _config.claimUrl;
+    // As _store.begin() decides below.
+    banner.storage = _config.localDeveloperFixture != NULL ? "compiled in (local developer fixture)"
+                     : nvsEncrypted()                      ? "in encrypted NVS"
+                     : _config.allowPlaintextNvs           ? "in plain NVS (readable with physical access)"
+                                                           : "not stored: NVS is not encrypted";
+    _log.banner(banner);
     _cliSerial = _config.enableCliSerial ? (_config.cliSerial == NULL ? &Serial : _config.cliSerial) : NULL;
     if (_cliSerial != NULL && _cliLine == NULL)
         _cliLine = new (std::nothrow) char[NivaloCliProvisioningPolicy::MaximumLineLength + 1U];
     if (_cliSerial != NULL && _cliLine == NULL)
     {
-        setError("CLI serial buffer allocation failed");
+        setError("CLI serial buffer allocation failed; restart the board");
         return false;
     }
     bool storeAvailable = _store.begin(_config.allowPlaintextNvs);
@@ -301,15 +320,26 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
     if (_config.setupButtonPin >= 0)
         pinMode(_config.setupButtonPin, _config.setupButtonActiveLow ? INPUT_PULLUP : INPUT_PULLDOWN);
     NivaloRuntimeCredentials cliStaged;
-    if (_store.loadCliStaged(cliStaged))
+    const NivaloStoreRead stageRead = _store.loadCliStaged(cliStaged);
+    if (stageRead == NIVALO_STORE_OK)
     {
+        _log.line(NIVALO_LOG_INFO, "USB: finishing an interrupted USB provisioning");
         if (!finishCliProvisioning(cliStaged, false))
         {
-            setError("Interrupted CLI provisioning recovery failed");
+            setError("Interrupted CLI provisioning recovery failed; restart the board, or provision it over USB again");
             return false;
         }
         startWifi(_credentials.wifiSsid, _credentials.wifiPassword);
         return true;
+    }
+    if (stageRead == NIVALO_STORE_CORRUPT || stageRead == NIVALO_STORE_UNREADABLE)
+    {
+        // Unchanged decision: the saved credentials are used and the stage is left as it is, so a
+        // start that can read it finishes it, and a new USB provisioning replaces it.
+        _log.line(NIVALO_LOG_WARNING,
+                  "storage: an interrupted USB provisioning record %s; it is kept, and the saved credentials are "
+                  "used (provisioning over USB again replaces it)",
+                  stageRead == NIVALO_STORE_CORRUPT ? "is damaged" : "could not be read");
     }
     bool hasCredentials = _store.load(_credentials);
     const NivaloStoreRead pendingRead = _store.loadPending(_claimAttempt);
@@ -335,7 +365,7 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
         // claim again, finish it.
         if (!prepareClaimedState(_credentials.deviceId) || !_store.clearPending())
         {
-            setError("Committed claim cleanup recovery failed");
+            setError("Committed claim cleanup recovery failed; restart the board");
             return false;
         }
         _claimAttempt = NivaloPendingClaimAttempt();
@@ -358,6 +388,8 @@ void NivaloProvisioning::startWifi(const String &ssid, const String &password)
     _state = NIVALO_PROVISIONING_CONNECTING_WIFI; _stateStartedAt = millis();
     _wifiLostAt = 0U; _timeSyncFailures = 0U; _timeSyncRetryAt = 0U;
     _timeSyncWaitingToRetry = false;
+    _joiningSsid = ssid;
+    _log.state(NIVALO_LOG_INFO, "Wi-Fi: connecting to \"%s\"", ssid.c_str());
 }
 
 bool NivaloProvisioning::clockPermitsTls() const
@@ -375,6 +407,10 @@ void NivaloProvisioning::startTimeSync(bool resetAttempts)
     configTime(0, 0, _config.primaryNtpServer, _config.secondaryNtpServer);
     _state = NIVALO_PROVISIONING_SYNCING_TIME;
     _stateStartedAt = millis();
+    // A retry is reported where the previous attempt failed.
+    if (resetAttempts)
+        _log.state(NIVALO_LOG_INFO, "Wi-Fi: connected to \"%s\" (%s); waiting for network time",
+                   WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
 }
 
 void NivaloProvisioning::continueAfterTimeSync()
@@ -395,20 +431,74 @@ void NivaloProvisioning::continueAfterTimeSync()
         if (_store.commit(_pending))
         {
             _credentials = _pending; _state = NIVALO_PROVISIONING_READY;
+            _log.line(NIVALO_LOG_INFO, "Wi-Fi: \"%s\" saved; the device keeps its identity", _credentials.wifiSsid.c_str());
+            reportReady();
         }
         else
         {
             _lastError = "New Wi-Fi could not be stored";
+            _log.line(NIVALO_LOG_WARNING, "Wi-Fi: the new network could not be saved; keeping \"%s\"",
+                      _credentials.wifiSsid.c_str());
             startOutagePortal();
         }
     }
-    else if (_pendingClaimCode.length() > 0U) _state = NIVALO_PROVISIONING_CLAIMING;
-    else _state = NIVALO_PROVISIONING_READY;
+    else if (_pendingClaimCode.length() > 0U)
+    {
+        _state = NIVALO_PROVISIONING_CLAIMING;
+        char host[96];
+        nivaloUrlHost(_config.claimUrl, host, sizeof(host));
+        _log.state(NIVALO_LOG_INFO, "claim: network time OK; exchanging the claim code with %s", host);
+    }
+    else
+    {
+        _state = NIVALO_PROVISIONING_READY;
+        reportReady();
+    }
     _stateStartedAt = millis();
+}
+
+void NivaloProvisioning::reportReady()
+{
+    _log.state(NIVALO_LOG_INFO, "setup: ready as device %s; Wi-Fi and network time are OK",
+               _credentials.deviceId.c_str());
+}
+
+void NivaloProvisioning::reportWifiFailure()
+{
+    const char *reason;
+    switch (WiFi.status())
+    {
+    case WL_NO_SSID_AVAIL:
+        reason = "network not found; check the name, and that it is a 2.4 GHz network in range";
+        break;
+    case WL_CONNECT_FAILED:
+        reason = "the network refused the connection; check the password";
+        break;
+    default:
+        reason = "no connection; check the network name and password";
+        break;
+    }
+    _log.line(NIVALO_LOG_WARNING, "Wi-Fi: could not join \"%s\" within %lu s: %s", _joiningSsid.c_str(),
+              (_config.wifiConnectTimeoutMs + 999UL) / 1000UL, reason);
+}
+
+void NivaloProvisioning::reportOutage()
+{
+    _reportedWifiRetryMs = _wifiRetryDelayMs;
+    const unsigned long seconds = (_wifiRetryDelayMs + 999UL) / 1000UL;
+    if (_portalRunning)
+        _log.state(NIVALO_LOG_WARNING,
+                   "Wi-Fi: trying \"%s\" again in %lu s; to change the network meanwhile, join \"%s\" and open "
+                   "http://192.168.4.1",
+                   _credentials.wifiSsid.c_str(), seconds, accessPointName().c_str());
+    else
+        _log.state(NIVALO_LOG_WARNING, "Wi-Fi: trying \"%s\" again in %lu s (%s, so there is no setup Wi-Fi)",
+                   _credentials.wifiSsid.c_str(), seconds, _portalProblem);
 }
 
 void NivaloProvisioning::loop()
 {
+    _log.service();
     handleCliSerial();
     if (_portalRunning)
     {
@@ -431,6 +521,7 @@ void NivaloProvisioning::loop()
         }
         else if (millis() - _stateStartedAt >= _config.wifiConnectTimeoutMs)
         {
+            reportWifiFailure();
             failCliClaim();
             startOutagePortal();
         }
@@ -443,6 +534,8 @@ void NivaloProvisioning::loop()
             if (_wifiLostAt == 0U) _wifiLostAt = now;
             else if (NivaloProvisioningTimePolicy::elapsed(now, _wifiLostAt, _config.wifiConnectTimeoutMs))
             {
+                _log.line(NIVALO_LOG_WARNING, "Wi-Fi: the connection to \"%s\" was lost while waiting for network time",
+                          _joiningSsid.c_str());
                 failCliClaim();
                 startOutagePortal();
             }
@@ -463,23 +556,36 @@ void NivaloProvisioning::loop()
             if (!NivaloProvisioningTimePolicy::mayRetry(_timeSyncFailures, _config.timeSyncMaximumAttempts))
             {
                 _lastError = "Clock synchronization timed out; TLS was not attempted";
+                _log.line(NIVALO_LOG_WARNING,
+                          "clock: no network time after %u attempts; check that the network allows NTP (UDP port 123)",
+                          (unsigned)_timeSyncFailures);
                 failCliClaim();
                 startOutagePortal();
             }
             else
             {
-                _timeSyncRetryAt = now + NivaloProvisioningTimePolicy::retryDelay(
+                const unsigned long delayMs = NivaloProvisioningTimePolicy::retryDelay(
                     _timeSyncFailures,
                     _config.timeSyncRetryBaseMs,
                     _config.timeSyncRetryMaximumMs);
+                _timeSyncRetryAt = now + delayMs;
                 _timeSyncWaitingToRetry = true;
+                _log.line(NIVALO_LOG_WARNING, "clock: no network time yet (attempt %u of %u); trying again in %lu s",
+                          (unsigned)_timeSyncFailures, (unsigned)_config.timeSyncMaximumAttempts,
+                          (delayMs + 999UL) / 1000UL);
             }
         }
     }
     else if (_state == NIVALO_PROVISIONING_CLAIMING)
     {
         if ((long)(millis()-_claimRetryAt)<0) return;
-        if (exchangeClaim() && verifyExistingIdentity() && _store.commit(_pending))
+        bool claimed = exchangeClaim() && verifyExistingIdentity();
+        if (claimed && !_store.commit(_pending))
+        {
+            _lastError = "The claimed identity could not be stored";
+            claimed = false;
+        }
+        if (claimed)
         {
             _credentials = _pending;
             // A newly claimed device ID starts with highWater 0 and a boot counter. The pending
@@ -490,12 +596,16 @@ void NivaloProvisioning::loop()
                 _lastError = prepared ? "Committed claim cleanup failed" : "Device state could not be initialized";
                 failCliClaim();
                 _state = NIVALO_PROVISIONING_ERROR;
+                _log.state(NIVALO_LOG_ERROR, "claim: claimed as device %s, but: %s; restart the board to finish",
+                           _credentials.deviceId.c_str(), _lastError.c_str());
             }
             else
             {
                 _pendingClaimCode = "";
                 _claimAttempt = NivaloPendingClaimAttempt();
                 _state = NIVALO_PROVISIONING_READY;
+                _log.line(NIVALO_LOG_INFO, "claim: claimed as device %s", _credentials.deviceId.c_str());
+                reportReady();
                 if (_cliClaimRequestId.length() > 0U)
                 {
                     sendCliClaimResponse(_cliClaimRequestId, true);
@@ -505,15 +615,33 @@ void NivaloProvisioning::loop()
         }
         else if (++_claimFailures >= 5U)
         {
+            _log.line(NIVALO_LOG_WARNING, "claim: gave up after %u attempts (%s); claim again from the setup Wi-Fi or over USB",
+                      (unsigned)_claimFailures, _lastError.c_str());
             failCliClaim();
             startPortal();
         }
-        else { _claimRetryAt=millis()+min(60000UL,5000UL*(1UL<<(_claimFailures-1U))); }
+        else
+        {
+            _claimRetryAt=millis()+min(60000UL,5000UL*(1UL<<(_claimFailures-1U)));
+            _log.line(NIVALO_LOG_WARNING, "claim: attempt %u failed (%s); retrying in %lu s", (unsigned)_claimFailures,
+                      _lastError.c_str(), min(60000UL, 5000UL * (1UL << (_claimFailures - 1U))) / 1000UL);
+        }
     }
     else if (_state == NIVALO_PROVISIONING_READY)
     {
-        if (WiFi.status() == WL_CONNECTED) { _wifiLostAt = 0U; _wifiRetryDelayMs = 0U; }
-        else if (_wifiLostAt == 0U) _wifiLostAt = millis();
+        if (WiFi.status() == WL_CONNECTED)
+        {
+            if (_wifiLostAt != 0U)
+                _log.state(NIVALO_LOG_INFO, "Wi-Fi: back on \"%s\"; ready as device %s", _credentials.wifiSsid.c_str(),
+                           _credentials.deviceId.c_str());
+            _wifiLostAt = 0U; _wifiRetryDelayMs = 0U;
+        }
+        else if (_wifiLostAt == 0U)
+        {
+            _wifiLostAt = millis();
+            _log.state(NIVALO_LOG_WARNING, "Wi-Fi: lost \"%s\"; waiting up to %lu s for it to come back",
+                       _credentials.wifiSsid.c_str(), (_config.wifiConnectTimeoutMs + 999UL) / 1000UL);
+        }
         else if (millis() - _wifiLostAt >= _config.wifiConnectTimeoutMs)
         {
             startOutagePortal();
@@ -540,6 +668,7 @@ void NivaloProvisioning::startOutagePortal()
                                                                                      : _wifiRetryDelayMs * 2U);
     _wifiRetryAt = millis() + _wifiRetryDelayMs;
     startPortal(true);
+    reportOutage();
 }
 
 void NivaloProvisioning::serviceOutagePortal()
@@ -573,6 +702,8 @@ void NivaloProvisioning::serviceOutagePortal()
         _wifiRetryDelayMs = _wifiRetryDelayMs >= _config.wifiRetryMaximumMs / 2U ? _config.wifiRetryMaximumMs
                                                                                   : _wifiRetryDelayMs * 2U;
         _wifiRetryAt = now + _wifiRetryDelayMs;
+        // Once the wait stops growing, the attempts go on without more lines.
+        if (_wifiRetryDelayMs != _reportedWifiRetryMs) reportOutage();
         return;
     }
     _wifiAttempting = true;
@@ -637,7 +768,11 @@ void NivaloProvisioning::handleCliLine(char *line, size_t length)
     {
         const bool ok = handleCliProvision(root, requestId);
         sendCliResponse("nivalo.cli.provision.v1", requestId, ok);
-        if (ok) _cliRestartAt = millis() + 500UL;
+        if (ok)
+        {
+            _cliRestartAt = millis() + 500UL;
+            _log.line(NIVALO_LOG_INFO, "USB: new credentials stored; restarting");
+        }
     }
     else if (schema == "nivalo.cli.claim.v1")
     {
@@ -727,11 +862,14 @@ bool NivaloProvisioning::handleCliClaim(JsonObject root, const String &requestId
             break;
         case NIVALO_CLI_CLAIM_READY:
             _state = NIVALO_PROVISIONING_READY;
+            reportReady();
             break;
         case NIVALO_CLI_CLAIM_PRESERVE_STATE:
         default:
             break;
         }
+        _log.line(NIVALO_LOG_INFO, "claim: already claimed as device %s; the repeated USB claim is acknowledged",
+                  _credentials.deviceId.c_str());
         sendCliClaimResponse(requestId, true);
         return true;
     }
@@ -754,6 +892,7 @@ bool NivaloProvisioning::handleCliClaim(JsonObject root, const String &requestId
     _claimFailures = 0U;
     _claimRetryAt = 0U;
     _cliClaimRequestId = requestId;
+    _log.line(NIVALO_LOG_INFO, "claim: claim request received over USB");
     startWifi(wifiSsid, wifiPassword);
     return true;
 }
@@ -865,16 +1004,22 @@ bool NivaloProvisioning::protocolStateReady(const String &deviceId)
     return ready;
 }
 
-bool NivaloProvisioning::loadSetupCode(char code[17])
+static bool keepSetupCode(const char *text, size_t length, void *context)
 {
-    Preferences factory;
-    if (!factory.begin("nivalo-fact", true))
-    {
-        return false;
-    }
-    const size_t length = factory.getString("setupCode", code, 17U);
-    factory.end();
-    return length == 17U && NivaloCliProvisioningPolicy::isSetupCode(code, 16U);
+    // Anything but 16 characters stays empty and is no valid code.
+    if (length == 16U) memcpy(context, text, 17U);
+    return true;
+}
+
+NivaloStoreRead NivaloProvisioning::loadSetupCode(char code[17])
+{
+    memset(code, 0, 17U);
+    // The namespace and the key are both absent until a code is stored over USB.
+    const NivaloStoreRead read = nivaloReadNvsText("nivalo-fact", "setupCode", keepSetupCode, code);
+    if (read != NIVALO_STORE_OK) return read;
+    if (code[16] == '\0' && NivaloCliProvisioningPolicy::isSetupCode(code, 16U)) return NIVALO_STORE_OK;
+    memset(code, 0, 17U);
+    return NIVALO_STORE_CORRUPT;
 }
 
 bool NivaloProvisioning::handleCliSetupCode(JsonObject root)
@@ -896,6 +1041,7 @@ bool NivaloProvisioning::handleCliSetupCode(JsonObject root)
     {
         return false;
     }
+    _log.line(NIVALO_LOG_INFO, "setup: setup code stored");
     if (_portalRunning || _outagePortal || (_state == NIVALO_PROVISIONING_ERROR && !_credentials.valid()))
     {
         // The old passphrase stops now: the access point and its stations go, and it reopens only
@@ -903,6 +1049,7 @@ bool NivaloProvisioning::handleCliSetupCode(JsonObject root)
         // (or the access point is off).
         stopPortal();
         startPortal(_outagePortal);
+        if (_outagePortal) reportOutage();
     }
     return true;
 }
@@ -976,13 +1123,28 @@ void NivaloProvisioning::startPortal(bool keepStation)
     // The setup access point is WPA2-protected by the unit's setup code; there is no open
     // fallback. The portal itself is plain HTTP on that isolated network (see README).
     char setupCode[17] = {0};
-    if (!loadSetupCode(setupCode))
+    const NivaloStoreRead codeRead = loadSetupCode(setupCode);
+    if (codeRead != NIVALO_STORE_OK)
     {
         stopPortal();
         _lastError = "Setup code is not provisioned; provision it over USB (nivalo.cli.setup-code.v1)";
         // An outage keeps retrying the saved WLAN without the access point.
         _state = keepStation ? NIVALO_PROVISIONING_SETUP_PORTAL : NIVALO_PROVISIONING_ERROR;
         _stateStartedAt = millis();
+        _portalProblem = codeRead == NIVALO_STORE_MISSING  ? "no setup code is stored"
+                         : codeRead == NIVALO_STORE_CORRUPT ? "the stored setup code is not valid"
+                                                            : "the setup code could not be read";
+        // An outage is reported by startOutagePortal().
+        if (keepStation) return;
+        if (_credentials.valid())
+            _log.state(NIVALO_LOG_ERROR,
+                       "setup: %s, so the setup Wi-Fi cannot open. Store one: nivalo device setup-code --port <port>",
+                       _portalProblem);
+        else
+            _log.state(NIVALO_LOG_ERROR,
+                       "setup: not claimed, and %s, so the setup Wi-Fi is off. Next: nivalo device setup-code --port "
+                       "<port>, or claim over USB: nivalo device claim --port <port>",
+                       _portalProblem);
         return;
     }
     if (keepStation)
@@ -997,7 +1159,7 @@ void NivaloProvisioning::startPortal(bool keepStation)
         WiFi.disconnect(false, false);
         WiFi.mode(WIFI_AP);
     }
-    String ap = String(_config.softApPrefix) + "-" + hardwareId().substring(hardwareId().length() - 6U);
+    const String ap = accessPointName();
     bool apStarted = WiFi.softAP(ap.c_str(), setupCode, 1, 0, 1);
     memset(setupCode, 0, sizeof(setupCode));
     // The HTTP server is bound to this address, so the access point must use it.
@@ -1011,6 +1173,10 @@ void NivaloProvisioning::startPortal(bool keepStation)
         _lastError = "Setup access point could not start";
         _state = keepStation ? NIVALO_PROVISIONING_SETUP_PORTAL : NIVALO_PROVISIONING_ERROR;
         _stateStartedAt = millis();
+        _portalProblem = "the setup Wi-Fi could not start";
+        if (!keepStation)
+            _log.state(NIVALO_LOG_ERROR, "setup: the setup Wi-Fi could not start; restart the board%s",
+                       _credentials.valid() ? "" : ", or claim over USB: nivalo device claim --port <port>");
         return;
     }
     // Captive DNS only while the station is off: its responder binds every interface, so in
@@ -1034,6 +1200,24 @@ void NivaloProvisioning::startPortal(bool keepStation)
         _web.begin();
     }
     _portalRunning = true; _state = NIVALO_PROVISIONING_SETUP_PORTAL; _stateStartedAt = millis();
+    _portalProblem = "";
+    if (keepStation) return;
+    if (_changingWifiOnly)
+        _log.state(NIVALO_LOG_INFO,
+                   "setup: to change the network, join Wi-Fi \"%s\" (password: the setup code) and open "
+                   "http://192.168.4.1; the device keeps its identity",
+                   ap.c_str());
+    else
+        _log.state(NIVALO_LOG_INFO,
+                   "setup: waiting to be claimed. Join Wi-Fi \"%s\" (password: the setup code) and open "
+                   "http://192.168.4.1, or claim over USB: nivalo device claim --port <port>",
+                   ap.c_str());
+}
+
+String NivaloProvisioning::accessPointName() const
+{
+    const String id = hardwareId();
+    return String(_config.softApPrefix) + "-" + id.substring(id.length() - 6U);
 }
 void NivaloProvisioning::stopPortal()
 {
@@ -1056,8 +1240,8 @@ bool NivaloProvisioning::fromSetupNetwork()
     const uint32_t remote = client.remoteIP();
     return ap != 0U && mask != 0U && local == ap && remote != ap && (remote & mask) == (ap & mask);
 }
-void NivaloProvisioning::enterSetupMode() { _outagePortal = false; _changingWifiOnly = _credentials.valid(); startPortal(); }
-bool NivaloProvisioning::factoryReset() { bool ok = _store.clear(); _credentials = NivaloRuntimeCredentials(); _outagePortal = false; _changingWifiOnly = false; startPortal(); return ok; }
+void NivaloProvisioning::enterSetupMode() { _log.line(NIVALO_LOG_INFO, "setup: setup mode requested"); _outagePortal = false; _changingWifiOnly = _credentials.valid(); startPortal(); }
+bool NivaloProvisioning::factoryReset() { bool ok = _store.clear(); _log.line(ok ? NIVALO_LOG_INFO : NIVALO_LOG_ERROR, ok ? "setup: credentials erased" : "setup: erasing the credentials failed"); _credentials = NivaloRuntimeCredentials(); _outagePortal = false; _changingWifiOnly = false; startPortal(); return ok; }
 
 void NivaloProvisioning::refuseOffSetupNetwork()
 {
@@ -1082,6 +1266,7 @@ void NivaloProvisioning::handlePortalSubmit()
         (_changingWifiOnly ? claim.length() != 0U :
          !NivaloCliProvisioningPolicy::isClaimCode(claim.c_str(), claim.length())))
     {
+        _log.line(NIVALO_LOG_WARNING, "setup: the setup page sent invalid values; nothing was changed");
         _web.send(400, "text/plain", "Invalid setup values");
         return;
     }
@@ -1104,6 +1289,8 @@ void NivaloProvisioning::handlePortalSubmit()
         }
     }
     if (!_changingWifiOnly) { _claimFailures = 0U; _claimRetryAt = 0U; }
+    _log.line(NIVALO_LOG_INFO, _changingWifiOnly ? "setup: new Wi-Fi details received; the setup Wi-Fi closes now"
+                                                 : "setup: claim details received; the setup Wi-Fi closes now");
     _web.send(202, "text/plain", "Connecting; this setup network will close."); startWifi(ssid, password);
 }
 void NivaloProvisioning::handleNotFound()
@@ -1207,8 +1394,17 @@ bool NivaloProvisioning::exchangeClaim()
     if (!http.begin(tls, _config.claimUrl)) { _lastError="Claim HTTPS setup failed"; return false; }
     http.addHeader("Content-Type", "application/json"); int status=http.POST((uint8_t*)body.c_str(), body.length()); body="";
     const size_t capacity = NivaloClaimResponse::MaxBytes;
-    if ((status != 200 && status != 201) || http.getSize() > (int)capacity)
-    { http.end(); _lastError="Claim exchange rejected"; return false; }
+    if (status != 200 && status != 201)
+    {
+        http.end();
+        // The service gives one generic refusal for every claim it does not accept; the body is
+        // never read or shown.
+        _lastError = status < 0 ? String("Claim service unreachable: ") + HTTPClient::errorToString(status)
+                                : String("Claim refused (HTTP ") + status +
+                                      "); check that the code is current and from this environment's console";
+        return false;
+    }
+    if (http.getSize() > (int)capacity) { http.end(); _lastError="Claim response too large"; return false; }
     char *response = new (std::nothrow) char[capacity + 1U];
     if (response == NULL) { http.end(); _lastError="Claim response buffer unavailable"; return false; }
     BoundedSink sink(response, capacity);
@@ -1250,5 +1446,11 @@ bool NivaloProvisioning::verifyExistingIdentity()
     mqtt.setSocketTimeout(3);
     bool connected = mqtt.connect(_pending.mqttClientId.c_str(), _pending.mqttUsername.c_str(), _pending.mqttPassword.c_str());
     if (connected) mqtt.disconnect();
+    else _lastError = String("The MQTT broker did not accept the new identity: ") + NivaloConnection::describeState(mqtt.state());
     return connected;
-}void NivaloProvisioning::setError(const char *message) { _lastError=message; _state=NIVALO_PROVISIONING_ERROR; }
+}
+void NivaloProvisioning::setError(const char *message)
+{
+    _lastError=message; _state=NIVALO_PROVISIONING_ERROR;
+    _log.state(NIVALO_LOG_ERROR, "setup stopped: %s", message);
+}

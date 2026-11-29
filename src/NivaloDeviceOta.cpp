@@ -25,6 +25,108 @@ static constexpr int32_t HttpConnectTimeoutMs = 5000;
 static constexpr uint16_t HttpReadTimeoutMs = 8000U;
 } // namespace
 
+// Serial console lines only: nothing below changes what the device decides or does.
+void NivaloDevice::reportOtaAck(const NivaloAck &ack)
+{
+    if (ack.operationClass != NIVALO_OPERATION_OTA)
+    {
+        return;
+    }
+    const NivaloResult &result = ack.result;
+    const bool current = ack.seq == _working.seq && strcmp(ack.id, _working.id) == 0;
+    if (result.status == NIVALO_ACK_ACCEPTED)
+    {
+        if (ack.seq == _otaAcceptedSeq)
+        {
+            return;
+        }
+        _otaAcceptedSeq = ack.seq;
+        if (current)
+        {
+            _log.line(NIVALO_LOG_INFO, "OTA: update accepted: security version %lu, %lu KB; downloading",
+                      (unsigned long)_working.manifest.securityVersion,
+                      (unsigned long)((_working.manifest.sizeBytes + 1023U) / 1024U));
+        }
+        return;
+    }
+    // Duplicates and replays of older jobs are protocol housekeeping; a terminal result is
+    // republished after every birth and heartbeat but reported once.
+    if (result.status == NIVALO_ACK_RUNNING || result.code == NIVALO_CODE_REPLAY_SUPPRESSED ||
+        result.code == NIVALO_CODE_ID_CONFLICT || ack.seq == _otaReportedSeq)
+    {
+        return;
+    }
+    _otaReportedSeq = ack.seq;
+    if (result.status == NIVALO_ACK_SUCCEEDED)
+    {
+        _log.line(NIVALO_LOG_INFO, "OTA: update installed and confirmed");
+        return;
+    }
+    const bool accepted = ack.seq == _otaAcceptedSeq;
+    char reason[160];
+    switch (result.code)
+    {
+    case NIVALO_CODE_OTA_REJECTED:
+        if (accepted || !current)
+        {
+            snprintf(reason, sizeof(reason), "the image was rejected (see above)");
+            break;
+        }
+        // Not accepted: a precheck refused it. Run the same pure check again to name which one.
+        switch (nivaloOtaPrecheck(_ota, _working))
+        {
+        case NIVALO_OTA_PRECHECK_KEY:
+            snprintf(reason, sizeof(reason), "it is signed with key \"%s\", which this firmware does not trust",
+                     _working.keyId);
+            break;
+        case NIVALO_OTA_PRECHECK_SIGNATURE:
+            snprintf(reason, sizeof(reason), "its signature does not verify");
+            break;
+        case NIVALO_OTA_PRECHECK_PRODUCT:
+            snprintf(reason, sizeof(reason), "it is for product %s, not this firmware's %s",
+                     _working.manifest.productId, _ota.productId[0] != '\0' ? _ota.productId : "(none)");
+            break;
+        case NIVALO_OTA_PRECHECK_SECURITY_VERSION:
+            if (!_ota.floorReadable)
+                snprintf(reason, sizeof(reason), "the installed security version record cannot be read");
+            else
+                snprintf(reason, sizeof(reason), "security version %lu is not higher than the installed %lu",
+                         (unsigned long)_working.manifest.securityVersion,
+                         (unsigned long)(_ota.runningSecurityVersion > _ota.committedFloor ? _ota.runningSecurityVersion
+                                                                                           : _ota.committedFloor));
+            break;
+        case NIVALO_OTA_PRECHECK_SIZE:
+            snprintf(reason, sizeof(reason), "%lu bytes do not fit the %lu-byte update slot",
+                     (unsigned long)_working.manifest.sizeBytes, (unsigned long)_ota.maxImageBytes);
+            break;
+        case NIVALO_OTA_PRECHECK_ORIGIN:
+            snprintf(reason, sizeof(reason), "the download is not on %s",
+                     _ota.apiOrigin != NULL ? _ota.apiOrigin : "a configured API origin");
+            break;
+        default:
+            snprintf(reason, sizeof(reason), "the update was rejected");
+            break;
+        }
+        break;
+    case NIVALO_CODE_EXPIRED:
+        snprintf(reason, sizeof(reason), "it expired before it could be installed");
+        break;
+    case NIVALO_CODE_CLOCK_UNSYNCED:
+        snprintf(reason, sizeof(reason), "the clock is not valid");
+        break;
+    case NIVALO_CODE_STORAGE_ERROR:
+        snprintf(reason, sizeof(reason), "the update record could not be stored");
+        break;
+    case NIVALO_CODE_INVALID_COMMAND:
+        snprintf(reason, sizeof(reason), "the update message is invalid");
+        break;
+    default:
+        snprintf(reason, sizeof(reason), "%s", nivaloAckCodeName(result.code));
+        break;
+    }
+    _log.line(NIVALO_LOG_WARNING, "OTA: update %s: %s", accepted ? "failed" : "refused", reason);
+}
+
 NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &operation)
 {
     _otaTarget = NULL;
@@ -32,6 +134,7 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
     if (target == NULL || target->size < manifest.sizeBytes)
     {
+        _log.line(NIVALO_LOG_WARNING, "OTA: the image does not fit the update slot");
         return NIVALO_DOWNLOAD_REJECTED;
     }
 
@@ -39,6 +142,7 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     // validity and while the image could still be activated.
     if (!_executor.deadlinePermits())
     {
+        _log.line(NIVALO_LOG_WARNING, "OTA: download not started (the update expired or the clock is not valid)");
         return NIVALO_DOWNLOAD_ABORTED;
     }
     WiFiClientSecure tls;
@@ -53,6 +157,7 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     http.setTimeout(HttpReadTimeoutMs);
     if (!http.begin(tls, operation.url))
     {
+        _log.line(NIVALO_LOG_WARNING, "OTA: the download URL could not be used");
         return NIVALO_DOWNLOAD_REJECTED;
     }
     // GET blocks for DNS, connect, handshake and the response headers, each bounded.
@@ -63,19 +168,27 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     // An exact Content-Length is required: a chunked body would be read with its framing.
     if (status != HTTP_CODE_OK || contentLength < 0 || (uint32_t)contentLength != manifest.sizeBytes)
     {
-        Serial.printf("Nivalo OTA: download refused (HTTP %d)\n", status);
+        if (status < 0)
+            _log.line(NIVALO_LOG_WARNING, "OTA: download failed: %s", HTTPClient::errorToString(status).c_str());
+        else if (status != HTTP_CODE_OK)
+            _log.line(NIVALO_LOG_WARNING, "OTA: download refused (HTTP %d)", status);
+        else
+            _log.line(NIVALO_LOG_WARNING, "OTA: download refused: %d bytes offered, %lu signed", contentLength,
+                      (unsigned long)manifest.sizeBytes);
         return NIVALO_DOWNLOAD_REJECTED;
     }
 
     uint8_t *chunk = new (std::nothrow) uint8_t[ChunkBytes];
     if (chunk == NULL)
     {
+        _log.line(NIVALO_LOG_WARNING, "OTA: no memory for the download");
         return NIVALO_DOWNLOAD_REJECTED;
     }
     esp_ota_handle_t handle = 0;
     if (esp_ota_begin(target, manifest.sizeBytes, &handle) != ESP_OK)
     {
         delete[] chunk;
+        _log.line(NIVALO_LOG_WARNING, "OTA: the update slot could not be prepared");
         return NIVALO_DOWNLOAD_REJECTED;
     }
 
@@ -88,6 +201,8 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     unsigned long lastData = millis();
     unsigned long lastService = 0U;
     bool aborted = false;
+    // Progress in quarters (25, 50, 75 %); the end is the "verified" line.
+    uint32_t quartersReported = 0U;
     while (ok && received < manifest.sizeBytes)
     {
         if (millis() - lastService >= ServiceIntervalMs)
@@ -127,6 +242,12 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         scanner.update(chunk, (size_t)read);
         received += (uint32_t)read;
         lastData = millis();
+        const uint32_t quarters = (uint32_t)(((uint64_t)received * 4U) / manifest.sizeBytes);
+        if (quarters > quartersReported && quarters < 4U)
+        {
+            quartersReported = quarters;
+            _log.line(NIVALO_LOG_INFO, "OTA: downloaded %lu%%", (unsigned long)(quarters * 25U));
+        }
     }
     // Exactly sizeBytes: anything after them is ignored only if it never arrives.
     if (ok && stream != NULL && stream->available() > 0)
@@ -152,19 +273,25 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         esp_ota_abort(handle);
         if (aborted)
         {
-            Serial.println("Nivalo OTA: download stopped (expired or clock invalid)");
+            _log.line(NIVALO_LOG_WARNING, "OTA: download stopped (the update expired or the clock became invalid)");
             return NIVALO_DOWNLOAD_ABORTED;
         }
-        Serial.println("Nivalo OTA: image rejected (size, digest or embedded identity)");
+        if (received < manifest.sizeBytes)
+            _log.line(NIVALO_LOG_WARNING, "OTA: download interrupted at %lu%%",
+                      (unsigned long)(((uint64_t)received * 100U) / manifest.sizeBytes));
+        else
+            _log.line(NIVALO_LOG_WARNING,
+                      "OTA: image rejected: its size, SHA-256 or embedded identity does not match the signed update");
         return NIVALO_DOWNLOAD_REJECTED;
     }
     // Validates the image in the slot; does not select it.
     if (esp_ota_end(handle) != ESP_OK)
     {
-        Serial.println("Nivalo OTA: image validation failed");
+        _log.line(NIVALO_LOG_WARNING, "OTA: image validation failed");
         return NIVALO_DOWNLOAD_REJECTED;
     }
     _otaTarget = target;
+    _log.line(NIVALO_LOG_INFO, "OTA: image downloaded and verified");
     return NIVALO_DOWNLOAD_VERIFIED;
 }
 
@@ -186,14 +313,18 @@ NivaloActivationOutcome NivaloDevice::Platform::activateImage()
     const esp_err_t result = esp_ota_set_boot_partition(target);
     if (result == ESP_OK)
     {
+        _device._log.line(NIVALO_LOG_INFO, "OTA: new image selected; restarting");
         return NIVALO_ACTIVATION_SELECTED;
     }
     // Validation and argument errors happen before otadata is touched: definitely not selected.
     // Anything else (a flash erase or write error in otadata) may have selected it.
     if (result == ESP_ERR_OTA_VALIDATE_FAILED || result == ESP_ERR_INVALID_ARG || result == ESP_ERR_NOT_FOUND)
     {
+        _device._log.line(NIVALO_LOG_WARNING, "OTA: the new image could not be selected; keeping the current firmware");
         return NIVALO_ACTIVATION_REJECTED;
     }
+    _device._log.line(NIVALO_LOG_WARNING,
+                      "OTA: selecting the new image may have failed; restarting to find out which image runs");
     return NIVALO_ACTIVATION_UNCERTAIN;
 }
 

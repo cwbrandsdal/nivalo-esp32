@@ -1,6 +1,8 @@
-// Host stand-in for ESP-IDF's native NVS API (nvs.h), enough for NivaloDeviceStore. The storage is
-// process-wide and survives handles, like flash survives a reset. Tests reach it through FakeNvs
-// to inspect it, damage records and inject read failures.
+// Host stand-in for ESP-IDF's native NVS API (nvs.h), enough for NivaloDeviceStore and
+// NivaloNvsText. The storage is process-wide and survives handles, like flash survives a reset.
+// Tests reach it through FakeNvs to inspect it, damage records and inject read failures. As on the
+// device, a read-only open of a namespace that holds no key and was never opened for writing
+// fails with ESP_ERR_NVS_NOT_FOUND.
 #ifndef NIVALO_HOST_FAKE_NVS_H
 #define NIVALO_HOST_FAKE_NVS_H
 
@@ -35,6 +37,8 @@ struct FakeNvs
     struct Entry
     {
         bool isBlob = false;
+        // A string (nvs_set_str): bytes hold the text and its terminating NUL.
+        bool isText = false;
         uint32_t number = 0U;
         std::vector<uint8_t> bytes;
     };
@@ -43,6 +47,10 @@ struct FakeNvs
     std::map<std::string, esp_err_t> lookupErrors;
     // Keys whose data read fails after a successful lookup.
     std::set<std::string> unreadable;
+    // Namespaces whose open fails with this error.
+    std::map<std::string, esp_err_t> openErrors;
+    // Namespaces opened for writing at least once.
+    std::set<std::string> created;
     // Every write, as "namespace/key".
     std::vector<std::string> writes;
     std::map<nvs_handle_t, std::string> handles;
@@ -65,7 +73,8 @@ struct FakeNvs
         *out = found->second + "/" + key;
         return true;
     }
-    esp_err_t lookup(nvs_handle_t handle, const char *key, bool blob, const Entry **entry, std::string *where) const
+    esp_err_t lookup(nvs_handle_t handle, const char *key, bool blob, const Entry **entry, std::string *where,
+                     bool text = false) const
     {
         if (!path(handle, key, where))
         {
@@ -78,20 +87,46 @@ struct FakeNvs
         }
         std::map<std::string, Entry>::const_iterator found = entries.find(*where);
         // NVS looks a key up together with its type: another type is not found.
-        if (found == entries.end() || found->second.isBlob != blob)
+        if (found == entries.end() || found->second.isBlob != blob || found->second.isText != text)
         {
             return ESP_ERR_NVS_NOT_FOUND;
         }
         *entry = &found->second;
         return ESP_OK;
     }
+    bool hasKeys(const std::string &space) const
+    {
+        const std::string prefix = space + "/";
+        for (std::map<std::string, Entry>::const_iterator entry = entries.begin(); entry != entries.end(); ++entry)
+        {
+            if (entry->first.compare(0U, prefix.size(), prefix) == 0)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 };
 
-inline esp_err_t nvs_open(const char *name, nvs_open_mode_t, nvs_handle_t *handle)
+inline esp_err_t nvs_open(const char *name, nvs_open_mode_t mode, nvs_handle_t *handle)
 {
     FakeNvs &nvs = FakeNvs::instance();
+    const std::string space = name == NULL ? "" : name;
+    std::map<std::string, esp_err_t>::const_iterator error = nvs.openErrors.find(space);
+    if (error != nvs.openErrors.end())
+    {
+        return error->second;
+    }
+    if (mode == NVS_READWRITE)
+    {
+        nvs.created.insert(space);
+    }
+    else if (nvs.created.count(space) == 0U && !nvs.hasKeys(space))
+    {
+        return ESP_ERR_NVS_NOT_FOUND;
+    }
     *handle = nvs.nextHandle++;
-    nvs.handles[*handle] = name == NULL ? "" : name;
+    nvs.handles[*handle] = space;
     return ESP_OK;
 }
 
@@ -144,6 +179,51 @@ inline esp_err_t nvs_set_blob(nvs_handle_t handle, const char *key, const void *
     FakeNvs::Entry entry;
     entry.isBlob = true;
     entry.bytes.assign(static_cast<const uint8_t *>(value), static_cast<const uint8_t *>(value) + length);
+    nvs.entries[where] = entry;
+    nvs.writes.push_back(where);
+    return ESP_OK;
+}
+
+// As ESP-IDF: *length includes the terminating NUL; out NULL asks for that length only.
+inline esp_err_t nvs_get_str(nvs_handle_t handle, const char *key, char *out, size_t *length)
+{
+    const FakeNvs &nvs = FakeNvs::instance();
+    const FakeNvs::Entry *entry = NULL;
+    std::string where;
+    const esp_err_t error = nvs.lookup(handle, key, false, &entry, &where, true);
+    if (error != ESP_OK)
+    {
+        return error;
+    }
+    if (out == NULL)
+    {
+        *length = entry->bytes.size();
+        return ESP_OK;
+    }
+    if (nvs.unreadable.count(where) > 0U)
+    {
+        return ESP_FAIL;
+    }
+    if (*length < entry->bytes.size())
+    {
+        return ESP_ERR_NVS_INVALID_LENGTH;
+    }
+    memcpy(out, entry->bytes.data(), entry->bytes.size());
+    *length = entry->bytes.size();
+    return ESP_OK;
+}
+
+inline esp_err_t nvs_set_str(nvs_handle_t handle, const char *key, const char *value)
+{
+    FakeNvs &nvs = FakeNvs::instance();
+    std::string where;
+    if (!nvs.path(handle, key, &where) || value == NULL)
+    {
+        return ESP_ERR_NVS_INVALID_HANDLE;
+    }
+    FakeNvs::Entry entry;
+    entry.isText = true;
+    entry.bytes.assign(value, value + strlen(value) + 1U);
     nvs.entries[where] = entry;
     nvs.writes.push_back(where);
     return ESP_OK;

@@ -60,6 +60,7 @@ void setup()
     NivaloProvisioningConfig config;
     config.claimUrl = NIVALO_DEVICE_CLAIM_URL;
     config.hardwareType = NIVALO_IOT_HARDWARE_NAME;
+    config.firmwareVersion = NIVALO_IOT_FIRMWARE_VERSION;
     config.setupButtonPin = NIVALO_SETUP_BUTTON_PIN;
     config.allowPlaintextNvs = NIVALO_ALLOW_PLAINTEXT_NVS != 0;
 

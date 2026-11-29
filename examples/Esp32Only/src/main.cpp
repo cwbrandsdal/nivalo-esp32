@@ -84,12 +84,14 @@ static const NivaloFirmwareSigningKey firmwareSigningKeys[] = {
 };
 #endif
 unsigned long lastTelemetryAt = 0;
-// A start that failed (for example a temporary allocation failure) is retried after this delay;
-// it changes no durable state.
+// A start that failed for a temporary reason (for example an allocation failure) is retried after
+// this delay; it changes no durable state. A permanent failure (invalid configuration, or a device
+// that must be claimed again) is not retried. The library prints the reason either way.
 static const unsigned long DeviceStartRetryMs = 30000UL;
 unsigned long deviceStartAttemptAt = 0;
 bool deviceStartAttempted = false;
 bool deviceStarted = false;
+bool deviceStartAbandoned = false;
 bool ledState = false;
 
 // The LED that setLed drives: NIVALO_LED_PIN when the board's environment sets it, else LED_BUILTIN.
@@ -136,6 +138,7 @@ void setup()
     }
     NivaloProvisioningConfig provision;
     provision.claimUrl = NIVALO_DEVICE_CLAIM_URL; provision.hardwareType = NIVALO_EFFECTIVE_HARDWARE_NAME;
+    provision.firmwareVersion = NIVALO_IOT_FIRMWARE_VERSION;
     provision.setupButtonPin = NIVALO_SETUP_BUTTON_PIN;
 #if NIVALO_BROWSER_FLASH_ARTIFACT
     // A normally erased evaluation board has flash/NVS encryption disabled.
@@ -157,8 +160,11 @@ void setup()
 void loop()
 {
     provisioning.loop();
-    if (provisioning.ready() && !deviceStarted &&
+    // A permanent failure is tried once more only after provisioning has changed something.
+    if (!provisioning.ready()) deviceStartAbandoned = false;
+    if (provisioning.ready() && !deviceStarted && !deviceStartAbandoned &&
         (!deviceStartAttempted || millis() - deviceStartAttemptAt >= DeviceStartRetryMs)) {
+        const bool firstAttempt = !deviceStartAttempted;
         deviceStartAttempted = true;
         deviceStartAttemptAt = millis();
         const NivaloRuntimeCredentials &r = provisioning.credentials();
@@ -176,9 +182,14 @@ void loop()
         // On failure begin() unsubscribes this task from the watchdog again, so the wait below
         // cannot reset the board.
         deviceStarted = device.begin(c);
-        if (!deviceStarted)
+        if (!deviceStarted && device.startResult() == NIVALO_START_PERMANENT)
         {
-            Serial.println("Nivalo device could not start; retrying in 30 s");
+            deviceStartAbandoned = true;
+            Serial.println("Nivalo device: the start failure above is permanent; it is not retried");
+        }
+        else if (!deviceStarted && firstAttempt)
+        {
+            Serial.println("Nivalo device: could not start (reason above); retrying every 30 s");
         }
     }
     if (!deviceStarted) { delay(2); return; }

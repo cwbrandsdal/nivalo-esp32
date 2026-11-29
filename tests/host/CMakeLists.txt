@@ -161,6 +161,14 @@ target_compile_definitions(nivalo_v11_store_tests PRIVATE NIVALO_PROTOCOL_DIR="$
 nivalo_warnings(nivalo_v11_store_tests)
 add_test(NAME nivalo_v11_store_tests COMMAND nivalo_v11_store_tests)
 
+# Optional provisioning records (USB provisioning stage, pending claim, slot selector, setup code)
+# read through NivaloNvsText on the same stand-in: absent, valid, superseded, damaged, unreadable.
+add_executable(nivalo_provisioning_records_tests test_provisioning_records.cpp ../../src/NivaloNvsText.cpp)
+target_include_directories(nivalo_provisioning_records_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
+target_link_libraries(nivalo_provisioning_records_tests PRIVATE nivalo_v11)
+nivalo_warnings(nivalo_provisioning_records_tests)
+add_test(NAME nivalo_provisioning_records_tests COMMAND nivalo_provisioning_records_tests)
+
 # Every uplink the firmware builds is checked against the protocol's reference model.
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)

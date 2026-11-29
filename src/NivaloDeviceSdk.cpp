@@ -132,7 +132,11 @@ void NivaloDevice::serviceReconciliation()
     _executor.retryReconciliation();
     if (!_executor.reconciling())
     {
-        Serial.println("Nivalo: interrupted OTA reconciled");
+        if (_executor.blocked())
+            _log.line(NIVALO_LOG_ERROR, "OTA: the interrupted update could not be recorded; commands are refused until "
+                                        "the device is claimed again");
+        else
+            reportOtaOutcome();
         // The terminal result goes out now rather than with the next heartbeat.
         _executor.republishResult();
         drainAcks();
@@ -158,7 +162,7 @@ bool NivaloDevice::sealCatalog()
         }
         else if (_catalogRead != NIVALO_STORE_MISSING)
         {
-            Serial.println("Nivalo: stored capability catalog unreadable; refresh deferred");
+            _log.line(NIVALO_LOG_WARNING, "device: stored capability catalog unreadable; refresh deferred");
             return false;
         }
     }
@@ -167,13 +171,13 @@ bool NivaloDevice::sealCatalog()
         nivaloPlanCatalog(_sdkRegistry, _catalogRead == NIVALO_STORE_OK ? &_catalog : NULL, &next);
     if (decision == NIVALO_CATALOG_INVALID)
     {
-        Serial.println("Nivalo: capability catalog cannot be reported (revision exhausted or too many entries)");
+        _log.line(NIVALO_LOG_ERROR, "device: capability catalog cannot be reported (revision exhausted or too many entries)");
         _catalogUnreportable = true;
         return false;
     }
     if (decision == NIVALO_CATALOG_REFUSED)
     {
-        Serial.println("Nivalo: capability catalog change refused: more than 16 retired names, or a name with two "
+        _log.line(NIVALO_LOG_ERROR, "device: capability catalog change refused: more than 16 retired names, or a name with two "
                        "retired case twins; the reported catalog stays as it is");
         _catalogUnreportable = true;
         return false;
@@ -181,7 +185,7 @@ bool NivaloDevice::sealCatalog()
     // A new revision is durable before any packet carries it.
     if (decision == NIVALO_CATALOG_CHANGED && !_store.writeCatalog(next))
     {
-        Serial.println("Nivalo: capability catalog revision could not be stored; retrying");
+        _log.line(NIVALO_LOG_WARNING, "device: capability catalog revision could not be stored; retrying");
         return false;
     }
     _catalog = next;
@@ -212,7 +216,7 @@ NivaloRefreshOutcome NivaloDevice::publishCatalog()
         _catalogRefreshPending = false;
         return NIVALO_REFRESH_COMPLETE;
     }
-    Serial.println("Nivalo: capability refresh incomplete; retrying");
+    _log.line(NIVALO_LOG_WARNING, "device: capability refresh incomplete; retrying");
     return publisher.published() == 0U ? NIVALO_REFRESH_NOT_STARTED : NIVALO_REFRESH_PARTIAL;
 }
 

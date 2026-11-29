@@ -190,7 +190,8 @@ characters (80 bits), printed on the unit's private card. It is the **WPA2
 passphrase** of the setup access point and nothing else: it never appears in
 MQTT, claim requests, logs or any cloud API. The access point admits one
 station. There is no open access point: without a provisioned code the portal
-does not start (`lastError()` says so) and the unit can still be set up over USB.
+does not start (`lastError()` and the serial console say so) and the unit can
+still be set up over USB.
 
 The code is provisioned over USB into the factory namespace `nivalo-fact`, which
 no reset clears:
@@ -320,6 +321,82 @@ repository is private today; do not add an unauthenticated CI checkout or copy
 a credential into this repository. A future live cross-repository checkout
 must use a separate read-only deploy identity. The immutable pin remains the CI
 authority until such an identity is provisioned.
+
+## What the serial console shows
+
+At 115200 baud the board says what it is doing: a two-line banner once per
+boot, one line each time the phase changes, and the next step whenever a person
+has to act. A fresh board claimed over USB, then an OTA update:
+
+```text
+Nivalo library 0.2.0 | firmware 0.3.1 | hlg-esp-controller | ESP32-S3 | production
+Nivalo product 66f13a6e-6d3c-48ef-845c-86f18297e55b | security version 2 | credentials in plain NVS (readable with physical access)
+Nivalo setup: not claimed, and no setup code is stored, so the setup Wi-Fi is off. Next: nivalo device setup-code --port <port>, or claim over USB: nivalo device claim --port <port>
+Nivalo claim: claim request received over USB
+Nivalo Wi-Fi: connecting to "Workshop"
+Nivalo Wi-Fi: connected to "Workshop" (192.168.1.42); waiting for network time
+Nivalo claim: network time OK; exchanging the claim code with iot-api.nivalo.io
+Nivalo claim: claimed as device 3f2b6c1e-8d4a-4b7e-9c1f-2a5d6e7f8a9b
+Nivalo setup: ready as device 3f2b6c1e-8d4a-4b7e-9c1f-2a5d6e7f8a9b; Wi-Fi and network time are OK
+Nivalo MQTT: connecting to mqtt.nivalo.io:8883 as device 3f2b6c1e-8d4a-4b7e-9c1f-2a5d6e7f8a9b
+Nivalo MQTT: online as device 3f2b6c1e-8d4a-4b7e-9c1f-2a5d6e7f8a9b (1 function, 1 variable)
+Nivalo OTA: update accepted: security version 3, 1027 KB; downloading
+Nivalo OTA: downloaded 25%
+Nivalo OTA: downloaded 50%
+Nivalo OTA: downloaded 75%
+Nivalo OTA: image downloaded and verified
+Nivalo OTA: new image selected; restarting
+...
+Nivalo OTA: update installed and confirmed; now running security version 3
+```
+
+Other lines name the setup access point to join, why Wi-Fi failed (network not
+found, password refused) and when it is tried again, why the clock, the claim
+or the MQTT connection failed and the back-off, a refused OTA update and why
+(another product, a security version that is not higher, an untrusted key, a
+bad signature), and, after an update restarted the board, whether the new image
+runs or the board started its previous one. Messages are shown only for what
+actually happened.
+
+- **No secrets.** The Wi-Fi password, claim and setup codes, MQTT password,
+  keys, request and response bodies are never printed. SSIDs, the access point
+  name, the device ID and host names are.
+- **USB frames stay intact.** Lines start with `Nivalo `, are whole lines
+  (control bytes replaced) and are written from the task that runs `begin()`
+  and `loop()`, never inside a CLI frame. The CLI ignores every line that is
+  not its NDJSON response.
+- **No flooding.** A line prints when something changes, not for every retry:
+  a reconnect loop prints its reason once and once more when the back-off
+  reaches its longest wait, and the same line is never printed twice in a row.
+- **No waiting for a USB host.** On the ESP32-S3's native USB console a line
+  is dropped, after at most 20 ms, rather than waited on when an attached host
+  stops reading; without a host the core keeps only the newest output. When a
+  host attaches after output was lost, the banner and the current phase are
+  printed again.
+
+`NivaloProvisioningConfig::log` and `NivaloDeviceConfig::log`
+(`NivaloLogConfig`) control it; the default is `NIVALO_LOG_INFO` on `Serial`.
+Set `level` to `NIVALO_LOG_WARNING`, `NIVALO_LOG_ERROR` or `NIVALO_LOG_OFF`,
+`output` to another `Print`, or `sink` to receive each line instead:
+
+```cpp
+void consoleLine(NivaloLogLevel level, const char *line, void *context) { Serial1.println(line); }
+// ...
+provision.log.sink = consoleLine;
+deviceConfig.log.sink = consoleLine;
+```
+
+`NivaloDevice::startResult()` says whether a failed `begin()` may succeed later
+(`NIVALO_START_RETRY`, for example out of memory) or not
+(`NIVALO_START_PERMANENT`: invalid configuration, or a device that must be
+claimed again); `Esp32Only` retries only the first.
+
+Optional storage keys (the USB provisioning stage, the pending claim, the slot
+selector, the setup code) are read with the native NVS API, so an erased or an
+ordinarily claimed board no longer logs `nvs_get_str len fail: cliStage
+NOT_FOUND`. A stage or slot that is damaged or cannot be read is reported and
+left as it is: a later start that can read it finishes it, and provisioning
+over USB again replaces it.
 
 ## MQTT session (protocol v1.1)
 
@@ -632,6 +709,11 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   stand-in for the native NVS API (`tests/host/fakes`) with injectable lookup
   and read errors: what a credential change may do to the journal and the boot
   counter, and unreadable floor, journal, pending and catalog records;
+- `nivalo_provisioning_records_tests`: the provisioning store's optional
+  records through `NivaloNvsText` on the same stand-in: absent (erased or
+  claimed board), valid, superseded, damaged and unreadable USB provisioning
+  stage, pending claim, slot selector and setup code, with nothing written by a
+  read and a record that failed to read still there afterwards;
 - `nivalo_v11_claim_tests`: claim exchange responses through
   `NivaloClaimResponse` (validation and credential extraction, with the
   response buffer wiped before any value is read).
