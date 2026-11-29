@@ -22,7 +22,7 @@
 
 // A board's PlatformIO environment may set either of these (platformio.ini).
 #ifndef NIVALO_IOT_FIRMWARE_VERSION
-#define NIVALO_IOT_FIRMWARE_VERSION "0.3.0"
+#define NIVALO_IOT_FIRMWARE_VERSION "0.3.1"
 #endif
 #ifndef NIVALO_IOT_HARDWARE_NAME
 #define NIVALO_IOT_HARDWARE_NAME "esp32-standalone"
