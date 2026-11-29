@@ -92,6 +92,13 @@ bool deviceStartAttempted = false;
 bool deviceStarted = false;
 bool ledState = false;
 
+// The LED that setLed drives: NIVALO_LED_PIN when the board's environment sets it, else LED_BUILTIN.
+#if defined(NIVALO_LED_PIN)
+#define NIVALO_SET_LED_PIN NIVALO_LED_PIN
+#elif defined(LED_BUILTIN)
+#define NIVALO_SET_LED_PIN LED_BUILTIN
+#endif
+
 // setLed {"state": true|false}
 static bool validSetLedArguments(JsonObjectConst arguments)
 {
@@ -101,8 +108,8 @@ static bool validSetLedArguments(JsonObjectConst arguments)
 static NivaloFunctionOutcome setLed(JsonObjectConst arguments)
 {
     ledState = arguments["state"].as<bool>();
-#ifdef LED_BUILTIN
-    digitalWrite(LED_BUILTIN, ledState ? HIGH : LOW);
+#ifdef NIVALO_SET_LED_PIN
+    digitalWrite(NIVALO_SET_LED_PIN, ledState ? HIGH : LOW);
 #endif
     return NIVALO_FUNCTION_SUCCEEDED;
 }
@@ -113,8 +120,8 @@ void setup()
     nivaloRetainBrowserFlashDescriptor();
 #endif
     Serial.begin(115200);
-#ifdef LED_BUILTIN
-    pinMode(LED_BUILTIN, OUTPUT);
+#ifdef NIVALO_SET_LED_PIN
+    pinMode(NIVALO_SET_LED_PIN, OUTPUT);
 #endif
     NivaloFunctionMetadata setLedMetadata;
     setLedMetadata.displayName = "Set LED";
