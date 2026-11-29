@@ -84,6 +84,10 @@ environment never installs on a device of the other. The `Esp32Only` example
 builds staging in `featheresp32` (product `064c6fb6-a7f6-4646-87e3-5df87e8634f1`,
 `https://iot-api-staging.nivalo.io`) and production in `featheresp32-production`
 (product `66f13a6e-6d3c-48ef-845c-86f18297e55b`, `https://iot-api.nivalo.io`).
+`hlg-esp-controller` and `hlg-esp-controller-production` build the same two
+images for the owner's hlg-esp-controller board (ESP32-S3-WROOM-1-N8R2, 8 MB
+flash, native USB-Serial/JTAG console): the status NeoPixel is off, `setLed`
+drives the board's LED on GPIO2 and the relay and dimming pins are not touched.
 These product IDs must be registered with the matching platform environment.
 Raise `security_version` in `platformio.ini` with every release.
 
@@ -217,8 +221,8 @@ encryption eFuse alone does not count), unless `allowPlaintextNvs` is set.
 `storageProtected()` reports which one is in use.
 
 **The owner's boards use plain NVS.** They are stock original ESP32 Feathers
-without flash encryption, and the Arduino-ESP32 2.0.17 prebuilt SDK cannot
-encrypt NVS at all, so the `Esp32Only` staging and production environments
+and the ESP32-S3 hlg-esp-controller, all without flash encryption, and the
+Arduino-ESP32 2.0.17 prebuilt SDK cannot encrypt NVS at all, so the `Esp32Only` staging and production environments
 build with `NIVALO_ALLOW_PLAINTEXT_NVS=1`. Anyone with physical access to a unit
 can read the Wi-Fi password, the MQTT credentials and the claim proof key from
 its flash. Recovery from a lost or tampered unit: revoke (retire) the device in
@@ -655,7 +659,8 @@ CI is one Linux job for pull requests and pushes to `main`: the host CTest
 suite against the pinned protocol commit (`NIVALO_PROTOCOL_REF`), the claim and
 DAP provenance checks, the Python tooling tests, Arduino Lint (specification),
 and cached PlatformIO builds of the standalone example (`featheresp32` staging
-and `featheresp32-production`, each with its trust anchor) and of the bridge
+and `featheresp32-production`, each with its trust anchor, and the ESP32-S3
+`hlg-esp-controller-production`) and of the bridge
 (`featheresp32`). The browser-provisioning, NodeMCU and Arduino-sketch builds, the factory-image inspection and the
 clean-cache registry archive builds run in the `Registry release` workflow (see
 `docs/registry-release.md`).

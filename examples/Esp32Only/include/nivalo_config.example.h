@@ -20,8 +20,13 @@
 #define NIVALO_DEV_MQTT_PASSWORD "replace-local-fixture-password"
 #endif
 
+// A board's PlatformIO environment may set either of these (platformio.ini).
+#ifndef NIVALO_IOT_FIRMWARE_VERSION
 #define NIVALO_IOT_FIRMWARE_VERSION "0.3.0"
+#endif
+#ifndef NIVALO_IOT_HARDWARE_NAME
 #define NIVALO_IOT_HARDWARE_NAME "esp32-standalone"
+#endif
 
 // Firmware trust anchors (public keys) are tracked per environment in
 // nivalo_firmware_trust.h, not here. Plain NVS is allowed by the build
