@@ -182,6 +182,27 @@ int ackCases()
     V11_CHECK(nivaloAckPayload(42U, nivaloResult(NIVALO_ACK_SUCCEEDED), std::string(96, 'm').c_str(), -1, payload, sizeof(payload)) == 0U,
               "message of 96 bytes");
     checked += 6;
+
+    context() = "ack with the largest handler message, in the device's buffers";
+    {
+        // The largest sequence; the operation ID ends in it (section 10.1).
+        const char *id = "44444444-4444-4444-8444-4444ffffffff";
+        char topic[160];
+        topics.ack(NIVALO_OPERATION_COMMAND, id, topic, sizeof(topic));
+        // Every byte escapes to two.
+        const std::string message(NivaloV11::MaxAckMessageBytes, '"');
+        char devicePayload[NivaloAckPayloadCapacity];
+        const size_t length =
+            nivaloAckPayload(4294967295U, nivaloResult(NIVALO_ACK_INDETERMINATE, NIVALO_CODE_EXECUTION_UNKNOWN),
+                             message.c_str(), -1, devicePayload, sizeof(devicePayload));
+        V11_CHECK(length > 0U, "the largest message does not fit the device's payload buffer");
+        char envelope[NivaloAckEnvelopeCapacity];
+        V11_CHECK(nivaloBuildEnvelope(DeviceId, nextMessageId().c_str(), SentAtMs, id, NULL, devicePayload, length,
+                                      envelope, sizeof(envelope)) > 0U,
+                  "the largest message does not fit the device's envelope buffer");
+        V11_CHECK(emit(topic, devicePayload, length, id), "valid ACK");
+        checked++;
+    }
     return checked;
 }
 

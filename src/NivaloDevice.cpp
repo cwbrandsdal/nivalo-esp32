@@ -59,6 +59,7 @@ void NivaloDevice::loop()
     feedWatchdog();
     _statusPixel.pulse();
     serviceConnection();
+    serviceSession();
     if (!_connection.connected())
     {
         _statusPixel.set(255, 0, 0);

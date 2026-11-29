@@ -233,6 +233,9 @@ bool NivaloDevice::Platform::hasFunction(const char *name)
 
 bool NivaloDevice::Platform::prepareFunction(const NivaloOperation &operation)
 {
+    // What the handler may read about this command (functionContext()); usable once armed.
+    _device._invocation.prepare(operation.id, operation.seq, operation.issuedAtMs, operation.expiresAtMs,
+                                _device._workingEpoch.boot, _device._workingEpoch.connection);
     // Parsed once from the bytes received; the validator and later the handler see this object.
     _device._preparedFunction = _device._sdkRegistry.findFunction(operation.command);
     if (_device._preparedFunction == NULL || !_device._prepared.prepare(operation.arguments, operation.argumentsLength))
@@ -265,6 +268,7 @@ bool NivaloDevice::Platform::armPrepared(uint32_t token)
     _device._completionToken = token;
     _device._completionQueued = false;
     portEXIT_CRITICAL(&completionLock);
+    _device._invocation.arm(token);
     return true;
 }
 
@@ -276,6 +280,7 @@ void NivaloDevice::Platform::disarmPrepared()
     _device._completionQueued = false;
     portEXIT_CRITICAL(&completionLock);
     _device._armedHandler = NULL;
+    _device._invocation.disarm();
 }
 
 NivaloFunctionOutcome NivaloDevice::Platform::invokePrepared()

@@ -75,7 +75,7 @@ size_t field(const String &value)
 }
 } // namespace
 
-NivaloConnection::NivaloConnection() : _mqtt(_secureClient) {}
+NivaloConnection::NivaloConnection() : _mqtt(_activity) { _activity.attach(&_secureClient); }
 
 void NivaloConnection::useTls(const char *caCertificate)
 {
@@ -83,14 +83,16 @@ void NivaloConnection::useTls(const char *caCertificate)
     _secureClient.setCACert(caCertificate);
     _secureClient.setTimeout(NivaloTcpConnectTimeoutS);
     _secureClient.setHandshakeTimeout(NivaloTlsHandshakeTimeoutS);
-    _mqtt.setClient(_secureClient);
+    _activity.attach(&_secureClient);
+    _mqtt.setClient(_activity);
 }
 
 void NivaloConnection::usePlaintext()
 {
     _plaintext = true;
     _plainClient.setTimeout(NivaloTcpConnectTimeoutS);
-    _mqtt.setClient(_plainClient);
+    _activity.attach(&_plainClient);
+    _mqtt.setClient(_activity);
 }
 
 bool NivaloConnection::reserve(uint16_t bufferBytes)
@@ -169,3 +171,11 @@ PubSubClient &NivaloConnection::client() { return _mqtt; }
 bool NivaloConnection::takeJustConnected() { bool value = _justConnected; _justConnected = false; return value; }
 unsigned long NivaloConnection::nextAttemptAt() const { return _retryPolicy.nextAttemptAt(); }
 unsigned long NivaloConnection::currentBackoffMs() const { return _retryPolicy.currentBackoffMs(); }
+
+bool NivaloConnection::sendPing()
+{
+    // A whole packet in one write, between PubSubClient's own packets on this task. Its PINGRESP
+    // is read (and discarded) by PubSubClient's loop().
+    static const uint8_t PingRequest[2] = {0xC0U, 0x00U};
+    return _mqtt.connected() && _activity.write(PingRequest, sizeof(PingRequest)) == sizeof(PingRequest);
+}

@@ -53,6 +53,11 @@ size_t nivaloEndPayload(const NivaloEpoch &epoch, bool shutdown, char *output, s
 // --- ACK (section 10.5) ------------------------------------------------------------------------
 
 // message (<= 95 bytes of text) and progress (0-100, running only; -1 for none) are optional.
+// Buffers for one ACK carrying the largest message (95 bytes, each escaped to two) and its
+// envelope.
+static const size_t NivaloAckPayloadCapacity = 320U;
+static const size_t NivaloAckEnvelopeCapacity = 640U;
+
 size_t nivaloAckPayload(uint32_t seq, const NivaloResult &result, const char *message, int progress, char *output,
                         size_t capacity);
 

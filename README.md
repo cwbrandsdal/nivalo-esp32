@@ -522,6 +522,58 @@ the journal is missing, corrupt or cannot be written, the device accepts no
 downlinks until it is re-claimed (`device.needsReclaim()`). Envelope `firmware`
 metadata on an operation route is `invalid_command` (firmware placement).
 
+### Safe actuators
+
+An application that switches physical outputs (relays, heaters, valves) needs
+to know more than a handler's arguments. These calls change nothing the device
+sends, stores or decides, except the opt-in broker probe and the handler's own
+ACK message:
+
+- `device.functionContext(&context)` (`NivaloInvocation.h`): while a handler
+  runs, and until a `PENDING` handler's result is recorded, the command's ID,
+  `commandSeq`, `issuedAtMs` and `expiresAtMs` (the payload's own times: server
+  UTC, Unix ms) and the session epoch it arrived in. False otherwise. Call it on
+  the task that runs `loop()`.
+- `device.session()` (`NivaloSession.h`): `established` once this
+  connection's CONNACK arrived, both subscriptions were written and the birth
+  was published; its epoch; `establishedAtUtcMs` (this device's trusted clock,
+  section 9); and `confirmed`, which needs a packet from the broker (a
+  downlink, a PINGRESP, anything) within `confirmWindowMs`. Without probing,
+  PubSubClient pings after 60 s of inbound silence, so a silent broker ends
+  `confirmed` within 70 s. `device.probeBroker(seconds)` (5-55, 0 = off, the
+  default) sends an MQTT PINGREQ after that much silence, which shortens the
+  bound to `seconds` + 10 s. It is the only wire addition here: MQTT allows a
+  client to ping at any time.
+- `device.utcNowMs(&utcMs)`: the trusted UTC clock, false while it is not
+  valid.
+- `device.onOta(hook, context)`: called on the loop task with
+  `NIVALO_OTA_PHASE_STARTING` after an OTA job passed its prechecks and was
+  claimed, before anything is downloaded; `NIVALO_OTA_PHASE_FAILED` when the
+  job ends without a restart (download refused or aborted, image or activation
+  rejected, storage error); and `NIVALO_OTA_PHASE_RESTARTING` right before the
+  restart that activates the new image. The download itself blocks `loop()`.
+  The hook returns nothing and cannot change any OTA decision; it must return
+  quickly. A job refused before its claim reports nothing.
+- `device.setFunctionMessage(text)`: 1-95 bytes of text sent as the `message`
+  of the invocation's terminal ACK (spec 10.5), for example why a call failed
+  and when it can work. The code stays `handler_failed`; the platform stores
+  the message as the command's status message. Set it in the handler, or before
+  `completeFunction()` on the loop task. It is kept in RAM, so an ACK repeated
+  after a restart carries none.
+
+To refuse a stale command, compare the two clocks with a margin. `issuedAtMs`
+is the server's clock and `establishedAtUtcMs` the device's, both
+SNTP-synchronised. A device more than 2 s behind the server refuses even a
+fresh command as `clock_unsynced` (issued ahead of its clock), so a device that
+works is at most about 2 s behind. A handler that requires
+`context.issuedAtMs >= session.establishedAtUtcMs + 2000` therefore accepts
+only commands issued after the current session was established. Check it
+together with `session.established`, `session.confirmed` and the session epoch
+the command arrived in. Commands queued while the device was offline are
+redelivered right after the next birth with their original `issuedAt`, so this
+rule refuses them, and a command sent just after the reconnect may be refused
+too; sending it again works.
+
 ## Firmware updates (OTA)
 
 OTA jobs arrive on `ota/{id}` with a format-2 manifest. Before any download the
@@ -641,6 +693,12 @@ rounded argument numbers, the order of arming, the final clock reading and the
 handler call, pending-record cleanup after a failed or interrupted terminal
 write, and boot reconciliation while the pending record or the floor cannot be
 read.
+
+`nivalo_v11_session_tests` cover the safe-actuator state: when a session counts
+as established and confirmed (reconnects, silence, probing, an unknown clock),
+and that a handler's context and ACK message belong only to its own
+invocation. The execution tests also check the OTA hook's phases on every
+install, failure and early-refusal path.
 
 The presence, command-dispatch and ingest-metering vectors describe the server
 and are not replayed here.

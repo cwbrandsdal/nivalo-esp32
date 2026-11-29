@@ -367,6 +367,7 @@ void NivaloExecutor::execute(const NivaloOperation &operation)
 
     if (operation.operationClass == NIVALO_OPERATION_OTA)
     {
+        _platform.otaPhase(NIVALO_OTA_PHASE_STARTING);
         const NivaloDownloadOutcome outcome = _platform.downloadImage(operation, _token);
         if (outcome != NIVALO_DOWNLOAD_PENDING)
         {
@@ -500,11 +501,13 @@ void NivaloExecutor::afterDownload(NivaloDownloadOutcome outcome)
             rejectedDeferred = false;
         }
         (void)finish(rejected, rejectedDeferred);
+        _platform.otaPhase(NIVALO_OTA_PHASE_FAILED);
         return;
     }
     if (outcome != NIVALO_DOWNLOAD_VERIFIED)
     {
         (void)finish(nivaloResult(NIVALO_ACK_FAILED, NIVALO_CODE_OTA_REJECTED));
+        _platform.otaPhase(NIVALO_OTA_PHASE_FAILED);
         return;
     }
     NivaloPendingRecord pending;
@@ -517,6 +520,7 @@ void NivaloExecutor::afterDownload(NivaloDownloadOutcome outcome)
     {
         // Possibly partly written: cleared only once the failure is durable.
         finishOta(nivaloResult(NIVALO_ACK_FAILED, NIVALO_CODE_STORAGE_ERROR));
+        _platform.otaPhase(NIVALO_OTA_PHASE_FAILED);
         return;
     }
     _pending = pending;
@@ -526,6 +530,7 @@ void NivaloExecutor::afterDownload(NivaloDownloadOutcome outcome)
     if (!recheck(&rejected, &rejectedDeferred))
     {
         finishOta(rejected, rejectedDeferred);
+        _platform.otaPhase(NIVALO_OTA_PHASE_FAILED);
         return;
     }
     // Exactly one activation call per operation.
@@ -533,9 +538,11 @@ void NivaloExecutor::afterDownload(NivaloDownloadOutcome outcome)
     if (activation == NIVALO_ACTIVATION_REJECTED)
     {
         finishOta(nivaloResult(NIVALO_ACK_FAILED, NIVALO_CODE_OTA_REJECTED));
+        _platform.otaPhase(NIVALO_OTA_PHASE_FAILED);
         return;
     }
     // Selected, or possibly selected: keep the claim and the pending record; boot reconciliation
     // decides what is running.
+    _platform.otaPhase(NIVALO_OTA_PHASE_RESTARTING);
     _platform.restart();
 }

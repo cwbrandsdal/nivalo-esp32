@@ -13,6 +13,7 @@ void NivaloDevice::mqttCallback(char *topic, byte *message, unsigned int length)
     if (nivaloParseDownlink(_topics, topic, message, length, &_inbox) == NIVALO_DOWNLINK_IDENTIFIED)
     {
         _inboxFull = true;
+        _inboxEpoch = _epoch;
     }
 }
 
@@ -33,6 +34,7 @@ void NivaloDevice::processInbox()
     }
     // The executing operation must outlive the inbox slot, which refills during a download.
     _working = _inbox;
+    _workingEpoch = _inboxEpoch;
     _inboxFull = false;
     _executorBusyLoop = true;
     _executor.deliver(_working);
@@ -44,6 +46,7 @@ void NivaloDevice::serviceWhileBusy()
 {
     feedWatchdog();
     serviceConnection();
+    serviceSession();
     processInbox();
     drainAcks();
     serviceHeartbeat();

@@ -55,9 +55,11 @@ bool NivaloDevice::publishAck(const NivaloAck &ack, char *bytes, size_t capacity
     if (*length == 0U)
     {
         // First attempt: build the envelope once; a retry resends exactly these bytes.
-        char payload[160];
+        // Room for the handler's message (setFunctionMessage), at most 95 bytes before escaping.
+        char payload[NivaloAckPayloadCapacity];
         char messageId[37];
-        const size_t payloadLength = nivaloAckPayload(ack.seq, ack.result, NULL, -1, payload, sizeof(payload));
+        const size_t payloadLength =
+            nivaloAckPayload(ack.seq, ack.result, _invocation.messageFor(ack), -1, payload, sizeof(payload));
         nextMessageId(messageId);
         const size_t envelope =
             payloadLength == 0U ? 0U
