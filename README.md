@@ -262,6 +262,21 @@ output:
 - input is NDJSON bounded to 16 KiB, 256 bytes of work per loop, and a five-second
   frame lifetime; partial, malformed, oversized, extra-field, and unsupported
   requests fail closed;
+- each response is `\n`, its JSON and `\n`, written to the port in one write.
+  The leading `\n` ends whatever the port left of anything before it, so every
+  response is a line of its own; the CLI skips the empty line. USB Serial/JTAG
+  (Arduino-ESP32's `HWCDC`) loses bytes while the host is not reading. A write
+  keeps what fits in its 256-byte buffer. It waits while the host keeps taking
+  bytes and gives up after about 100 ms without progress. A write made while
+  the driver thinks the host is gone drops the oldest queued bytes to make
+  room. A `flush()` (after a claim response) waits as long as the host makes
+  progress, then drops everything still queued, including bytes a write had
+  reported written. A response can therefore reach the host cut short or with
+  a piece missing, but the next one is a whole line all the same. The CLI
+  skips a damaged line: it does not parse, or it carries another request's ID.
+  Otherwise most of the CLI's field checks refuse it, but a line has no
+  checksum. The command is then run again. Writing a response is not bounded
+  in time: it can hold up `loop()` for as long as a slow host keeps reading;
 - provisioning accepts only TLS ports `8883`/`8884`, a canonical device UUID,
   bounded identities, and an open or valid WPA passphrase. The request and all
   credential values are wiped from the line buffer and never echoed or logged.
@@ -379,17 +394,16 @@ actually happened.
   on a port (its first `{` is read), nothing more of the console's is written
   to that port until the board restarts. Restart the board to see its status
   there again (storing credentials over USB restarts it; a USB claim does
-  not). The CLI writes its responses exactly as before. Console lines start
-  with `Nivalo ` and have control bytes replaced, and the CLI ignores every
-  line that is not its NDJSON response.
+  not). The CLI writes its own responses, one line each (see "CLI serial
+  provisioning"). Console lines start with `Nivalo ` and have control bytes
+  replaced, and the CLI ignores every line that is not its NDJSON response.
 - **A port that takes less than it offered gets nothing more.** If a port
   takes less of a line than `availableForWrite()` said it had room for (or
   another `output` takes less than the line), the console writes nothing more
-  to it until the board restarts. That cut line can spoil at most the next CLI
-  response on that port: the CLI times out and the operator runs the command
-  again. Nothing is stored wrongly. The console keeps track of four such
-  ports (the CLI's included); should a fifth need it, all console output
-  stops until restart.
+  to it until the board restarts. That cut line costs no CLI response: each
+  starts on a new line. Nothing is stored wrongly. The console keeps track of
+  four such ports (the CLI's included); should a fifth need it, all console
+  output stops until restart.
 - **No flooding.** A line prints when something changes, not for every retry:
   a reconnect loop prints its reason once and once more when the back-off
   reaches its longest wait, and the same line is never queued twice in a row.
@@ -944,6 +958,14 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   lines of their own; a port that takes less than it offered gets nothing
   more after its first short write, so at most the next response is affected;
   random interleavings of all of it;
+- `nivalo_cli_reply_tests`: CLI responses on a model of USB Serial/JTAG that
+  loses bytes while the host is not reading. Writes are cut short, queued
+  bytes are overwritten, and a `flush()` drops a tail the write had reported
+  written. Losses fall after every byte and at random, with the console on the
+  same port. Every response that reaches the host whole is a line of its own
+  that the CLI parses. With bytes lost only from the end of the queue, every
+  line the CLI parses is a response exactly as sent. With nothing lost, the
+  bytes are each response's `\n`, JSON and `\n`;
 - `nivalo_v11_claim_tests`: claim exchange responses through
   `NivaloClaimResponse` (validation and credential extraction, with the
   response buffer wiped before any value is read).

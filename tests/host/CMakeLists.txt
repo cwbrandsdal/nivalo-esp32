@@ -188,6 +188,14 @@ target_compile_features(nivalo_console_cli_tests PRIVATE cxx_std_11)
 nivalo_warnings(nivalo_console_cli_tests)
 add_test(NAME nivalo_console_cli_tests COMMAND nivalo_console_cli_tests)
 
+# CLI replies on a port that cuts writes short (USB Serial/JTAG while the host is not reading): a
+# cut reply costs only itself, with the console on the same port.
+add_executable(nivalo_cli_reply_tests test_cli_reply.cpp)
+target_include_directories(nivalo_cli_reply_tests PRIVATE ../../src "${NIVALO_HOST_INCLUDE}")
+target_compile_features(nivalo_cli_reply_tests PRIVATE cxx_std_11)
+nivalo_warnings(nivalo_cli_reply_tests)
+add_test(NAME nivalo_cli_reply_tests COMMAND nivalo_cli_reply_tests)
+
 # Every uplink the firmware builds is checked against the protocol's reference model.
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)

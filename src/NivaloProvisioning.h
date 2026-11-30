@@ -9,6 +9,7 @@
 
 #include "NivaloCliProvisioningPolicy.h"
 #include "NivaloCliFrame.h"
+#include "NivaloCliReply.h"
 #include "NivaloCliTransaction.h"
 #include "NivaloConsole.h"
 #include "NivaloCredentials.h"
@@ -123,6 +124,8 @@ private:
     bool protocolStateReady(const String &deviceId);
     void sendCliResponse(const char *schema, const String &requestId, bool ok, bool includeIdentity = false);
     void sendCliClaimResponse(const String &requestId, bool ok);
+    // One reply to the CLI's port, on a line of its own whatever the port lost before (NivaloCliReply.h).
+    void writeCliReply(JsonVariantConst response);
     void failCliClaim();
     void resetCliFrame();
     void startWifi(const String &ssid, const String &password);
