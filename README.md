@@ -88,11 +88,13 @@ builds staging in `featheresp32` (product `064c6fb6-a7f6-4646-87e3-5df87e8634f1`
 ESP32-S3-DevKitC-1: flash and monitor it on the port marked USB (the S3's
 native USB-Serial/JTAG port, which also carries `Serial`). `setLed` drives the
 kit's RGB LED through `LED_BUILTIN`, and the SDK's status NeoPixel is off so
-that LED has one driver. The original board revision has the LED on GPIO48;
-revision 1.1 moved it to GPIO38, so for a v1.1 board build
-`esp32-s3-devkitc-1-v1_1` instead, which uses the example's own copy of the
-esp32s3 pin variant with the LED on GPIO38. If `setLed` doesn't light the LED,
-try the other environment.
+that LED has one driver. That is the LED on GPIO48 of the original board
+revision. Revision 1.1 kits have the RGB LED on GPIO38, so on them this
+example's `setLed` lights nothing (the rest of the firmware works). Using the
+onboard LED of a v1.1 kit takes a board variant with the LED on GPIO38 and that
+firmware's own product ID: an image signed for one product never installs on
+the other, so a build for one revision can't move `setLed` to the wrong pin on
+the other.
 These product IDs must be registered with the matching platform environment.
 Raise `security_version` in `platformio.ini` with every release.
 
