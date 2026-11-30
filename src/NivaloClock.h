@@ -4,6 +4,7 @@
 // Device clock of specs/cloud-mqtt-v1.1.md section 9. UTC is only ever derived from the last
 // trusted SNTP synchronisation plus the monotonic timer; the system clock is not trusted.
 
+#include <stddef.h>
 #include <stdint.h>
 
 struct NivaloClockReading
@@ -66,45 +67,27 @@ private:
 // active deadline (NivaloDeadline::observe()) and must only do arithmetic.
 typedef void (*NivaloClockSampleObserver)(void *context, int64_t utcUs, int64_t monotonicUs);
 
-// The SNTP synchronisations the clock has not judged yet (NivaloSystemClock.cpp), for its trust
-// rules only: each one has already shortened the active deadline when it arrived. Not locked
-// itself: every call is made under the one clock lock, which also covers the clock and the active
-// deadline.
-class NivaloSyncQueue
+// The process's clock as its SNTP samples arrive (NivaloSystemClock.cpp holds the one, under the
+// clock lock). Each sample is handled completely, in arrival order, the moment it arrives: the
+// observer's deadline sees it at once, trusted or not, and the trust rules judge it against the
+// state the samples before it left. Nothing waits, so nothing can be dropped. Not locked itself.
+class NivaloSampledClock
 {
 public:
-    static const uint8_t Capacity = 4U;
-    // Judges one synchronisation (NivaloClock::onSyncUs()); true when trusted.
-    typedef bool (*Fold)(void *context, int64_t utcUs, int64_t monotonicUs);
-
-    // The SNTP callback's step, stamped under the lock: the sample goes to observer (the active
-    // deadline) at once, trusted or not, so no eviction can lose a shortening; then it is queued
-    // (push()) for the trust rules.
-    void arrive(int64_t utcUs, int64_t monotonicUs, NivaloClockSampleObserver observer, void *context);
-    // A completed synchronisation (UTC in microseconds), stamped under the lock. A full queue drops
-    // its oldest, which may have untrusted the clock: from then on trustLost(), until a
-    // synchronisation queued after the loss is folded and trusted. Nothing else clears it.
-    void push(int64_t utcUs, int64_t monotonicUs);
-    // Folds every queued synchronisation, oldest first, and empties the queue.
-    void drain(Fold fold, void *context);
-    // A deadline check must refuse (clock_unsynced) while this holds.
-    bool trustLost() const { return _trustLost; }
-    uint8_t count() const { return _count; }
-    // The monotonic stamp of queued synchronisation index (oldest first).
-    int64_t monotonicUsAt(uint8_t index) const { return _syncs[index].monotonicUs; }
+    // The SNTP callback's step, stamped under the lock.
+    void arrive(int64_t utcUs, int64_t monotonicUs);
+    NivaloClockReading read(int64_t monotonicUs) const { return _clock.read(monotonicUs); }
+    const NivaloClock &clock() const { return _clock; }
+    // The one observer. Its owner sets it once it is fully started.
+    void observe(NivaloClockSampleObserver observer, void *context);
+    // Removes the observer if context set it (a later owner's is kept). Its owner calls it before
+    // anything the observer reaches can go away: a failed start, shutdown, destruction.
+    void forget(void *context);
+    bool observedBy(void *context) const { return _observer != NULL && _context == context; }
 
 private:
-    struct Sync
-    {
-        int64_t utcUs;
-        int64_t monotonicUs;
-    };
-    Sync _syncs[Capacity] = {};
-    uint8_t _count = 0U;
-    // The oldest _queuedAtLoss of those queued were queued by the time of the loss: folding them
-    // does not restore trust.
-    uint8_t _queuedAtLoss = 0U;
-    bool _trustLost = false;
+    NivaloClock _clock;
+    NivaloClockSampleObserver _observer = NULL;
+    void *_context = NULL;
 };
-
 #endif

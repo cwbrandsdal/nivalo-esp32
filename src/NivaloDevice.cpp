@@ -24,11 +24,6 @@ void NivaloDevice::onClockSample(void *context, int64_t utcUs, int64_t monotonic
     static_cast<NivaloDevice *>(context)->_executor.onClockSample(utcUs, monotonicUs);
 }
 
-void NivaloDevice::pumpClock()
-{
-    // Judges queued synchronisations; each sample reached the executor as it arrived.
-    nivaloPumpSystemClock();
-}
 
 void NivaloDevice::feedWatchdog()
 {
@@ -120,7 +115,6 @@ const char *NivaloDevice::buildWill(void *context)
 
 void NivaloDevice::serviceConnection()
 {
-    pumpClock();
     if (!_sessionReady)
     {
         return;
@@ -262,6 +256,8 @@ void NivaloDevice::serviceHeartbeat()
 
 void NivaloDevice::shutdown()
 {
+    // No SNTP sample reaches this device's executor from here on.
+    nivaloForgetClockSampleObserver(this);
     bool ended = false;
     if (_connection.connected() && clockValid())
     {

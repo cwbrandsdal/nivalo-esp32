@@ -88,50 +88,29 @@ bool NivaloDeadline::permits(const NivaloClockReading &reading, bool *clockInval
     observe(reading.utcUs, reading.monotonicUs);
     return reading.monotonicUs < _deadlineUs;
 }
-void NivaloSyncQueue::arrive(int64_t utcUs, int64_t monotonicUs, NivaloClockSampleObserver observer, void *context)
+
+void NivaloSampledClock::arrive(int64_t utcUs, int64_t monotonicUs)
 {
-    if (observer != NULL)
+    // The deadline first, whatever the trust rules make of it: a sample that puts UTC later moves
+    // it earlier, and none moves it later.
+    if (_observer != NULL)
     {
-        observer(context, utcUs, monotonicUs);
+        _observer(_context, utcUs, monotonicUs);
     }
-    push(utcUs, monotonicUs);
+    (void)_clock.onSyncUs(utcUs, monotonicUs);
 }
 
-void NivaloSyncQueue::push(int64_t utcUs, int64_t monotonicUs)
+void NivaloSampledClock::observe(NivaloClockSampleObserver observer, void *context)
 {
-    const bool full = _count == Capacity;
-    if (full)
-    {
-        for (uint8_t index = 1U; index < _count; ++index)
-        {
-            _syncs[index - 1U] = _syncs[index];
-        }
-        _count--;
-    }
-    _syncs[_count].utcUs = utcUs;
-    _syncs[_count].monotonicUs = monotonicUs;
-    _count++;
-    if (full)
-    {
-        _trustLost = true;
-        // This one arrived with the loss: none of those queued now is fresh.
-        _queuedAtLoss = _count;
-    }
+    _observer = observer;
+    _context = context;
 }
 
-void NivaloSyncQueue::drain(Fold fold, void *context)
+void NivaloSampledClock::forget(void *context)
 {
-    for (uint8_t index = 0U; index < _count; ++index)
+    if (_context == context)
     {
-        const bool fresh = _queuedAtLoss == 0U;
-        if (!fresh)
-        {
-            _queuedAtLoss--;
-        }
-        if (fold(context, _syncs[index].utcUs, _syncs[index].monotonicUs) && fresh)
-        {
-            _trustLost = false;
-        }
+        _observer = NULL;
+        _context = NULL;
     }
-    _count = 0U;
 }

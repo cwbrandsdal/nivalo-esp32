@@ -104,10 +104,14 @@ public:
     virtual void lockClock() {}
     virtual void unlockClock() {}
     // With the clock lock held: a fresh reading. Every SNTP sample stamped before it has reached the
-    // executor (NivaloExecutor::onClockSample(), under the same lock, as it arrived), and the queued
-    // ones have been judged by the trust rules first. Not valid while the clock is untrusted.
+    // executor (NivaloExecutor::onClockSample(), under the same lock, as it arrived) and been judged
+    // by the trust rules. Not valid while the clock is untrusted.
     virtual NivaloClockReading readClock() = 0;
     virtual void publishAck(const NivaloAck &ack) = 0;
+    // Room to keep every ACK one more operation produces (accepted, then its result) until it is
+    // sent. False: the operation is not consumed and waits at the broker, so no queued result is
+    // ever pushed out by a newer one.
+    virtual bool roomForResults() { return true; }
     // Generic commands. prepareFunction() runs before the claim: it parses the operation's
     // original argument bytes once into the object the handler will receive (refusing values
     // that object cannot represent) and runs the handler's own argument check. armPrepared()

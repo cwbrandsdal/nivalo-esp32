@@ -117,8 +117,9 @@ public:
     bool storedCredentialsChanged() const { return _storedCredentialsChanged; }
     // Before USB provisioning replaces the device's identity (a manual provision, or a claim's
     // exchange), gate(context) must return true; until it does, the change waits and is tried again
-    // each loop(). A provision request is answered once it has gone through, and nothing more is
-    // read from its port meanwhile. The starter API's service gates on its handoff, so a running
+    // each loop(). A provision request is kept, validated and with its ID, and answered once it has
+    // gone through (or at once if it cannot be kept), and nothing more is read from its port
+    // meanwhile. The starter API's service gates on its handoff, so a running
     // device's invocation is withdrawn or finishes first. NULL (the default): no gate.
     void setIdentityGate(bool (*gate)(void *context), void *context)
     {
@@ -130,7 +131,15 @@ private:
     bool identityChangeAllowed() { return _identityGate == NULL || _identityGate(_identityGateContext); }
     void handleCliSerial();
     void handleCliLine(char *line, size_t length);
-    bool handleCliProvision(JsonObject root, const String &requestId);
+    // A manual provision: validated into replacement (and admitted) once; committed, or held while
+    // the identity gate is closed (holdCliProvision(), a verified copy with its request ID), and
+    // answered exactly once. Every copy of the credentials is wiped after use.
+    bool parseCliProvision(JsonObject root, NivaloRuntimeCredentials &replacement);
+    bool admitCliProvision(const NivaloRuntimeCredentials &replacement);
+    bool commitCliProvision(const NivaloRuntimeCredentials &replacement);
+    bool holdCliProvision(const NivaloRuntimeCredentials &replacement, const String &requestId);
+    void releaseHeldCliProvision();
+    void answerCliProvision(const String &requestId, bool ok);
     bool handleCliClaim(JsonObject root, const String &requestId);
     bool handleCliSetupCode(JsonObject root);
     // The per-unit setup code from the factory namespace, which no reset clears. When there is
@@ -223,10 +232,10 @@ private:
     bool _storedCredentialsChanged = false;
     bool (*_identityGate)(void *context) = NULL;
     void *_identityGateContext = NULL;
-    // A provision request the gate holds back (handleCliProvision() set _cliDeferred), kept as JSON
-    // and handled again from handleCliSerial().
-    bool _cliDeferred = false;
-    String _cliDeferredRequest;
+    // A provision request the identity gate holds back, validated, with its ID (holdCliProvision()).
+    bool _cliHeld = false;
+    NivaloRuntimeCredentials _cliHeldCredentials;
+    String _cliHeldRequestId;
 };
 
 #endif

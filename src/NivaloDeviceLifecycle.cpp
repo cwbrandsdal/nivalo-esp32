@@ -155,6 +155,12 @@ NivaloDevice::NivaloDevice() : _platform(*this), _executor(_platform)
     _mqttTransport = NIVALO_MQTT_TRANSPORT_TLS;
 }
 
+NivaloDevice::~NivaloDevice()
+{
+    // Before any member goes: no SNTP sample reaches a freed executor.
+    nivaloForgetClockSampleObserver(this);
+}
+
 boolean NivaloDevice::begin(HardwareSerial &hardSerial, unsigned long baud)
 {
     _hardSerial = &hardSerial;
@@ -180,6 +186,8 @@ boolean NivaloDevice::begin(unsigned long baud)
 
 boolean NivaloDevice::startFailed(NivaloStartResult result, const char *format, ...)
 {
+    // A device that did not start (again) is not observed: a caller may destroy it.
+    nivaloForgetClockSampleObserver(this);
     _startResult = result;
     const NivaloLogLevel level = result == NIVALO_START_PERMANENT ? NIVALO_LOG_ERROR : NIVALO_LOG_WARNING;
     if (_log.enabled(level))
@@ -357,15 +365,13 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     _apiCaCertificate = config.apiCaCertificate;
     _telemetryBufferCapacity = min((uint8_t)8U, config.telemetryBufferCapacity);
 
-    // The SNTP observer is installed before setup(); syncs made during provisioning are queued.
+    // The SNTP callback is installed before setup(); samples made during provisioning have been
+    // judged already.
     if (config.configureClock)
     {
         configTime(0, 0, config.primaryNtpServer == NULL ? "pool.ntp.org" : config.primaryNtpServer,
                    config.secondaryNtpServer == NULL ? "time.cloudflare.com" : config.secondaryNtpServer);
     }
-    // SNTP samples from now on also tighten the active operation's deadline as they arrive.
-    nivaloSetClockSampleObserver(&NivaloDevice::onClockSample, this);
-    pumpClock();
 
     if (!_connection.configure(_mqttHost.c_str(), _mqttPort, _clientId.c_str(), _username.c_str(), _password.c_str(),
                                _topics.commandsFilter(), _topics.otaFilter(), _topics.availability(),
@@ -458,6 +464,9 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     _mqttFailuresSeen = _connection.failures();
     _mqttReportedFailure = 0;
     _mqttReportedAtMaximum = false;
+    // Fully started: SNTP samples from now on also tighten the active operation's deadline as they
+    // arrive. (No operation is claimed before this: commands arrive only once MQTT connects.)
+    nivaloSetClockSampleObserver(&NivaloDevice::onClockSample, this);
     _log.state(NIVALO_LOG_INFO, "MQTT: connecting to %s:%u as device %s", _mqttHost.c_str(), (unsigned)_mqttPort,
                _deviceId.c_str());
     return true;

@@ -6,13 +6,10 @@
 
 namespace
 {
-// The clock lock (NivaloSystemClock.h): the clock, the queue and the observer, which reaches the
-// executor's deadline.
+// The clock lock (NivaloSystemClock.h): the clock, its trust state and the observer, which reaches
+// the executor's deadline.
 portMUX_TYPE clockLock = portMUX_INITIALIZER_UNLOCKED;
-NivaloSyncQueue syncQueue;
-NivaloClock systemClock;
-NivaloClockSampleObserver observer = NULL;
-void *observerContext = NULL;
+NivaloSampledClock systemClock;
 
 void onTimeSync(struct timeval *tv)
 {
@@ -22,36 +19,11 @@ void onTimeSync(struct timeval *tv)
     }
     const int64_t utcUs = (int64_t)tv->tv_sec * 1000000LL + (int64_t)tv->tv_usec;
     portENTER_CRITICAL(&clockLock);
-    // Stamped under the lock: a reading taken under it either comes after this sample, which has
-    // then shortened the deadline already, or before it was stamped. The sample reaches the
-    // deadline at once, trusted or not, and is queued for the trust rules only.
-    syncQueue.arrive(utcUs, esp_timer_get_time(), observer, observerContext);
+    // Stamped and handled completely under the lock, in arrival order (NivaloSampledClock): a
+    // reading taken under it either comes after this sample, which has then shortened the
+    // deadline and been judged by the trust rules, or before it was stamped.
+    systemClock.arrive(utcUs, esp_timer_get_time());
     portEXIT_CRITICAL(&clockLock);
-}
-
-bool foldSync(void *, int64_t utcUs, int64_t monotonicUs)
-{
-    return systemClock.onSyncUs(utcUs, monotonicUs);
-}
-
-// With the lock held: everything queued is judged before the time is read.
-NivaloClockReading readLocked(bool trustedForDeadlines)
-{
-    syncQueue.drain(foldSync, NULL);
-    NivaloClockReading reading = systemClock.read(esp_timer_get_time());
-    if (trustedForDeadlines && syncQueue.trustLost())
-    {
-        reading.valid = false;
-    }
-    return reading;
-}
-
-NivaloClockReading readUnderLock(bool trustedForDeadlines)
-{
-    portENTER_CRITICAL(&clockLock);
-    const NivaloClockReading reading = readLocked(trustedForDeadlines);
-    portEXIT_CRITICAL(&clockLock);
-    return reading;
 }
 
 struct TimeSyncObserver
@@ -65,16 +37,12 @@ int64_t nivaloMonotonicUs()
     return esp_timer_get_time();
 }
 
-void nivaloPumpSystemClock()
-{
-    portENTER_CRITICAL(&clockLock);
-    syncQueue.drain(foldSync, NULL);
-    portEXIT_CRITICAL(&clockLock);
-}
-
 NivaloClockReading nivaloReadSystemClock()
 {
-    return readUnderLock(false);
+    portENTER_CRITICAL(&clockLock);
+    const NivaloClockReading reading = systemClock.read(esp_timer_get_time());
+    portEXIT_CRITICAL(&clockLock);
+    return reading;
 }
 
 bool nivaloSystemClockValid()
@@ -82,16 +50,17 @@ bool nivaloSystemClockValid()
     return nivaloReadSystemClock().valid;
 }
 
-NivaloClockReading nivaloReadTrustedSystemClock()
-{
-    return readUnderLock(true);
-}
-
-void nivaloSetClockSampleObserver(NivaloClockSampleObserver sampleObserver, void *context)
+void nivaloSetClockSampleObserver(NivaloClockSampleObserver observer, void *context)
 {
     portENTER_CRITICAL(&clockLock);
-    observer = sampleObserver;
-    observerContext = context;
+    systemClock.observe(observer, context);
+    portEXIT_CRITICAL(&clockLock);
+}
+
+void nivaloForgetClockSampleObserver(void *context)
+{
+    portENTER_CRITICAL(&clockLock);
+    systemClock.forget(context);
     portEXIT_CRITICAL(&clockLock);
 }
 
@@ -107,5 +76,5 @@ void nivaloUnlockSystemClock()
 
 NivaloClockReading nivaloReadSystemClockLocked()
 {
-    return readLocked(true);
+    return systemClock.read(esp_timer_get_time());
 }

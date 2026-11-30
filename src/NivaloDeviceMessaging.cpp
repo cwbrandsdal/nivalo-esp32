@@ -51,10 +51,9 @@ bool NivaloDevice::publishAck(const NivaloAck &ack, const char *message, char *b
                               uint16_t *length)
 {
     char topic[128];
-    // One reading checks the clock and stamps the envelope. It is valid only while the clock is
-    // trusted for deadlines too, so a result (a deferred clock_unsynced one included) waits in the
-    // queue while trust is lost (NivaloSyncQueue::trustLost()).
-    const NivaloClockReading now = nivaloReadTrustedSystemClock();
+    // One reading checks the clock and stamps the envelope; a deferred result (clock_unsynced) waits
+    // in the queue until it is valid.
+    const NivaloClockReading now = nivaloReadSystemClock();
     if (!_connection.connected() || !now.valid || !_topics.ack(ack.operationClass, ack.id, topic, sizeof(topic)))
     {
         return false;
@@ -81,7 +80,7 @@ bool NivaloDevice::publishAck(const NivaloAck &ack, const char *message, char *b
     return _connection.publish(topic, bytes, false);
 }
 
-void NivaloDevice::queueAck(const NivaloAck &ack, const char *message, const char *bytes, uint16_t length)
+bool NivaloDevice::ackQueued(const NivaloAck &ack) const
 {
     for (size_t i = 0U; i < _ackQueueCount; i++)
     {
@@ -90,17 +89,25 @@ void NivaloDevice::queueAck(const NivaloAck &ack, const char *message, const cha
             queued.result.status == ack.result.status && queued.result.code == ack.result.code &&
             strcmp(queued.id, ack.id) == 0)
         {
-            return;
+            return true;
         }
+    }
+    return false;
+}
+
+void NivaloDevice::queueAck(const NivaloAck &ack, const char *message, const char *bytes, uint16_t length)
+{
+    if (ackQueued(ack))
+    {
+        return;
     }
     if (_ackQueueCount == AckQueueCapacity)
     {
-        // A dropped terminal ACK is repeated from the journal with the next birth or heartbeat.
-        for (size_t i = 1U; i < AckQueueCapacity; i++)
-        {
-            _ackQueue[i - 1U] = _ackQueue[i];
-        }
-        _ackQueueCount--;
+        // Nothing queued is ever pushed out. Each operation reserved room for its own ACKs before it
+        // was consumed (Platform::roomForResults()), and only repeats (running, answers from the
+        // journal) take more; so a result that finds the queue full is the journal's latest, which
+        // the next birth or heartbeat republishes.
+        return;
     }
     QueuedAck &entry = _ackQueue[_ackQueueCount++];
     entry.ack = ack;

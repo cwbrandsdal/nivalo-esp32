@@ -50,6 +50,40 @@ static bool sha256Text(const String &value, String &output)
     return true;
 }
 
+namespace
+{
+// Overwrites a String's characters before it lets them go.
+void wipeString(String &text)
+{
+    for (unsigned int index = 0U; index < text.length(); ++index) text.setCharAt(index, '\0');
+    text = "";
+}
+
+void wipeCredentials(NivaloRuntimeCredentials &credentials)
+{
+    wipeString(credentials.wifiSsid);
+    wipeString(credentials.wifiPassword);
+    wipeString(credentials.deviceId);
+    wipeString(credentials.mqttHost);
+    wipeString(credentials.mqttClientId);
+    wipeString(credentials.mqttUsername);
+    wipeString(credentials.mqttPassword);
+    wipeString(credentials.mqttCaCertificate);
+    wipeString(credentials.devicePrivateKeyPem);
+    wipeString(credentials.claimCodeSha256);
+    credentials = NivaloRuntimeCredentials();
+}
+
+// What a manual provision sets, compared after a copy (Arduino leaves a String it could not
+// allocate empty).
+bool sameManualCredentials(const NivaloRuntimeCredentials &a, const NivaloRuntimeCredentials &b)
+{
+    return a.wifiSsid == b.wifiSsid && a.wifiPassword == b.wifiPassword && a.deviceId == b.deviceId &&
+           a.mqttHost == b.mqttHost && a.mqttPort == b.mqttPort && a.mqttClientId == b.mqttClientId &&
+           a.mqttUsername == b.mqttUsername && a.mqttPassword == b.mqttPassword;
+}
+} // namespace
+
 static bool constantTimeEqual(const String &left, const String &right)
 {
     if (left.length() != right.length()) return false;
@@ -550,16 +584,14 @@ void NivaloProvisioning::handleCliSerial()
     }
     if (_cliSerial == NULL || _cliLine == NULL) return;
     _cliFrame.expire(millis(), _cliLine);
-    if (_cliDeferredRequest.length() > 0U)
+    if (_cliHeld)
     {
-        // A provision request waiting for the identity gate: tried again, and nothing more is read
-        // from the port until it has gone through.
-        const size_t length = _cliDeferredRequest.length();
-        const bool fits = length <= NivaloCliProvisioningPolicy::MaximumLineLength;
-        if (fits) memcpy(_cliLine, _cliDeferredRequest.c_str(), length + 1U);
-        _cliDeferredRequest = "";
-        if (fits) handleCliLine(_cliLine, length);
-        if (_cliDeferredRequest.length() > 0U || _cliRestartAt != 0U) return;
+        // A provision request the identity gate holds: nothing more is read from the port until it
+        // has gone through. Then it is answered, and the kept copy wiped.
+        if (!identityChangeAllowed()) return;
+        answerCliProvision(_cliHeldRequestId, commitCliProvision(_cliHeldCredentials));
+        releaseHeldCliProvision();
+        return;
     }
 
     size_t processed = 0U;
@@ -578,7 +610,7 @@ void NivaloProvisioning::handleCliSerial()
             _cliLine[length] = '\0';
             handleCliLine(_cliLine, length);
             resetCliFrame();
-            if (_cliRestartAt != 0U || _cliDeferredRequest.length() > 0U) return;
+            if (_cliRestartAt != 0U || _cliHeld) return;
         }
         else if (result == NIVALO_CLI_FRAME_DROPPED) resetCliFrame();
     }
@@ -605,22 +637,22 @@ void NivaloProvisioning::handleCliLine(char *line, size_t length)
     }
     else if (schema == "nivalo.cli.provision.v1")
     {
-        _cliDeferred = false;
-        const bool ok = handleCliProvision(root, requestId);
-        if (_cliDeferred)
+        NivaloRuntimeCredentials replacement;
+        bool ok = parseCliProvision(root, replacement);
+        if (ok && !identityChangeAllowed())
         {
-            // Answered once the identity gate lets it through (handleCliSerial()).
-            _cliDeferred = false;
-            _cliDeferredRequest = "";
-            serializeJson(root, _cliDeferredRequest);
+            // A running device's invocation is withdrawn or finishes first. The validated request is
+            // kept, with its ID, and answered once it has gone through (handleCliSerial()); one that
+            // cannot be kept (out of memory) is refused now.
+            ok = holdCliProvision(replacement, requestId);
+            wipeCredentials(replacement);
+            if (ok) return;
+            answerCliProvision(requestId, false);
             return;
         }
-        sendCliResponse("nivalo.cli.provision.v1", requestId, ok);
-        if (ok)
-        {
-            _cliRestartAt = millis() + 500UL;
-            _log.line(NIVALO_LOG_INFO, "USB: new credentials stored; restarting");
-        }
+        if (ok) ok = commitCliProvision(replacement);
+        wipeCredentials(replacement);
+        answerCliProvision(requestId, ok);
     }
     else if (schema == "nivalo.cli.claim.v1")
     {
@@ -747,9 +779,8 @@ bool NivaloProvisioning::handleCliClaim(JsonObject root, const String &requestId
     return true;
 }
 
-bool NivaloProvisioning::handleCliProvision(JsonObject root, const String &requestId)
+bool NivaloProvisioning::parseCliProvision(JsonObject root, NivaloRuntimeCredentials &replacement)
 {
-    (void)requestId;
     if (!_cliProvisioningAllowed || _cliClaimRequestId.length() > 0U || root.size() != 4U ||
         !root["wifi"].is<JsonObject>() || !root["mqtt"].is<JsonObject>()) return false;
     JsonObject wifi = root["wifi"].as<JsonObject>();
@@ -779,7 +810,6 @@ bool NivaloProvisioning::handleCliProvision(JsonObject root, const String &reque
         !NivaloCliProvisioningPolicy::isMqttIdentity(mqttUsername.c_str(), mqttUsername.length()) ||
         !NivaloCliProvisioningPolicy::isMqttPassword(mqttPassword.c_str(), mqttPassword.length())) return false;
 
-    NivaloRuntimeCredentials replacement;
     replacement.wifiSsid = wifiSsid;
     replacement.wifiPassword = wifiPassword;
     replacement.deviceId = deviceId;
@@ -788,28 +818,59 @@ bool NivaloProvisioning::handleCliProvision(JsonObject root, const String &reque
     replacement.mqttClientId = mqttClientId;
     replacement.mqttUsername = mqttUsername;
     replacement.mqttPassword = mqttPassword;
-    if (!replacement.valid()) return false;
+    return replacement.valid() && admitCliProvision(replacement);
+}
+
+bool NivaloProvisioning::admitCliProvision(const NivaloRuntimeCredentials &replacement)
+{
     // Manual credentials never create protocol state: they only update a device ID whose journal
     // and boot counter read back on this unit. Anything else (an empty unit, lost or unreadable
     // records, another device ID's history) is refused before anything changes; fresh protocol
     // state comes only from a claim.
-    const NivaloIdentityAdmission admission = _deviceState.admitManualCredentials(deviceId.c_str());
+    const NivaloIdentityAdmission admission = _deviceState.admitManualCredentials(replacement.deviceId.c_str());
     _deviceState.end();
-    if (admission != NIVALO_IDENTITY_KEEP) return false;
-    // A running device's invocation is withdrawn or finishes before its identity changes.
-    if (!identityChangeAllowed())
-    {
-        _cliDeferred = true;
-        return false;
-    }
-    if (!finishCliProvisioning(replacement, true)) return false;
+    return admission == NIVALO_IDENTITY_KEEP;
+}
 
+bool NivaloProvisioning::commitCliProvision(const NivaloRuntimeCredentials &replacement)
+{
+    // Admitted again: the request may have waited for the identity gate.
+    if (!admitCliProvision(replacement) || !finishCliProvisioning(replacement, true)) return false;
     _pending = NivaloRuntimeCredentials();
     _claimAttempt = NivaloPendingClaimAttempt();
     _pendingClaimCode = "";
     return true;
 }
 
+bool NivaloProvisioning::holdCliProvision(const NivaloRuntimeCredentials &replacement, const String &requestId)
+{
+    _cliHeldCredentials = replacement;
+    _cliHeldRequestId = requestId;
+    if (!sameManualCredentials(_cliHeldCredentials, replacement) || _cliHeldRequestId != requestId)
+    {
+        releaseHeldCliProvision();
+        return false;
+    }
+    _cliHeld = true;
+    return true;
+}
+
+void NivaloProvisioning::releaseHeldCliProvision()
+{
+    _cliHeld = false;
+    wipeCredentials(_cliHeldCredentials);
+    wipeString(_cliHeldRequestId);
+}
+
+void NivaloProvisioning::answerCliProvision(const String &requestId, bool ok)
+{
+    sendCliResponse("nivalo.cli.provision.v1", requestId, ok);
+    if (ok)
+    {
+        _cliRestartAt = millis() + 500UL;
+        _log.line(NIVALO_LOG_INFO, "USB: new credentials stored; restarting");
+    }
+}
 bool NivaloProvisioning::finishCliProvisioning(const NivaloRuntimeCredentials &replacement, bool stageFirst)
 {
     // main's code (NivaloProvisioningStoreCore.h).

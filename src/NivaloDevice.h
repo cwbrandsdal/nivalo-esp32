@@ -137,6 +137,8 @@ class NivaloDevice
 {
 public:
     NivaloDevice();
+    // Stops SNTP samples reaching this device before anything is freed.
+    ~NivaloDevice();
 
     boolean begin(unsigned long baud = 115200);
     boolean begin(HardwareSerial &hardSerial, unsigned long baud = 115200);
@@ -250,6 +252,7 @@ private:
         NivaloStoreRead readFloor(uint32_t *floor) override;
         NivaloClockReading readClock() override;
         void publishAck(const NivaloAck &ack) override;
+        bool roomForResults() override;
         bool hasFunction(const char *name) override;
         bool prepareFunction(const NivaloOperation &operation) override;
         bool armPrepared(uint32_t token) override;
@@ -283,7 +286,7 @@ private:
     void serviceHeartbeat();
     void serviceWhileBusy();
     void processInbox();
-    void pumpClock();
+
     int64_t monotonicUs() const;
     bool nextMessageId(char output[37]);
     bool publishEnvelope(const char *topic, const char *payload, size_t length, const char *correlationId,
@@ -292,6 +295,8 @@ private:
     // stays in bytes for a retry.
     bool publishAck(const NivaloAck &ack, const char *message, char *bytes, size_t capacity, uint16_t *length);
     void queueAck(const NivaloAck &ack, const char *message, const char *bytes, uint16_t length);
+    // The same ACK (operation, sequence, status and code) is queued.
+    bool ackQueued(const NivaloAck &ack) const;
     void drainAcks();
     bool publishBatch();
     void bufferTelemetry(const char *envelope, size_t length);

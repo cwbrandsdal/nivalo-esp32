@@ -367,18 +367,16 @@ void loop() { Nivalo.loop(); }
      command meanwhile. The claim, the prepared arguments and the armed handler
      stay as they were offered.
   2. `Nivalo.loop()` takes it and makes the final check in one critical
-     section, the clock lock: it judges the queued SNTP synchronisations, reads
-     the time and decides. Then it leaves the critical section and calls the
-     handler, with nothing in between. The command's deadline is monotonic and
-     kept in microseconds: `expiresAt` converted from the clock's anchor at the
-     claim. Every SNTP sample reaches it under the same lock the moment it
-     arrives, trusted or not: one that puts UTC later moves the deadline
-     earlier, and none moves it later. An expired deadline (`expired`) or an
-     untrusted clock (`clock_unsynced`) means the handler is never called. The
-     SNTP queue only feeds the trust rules. If it overflows, a dropped sample
-     might have untrusted the clock, so every check refuses (`clock_unsynced`),
-     and results wait to be sent, until a sample that arrives after the loss is
-     trusted.
+     section, the clock lock: it reads the time and decides. Then it leaves the
+     critical section and calls the handler, with nothing in between. The
+     command's deadline is monotonic and kept in microseconds: `expiresAt`
+     converted from the clock's anchor at the claim. Each SNTP sample is handled
+     completely under the same lock the moment it arrives, in arrival order: it
+     shortens the deadline at once, trusted or not (a sample that puts UTC
+     later moves it earlier, and none moves it later), and the trust rules judge
+     it. Nothing is queued, so no sample is ever dropped. An expired deadline
+     (`expired`) or an untrusted clock (`clock_unsynced`) means the handler is
+     never called.
   3. The sketch keeps what the handler returns. A handler must return quickly,
      and work that takes longer returns `pending()`. Taking the invocation
      starts a one-shot 30 s timer, which stops as soon as the handler returns
@@ -1046,14 +1044,18 @@ downlink while PubSubClient's buffer is intact.
 | sequence below the high-water mark | `indeterminate` / `replay_suppressed` |
 | same sequence, ID, class and payload bytes | `running` while busy, else the journaled result |
 | same sequence, anything different | `failed` / `id_conflict` |
-| higher sequence while busy | dropped, not consumed |
+| higher sequence while busy, or without room for its ACKs | dropped, not consumed |
 | higher sequence | validate, check the clock, journal `claimed`, ACK `accepted`, re-check the clock and the monotonic deadline, run once, journal and ACK the result |
 
-The deadline is derived at the claim from `expiresAt` and only ever made earlier
-by later trusted synchronisations; expiry is checked on a fresh reading right
-before the effect. A `claimed` generic record found at boot becomes
-`indeterminate` / `execution_unknown`. The last terminal ACK is repeated after
-every birth and with every heartbeat from RAM (no NVS write per heartbeat). If
+The deadline is derived at the claim from `expiresAt` (in microseconds, from the
+clock's anchor) and only ever made earlier, by every SNTP sample as it arrives;
+expiry is checked on a fresh reading right before the effect. A `claimed`
+generic record found at boot becomes `indeterminate` / `execution_unknown`. The
+last terminal ACK is repeated after every birth and with every heartbeat from
+RAM (no NVS write per heartbeat). ACKs that can't be sent yet wait in a queue of
+six, in order. A full queue never pushes one out: a new command is consumed only
+while there is room for its two ACKs, and a repeat of a queued ACK is sent once,
+by the queue. If
 the journal is missing, corrupt or cannot be written, the device accepts no
 downlinks until it is re-claimed (`device.needsReclaim()`). Envelope `firmware`
 metadata on an operation route is `invalid_command` (firmware placement).
@@ -1431,13 +1433,13 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   current and previous, is an ECDSA P-256 public key the device's mbedtls
   parses, with a unique key ID;
 - `nivalo_handoff_tests`: the starter API's functions on the real executor,
-  prepared arguments, invocation, handoff, handler adapter and SNTP queue,
+  prepared arguments, invocation, handoff, handler adapter and sampled clock,
   against a fake platform with a durable journal, a settable clock under one
   lock, a handler timer on a clock the test moves and a GPIO that counts its
   writes. They check:
   - the sketch's pass takes the final clock reading under the lock and then
-    calls the handler, and folds a synchronisation queued after the offer
-    first;
+    calls the handler, after a sample that arrived after the offer shortened
+    the deadline;
   - an expired deadline (UTC or monotonic) or an untrusted clock never calls
     the handler;
   - a duplicate while offered, held or done, a replay, a reset after the
@@ -1456,17 +1458,20 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   - the handler timer restarts the board at 30 s while the service is blocked
     in a 45 s pass; `pending()` stops it; each invocation is timed from its own
     take, and a late callback of an earlier start does nothing;
-  - a synchronisation made while the check reads the time waits for the lock,
-    so it's stamped after that reading, never left out of it; an overflowed
-    SNTP queue refuses every check, across commands, until a fresh trusted
-    synchronisation (not the ones queued at the loss, not an untrusted one);
-    a sample that put UTC past `expiresAt` keeps the command expired after the
-    queue evicts it; a 1 ms backward step can't revive a command whose
-    deadline a millisecond reading would have stretched; and an early
-    completion arriving between the service's step and its drain stays queued
-    and applies;
+  - a sample made while the check reads the time waits for the lock, so it's
+    stamped after that reading, never left out of it; samples are judged in
+    arrival order, so a step back after a sample near the deadline keeps the
+    clock untrusted until UTC reaches that sample again; a sample that puts UTC
+    past `expiresAt` expires the command at once; a 1 ms backward step can't
+    revive a command whose deadline a millisecond reading would have
+    stretched; and an early completion arriving between the service's step and
+    its drain stays queued and applies;
   - an identity change withdraws an offer (never taken, `handler_failed`) and
     waits while a handler runs;
+  - a command isn't consumed while there is no room for its ACKs (a repeat is
+    still answered); a device that failed to start and was destroyed is never
+    reached by a later sample, and an old owner's removal keeps a newer one's
+    observer;
   - a registration whose string copy can't be allocated is refused;
   - arguments of the wrong type, missing, out of range or with a wrong key
     case never reach the output;

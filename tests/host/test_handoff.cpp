@@ -74,13 +74,13 @@ std::string commandId(uint32_t seq)
     return id;
 }
 
-// One command through the real downlink parser: issued 12:00:00, expires 12:05:00.
-NivaloOperation command(uint32_t seq, const std::string &arguments)
+// One command through the real downlink parser: issued 12:00:00, expires 12:05:00 unless given.
+NivaloOperation command(uint32_t seq, const std::string &arguments, const char *expiresAt = "2026-11-24T12:05:00Z")
 {
     const std::string id = commandId(seq);
     const std::string payload = "{\"commandSeq\":" + std::to_string(seq) +
-                                ",\"issuedAt\":\"2026-11-24T12:00:00Z\",\"expiresAt\":\"2026-11-24T12:05:00Z\","
-                                "\"command\":\"configure\",\"arguments\":" + arguments + "}";
+                                ",\"issuedAt\":\"2026-11-24T12:00:00Z\",\"expiresAt\":\"" + expiresAt +
+                                "\",\"command\":\"configure\",\"arguments\":" + arguments + "}";
     const std::string envelope = std::string("{\"schema\":\"nivalo.iot.v1.1\",\"messageId\":"
                                              "\"33333333-3333-4333-8333-3333000000ee\",\"deviceId\":\"") +
                                  DeviceId + "\",\"sentAt\":\"2026-11-24T12:00:05Z\",\"correlationId\":\"" + id +
@@ -117,8 +117,8 @@ public:
     int terminalWrites = 0;
 
     // Everything below that the clock lock covers on the device (NivaloSystemClock.cpp) is under
-    // one mutex here: the reading, the SNTP queue and the trust judge, and through fold() the
-    // executor's deadline.
+    // one mutex here: the reading and the sampled clock (its trust state, and through its observer
+    // the executor's deadline).
     // Time passes whichever task runs, as on the device.
     void setClock(const NivaloClockReading &value)
     {
@@ -126,49 +126,31 @@ public:
         clock = value;
         release();
     }
-    // As the SNTP callback (NivaloSystemClock.cpp), at monotonicUs: under the lock, the sample
-    // reaches the executor's deadline at once, trusted or not, and is queued for the trust rules.
+    // As the SNTP callback (NivaloSystemClock.cpp), at monotonicUs: under the lock, the sample is
+    // handled completely, in arrival order (NivaloSampledClock::arrive()).
     void queueSync(int64_t utcMs, int64_t monotonicUs)
     {
         acquire();
-        arrive(utcMs * 1000LL, monotonicUs);
+        sampled.arrive(utcMs * 1000LL, monotonicUs);
+        arrivals.push_back(monotonicUs);
         release();
     }
     // As the SNTP callback exactly: stamped with the clock's time once it holds the lock.
-    void deliverSync(int64_t utcMs)
-    {
-        acquire();
-        arrive(utcMs * 1000LL, clock.monotonicUs);
-        release();
-    }
-    // What the service's own work does every pass (provisioning, the MQTT loop): folds the queue.
-    void pump()
-    {
-        acquire();
-        syncs.drain(&Platform::fold, this);
-        release();
-    }
-    // A reset: RAM is gone, so the queue is empty and the clock unsynced.
+    void deliverSync(int64_t utcMs) { queueSyncAtNow(utcMs); }
+    // A reset: RAM is gone, so the clock is unsynced; the new executor observes its samples.
     void resetClock()
     {
         acquire();
-        syncs = NivaloSyncQueue();
-        trust = NivaloClock();
+        sampled = NivaloSampledClock();
+        sampled.observe(&Platform::sample, this);
+        arrivals.clear();
         release();
     }
-    bool trustLost()
+    // The monotonic stamps of the samples so far.
+    std::vector<int64_t> arrivalStamps()
     {
         acquire();
-        const bool lost = syncs.trustLost();
-        release();
-        return lost;
-    }
-    // The monotonic stamps of the synchronisations still queued.
-    std::vector<int64_t> queuedStamps()
-    {
-        acquire();
-        std::vector<int64_t> stamps;
-        for (uint8_t i = 0U; i < syncs.count(); i++) stamps.push_back(syncs.monotonicUsAt(i));
+        const std::vector<int64_t> stamps = arrivals;
         release();
         return stamps;
     }
@@ -190,11 +172,11 @@ public:
             step();
         }
     }
-    // As nivaloReadSystemClockLocked(), with the lock held: folds, then reads the time.
+    // As nivaloReadSystemClockLocked(), with the lock held: the reading the test set, not valid
+    // while the samples so far leave the clock untrusted.
     NivaloClockReading readClock() override
     {
         log("clock");
-        syncs.drain(&Platform::fold, this);
         NivaloClockReading now = clock;
         lastReadingUs = now.monotonicUs;
         if (duringTimeRead)
@@ -203,7 +185,7 @@ public:
             step.swap(duringTimeRead);
             step();
         }
-        if (syncs.trustLost()) now.valid = false;
+        if (sampled.clock().synced() && !sampled.clock().valid(now.monotonicUs)) now.valid = false;
         return now;
     }
     // From duringTimeRead, with the lock held: time moves on by us.
@@ -269,6 +251,10 @@ public:
         acks.push_back(text + "}");
     }
 
+    // As NivaloDevice: room in the ACK queue for one more operation's ACKs.
+    bool room = true;
+    bool roomForResults() override { return room; }
+
     bool hasFunction(const char *name) override { return std::strcmp(name, "configure") == 0; }
     bool prepareFunction(const NivaloOperation &operation) override
     {
@@ -320,22 +306,23 @@ private:
         }
     }
     void release() { clockMutex.unlock(); }
-    void arrive(int64_t utcUs, int64_t monotonicUs) { syncs.arrive(utcUs, monotonicUs, &Platform::sample, this); }
+    void queueSyncAtNow(int64_t utcMs)
+    {
+        acquire();
+        sampled.arrive(utcMs * 1000LL, clock.monotonicUs);
+        arrivals.push_back(clock.monotonicUs);
+        release();
+    }
     // As NivaloDevice::onClockSample().
     static void sample(void *context, int64_t utcUs, int64_t monotonicUs)
     {
         static_cast<Platform *>(context)->executor->onClockSample(utcUs, monotonicUs);
     }
-    // As NivaloSystemClock.cpp's foldSync(): the trust rules only.
-    static bool fold(void *context, int64_t utcUs, int64_t monotonicUs)
-    {
-        return static_cast<Platform *>(context)->trust.onSyncUs(utcUs, monotonicUs);
-    }
 
     std::mutex clockMutex;
     NivaloClockReading clock = reading("2026-11-24T12:00:30Z", 30);
-    NivaloSyncQueue syncs;
-    NivaloClock trust;
+    NivaloSampledClock sampled;
+    std::vector<int64_t> arrivals;
     std::mutex callLock;
     std::vector<std::string> calls;
 };
@@ -418,7 +405,6 @@ struct Bench
     bool servicePass(const NivaloOperation *delivery = NULL, const std::function<void()> &work = nullptr)
     {
         handoff->service();
-        platform.pump();
         if (work) work();
         NivaloHandoffCompletion completion;
         while (handoff->takeCompletion(&completion))
@@ -575,7 +561,7 @@ int finalCheckInHandoff()
     V11_CHECK(!bench->sketchPass() && gpio.writes == 1, "the invocation ran twice");
     checked++;
 
-    context() = "a synchronisation queued after the offer is folded into the reading before the handler";
+    context() = "a sample that arrives after the offer has shortened the deadline before the handler's check";
     reset(setLight, holder);
     V11_CHECK(bench->servicePass(&on), "service pass refused");
     // The reading itself still says 12:00:31, but a trusted synchronisation says the deadline passed.
@@ -1099,62 +1085,51 @@ int clockUnderOneLock()
         V11_CHECK(bench->sketchPass(), "the offer was not taken");
         sntp.join();
         const int64_t readingUs = bench->platform.lastReadingUs;
-        const std::vector<int64_t> stamps = bench->platform.queuedStamps();
+        const std::vector<int64_t> stamps = bench->platform.arrivalStamps();
         V11_CHECK(stamps.size() == 1U && stamps[0] > readingUs,
-                  "a synchronisation stamped at or before the check's reading was left out of its deadline");
+                  "a sample stamped at or before the check's reading was left out of its deadline");
         V11_CHECK(gpio.writes == 1 && bench->servicePass() && bench->acks() == "{43 accepted}{43 succeeded \"Light on\"}",
                   bench->acks());
         checked++;
     }
 
-    context() = "a lost synchronisation refuses every check, across offers, until a fresh trusted one";
-    reset(setLight, holder);
-    V11_CHECK(bench->servicePass(&on), "service pass refused");
-    // Five queued at once (the queue keeps 4); each would leave the deadline in the future.
-    for (int i = 0; i < 5; i++) bench->platform.queueSync(utc("2026-11-24T12:00:31Z"), MonotonicBaseUs + 31000000LL);
-    V11_CHECK(bench->sketchPass() && gpio.writes == 0, "the handler ran after a lost synchronisation");
-    V11_CHECK(bench->servicePass() && bench->acks() == "{43 accepted}{43 failed clock_unsynced deferred}", bench->acks());
-    // The four left in the queue were queued by the time of the loss: folding them (trusted) does
-    // not restore trust, and the next command is refused at its claim.
-    bench->clearLog();
-    const NivaloOperation second = command(44U, "{\"on\":true}");
-    V11_CHECK(bench->servicePass(&second) && bench->acks() == "{44 failed clock_unsynced deferred}" &&
-                  bench->executor->offeredToken() == 0U,
-              bench->acks());
-    // A fresh synchronisation the clock does not trust (11 s back) does not restore it either.
-    bench->clearLog();
-    bench->platform.queueSync(utc("2026-11-24T12:00:21Z"), MonotonicBaseUs + 32000000LL);
-    const NivaloOperation third = command(45U, "{\"on\":true}");
-    V11_CHECK(bench->servicePass(&third) && bench->acks() == "{45 failed clock_unsynced deferred}", bench->acks());
-    // A fresh trusted one does (it reaches the instant the trusted timeline had reached).
-    bench->clearLog();
-    bench->platform.queueSync(utc("2026-11-24T12:00:40Z"), MonotonicBaseUs + 40000000LL);
-    bench->platform.pump();
-    V11_CHECK(!bench->platform.trustLost(), "a fresh trusted synchronisation did not restore trust");
-    const NivaloOperation fourth = command(46U, "{\"on\":true}");
-    V11_CHECK(bench->servicePass(&fourth) && bench->sketchPass() && gpio.writes == 1 && bench->servicePass() &&
-                  bench->acks() == "{46 accepted}{46 succeeded \"Light on\"}",
-              bench->acks());
-    checked++;
+    context() = "samples are judged in arrival order, none dropped: a backward step after a sample past the deadline "
+                "keeps the clock untrusted (the reviewer's sequence, expiry 12:05:20)";
+    {
+        reset(setLight, holder);
+        const NivaloOperation later = command(43U, "{\"on\":true}", "2026-11-24T12:05:20Z");
+        V11_CHECK(bench->servicePass(&later), "service pass refused");
+        // 12:05:10 (trusted, the deadline 10 s away), four at 12:00:31 (a step back of almost five
+        // minutes), then 12:00:32: in order, the clock stays untrusted until UTC reaches 12:05:10 again.
+        bench->platform.queueSync(utc("2026-11-24T12:05:10Z"), MonotonicBaseUs + 31000000LL);
+        for (int i = 0; i < 4; i++) bench->platform.queueSync(utc("2026-11-24T12:00:31Z"), MonotonicBaseUs + 31000000LL);
+        bench->platform.queueSync(utc("2026-11-24T12:00:32Z"), MonotonicBaseUs + 32000000LL);
+        bench->platform.setClock(at(33));
+        V11_CHECK(bench->sketchPass() && gpio.writes == 0, "the handler ran on an untrusted clock");
+        V11_CHECK(bench->servicePass() && bench->acks() == "{43 accepted}{43 failed clock_unsynced deferred}",
+                  bench->acks());
+        // The next command is refused at its claim, until a sample reaches 12:05:10 again.
+        bench->clearLog();
+        const NivaloOperation next = command(44U, "{\"on\":true}", "2026-11-24T12:10:00Z");
+        V11_CHECK(bench->servicePass(&next) && bench->acks() == "{44 failed clock_unsynced deferred}", bench->acks());
+        bench->clearLog();
+        bench->platform.queueSync(utc("2026-11-24T12:05:12Z"), MonotonicBaseUs + 34000000LL);
+        bench->platform.setClock(reading("2026-11-24T12:05:13Z", 35));
+        const NivaloOperation third = command(45U, "{\"on\":true}", "2026-11-24T12:10:00Z");
+        V11_CHECK(bench->servicePass(&third) && bench->sketchPass() && gpio.writes == 1 && bench->servicePass() &&
+                      bench->acks() == "{45 accepted}{45 succeeded \"Light on\"}",
+                  bench->acks());
+        checked++;
+    }
 
-    context() = "a sample that puts UTC past expiresAt shortens the deadline as it arrives: evicting it from the queue "
-                "loses nothing (the reviewer's sequence)";
+    context() = "a sample that puts UTC past expiresAt shortens the deadline as it arrives";
     reset(setLight, holder);
     V11_CHECK(bench->servicePass(&on), "service pass refused");
-    // It says UTC is 10 s past expiresAt; four more that say it is not evict it from the queue.
     bench->platform.queueSync(utc("2026-11-24T12:05:10Z"), MonotonicBaseUs + 31000000LL);
-    for (int i = 0; i < 4; i++) bench->platform.queueSync(utc("2026-11-24T12:00:31Z"), MonotonicBaseUs + 31000000LL);
-    V11_CHECK(bench->platform.trustLost(), "the queue did not overflow");
-    // The service judges the four left; then a fresh trusted synchronisation restores trust.
-    bench->platform.pump();
-    bench->platform.queueSync(utc("2026-11-24T12:00:32Z"), MonotonicBaseUs + 32000000LL);
-    bench->platform.pump();
-    V11_CHECK(!bench->platform.trustLost(), "trust was not restored");
-    bench->platform.setClock(at(33));
+    bench->platform.setClock(reading("2026-11-24T12:05:11Z", 32));
     V11_CHECK(bench->sketchPass() && gpio.writes == 0, "the expired command ran");
     V11_CHECK(bench->servicePass() && bench->acks() == "{43 accepted}{43 failed expired}", bench->acks());
     checked++;
-
     context() = "deadlines are microseconds from the anchor: a 1 ms backward step does not revive a command (claim "
                 "999 us after the sync, expiry 10 ms after it; the reviewer's numbers)";
     {
@@ -1230,6 +1205,71 @@ int identityChange()
     reset(setLight, holder);
     V11_CHECK(bench->handoff->readyForIdentityChange() && bench->acks().empty(), bench->acks());
     checked++;
+    return checked;
+}
+// --- Results are never pushed out, and samples never reach a device that is gone -----------------
+
+// An owner of the clock's observer, as NivaloDevice: the samples it was given, by address only.
+std::vector<const void *> sampledOwners;
+struct ClockOwner
+{
+    static void sample(void *context, int64_t, int64_t) { sampledOwners.push_back(context); }
+};
+
+int resultsAndObservers()
+{
+    int checked = 0;
+    std::unique_ptr<Bench> holder;
+
+    context() = "a command is not consumed while there is no room for its ACKs; a repeat is still answered";
+    reset(setLight, holder);
+    const NivaloOperation on = command(43U, "{\"on\":true}");
+    V11_CHECK(bench->servicePass(&on) && bench->sketchPass() && bench->servicePass(), "43 did not run");
+    bench->clearLog();
+    bench->platform.room = false;
+    const NivaloOperation next = command(44U, "{\"on\":false}");
+    V11_CHECK(bench->servicePass(&next) && bench->acks().empty() && bench->platform.journal.highWater == 43U &&
+                  bench->executor->offeredToken() == 0U,
+              "44 was consumed without room for its ACKs: " << bench->acks());
+    V11_CHECK(bench->servicePass(&on) && bench->acks() == "{43 succeeded \"Light on\"}", "the repeat: " << bench->acks());
+    bench->clearLog();
+    bench->platform.room = true;
+    V11_CHECK(bench->servicePass(&next) && bench->sketchPass() && bench->servicePass() &&
+                  bench->acks() == "{44 accepted}{44 succeeded \"Light off\"}",
+              bench->acks());
+    checked++;
+
+    context() = "a device whose start failed and that was destroyed is never reached by a later sample";
+    {
+        NivaloSampledClock clock;
+        sampledOwners.clear();
+        ClockOwner *owner = new ClockOwner();
+        const void *address = owner;
+        // Started: observed.
+        clock.observe(&ClockOwner::sample, owner);
+        clock.arrive(utc("2026-11-24T12:00:00Z") * 1000LL, MonotonicBaseUs);
+        V11_CHECK(sampledOwners.size() == 1U && sampledOwners[0] == address, "the started owner was not observed");
+        // A later start fails: it forgets itself; then it is destroyed, and a sample arrives.
+        clock.forget(owner);
+        delete owner;
+        clock.arrive(utc("2026-11-24T12:00:01Z") * 1000LL, MonotonicBaseUs + 1000000LL);
+        V11_CHECK(sampledOwners.size() == 1U && !clock.observedBy(const_cast<void *>(address)),
+                  "a sample reached a destroyed owner");
+        checked++;
+    }
+
+    context() = "an old owner's forget leaves a newer owner observed";
+    {
+        NivaloSampledClock clock;
+        sampledOwners.clear();
+        ClockOwner first, second;
+        clock.observe(&ClockOwner::sample, &first);
+        clock.observe(&ClockOwner::sample, &second);
+        clock.forget(&first);
+        clock.arrive(utc("2026-11-24T12:00:00Z") * 1000LL, MonotonicBaseUs);
+        V11_CHECK(sampledOwners.size() == 1U && sampledOwners[0] == &second, "the newer owner lost its observer");
+        checked++;
+    }
     return checked;
 }
 // --- Arguments of the wrong type, missing or out of range never reach the output ----------------
@@ -1415,6 +1455,7 @@ int main()
     checked += handlerBudget();
     checked += clockUnderOneLock();
     checked += identityChange();
+    checked += resultsAndObservers();
     checked += argumentTyping();
     checked += replyMessages();
     checked += registryCopies();
