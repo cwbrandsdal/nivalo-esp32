@@ -34,6 +34,14 @@ public:
     NivaloMailbox(const NivaloMailbox &) = delete;
     NivaloMailbox &operator=(const NivaloMailbox &) = delete;
 
+    // The posting task only: count more records would fit now.
+    bool room(uint32_t count) const
+    {
+        return static_cast<uint32_t>(_posted.load(std::memory_order_relaxed) - _taken.load(std::memory_order_acquire)) +
+                   count <=
+               Capacity;
+    }
+
     // The posting task only.
     bool post(const Record &record)
     {

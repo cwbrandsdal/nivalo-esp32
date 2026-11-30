@@ -66,18 +66,19 @@ namespace
 class OtaPhaseWait : public NivaloHandoffWait
 {
 public:
-    OtaPhaseWait(NivaloExecutor &executor, void (*serve)(void *context), void *context)
+    OtaPhaseWait(NivaloExecutor &executor, void (*serve)(void *context, bool session), void *context)
         : _executor(executor), _serve(serve), _context(context)
     {
     }
     bool permitted() override { return _executor.deadlinePermits(); }
-    void service() override
+    void service(NivaloOtaPhase phase) override
     {
-        // The session, presence and duplicate answers, as a download keeps them; then the sketch's
+        // STARTING: the session, presence and duplicate answers, as a download keeps them.
+        // RESTARTING: only the watchdog, since a reconnect could hold the restart. Then the sketch's
         // task gets the CPU (the C3 has one core).
         if (millis() - _lastServiceMs >= ServiceIntervalMs)
         {
-            _serve(_context);
+            _serve(_context, phase == NIVALO_OTA_PHASE_STARTING);
             _lastServiceMs = millis();
         }
         delay(5);
@@ -87,7 +88,7 @@ public:
 private:
     static constexpr unsigned long ServiceIntervalMs = 250UL;
     NivaloExecutor &_executor;
-    void (*_serve)(void *context);
+    void (*_serve)(void *context, bool session);
     void *_context;
     unsigned long _lastServiceMs = 0UL;
 };
@@ -102,7 +103,14 @@ bool NivaloDevice::Platform::otaPhase(NivaloOtaPhase phase)
         // RESTARTING, so the wait's service answers duplicates without starting anything; FAILED
         // comes after the job has ended and is not waited for.
         OtaPhaseWait wait(
-            _device._executor, [](void *context) { static_cast<NivaloDevice *>(context)->serviceWhileBusy(); },
+            _device._executor,
+            [](void *context, bool session) {
+                NivaloDevice &device = *static_cast<NivaloDevice *>(context);
+                if (session)
+                    device.serviceWhileBusy();
+                else
+                    device.feedWatchdog();
+            },
             &_device);
         return _device._handoff->handOffPhase(phase, wait);
     }

@@ -127,10 +127,14 @@ bool NivaloHandoff::handOffPhase(NivaloOtaPhase phase, NivaloHandoffWait &wait)
         _phasesNumbered = 1U;
     }
     const Phase record = {phase, _phasesNumbered};
-    bool posted = _phases.post(record);
+    // STARTING goes in only with room for the phase that ends its job (FAILED or RESTARTING), so
+    // that one always fits: the sketch never hears a STARTING without its end.
+    const uint32_t needed = phase == NIVALO_OTA_PHASE_STARTING ? 2U : 1U;
+    bool posted = _phases.room(needed) && _phases.post(record);
     if (phase == NIVALO_OTA_PHASE_FAILED)
     {
-        // A full mailbox drops it: only a sketch that runs no phase at all lets one fill up.
+        // Not waited for. It fits whenever its job's STARTING went in; one that does not fit ends
+        // a job whose STARTING never did either.
         return posted;
     }
     const uint32_t startedMs = wait.nowMs();
@@ -138,7 +142,7 @@ bool NivaloHandoff::handOffPhase(NivaloOtaPhase phase, NivaloHandoffWait &wait)
     {
         if (!posted)
         {
-            posted = _phases.post(record);
+            posted = _phases.room(needed) && _phases.post(record);
         }
         if (posted && static_cast<int32_t>(_phaseDone.load(std::memory_order_acquire) - record.number) >= 0)
         {
@@ -153,7 +157,7 @@ bool NivaloHandoff::handOffPhase(NivaloOtaPhase phase, NivaloHandoffWait &wait)
         {
             return false;
         }
-        wait.service();
+        wait.service(phase);
     }
 }
 
@@ -184,12 +188,18 @@ bool NivaloHandoff::completionApplies(const NivaloHandoffCompletion &completion)
 
 bool NivaloHandoff::runOffered()
 {
-    // Seen offered (acquire), every phase posted before the offer is visible: one that waits runs
-    // first, on a later pass.
     uint8_t expected = OFFERED;
-    if (_executor == NULL || _state.load(std::memory_order_acquire) != OFFERED || !_phases.empty() ||
+    if (_executor == NULL ||
         !_state.compare_exchange_strong(expected, (uint8_t)TAKEN, std::memory_order_acquire, std::memory_order_relaxed))
     {
+        return false;
+    }
+    // Taken (acquire), every phase posted before this offer is visible. One that waits runs first,
+    // on a later pass: the offer is put back untouched. While it is TAKEN, the service cannot
+    // withdraw it, and nothing has started yet.
+    if (!_phases.empty())
+    {
+        _state.store(OFFERED, std::memory_order_release);
         return false;
     }
     Returned returned;

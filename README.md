@@ -438,8 +438,12 @@ void onOta(NivaloOtaPhase phase) {
   rejected, expired). Keep the outputs safe: a failed update alone never rearms
   anything.
 - `NIVALO_OTA_PHASE_RESTARTING`: the board restarts next. The restart waits up
-  to 2 s for the callback; `setup()` brings the outputs up safe again either
-  way.
+  to 2 s for the callback, feeding only the watchdog meanwhile; `setup()` brings
+  the outputs up safe again either way.
+
+Every STARTING the callback hears is followed by its job's end (FAILED or
+RESTARTING): the service hands a STARTING over only once there is room for
+that end too.
 
 The update itself (download, verification, the pending record, the fresh clock
 check and the single activation) runs on the service task, as before. The
@@ -1511,7 +1515,8 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
     sketch stalls; a job that can no longer be activated meanwhile is never
     downloaded, and its phases still arrive in order; FAILED isn't waited for,
     and a command offered after it runs after it; RESTARTING is waited for
-    only 2 s; a callback that doesn't return is bounded like a handler;
+    only 2 s, feeding only the watchdog; a STARTING always has room for its
+    end; a callback that doesn't return is bounded like a handler;
   - a command isn't consumed while there is no room for its ACKs (a repeat is
     still answered), and the last free ACK slot is kept for the active
     command's result; after shutdown a command is refused until a full start;

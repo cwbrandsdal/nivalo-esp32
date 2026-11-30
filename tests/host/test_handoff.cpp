@@ -1381,9 +1381,12 @@ struct OtaWait : NivaloHandoffWait
     std::atomic<uint32_t> now{0U};
     int atServiceIndex = -1;
     std::function<void()> atService;
+    // Each look's service was for a RESTARTING (watchdog only, NivaloDevice's OtaPhaseWait).
+    std::atomic<int> restartingServices{0};
     bool permitted() override { return services.load() < permittedFor.load(); }
-    void service() override
+    void service(NivaloOtaPhase phase) override
     {
+        if (phase == NIVALO_OTA_PHASE_RESTARTING) restartingServices.fetch_add(1);
         const int index = services.fetch_add(1);
         now.fetch_add(100U);
         if (index == atServiceIndex && atService) atService();
@@ -1459,8 +1462,35 @@ int otaPhases()
                   "the sketch ran it at the fourth look: " << otaEventsText());
         OtaWait stalled;
         V11_CHECK(!bench->handoff->handOffPhase(NIVALO_OTA_PHASE_RESTARTING, stalled) &&
-                      stalled.now.load() == NivaloHandoff::RestartingWaitMs,
+                      stalled.now.load() == NivaloHandoff::RestartingWaitMs &&
+                      stalled.restartingServices.load() == stalled.services.load(),
                   "a stalled sketch held the restart " << stalled.now.load() << " ms");
+        checked++;
+    }
+
+    context() = "a STARTING goes in only with room for its job's end: the sketch never hears one without it";
+    {
+        reset(setLight, holder);
+        otaEvents.clear();
+        // Two jobs expire while the sketch stalls; their phases fill the mailbox (4).
+        for (int job = 0; job < 2; job++)
+        {
+            OtaWait wait;
+            wait.permittedFor.store(1);
+            (void)bench->handoff->handOffPhase(NIVALO_OTA_PHASE_STARTING, wait);
+            V11_CHECK(bench->handoff->handOffPhase(NIVALO_OTA_PHASE_FAILED, wait), "job " << job << "'s FAILED was dropped");
+        }
+        // The sketch runs one; a third job expires before it runs another.
+        V11_CHECK(sketchLoop(), "no phase waited");
+        OtaWait third;
+        third.permittedFor.store(3);
+        V11_CHECK(!bench->handoff->handOffPhase(NIVALO_OTA_PHASE_STARTING, third), "the third job was not refused");
+        (void)bench->handoff->handOffPhase(NIVALO_OTA_PHASE_FAILED, third);
+        while (sketchLoop())
+        {
+        }
+        V11_CHECK(otaEventsText() == "starting failed starting failed failed",
+                  "a STARTING without its end: " << otaEventsText());
         checked++;
     }
 

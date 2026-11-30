@@ -70,9 +70,10 @@ public:
     virtual ~NivaloHandoffWait() {}
     // A fresh reading against the job's deadline (NivaloExecutor::deadlinePermits()).
     virtual bool permitted() = 0;
-    // The service's own work between looks (the watchdog, the session, answers to duplicates),
-    // then a yield to the sketch's task.
-    virtual void service() = 0;
+    // The service's own work between looks for phase, then a yield to the sketch's task. For
+    // STARTING: the watchdog, the session and answers to duplicates, as during a download. For
+    // RESTARTING: the watchdog only, so nothing (a reconnect) holds the restart.
+    virtual void service(NivaloOtaPhase phase) = 0;
     virtual uint32_t nowMs() = 0;
 };
 
@@ -125,9 +126,9 @@ public:
     bool readyForIdentityChange();
     // Inside the executor's OTA step (NivaloExecutorPlatform::otaPhase()): hands phase to the
     // sketch's OTA callback, after any phase before it.
-    // - STARTING: true once the sketch has run it; until then wait.service() between looks. False,
-    //   at once, when wait.permitted() fails: the job can no longer be activated, so nothing may be
-    //   downloaded.
+    // - STARTING: posted once the mailbox also has room for the phase that ends the job; true once
+    //   the sketch has run it; until then wait.service() between looks. False, at once, when
+    //   wait.permitted() fails: the job can no longer be activated, so nothing may be downloaded.
     // - RESTARTING: waits up to RestartingWaitMs.
     // - FAILED: not waited for (the job has ended, and wait.service() must not run).
     bool handOffPhase(NivaloOtaPhase phase, NivaloHandoffWait &wait);
