@@ -29,5 +29,6 @@
 #endif
 
 // Firmware trust anchors (public keys) come from the SDK per environment
-// (src/NivaloFirmwareTrust.h, selected in nivalo_firmware_trust.h), not from here. Plain NVS is allowed by the build
-// environment (NIVALO_ALLOW_PLAINTEXT_NVS in platformio.ini).
+// (src/NivaloFirmwareTrust.h, selected in nivalo_firmware_trust.h), not from
+// here. Plain NVS is allowed by the build environment
+// (NIVALO_ALLOW_PLAINTEXT_NVS in platformio.ini).
