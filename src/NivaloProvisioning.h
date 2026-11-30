@@ -11,23 +11,9 @@
 #include "NivaloCliFrame.h"
 #include "NivaloCliTransaction.h"
 #include "NivaloConsole.h"
+#include "NivaloCredentials.h"
 #include "NivaloDeviceStore.h"
-
-struct NivaloRuntimeCredentials
-{
-    String wifiSsid, wifiPassword;
-    String deviceId, mqttHost, mqttClientId, mqttUsername, mqttPassword, mqttCaCertificate;
-    uint16_t mqttPort = 8883;
-    String devicePrivateKeyPem, claimCodeSha256;
-    bool valid() const;
-};
-
-struct NivaloPendingClaimAttempt
-{
-    String wifiSsid, wifiPassword, claimCode, attemptId, nonce;
-    String publicKeyPem, privateKeyPem, mqttCredential, credentialSha256, signatureBase64;
-    bool valid() const;
-};
+#include "NivaloProvisioningStoreCore.h"
 
 enum NivaloProvisioningState
 {
@@ -77,30 +63,28 @@ struct NivaloProvisioningConfig
 class NivaloProvisioningStore
 {
 public:
-    bool begin(bool allowPlaintextNvs);
+    bool begin(bool allowPlaintextNvs) { return _core.begin(allowPlaintextNvs); }
     // Where damaged records are reported; NULL reports nothing. Reporting changes no result.
     void setConsole(NivaloConsole *console) { _console = console; }
-    // The active A/B slot (NivaloCredentialSlots.h).
+    // The NVS reads and writes are NivaloProvisioningStoreCore (main's code, unchanged).
     bool load(NivaloRuntimeCredentials &credentials);
-    bool commit(const NivaloRuntimeCredentials &credentials);
+    bool commit(const NivaloRuntimeCredentials &credentials) { return _core.commit(credentials); }
     // The pending claim attempt, which is also the recovery marker of a claim commit: OK, MISSING
     // (never written, or superseded), CORRUPT or UNREADABLE (a failed read is never absence).
-    NivaloStoreRead loadPending(NivaloPendingClaimAttempt &attempt);
-    bool savePending(const NivaloPendingClaimAttempt &attempt);
-    bool clearPending();
+    NivaloStoreRead loadPending(NivaloPendingClaimAttempt &attempt) { return _core.loadPending(attempt); }
+    bool savePending(const NivaloPendingClaimAttempt &attempt) { return _core.savePending(attempt); }
+    bool clearPending() { return _core.clearPending(); }
     // A staged CLI transaction (manual credentials for an identity whose protocol state exists).
     bool loadCliStaged(NivaloRuntimeCredentials &credentials);
-    bool stageCli(const NivaloRuntimeCredentials &credentials);
-    bool clearCliStaged();
-    bool clear();
+    bool stageCli(const NivaloRuntimeCredentials &credentials) { return _core.stageCli(credentials); }
+    bool clearCliStaged() { return _core.clearCliStaged(); }
+    bool clear() { return _core.clear(); }
     // True only when the credential namespace is actually encrypted (NVS encryption with its key
     // partition, under flash encryption), never because of the flash-encryption eFuse alone.
-    bool storageProtected() const;
+    bool storageProtected() const { return _core.storageProtected(); }
 private:
-    Preferences _preferences;
+    NivaloProvisioningStoreCore<Preferences> _core;
     NivaloConsole *_console = NULL;
-    bool _opened = false;
-    bool _protected = false;
 };
 
 class NivaloProvisioning

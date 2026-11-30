@@ -2,43 +2,30 @@
 #define NIVALO_CONSOLE_H
 
 // Human-readable status lines on the serial console: a boot banner, one line per phase change and
-// OTA progress. They share the port with the CLI's NDJSON frames and must never delay one, so:
+// OTA progress. They share the port with the CLI's NDJSON frames and must never delay or break
+// one, so (NivaloConsoleQueue.h):
 // - a line is formatted whole, with its line ending, into a small queue, and that is all the
 //   reporting code does: it never writes to the port, waits or calls back;
 // - service() (from loop()) and pump() write to Serial only as many bytes as it accepts at once
 //   (availableForWrite()), so nothing waits for the port or a USB host. A full queue drops whole
 //   lines; once the queue drains the number dropped is printed, with the banner and the current
 //   phases again;
-// - before a CLI frame, nivaloConsoleBeforeFrame() tells the frame writer whether a line is partly
-//   written, so the frame is written in one piece that starts with a line end then; queued lines
-//   wait behind the frame;
+// - while a provisioning CLI session is active on a port (from the first CLI byte read there
+//   until a few seconds pass with no CLI traffic and no reply owed) nothing of the console's is
+//   written to that port, and each CLI reply is one complete frame in one write;
 // - a sink or another output is called only from service(), never from inside an operation.
-// Lines start with "Nivalo ", never '{', and have control bytes replaced, so one can never break
-// into a frame. Secrets (Wi-Fi password, claim and setup codes, MQTT password, keys, signed URLs)
-// are never passed in; URLs are reduced to their host (nivaloUrlHost()).
+// Lines start with "Nivalo ", never '{', and have control bytes replaced, so one can never be
+// taken for a frame. Secrets (Wi-Fi password, claim and setup codes, MQTT password, keys, signed
+// URLs) are never passed in; URLs are reduced to their host (nivaloUrlHost()).
 
 #include <Arduino.h>
 #include <stdarg.h>
 
-#include "NivaloCliReply.h"
+#include "NivaloConsoleQueue.h"
 #include "NivaloUrlHost.h"
 
 // The library release (library.json and library.properties), shown in the boot banner.
 #define NIVALO_LIBRARY_VERSION "0.2.0"
-
-enum NivaloLogLevel
-{
-    NIVALO_LOG_OFF = 0,
-    // The board cannot go on by itself: a person has to act.
-    NIVALO_LOG_ERROR = 1,
-    // Something failed and is retried.
-    NIVALO_LOG_WARNING = 2,
-    // The banner, phase changes and OTA progress (the default).
-    NIVALO_LOG_INFO = 3
-};
-
-// Receives each line without a line ending, from service() in loop().
-typedef void (*NivaloLogSink)(NivaloLogLevel level, const char *line, void *context);
 
 struct NivaloLogConfig
 {
@@ -67,7 +54,7 @@ class NivaloConsole
 {
 public:
     // Longest line, without its line ending; longer ones are cut.
-    static const size_t LineCapacity = 224U;
+    static const size_t LineCapacity = NivaloLineQueue<Print>::LineCapacity;
 
     void configure(const NivaloLogConfig &config);
     bool enabled(NivaloLogLevel level) const;
@@ -97,12 +84,13 @@ private:
     uint32_t _replayed = 0U;
 };
 
-// A CLI frame is about to be written to port. True when a diagnostic line was partly written
-// there: it is taken off the queue (its rest dropped and counted) and the caller must start the
-// frame with a line end in the same write as the frame, so the two can only be lost together.
-bool nivaloConsoleBeforeFrame(Print *port);
-// The port with an unfinished line left by a reply cut short (NivaloCliReply). The console writes
-// the line end there before its next line; the next reply does the same.
-NivaloOpenLine &nivaloConsoleOpenLine();
+// The provisioning CLI on port: bytes were read there. Starts or extends its session.
+void nivaloConsoleCliTraffic(Print *port);
+// Whether a CLI reply is still owed on port (a CLI claim in progress): the session lasts until it
+// is written.
+void nivaloConsoleCliOwesReply(Print *port, bool owed);
+// One CLI reply on port in one write (NivaloLineQueue::writeReply()): frame[0] is spare for a line
+// end, frame[1] to frame[length - 1] the JSON and its '\n'. true when it went out whole.
+bool nivaloConsoleWriteReply(Print *port, char *frame, size_t length);
 
 #endif

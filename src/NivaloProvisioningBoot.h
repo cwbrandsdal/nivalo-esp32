@@ -1,9 +1,8 @@
 #ifndef NIVALO_PROVISIONING_BOOT_H
 #define NIVALO_PROVISIONING_BOOT_H
 
-// How NivaloProvisioning::begin() continues from what the store reads, after any USB provisioning
-// stage was finished: the decision of nivalo-esp32 main at 15a7fbd, unchanged, in a form the host
-// tests run against a copy of that version.
+// How NivaloProvisioning::begin() continues from what the store reads: the decision of nivalo-esp32
+// main at 15a7fbd, unchanged, in a form the host tests run against a copy of that version.
 
 #include "NivaloJournal.h"
 
@@ -11,9 +10,13 @@ namespace NivaloProvisioningBoot
 {
 enum Start
 {
+    // An interrupted USB provisioning could not be finished (a restart runs it again).
+    USB_RECOVERY_FAILED = 0,
+    // An interrupted USB provisioning was finished: connect with its credentials.
+    USB_RECOVERED,
     // A pending claim, possibly the recovery marker of a claim commit, cannot be read, and there
     // is no saved identity whose protocol state reads back to carry on without it.
-    PENDING_UNREADABLE = 0,
+    PENDING_UNREADABLE,
     // A committed claim could not be finished (protocol state or pending cleanup).
     CLAIM_CLEANUP_FAILED,
     // A committed claim was finished: connect with the saved credentials.
@@ -26,12 +29,14 @@ enum Start
     UNCLAIMED
 };
 
-// Operations: loadCredentials() and protocolStateReady(), pendingWasCommitted(),
-// prepareClaimedState() and clearPending() return bool; loadPending() returns NivaloStoreRead.
-// Each is called only where the decision needs it, in this order.
+// Operations: loadCliStaged(), finishCliStage(), loadCredentials(), protocolStateReady(),
+// pendingWasCommitted(), prepareClaimedState() and clearPending() return bool; loadPending()
+// returns NivaloStoreRead. Each is called only where the decision needs it, in this order.
 template <typename Operations>
 Start decide(Operations &operations)
 {
+    // A USB provisioning stage left by a reset comes first, and is all this start does.
+    if (operations.loadCliStaged()) return operations.finishCliStage() ? USB_RECOVERED : USB_RECOVERY_FAILED;
     const bool hasCredentials = operations.loadCredentials();
     const NivaloStoreRead pending = operations.loadPending();
     const bool hasPending = pending == NIVALO_STORE_OK;

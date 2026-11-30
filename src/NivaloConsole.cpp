@@ -7,37 +7,16 @@
 
 namespace
 {
-// One queued line: the text, its "\r\n" and a NUL; where it goes; how much of it Serial has taken.
-struct QueuedLine
+// Serial as the queue writes it: never more than it accepts at once.
+struct SerialPort
 {
-    Print *output;
-    NivaloLogSink sink;
-    void *sinkContext;
-    NivaloLogLevel level;
-    uint16_t textLength;
-    uint16_t length;
-    uint16_t written;
-    char text[NivaloConsole::LineCapacity + 3U];
+    int availableForWrite() { return Serial.availableForWrite(); }
+    size_t write(const uint8_t *bytes, size_t length) { return Serial.write(bytes, length); }
 };
 
-// Enough for a boot (banner, setup phases) or an OTA (accepted, three progress steps, verified,
-// selected) between two drains; about 1.9 KB.
-const size_t QueueCapacity = 8U;
-QueuedLine queue[QueueCapacity];
-size_t queueHead = 0U;
-size_t queueCount = 0U;
-
-// Whole lines dropped (a full queue, or the rest of a line cut short by a CLI frame) since the
-// last notice, and where the last one was going.
-uint32_t droppedLines = 0U;
-Print *droppedOutput = NULL;
-NivaloLogSink droppedSink = NULL;
-void *droppedSinkContext = NULL;
-// Advanced when a notice is queued; every console then queues its banner and phase again.
-uint32_t replayGeneration = 0U;
-
-// A reply cut short on a port: the next line there starts with a line end.
-NivaloOpenLine openLine;
+NivaloLineQueue<Print> queue;
+NivaloCliSession cliSession;
+SerialPort serialPortWriter;
 
 // FNV-1a of the last queued line: the same line straight after it is not queued again, so a step
 // that is retried and fails the same way prints once.
@@ -57,172 +36,36 @@ uint32_t hashLine(const char *text)
     return hash == 0U ? 1U : hash;
 }
 
-// "Nivalo " and the formatted text, cut to capacity. Control bytes (an SSID may hold any) become
-// '?', so the text is always exactly one line.
-void formatLine(char *output, size_t capacity, const char *format, va_list arguments)
-{
-    static const char Prefix[] = "Nivalo ";
-    const size_t prefix = sizeof(Prefix) - 1U;
-    memcpy(output, Prefix, prefix);
-    output[prefix] = '\0';
-    vsnprintf(output + prefix, capacity - prefix, format, arguments);
-    for (char *cursor = output; *cursor != '\0'; ++cursor)
-    {
-        const unsigned char value = static_cast<unsigned char>(*cursor);
-        if (value < 0x20U || value == 0x7FU)
-        {
-            *cursor = '?';
-        }
-    }
-}
-
 void formatInto(char *output, size_t capacity, const char *format, ...) __attribute__((format(printf, 3, 4)));
 void formatInto(char *output, size_t capacity, const char *format, ...)
 {
     va_list arguments;
     va_start(arguments, format);
-    formatLine(output, capacity, format, arguments);
+    nivaloFormatLine(output, capacity, format, arguments);
     va_end(arguments);
 }
 
-void pushLine(Print *output, NivaloLogSink sink, void *sinkContext, NivaloLogLevel level, const char *text)
-{
-    if (queueCount == QueueCapacity)
-    {
-        droppedLines++;
-        droppedOutput = output;
-        droppedSink = sink;
-        droppedSinkContext = sinkContext;
-        return;
-    }
-    QueuedLine &line = queue[(queueHead + queueCount) % QueueCapacity];
-    size_t length = strlen(text);
-    if (length > NivaloConsole::LineCapacity - 1U)
-    {
-        length = NivaloConsole::LineCapacity - 1U;
-    }
-    memcpy(line.text, text, length);
-    line.text[length] = '\r';
-    line.text[length + 1U] = '\n';
-    line.text[length + 2U] = '\0';
-    line.output = output;
-    line.sink = sink;
-    line.sinkContext = sinkContext;
-    line.level = level;
-    line.textLength = (uint16_t)length;
-    line.length = (uint16_t)(length + 2U);
-    line.written = 0U;
-    queueCount++;
-}
-
-void popLine()
-{
-    queueHead = (queueHead + 1U) % QueueCapacity;
-    queueCount--;
-}
-
-// Serial takes only what it accepts now: a full port, an absent USB host or one that stopped
-// reading leaves the rest queued. Lines for a sink or another output are delivered only when
-// synchronous (from service()); until then they hold the lines behind them, keeping the order.
-void drain(bool synchronous)
-{
-    while (queueCount > 0U)
-    {
-        QueuedLine &line = queue[queueHead];
-        if (line.sink != NULL || line.output != serialPort())
-        {
-            if (!synchronous)
-            {
-                return;
-            }
-            // Taken off the queue first: the callee may queue lines or drain itself.
-            char text[NivaloConsole::LineCapacity + 3U];
-            memcpy(text, line.text, sizeof(text));
-            const NivaloLogSink sink = line.sink;
-            void *const sinkContext = line.sinkContext;
-            Print *const output = line.output;
-            const NivaloLogLevel level = line.level;
-            const size_t textLength = line.textLength;
-            const size_t length = line.length;
-            popLine();
-            if (sink != NULL)
-            {
-                text[textLength] = '\0';
-                sink(level, text, sinkContext);
-            }
-            else
-            {
-                output->write(reinterpret_cast<const uint8_t *>(text), length);
-            }
-            continue;
-        }
-        const int room = Serial.availableForWrite();
-        if (room <= 0)
-        {
-            return;
-        }
-        if (line.written == 0U && openLine.open(serialPort()))
-        {
-            // A reply was cut short here: end its line before this one starts.
-            static const uint8_t LineEnd[1] = {'\n'};
-            if (Serial.write(LineEnd, 1U) != 1U)
-            {
-                return;
-            }
-            openLine.take(serialPort());
-            continue;
-        }
-        size_t count = (size_t)(line.length - line.written);
-        if ((size_t)room < count)
-        {
-            count = (size_t)room;
-        }
-        line.written = (uint16_t)(line.written + Serial.write(reinterpret_cast<const uint8_t *>(line.text) + line.written, count));
-        if (line.written < line.length)
-        {
-            return;
-        }
-        popLine();
-    }
-    if (droppedLines > 0U)
-    {
-        char notice[NivaloConsole::LineCapacity];
-        formatInto(notice, sizeof(notice), "console: %lu line%s dropped while the port was busy; current status follows",
-                   (unsigned long)droppedLines, droppedLines == 1U ? "" : "s");
-        droppedLines = 0U;
-        pushLine(droppedOutput, droppedSink, droppedSinkContext, NIVALO_LOG_WARNING, notice);
-        replayGeneration++;
-    }
-}
+void drain(bool synchronous) { queue.drain(synchronous, serialPortWriter, serialPort(), cliSession, millis()); }
 } // namespace
 
-NivaloOpenLine &nivaloConsoleOpenLine() { return openLine; }
-
-bool nivaloConsoleBeforeFrame(Print *port)
+void nivaloConsoleCliTraffic(Print *port)
 {
-    if (queueCount == 0U)
-    {
-        return false;
-    }
-    QueuedLine &line = queue[queueHead];
-    if (line.sink != NULL || line.output != port || line.written == 0U)
-    {
-        return false;
-    }
-    // A complete line is popped as soon as its last byte is taken, so this one is cut short: the
-    // caller ends it in the same write as its frame. Its rest is dropped and counted.
-    droppedOutput = line.output;
-    droppedSink = NULL;
-    droppedSinkContext = NULL;
-    popLine();
-    droppedLines++;
-    return true;
+    if (port != NULL) cliSession.touch(port, millis());
 }
 
+void nivaloConsoleCliOwesReply(Print *port, bool owed)
+{
+    if (port != NULL) cliSession.owe(port, owed, millis());
+}
+
+bool nivaloConsoleWriteReply(Print *port, char *frame, size_t length)
+{
+    return port != NULL && queue.writeReply(port, cliSession, millis(), frame, length);
+}
 void NivaloConsole::configure(const NivaloLogConfig &config)
 {
     _config = config;
-    _replayed = replayGeneration;
+    _replayed = queue.generation();
 }
 
 bool NivaloConsole::enabled(NivaloLogLevel level) const
@@ -245,7 +88,7 @@ void NivaloConsole::vline(NivaloLogLevel level, const char *format, va_list argu
         return;
     }
     char text[LineCapacity];
-    formatLine(text, sizeof(text), format, arguments);
+    nivaloFormatLine(text, sizeof(text), format, arguments);
     enqueue(level, text, false);
 }
 
@@ -258,7 +101,7 @@ void NivaloConsole::state(NivaloLogLevel level, const char *format, ...)
     char text[LineCapacity];
     va_list arguments;
     va_start(arguments, format);
-    formatLine(text, sizeof(text), format, arguments);
+    nivaloFormatLine(text, sizeof(text), format, arguments);
     va_end(arguments);
     // Kept even when this level is filtered out, so a later return to it still counts as a change.
     if (strcmp(text, _state) == 0)
@@ -313,9 +156,9 @@ void NivaloConsole::banner(const NivaloBannerInfo &info)
 // console off nothing is ever queued, and these touch no port.
 void NivaloConsole::service()
 {
-    if (_config.level != NIVALO_LOG_OFF && _replayed != replayGeneration)
+    if (_config.level != NIVALO_LOG_OFF && _replayed != queue.generation())
     {
-        _replayed = replayGeneration;
+        _replayed = queue.generation();
         replay();
     }
     drain(true);
@@ -344,6 +187,6 @@ void NivaloConsole::enqueue(NivaloLogLevel level, const char *text, bool repeat)
         return;
     }
     lastLineHash = hash;
-    pushLine(_config.sink != NULL ? NULL : (_config.output != NULL ? _config.output : serialPort()), _config.sink,
-             _config.sinkContext, level, text);
+    queue.push(_config.sink != NULL ? NULL : (_config.output != NULL ? _config.output : serialPort()), _config.sink,
+               _config.sinkContext, level, text);
 }

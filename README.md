@@ -372,14 +372,18 @@ actually happened.
   once it drains, the board says how many were dropped and prints the banner
   and the current phase again. A `sink` or another `output` is called only
   from `loop()`, never inside an operation.
-- **CLI frames come first.** A CLI response is written before any queued line.
-  It starts with a line end when a console line was partly written on the
-  port or an earlier response there was cut short, so a frame always starts
-  on a line of its own. It is written within 100 ms (the deadline is checked
-  after every write); a response that cannot be finished in time is reported,
-  and the next thing written on that port starts with a line end, so nothing
-  ever continues it. Lines start with `Nivalo ` and have control bytes
-  replaced; the CLI ignores every line that is not its NDJSON response.
+- **The CLI has its port to itself.** While a provisioning CLI session is
+  active on a port (from the first CLI byte read there until 3 s pass with no
+  CLI traffic and no response owed; a USB claim keeps it open until its
+  response is written), nothing of the console's is written to that port. Its
+  lines are dropped, and once the session is over the board says how many and
+  prints the banner and the current phase again. Each CLI response is one
+  complete frame written in one call, on a line of its own: it starts with a
+  line end when a console line was partly written there or an earlier
+  response was cut short, and a response the port cuts short is reported and
+  never continued. Outside a session the console writes as above. Lines start
+  with `Nivalo ` and have control bytes replaced; the CLI ignores every line
+  that is not its NDJSON response.
 - **No flooding.** A line prints when something changes, not for every retry:
   a reconnect loop prints its reason once and once more when the back-off
   reaches its longest wait, and the same line is never queued twice in a row.
@@ -402,13 +406,15 @@ deviceConfig.log.sink = consoleLine;
 claimed again); `Esp32Only` retries only the first. The console line says
 which.
 
-Storage reads are not touched by the console: which slot is active, how a
-commit writes and how a boot continues are the previous code, call for call
-(`NivaloCredentialSlots.h`, `NivaloProvisioningBoot.h`), and a host test runs
-every boot state through both and compares every NVS call. The console only
-reports from values already read: a selected slot whose text is damaged
-("this start has none") and a damaged USB provisioning stage (ignored and
-kept, as before).
+Storage is not touched by the console: the credential records
+(`NivaloCredentials.cpp`), the store, the USB provisioning commit and the
+setup-code read (`NivaloProvisioningStoreCore.h`) and how a boot continues
+(`NivaloProvisioningBoot.h`) are the previous code, moved out of
+`NivaloProvisioning.cpp` so a host test runs every boot state through them and
+through a copy of the previous version and compares every NVS call. The
+console only reports from values already read: a selected slot whose text is
+damaged ("this start has none") and a damaged USB provisioning stage (ignored
+and kept, as before).
 
 **Known limitations, unchanged:** an erased or ordinarily claimed board still
 prints Arduino `Preferences` errors such as `nvs_get_str len fail: cliStage
@@ -417,6 +423,7 @@ without changing any outcome). A slot selector that is lost (NVS erases an
 entry whose CRC check fails, which then reads as not found), unreadable or not
 `A`/`B` falls back to slot A, and a selected slot that cannot be read counts as
 no saved credentials (issue #44).
+
 ## MQTT session (protocol v1.1)
 
 All topics are `nivalo/v1.1/devices/{deviceId}/{route}`: uplinks `telemetry`,
@@ -728,17 +735,22 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   stand-in for the native NVS API (`tests/host/fakes`) with injectable lookup
   and read errors: what a credential change may do to the journal and the boot
   counter, and unreadable floor, journal, pending and catalog records;
-- `nivalo_provisioning_store_tests`: the provisioning store (USB stage
-  recovery, slot selection, boot decision, commit, setup code) against a copy
-  of the previous version (`main` at 15a7fbd) on a model of Arduino-ESP32
+- `nivalo_provisioning_store_tests`: the provisioning store (credential
+  records, USB stage recovery and USB provisioning, slot selection, boot
+  decision, commit, setup code) against a copy of the previous version
+  (`main` at 15a7fbd, `tests/host/main_15a7fbd_provisioning.h`), both with the
+  real ArduinoJson and `NivaloDeviceStore` on a model of Arduino-ESP32
   Preferences over the same stand-in, for every boot state (fresh, interrupted
-  claim, rotations, lost, damaged or unreadable selectors and slots, USB stage,
-  pending claim, write failures): the same NVS calls in the same order, the
-  same results, logged errors and bytes; also console URLs reduced to their
-  host and MQTT hosts that are URLs refused;
-- `nivalo_cli_reply_tests`: CLI replies on a port that takes less than it is
-  given or nothing: the deadline holds on every partial write, and the next
-  reply after one cut short starts on a line of its own;- `nivalo_v11_claim_tests`: claim exchange responses through
+  claim, rotations, lost, damaged, invalid or unreadable selectors, slots,
+  stages and pending claims, protocol state missing, of another identity or
+  unreadable, write failures): the same NVS calls in the same order, the same
+  results, logged errors and bytes; also console URLs reduced to their host and
+  MQTT hosts that are URLs refused;
+- `nivalo_console_cli_tests`: the console and CLI responses on one shared
+  port: nothing of the console's during a CLI session (also while a response
+  is owed), every response a complete frame on a line of its own, nothing
+  continuing a frame or line cut short, and random interleavings of all of it;
+- `nivalo_v11_claim_tests`: claim exchange responses through
   `NivaloClaimResponse` (validation and credential extraction, with the
   response buffer wiped before any value is read).
 

@@ -1,0 +1,263 @@
+#ifndef NIVALO_PROVISIONING_STORE_CORE_H
+#define NIVALO_PROVISIONING_STORE_CORE_H
+
+// What NivaloProvisioning reads and writes in NVS, and the operations begin() and USB
+// provisioning recovery run on it: the code of nivalo-esp32 main at 15a7fbd, unchanged, as
+// templates over the Preferences type. The device instantiates them with Arduino Preferences; the
+// host tests instantiate the same code with a model of it and compare it, NVS call for NVS call,
+// with a copy of main (tests/host/main_15a7fbd_provisioning.h).
+
+#include <new>
+#include <nvs.h>
+#include <string.h>
+
+#ifdef ARDUINO
+#include <sdkconfig.h>
+#endif
+#if defined(CONFIG_NVS_ENCRYPTION)
+#include <esp_flash_encrypt.h>
+#include <esp_partition.h>
+#endif
+
+#include "NivaloCliProvisioningPolicy.h"
+#include "NivaloCliTransaction.h"
+#include "NivaloCredentials.h"
+#include "NivaloDeviceStore.h"
+#include "NivaloJournal.h"
+
+static const char NivaloCliStageTombstone[] = "superseded";
+static const char NivaloPendingClaimTombstone[] = "superseded";
+
+// A string of the namespace, read with the native API: Preferences reports a failed read as an
+// absent key. Only ESP_ERR_NVS_NOT_FOUND is MISSING.
+inline NivaloStoreRead nivaloReadNvsString(const char *space, const char *key, String &value)
+{
+    nvs_handle_t handle = 0;
+    const esp_err_t opened = nvs_open(space, NVS_READONLY, &handle);
+    if (opened != ESP_OK) return opened == ESP_ERR_NVS_NOT_FOUND ? NIVALO_STORE_MISSING : NIVALO_STORE_UNREADABLE;
+    size_t length = 0U;
+    const esp_err_t lookup = nvs_get_str(handle, key, NULL, &length);
+    NivaloStoreRead result = lookup == ESP_ERR_NVS_NOT_FOUND ? NIVALO_STORE_MISSING : NIVALO_STORE_UNREADABLE;
+    if (lookup == ESP_OK && length > 0U)
+    {
+        char *buffer = new (std::nothrow) char[length];
+        if (buffer != NULL)
+        {
+            size_t read = length;
+            if (nvs_get_str(handle, key, buffer, &read) == ESP_OK && read == length && buffer[length - 1U] == '\0')
+            {
+                value = buffer;
+                // A failed String allocation is a failed read too.
+                result = value.length() == length - 1U ? NIVALO_STORE_OK : NIVALO_STORE_UNREADABLE;
+            }
+            memset(buffer, 0, length);
+            delete[] buffer;
+        }
+    }
+    nvs_close(handle);
+    return result;
+}
+
+// Whether Preferences actually writes encrypted NVS. The flash-encryption eFuse alone says
+// nothing about it: NVS is never flash-encrypted, it needs NVS encryption with an nvs_keys
+// partition, which the Arduino-ESP32 2.0.17 prebuilt SDK does not enable.
+inline bool nivaloNvsEncrypted()
+{
+#if defined(CONFIG_NVS_ENCRYPTION)
+    return esp_flash_encryption_enabled() &&
+           esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS_KEYS, NULL) != NULL;
+#else
+    return false;
+#endif
+}
+
+// NivaloProvisioningStore's NVS part: main's methods, with _preferences and _opened public.
+template <typename Preferences>
+class NivaloProvisioningStoreCore
+{
+public:
+    Preferences _preferences;
+    bool _opened = false;
+    bool _protected = false;
+
+    bool begin(bool allowPlaintextNvs)
+    {
+        _protected = nivaloNvsEncrypted();
+        if (!_protected && !allowPlaintextNvs) return false;
+        _opened = _preferences.begin("nivalo-prov", false);
+        return _opened;
+    }
+    bool storageProtected() const { return _protected; }
+
+    // *slot (optional): the slot read. *damaged (optional): it held text that did not parse.
+    // Both only report what was read; the result is main's.
+    bool load(NivaloRuntimeCredentials &credentials, const char **slot = 0, bool *damaged = 0)
+    {
+        if (damaged != 0) *damaged = false;
+        if (!_opened) return false;
+        String active = _preferences.getString("active", "A");
+        if (slot != 0) *slot = active == "B" ? "slotB" : "slotA";
+        String value = _preferences.getString(active == "B" ? "slotB" : "slotA", "");
+        const bool loaded = value.length() > 0U && NivaloCredentialRecords::parseCredentials(value, credentials);
+        if (damaged != 0) *damaged = !loaded && value.length() > 0U;
+        return loaded;
+    }
+    bool commit(const NivaloRuntimeCredentials &credentials)
+    {
+        if (!_opened || !credentials.valid()) return false;
+        String current = _preferences.getString("active", "A");
+        const char *next = current == "A" ? "B" : "A";
+        const char *key = next[0] == 'B' ? "slotB" : "slotA";
+        String encoded = NivaloCredentialRecords::serializeCredentials(credentials);
+        if (_preferences.putString(key, encoded) != encoded.length() || _preferences.getString(key, "") != encoded)
+            return false;
+        if (_preferences.putString("active", next) != 1U || _preferences.getString("active", "") != next)
+            return false;
+        NivaloRuntimeCredentials committed;
+        return load(committed) && NivaloCredentialRecords::serializeCredentials(committed) == encoded;
+    }
+    bool clear() { return _opened && _preferences.clear(); }
+
+    NivaloStoreRead loadPending(NivaloPendingClaimAttempt &a)
+    {
+        a = NivaloPendingClaimAttempt();
+        if (!_opened) return NIVALO_STORE_UNREADABLE;
+        String encoded;
+        const NivaloStoreRead read = nivaloReadNvsString("nivalo-prov", "pending", encoded);
+        if (read != NIVALO_STORE_OK) return read;
+        // Superseded (cleared) is absent; anything else that does not parse is not.
+        if (encoded == NivaloPendingClaimTombstone) return NIVALO_STORE_MISSING;
+        if (NivaloCredentialRecords::parsePending(encoded, a)) return NIVALO_STORE_OK;
+        a = NivaloPendingClaimAttempt();
+        return NIVALO_STORE_CORRUPT;
+    }
+    bool savePending(const NivaloPendingClaimAttempt &a)
+    {
+        if (!_opened || !a.valid()) return false;
+        String encoded = NivaloCredentialRecords::serializePending(a);
+        return _preferences.putString("pending", encoded) == encoded.length() &&
+               _preferences.getString("pending", "") == encoded;
+    }
+    bool clearPending()
+    {
+        if (!_opened) return false;
+        const size_t length = sizeof(NivaloPendingClaimTombstone) - 1U;
+        return _preferences.putString("pending", NivaloPendingClaimTombstone) == length &&
+               _preferences.getString("pending", "") == NivaloPendingClaimTombstone;
+    }
+    // *read (optional): the text read, for reporting only.
+    bool loadCliStaged(NivaloRuntimeCredentials &credentials, String *read = 0)
+    {
+        if (!_opened) return false;
+        const String value = _preferences.getString("cliStage", NivaloCliStageTombstone);
+        if (read != 0) *read = value;
+        return NivaloCredentialRecords::parseCredentials(value, credentials);
+    }
+    bool stageCli(const NivaloRuntimeCredentials &credentials)
+    {
+        if (!_opened || !credentials.valid()) return false;
+        const String encoded = NivaloCredentialRecords::serializeCredentials(credentials);
+        return _preferences.putString("cliStage", encoded) == encoded.length() &&
+               _preferences.getString("cliStage", "") == encoded;
+    }
+    bool clearCliStaged()
+    {
+        if (!_opened) return false;
+        const size_t length = sizeof(NivaloCliStageTombstone) - 1U;
+        return _preferences.putString("cliStage", NivaloCliStageTombstone) == length &&
+               _preferences.getString("cliStage", "") == NivaloCliStageTombstone;
+    }
+};
+
+// NivaloProvisioning::loadSetupCode() of main: the per-unit setup code from the factory namespace.
+template <typename Preferences>
+bool nivaloLoadSetupCode(char code[17])
+{
+    Preferences factory;
+    if (!factory.begin("nivalo-fact", true))
+    {
+        return false;
+    }
+    const size_t length = factory.getString("setupCode", code, 17U);
+    factory.end();
+    return length == 17U && NivaloCliProvisioningPolicy::isSetupCode(code, 16U);
+}
+
+// finishCliProvisioning()'s operations for NivaloCliTransaction (main's local struct).
+template <typename Store>
+struct NivaloCliStageOperations
+{
+    Store &store;
+    NivaloDeviceStore &deviceState;
+    const NivaloRuntimeCredentials &replacement;
+    NivaloRuntimeCredentials committed;
+
+    bool stage() { return store.stageCli(replacement); }
+    bool commitActive() { return store.commit(replacement); }
+    bool supersedePendingClaim() { return store.clearPending(); }
+    bool verifyActive()
+    {
+        return store.load(committed) &&
+               NivaloCredentialRecords::serializeCredentials(committed) ==
+                   NivaloCredentialRecords::serializeCredentials(replacement);
+    }
+    // Inside the transaction: the stage is cleared only once this device ID's protocol state
+    // reads back. Manual credentials never initialize it.
+    bool prepareState()
+    {
+        const bool ready = deviceState.identityReady(replacement.deviceId.c_str());
+        deviceState.end();
+        return ready;
+    }
+    bool clearStage() { return store.clearCliStaged(); }
+};
+
+// main's finishCliProvisioning(): stage (stageFirst) or resume the USB provisioning transaction;
+// on success credentials is what was committed and read back.
+template <typename Store>
+bool nivaloFinishCliProvisioning(Store &store, NivaloDeviceStore &deviceState, const NivaloRuntimeCredentials &replacement,
+                                 bool stageFirst, NivaloRuntimeCredentials &credentials)
+{
+    NivaloCliStageOperations<Store> operations = {store, deviceState, replacement, NivaloRuntimeCredentials()};
+
+    if (!replacement.valid()) return false;
+    const bool completed = stageFirst
+                               ? NivaloCliTransaction::start(operations)
+                               : NivaloCliTransaction::resume(operations);
+    if (!completed) return false;
+    credentials = operations.committed;
+    return true;
+}
+
+// begin()'s operations for NivaloProvisioningBoot::decide(), with main's finishCliProvisioning(),
+// protocolStateReady() and prepareClaimedState().
+template <typename Store>
+struct NivaloBootOperations
+{
+    Store &store;
+    NivaloDeviceStore &deviceState;
+    NivaloRuntimeCredentials &credentials;
+    NivaloPendingClaimAttempt &attempt;
+    NivaloRuntimeCredentials cliStaged;
+
+    bool loadCliStaged() { return store.loadCliStaged(cliStaged); }
+    bool finishCliStage() { return nivaloFinishCliProvisioning(store, deviceState, cliStaged, false, credentials); }
+    bool loadCredentials() { return store.load(credentials); }
+    NivaloStoreRead loadPending() { return store.loadPending(attempt); }
+    bool protocolStateReady()
+    {
+        const bool ready = deviceState.identityReady(credentials.deviceId.c_str());
+        deviceState.end();
+        return ready;
+    }
+    bool pendingWasCommitted() { return NivaloCredentialRecords::pendingIdentityWasCommitted(credentials, attempt); }
+    bool prepareClaimedState()
+    {
+        const bool prepared = deviceState.initializeIdentity(credentials.deviceId.c_str());
+        deviceState.end();
+        return prepared;
+    }
+    bool clearPending() { return store.clearPending(); }
+};
+
+#endif

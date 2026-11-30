@@ -141,7 +141,7 @@ inline esp_err_t fakeNvsCommit(nvs_handle_t handle)
     return FakeNvs::instance().handles.count(handle) > 0U ? ESP_OK : ESP_ERR_NVS_INVALID_HANDLE;
 }
 
-inline esp_err_t nvs_get_blob(nvs_handle_t handle, const char *key, void *out, size_t *length)
+inline esp_err_t fakeNvsGetBlob(nvs_handle_t handle, const char *key, void *out, size_t *length)
 {
     const FakeNvs &nvs = FakeNvs::instance();
     const FakeNvs::Entry *entry = NULL;
@@ -172,7 +172,7 @@ inline esp_err_t nvs_get_blob(nvs_handle_t handle, const char *key, void *out, s
     return ESP_OK;
 }
 
-inline esp_err_t nvs_set_blob(nvs_handle_t handle, const char *key, const void *value, size_t length)
+inline esp_err_t fakeNvsSetBlob(nvs_handle_t handle, const char *key, const void *value, size_t length)
 {
     FakeNvs &nvs = FakeNvs::instance();
     std::string where;
@@ -238,7 +238,7 @@ inline esp_err_t fakeNvsSetStr(nvs_handle_t handle, const char *key, const char 
     return ESP_OK;
 }
 
-inline esp_err_t nvs_get_u32(nvs_handle_t handle, const char *key, uint32_t *value)
+inline esp_err_t fakeNvsGetU32(nvs_handle_t handle, const char *key, uint32_t *value)
 {
     const FakeNvs &nvs = FakeNvs::instance();
     const FakeNvs::Entry *entry = NULL;
@@ -256,7 +256,7 @@ inline esp_err_t nvs_get_u32(nvs_handle_t handle, const char *key, uint32_t *val
     return ESP_OK;
 }
 
-inline esp_err_t nvs_set_u32(nvs_handle_t handle, const char *key, uint32_t value)
+inline esp_err_t fakeNvsSetU32(nvs_handle_t handle, const char *key, uint32_t value)
 {
     FakeNvs &nvs = FakeNvs::instance();
     std::string where;
@@ -271,7 +271,7 @@ inline esp_err_t nvs_set_u32(nvs_handle_t handle, const char *key, uint32_t valu
     return ESP_OK;
 }
 
-inline esp_err_t nvs_erase_key(nvs_handle_t handle, const char *key)
+inline esp_err_t fakeNvsEraseKey(nvs_handle_t handle, const char *key)
 {
     FakeNvs &nvs = FakeNvs::instance();
     std::string where;
@@ -318,6 +318,41 @@ inline esp_err_t nvs_set_str(nvs_handle_t handle, const char *key, const char *v
 {
     const esp_err_t result = fakeNvsSetStr(handle, key, value);
     FakeNvs::instance().calls.push_back("write " + fakeNvsSpace(handle) + "/" + (key == NULL ? "" : key) + " " +
+                                        std::to_string(result));
+    return result;
+}
+inline esp_err_t nvs_get_blob(nvs_handle_t handle, const char *key, void *out, size_t *length)
+{
+    const esp_err_t result = fakeNvsGetBlob(handle, key, out, length);
+    FakeNvs::instance().calls.push_back(std::string(out == NULL ? "blob length " : "blob read ") + fakeNvsSpace(handle) +
+                                        "/" + (key == NULL ? "" : key) + " " + std::to_string(result));
+    return result;
+}
+inline esp_err_t nvs_set_blob(nvs_handle_t handle, const char *key, const void *value, size_t length)
+{
+    const esp_err_t result = fakeNvsSetBlob(handle, key, value, length);
+    FakeNvs::instance().calls.push_back("blob write " + fakeNvsSpace(handle) + "/" + (key == NULL ? "" : key) + " " +
+                                        std::to_string(result));
+    return result;
+}
+inline esp_err_t nvs_get_u32(nvs_handle_t handle, const char *key, uint32_t *value)
+{
+    const esp_err_t result = fakeNvsGetU32(handle, key, value);
+    FakeNvs::instance().calls.push_back("u32 read " + fakeNvsSpace(handle) + "/" + (key == NULL ? "" : key) + " " +
+                                        std::to_string(result));
+    return result;
+}
+inline esp_err_t nvs_set_u32(nvs_handle_t handle, const char *key, uint32_t value)
+{
+    const esp_err_t result = fakeNvsSetU32(handle, key, value);
+    FakeNvs::instance().calls.push_back("u32 write " + fakeNvsSpace(handle) + "/" + (key == NULL ? "" : key) + " " +
+                                        std::to_string(result));
+    return result;
+}
+inline esp_err_t nvs_erase_key(nvs_handle_t handle, const char *key)
+{
+    const esp_err_t result = fakeNvsEraseKey(handle, key);
+    FakeNvs::instance().calls.push_back("erase " + fakeNvsSpace(handle) + "/" + (key == NULL ? "" : key) + " " +
                                         std::to_string(result));
     return result;
 }
