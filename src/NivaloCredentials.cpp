@@ -84,18 +84,21 @@ bool claimOrigin(const char *claimUrl, String &origin)
     return true;
 }
 
-String normalizedClaimUrl(const char *claimUrl)
+bool normalizeClaimUrl(const char *claimUrl, String &normalized)
 {
-    if (claimUrl == NULL) return String();
+    normalized = String();
+    if (claimUrl == NULL) return true;
     const size_t prefix = nivaloUrlOriginPrefixLength(claimUrl);
     char head[NivaloUrlOriginCapacity];
     for (size_t i = 0U; i < prefix; ++i) head[i] = (char)tolower((unsigned char)claimUrl[i]);
     head[prefix] = '\0';
-    // A failed allocation must not leave a shorter URL (the origin alone would claim at "/"): an
-    // empty URL instead, which every check refuses.
-    String url;
-    if (!url.concat(head) || !url.concat(claimUrl + prefix) || url.length() != strlen(claimUrl)) return String();
-    return url;
+    // A copy cut short (the origin alone would claim at "/") never stands in for the URL.
+    if (!normalized.concat(head) || !normalized.concat(claimUrl + prefix) || normalized.length() != strlen(claimUrl))
+    {
+        normalized = String();
+        return false;
+    }
+    return true;
 }
 bool pendingMadeFor(const NivaloPendingClaimAttempt &attempt, const char *claimUrl)
 {

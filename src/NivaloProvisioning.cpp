@@ -89,11 +89,18 @@ NivaloProvisioning::~NivaloProvisioning() { delete[] _cliLine; }
 bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
 {
     _config = config;
-    // Scheme and host lower-cased once here, so admission, attempts and the claim exchange agree.
-    _claimUrl = NivaloCredentialRecords::normalizedClaimUrl(config.claimUrl);
-    // Empty when normalizing failed (out of memory): every claim check then refuses it.
-    if (config.claimUrl != NULL) _config.claimUrl = _claimUrl.length() > 0U ? _claimUrl.c_str() : "";
     _log.configure(_config.log);
+    // Scheme and host lower-cased once here, so admission, attempts and the claim exchange agree.
+    // A copy that cannot be allocated stops begin() before anything touches NVS: boot recovery on
+    // an empty claim URL would take this service's own pending claim for another's and discard it.
+    // A restart then resumes the claim.
+    if (!NivaloCredentialRecords::normalizeClaimUrl(config.claimUrl, _claimUrl))
+    {
+        _config.claimUrl = "";
+        setError("Out of memory while preparing the claim URL; restart the board");
+        return false;
+    }
+    if (config.claimUrl != NULL) _config.claimUrl = _claimUrl.c_str();
     _store.setConsole(&_log);
     _cliSerial = _config.enableCliSerial ? (_config.cliSerial == NULL ? &Serial : _config.cliSerial) : NULL;
     if (_cliSerial != NULL && _cliLine == NULL)

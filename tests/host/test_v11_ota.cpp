@@ -51,7 +51,9 @@ struct Device
     }
 };
 
-bool parseOta(JsonVariantConst payload, NivaloOperation *operation)
+// What the receiver makes of an OTA job: dropped, or identified (then operation->valid says
+// whether it runs or is answered invalid_command).
+NivaloDownlinkOutcome receiveOta(JsonVariantConst payload, NivaloOperation *operation)
 {
     char id[37];
     std::snprintf(id, sizeof(id), "55555555-5555-4555-8555-5555%08lx", payload["commandSeq"].as<unsigned long>());
@@ -62,8 +64,12 @@ bool parseOta(JsonVariantConst payload, NivaloOperation *operation)
     NivaloTopics topics;
     topics.configure(DeviceId);
     return nivaloParseDownlink(topics, topic.c_str(), reinterpret_cast<const uint8_t *>(envelope.data()), envelope.size(),
-                               operation) == NIVALO_DOWNLINK_IDENTIFIED &&
-           operation->valid;
+                               operation);
+}
+
+bool parseOta(JsonVariantConst payload, NivaloOperation *operation)
+{
+    return receiveOta(payload, operation) == NIVALO_DOWNLINK_IDENTIFIED && operation->valid;
 }
 
 NivaloOtaManifest manifestFrom(JsonVariantConst value)
@@ -306,18 +312,36 @@ int environmentCases(JsonObjectConst root)
         checked++;
     }
 
-    // Wire URLs are lowercase https:// with a lowercase host. The receiver refuses any other as
-    // invalid_command before a precheck runs, so the environment check only ever sees those.
-    context() = "OTA job URL with scheme and host in capitals";
-    DynamicJsonDocument job(8192);
-    job.set(mock["payload"]);
-    std::string url = str(mock["payload"]["url"]);
-    const size_t hostEnd = url.find('/', 8U);
-    for (size_t i = 0U; i < hostEnd; ++i) url[i] = (char)std::toupper((unsigned char)url[i]);
-    job["url"] = url;
-    NivaloOperation refused;
-    V11_CHECK(!parseOta(job.as<JsonVariantConst>(), &refused), "a mixed-case download URL was received");
-    checked++;
+    // Wire URLs are lowercase https:// with a lowercase host. The receiver identifies a job with
+    // either in capitals and answers it invalid_command (identified, not valid) before a precheck
+    // runs, so the environment check only ever sees lowercase URLs. Scheme and host are checked
+    // apart, so one rule cannot hide a regression of the other.
+    const std::string url = str(mock["payload"]["url"]);
+    const size_t hostEnd = url.find_first_of(":/", 8U);
+    std::string upperScheme = url, upperHost = url;
+    for (size_t i = 0U; i < 5U; ++i) upperScheme[i] = (char)std::toupper((unsigned char)upperScheme[i]);
+    for (size_t i = 8U; i < hostEnd; ++i) upperHost[i] = (char)std::toupper((unsigned char)upperHost[i]);
+    const struct
+    {
+        const char *name;
+        std::string url;
+        bool valid;
+    } urls[] = {{"job URL as sent", url, true},
+                {"job URL with its scheme in capitals", upperScheme, false},
+                {"job URL with its host in capitals", upperHost, false}};
+    for (const auto &variant : urls)
+    {
+        context() = variant.name;
+        DynamicJsonDocument job(8192);
+        job.set(mock["payload"]);
+        job["url"] = variant.url;
+        NivaloOperation received;
+        const NivaloDownlinkOutcome outcome = receiveOta(job.as<JsonVariantConst>(), &received);
+        V11_CHECK(outcome == NIVALO_DOWNLINK_IDENTIFIED && received.valid == variant.valid,
+                  (outcome == NIVALO_DOWNLINK_IDENTIFIED ? "identified" : "dropped")
+                      << (received.valid ? ", valid" : ", invalid") << " for " << variant.url);
+        checked++;
+    }
     return checked;
 }
 

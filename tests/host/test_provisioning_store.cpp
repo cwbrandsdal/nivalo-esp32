@@ -647,30 +647,22 @@ void pendingClaimService()
     // An attempt admitted for a URL written in capitals then passes every check the claim exchange
     // makes (an https:// URL, a claim service this build may use, the attempt's own service).
     const String configured = "HTTPS://IoT-API.Nivalo.IO:443/v1/Device-Claims/Exchange";
-    const String normalized = NivaloCredentialRecords::normalizedClaimUrl(configured.c_str());
-    require(normalized == "https://iot-api.nivalo.io:443/v1/Device-Claims/Exchange", "claim URL normalization");
+    String normalized;
+    require(NivaloCredentialRecords::normalizeClaimUrl(configured.c_str(), normalized) &&
+                normalized == "https://iot-api.nivalo.io:443/v1/Device-Claims/Exchange",
+            "claim URL normalization");
     NivaloPendingClaimAttempt admitted;
     require(NivaloCredentialRecords::parsePending(pendingText('n', "ABCD2345", configured.c_str()).c_str(), admitted) &&
                 std::strncmp(normalized.c_str(), "https://", 8U) == 0 && NivaloBuild::claimUrlAllowed(normalized.c_str()) &&
                 NivaloCredentialRecords::pendingMadeFor(admitted, normalized.c_str()) &&
                 NivaloCredentialRecords::pendingMadeFor(admitted, configured.c_str()),
             "admission and the claim exchange disagree on a claim URL in capitals");
-    require(NivaloCredentialRecords::normalizedClaimUrl("http://Example.COM/x") == "http://Example.COM/x" &&
-                NivaloCredentialRecords::normalizedClaimUrl(NULL) == "" &&
-                NivaloCredentialRecords::normalizedClaimUrl(ClaimUrl) == ClaimUrl,
+    String same, none, empty;
+    require(NivaloCredentialRecords::normalizeClaimUrl("http://Example.COM/x", same) && same == "http://Example.COM/x" &&
+                NivaloCredentialRecords::normalizeClaimUrl(NULL, none) && none == "" &&
+                NivaloCredentialRecords::normalizeClaimUrl("", empty) && empty == "",
             "a claim URL changed that needs no normalizing");
-    // A copy that cannot be allocated (either append) is empty, which every claim check refuses,
-    // never a shorter URL such as the origin alone.
-    for (int successful = 0; successful <= 1; ++successful)
-    {
-        String::concatsBeforeFailure() = successful;
-        const String failed = NivaloCredentialRecords::normalizedClaimUrl(configured.c_str());
-        String::concatsBeforeFailure() = -1;
-        String failedOrigin;
-        require(failed.length() == 0U && !NivaloBuild::claimUrlAllowed(failed.c_str()) &&
-                    !NivaloCredentialRecords::claimOrigin(failed.c_str(), failedOrigin),
-                "a claim URL whose copy failed is still usable");
-    }    NivaloPendingClaimAttempt parsed;
+    NivaloPendingClaimAttempt parsed;
     require(NivaloCredentialRecords::parsePending(here.c_str(), parsed) && NivaloCredentialRecords::pendingMadeFor(parsed, ClaimUrl) &&
                 NivaloCredentialRecords::pendingMadeFor(parsed, "https://IOT-API.NIVALO.IO/v1/device-claims/exchange") &&
                 !NivaloCredentialRecords::pendingMadeFor(parsed, OtherClaimUrl) &&
@@ -678,6 +670,64 @@ void pendingClaimService()
             "an attempt's claim service does not survive its record");
     require(NivaloCredentialRecords::parsePending(older.c_str(), parsed) && !NivaloCredentialRecords::pendingMadeFor(parsed, ClaimUrl),
             "an attempt without a claim service is sent");
+}
+
+// A unit with a pending claim of this image's own service, on the device's versioned key.
+void preparePendingHere(const std::string &record)
+{
+    prepare(State{"pending here", NULL, NULL, NULL, NULL, NULL, NO_STATE, NULL, NULL, NULL});
+    nvs_handle_t handle = 0;
+    require(nvs_open(Space, NVS_READWRITE, &handle) == ESP_OK && nvs_set_str(handle, NivaloPendingClaimKey, record.c_str()) == ESP_OK,
+            "test setup could not write the pending claim");
+    nvs_close(handle);
+    nvs().calls.clear();
+}
+
+NivaloProvisioningBoot::Start bootRecovery(const char *claimUrl, NivaloPendingClaimAttempt &attempt)
+{
+    Store store;
+    store.usePendingClaimKeys(NivaloPendingClaimKey, NivaloOlderPendingClaimKey);
+    NivaloDeviceStore deviceState;
+    NivaloRuntimeCredentials saved;
+    require(store.begin(true), "the device's store did not open");
+    NivaloBootOperations<Store> operations = {store, deviceState, saved, attempt, NivaloRuntimeCredentials(), claimUrl, false};
+    return NivaloProvisioningBoot::admitPendingClaim(NivaloProvisioningBoot::decide(operations), operations);
+}
+
+// NivaloProvisioning::begin() prepares its claim URL (normalizeClaimUrl()) before anything touches
+// NVS, and stops with an error when the copy cannot be allocated. Boot recovery with the empty URL
+// that would leave takes this service's own pending claim for another's and discards it; stopping
+// first keeps it, and the restart resumes the claim. (begin() itself is not host-compiled: this
+// follows its order.)
+void claimUrlOutOfMemory()
+{
+    const std::string here = pendingText('n', "ABCD2345", ClaimUrl);
+    preparePendingHere(here);
+    for (int successful = 0; successful <= 1; ++successful)
+    {
+        String url = "left over";
+        String::concatsBeforeFailure() = successful;
+        const bool prepared = NivaloCredentialRecords::normalizeClaimUrl(ClaimUrl, url);
+        String::concatsBeforeFailure() = -1;
+        String origin;
+        require(!prepared && url.length() == 0U && !NivaloCredentialRecords::claimOrigin(url.c_str(), origin),
+                "a claim URL that could not be copied lets begin() go on");
+    }
+    require(nvs().calls.empty(), "NVS was touched before the claim URL was ready");
+
+    // The restart: the claim URL is ready and boot recovery continues the same claim.
+    String url;
+    NivaloPendingClaimAttempt attempt;
+    require(NivaloCredentialRecords::normalizeClaimUrl(ClaimUrl, url) && url == ClaimUrl &&
+                bootRecovery(url.c_str(), attempt) == NivaloProvisioningBoot::RESUME_CLAIM &&
+                attempt.claimCode == "ABCD2345",
+            "the claim is not resumed after the restart");
+
+    // Why begin() stops: boot recovery on the empty URL would discard the same claim.
+    preparePendingHere(here);
+    NivaloPendingClaimAttempt discarded;
+    require(bootRecovery("", discarded) == NivaloProvisioningBoot::UNCLAIMED && discarded.claimCode.length() == 0U,
+            "boot recovery on an empty claim URL no longer discards: revisit this test");
 }} // namespace
 
 int main()
@@ -686,6 +736,7 @@ int main()
     setupCodeSameAsMain();
     consoleUrls();
     pendingClaimService();
+    claimUrlOutOfMemory();
     std::cout << "provisioning store: same as main on every state\n";
     return 0;
 }

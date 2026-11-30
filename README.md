@@ -333,7 +333,9 @@ credential to another environment.
 
 `NivaloProvisioning` lower-cases the scheme and host of its `claimUrl` once,
 when it starts, and uses that form throughout, so a URL written in capitals is
-admitted, recorded and sent alike.
+admitted, recorded and sent alike. If that copy can't be allocated, `begin()`
+stops with an error before anything touches NVS, so a pending claim stays as it
+was and a restart resumes it.
 
 After a USB downgrade across this change (to an SDK before the build profile),
 claim the unit again. Older firmware never reads `pendingV2`, and the USB stage
@@ -1123,7 +1125,8 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   mutations, prechecks), the image descriptor and the record encodings, and the
   build environment's download origin (a release build refuses a download on
   another environment or port; a developer build has none; a job URL with its
-  scheme and host in capitals is refused when received, before any precheck);
+  scheme, or its host, in capitals is answered `invalid_command` when received,
+  before any precheck);
 - `nivalo_v11_catalog_tests`: a port of the reference merge proven against
   `vectors/capability-merge.json`, then fed the firmware's own refresh packets
   across releases (unchanged, changed, removed, renamed);
@@ -1150,8 +1153,11 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   discarded at boot, in memory and in NVS, while one made for this image's
   service is continued and a committed one is still finished, that a new
   attempt is never written where older firmware reads, that claim origins
-  compare scheme and host in any letter case, and that a claim URL written in
-  capitals, once normalized, passes every check the claim exchange makes;
+  compare scheme and host in any letter case, that a claim URL written in
+  capitals, once normalized, passes every check the claim exchange makes, and
+  that a claim URL whose copy can't be allocated stops the start before NVS
+  (the restart resumes the pending claim, which boot recovery on an empty URL
+  would discard);
 - `nivalo_console_cli_tests`: the console and CLI responses on one shared,
   backpressured port (128 and 256 bytes of room): every console write is one
   whole line of at most 128 bytes, no console byte precedes a response on its
