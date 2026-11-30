@@ -52,6 +52,7 @@ private:
     void watch();
     void startDevice();
     void restartBoard();
+    void restartAfter(uint32_t ms);
     void publish();
 
     NivaloProvisioning _provisioning;
@@ -61,7 +62,6 @@ private:
     NivaloRuntimeCredentials _identity;
     NivaloServicePolicy _policy;
     NivaloConsole _log;
-    bool _unwatchedReported = false;
     bool _wasConnected = false;
     std::atomic<bool> _connected{false};
 };
@@ -76,15 +76,14 @@ void runService(void *argument)
 }
 
 // Subscribes this task to the task watchdog when it isn't. A device start that failed unsubscribes
-// it (NivaloDevice::begin()), so this also runs after every start. A subscription that fails (out
-// of memory) is said once, and the service goes on without it: USB identification keeps answering.
+// it (NivaloDevice::begin()), so this also runs after every start. Nothing that can block runs
+// unwatched: a subscription that fails (out of memory) restarts the board after a second, the
+// recovery for a resource failure at boot.
 void Service::watch()
 {
     if (esp_task_wdt_status(NULL) == ESP_OK || esp_task_wdt_add(NULL) == ESP_OK) return;
-    if (!_unwatchedReported)
-        _log.line(NIVALO_LOG_WARNING,
-                  "service: the task watchdog cannot watch this task (out of memory); going on without it");
-    _unwatchedReported = true;
+    _log.line(NIVALO_LOG_ERROR, "service: the task watchdog cannot watch this task (out of memory); restarting");
+    restartAfter(1000U);
 }
 
 void Service::run()
@@ -151,8 +150,13 @@ void Service::restartBoard()
     _log.line(NIVALO_LOG_INFO, "setup: the stored device credentials changed; %s",
               running ? "ending the session and restarting" : "restarting");
     if (running) _device.shutdown();
-    // The line above, and a CLI reply provisioning has just written, leave the port first.
-    for (int pass = 0; pass < 25; ++pass)
+    restartAfter(100U);
+}
+
+// The console's last lines, and a CLI reply provisioning has just written, leave the port first.
+void Service::restartAfter(uint32_t ms)
+{
+    for (uint32_t waited = 0U; waited < ms; waited += 4U)
     {
         _log.service();
         vTaskDelay(pdMS_TO_TICKS(4));

@@ -20,6 +20,7 @@
 #include <esp_mac.h>
 #include <esp_partition.h>
 #include <esp_system.h>
+#include <esp_task_wdt.h>
 #include <mbedtls/base64.h>
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/entropy.h>
@@ -394,7 +395,12 @@ void NivaloProvisioning::loop()
     else if (_state == NIVALO_PROVISIONING_CLAIMING)
     {
         if ((long)(millis()-_claimRetryAt)<0) return;
-        bool claimed = exchangeClaim() && verifyExistingIdentity();
+        bool claimed = exchangeClaim();
+        // The claim exchange (at most 40 s) and the broker probe (about 35 s: DNS, connect, TLS,
+        // CONNACK) together can outlast a 60 s task watchdog on this task, so it is fed between
+        // them. Without a watchdog on this task this does nothing.
+        (void)esp_task_wdt_reset();
+        claimed = claimed && verifyExistingIdentity();
         if (claimed)
         {
             claimed = _store.commit(_pending);

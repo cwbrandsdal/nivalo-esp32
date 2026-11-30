@@ -221,9 +221,10 @@ and OTA hooks are not in `Nivalo.h` yet. A sketch that needs them uses
   recovery for an IoT device, so the SDK doesn't second-guess Arduino-ESP32's
   drivers. `Serial.begin()` runs once, the ordinary way. An allocation that
   fails while the service is built restarts the board: `WiFiClientSecure`'s
-  TLS context uses a throwing `new`. A missing task watchdog is said once on
-  the console, and the service goes on without it. The SDK avoids hangs with a
-  generous watchdog, and it never corrupts or crosses a device identity.
+  TLS context uses a throwing `new`. So does a task watchdog that can't watch
+  the service task, about a second after a console line says so. The SDK
+  avoids hangs with a generous watchdog, and it never corrupts or crosses a
+  device identity.
 - **`loop()`** returns at once. Call it on every pass of the sketch's
   `loop()`. The sketch's task never waits for the network, the USB host, flash
   or the service.
@@ -243,11 +244,13 @@ The service task is subscribed to the task watchdog from its first pass on,
 with a generous 120 s, which its device uses as well. Arduino-ESP32 2.0.17 has
 one timeout for every watched task. The subscription survives device starts
 that fail. It's fed on every pass, so only a hang resets the board, and USB
-doesn't go unanswered forever. A whole claim fits within the 120 s:
+doesn't go unanswered forever. A claim feeds it once more between its two
+network steps, so a sketch that watches its own provisioning task at 60 s
+isn't reset either. The steps are:
 
-- the claim exchange is limited to 40 s, from connecting to the last byte of
-  the answer;
-- the broker probe after it takes about 35 s at most.
+- the claim exchange, limited to 40 s from connecting to the last byte of the
+  answer;
+- the broker probe after it, which takes about 35 s at most.
 
 An answer that takes longer than 40 s counts as a network failure, and the
 claim is retried with the same attempt. Connecting and the TLS handshake have
