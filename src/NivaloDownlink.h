@@ -29,6 +29,9 @@ struct NivaloOperation
     bool valid = false;
     int64_t issuedAtMs = 0;
     int64_t expiresAtMs = 0;
+    // This delivery's envelope sentAt: when the platform published it (server UTC, ms). It changes
+    // with every republication; 0 when it could not be read.
+    int64_t sentAtMs = 0;
     // Generic command. arguments holds the exact bytes of payload.arguments as received (a JSON
     // object, NUL-terminated); they are parsed once, by the handler's preparation, never
     // re-serialized.

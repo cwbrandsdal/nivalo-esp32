@@ -18,11 +18,13 @@
 #include "NivaloDeviceStore.h"
 #include "NivaloDownlink.h"
 #include "NivaloExecutor.h"
+#include "NivaloInvocation.h"
 #include "NivaloLinkManager.h"
 #include "NivaloLinkSpiTransport.h"
 #include "NivaloOta.h"
 #include "NivaloOtaPolicy.h"
 #include "NivaloSdkRegistry.h"
+#include "NivaloSession.h"
 #include "NivaloStatusPixel.h"
 #include "NivaloSystemClock.h"
 #include "NivaloUplink.h"
@@ -190,6 +192,37 @@ public:
     // unwritable), or the boot counter is missing so no session can start.
     bool needsReclaim() const;
 
+    // --- Safe actuators (README, "Safe actuators") ----------------------------------------------
+    // The generic command whose handler is running, or whose PENDING completion is not recorded
+    // yet; false otherwise. Call it on the task that runs loop(). issuedAtMs, expiresAtMs and
+    // sentAtMs are the platform's clock; utcNowMs() and the session's establishedAtUtcMs are this
+    // device's (section 9), and the two are not compared for safety. To decide whether a command
+    // may switch an output on, use nivaloCommandIsFresh() (NivaloInvocation.h).
+    bool functionContext(NivaloFunctionContext *context) const;
+    // Text for the caller (1-95 bytes, spec 10.5 message), sent with this invocation's terminal
+    // ACK, for example why a call failed and when it can work. Call it from the handler, or before
+    // completeFunction() on the task that runs loop(). False outside an invocation, once its result
+    // is final (returned, or a completion queued) or for invalid text. Kept in RAM: an ACK
+    // repeated after a restart carries no message.
+    bool setFunctionMessage(const char *message);
+    // The MQTT session as the broker confirmed it (NivaloSession.h). A disconnect the transport
+    // already knows of ends it here, before the next loop() pass.
+    NivaloSession session();
+    // Sends an MQTT PINGREQ whenever the broker has been silent for intervalSeconds (5-55), so a
+    // silent broker ends session().confirmed within intervalSeconds + 10 s instead of about 70 s.
+    // 0 (the default) turns it off. False for any other value.
+    bool probeBroker(uint16_t intervalSeconds);
+    // The trusted UTC clock (section 9) in Unix ms; false while it is not valid.
+    bool utcNowMs(int64_t *utcMs) const;
+    // Called before an OTA download starts, when the update ends without a restart, and before the
+    // restart that activates a new image (NivaloOtaPhase). It runs synchronously inside loop(), on
+    // the executor, with the job claimed and its deadline running: it must only latch outputs
+    // (GPIO writes) and return within milliseconds, never block, publish, wait on the network or
+    // call loop(). Time it takes delays the download, uses up the job's lifetime and counts
+    // against the task watchdog (watchdogTimeoutSeconds) of the loop pass. It cannot change any
+    // OTA decision. NULL removes it.
+    void onOta(NivaloOtaHook hook, void *context);
+
     void loop();
 
 private:
@@ -216,6 +249,7 @@ private:
         NivaloActivationOutcome activateImage() override;
         bool hashRunningSlot(uint32_t sizeBytes, char sha256Hex[65]) override;
         void restart() override;
+        void otaPhase(NivaloOtaPhase phase) override;
 
     private:
         NivaloDevice &_device;
@@ -239,9 +273,10 @@ private:
     bool nextMessageId(char output[37]);
     bool publishEnvelope(const char *topic, const char *payload, size_t length, const char *correlationId,
                          const NivaloFirmwareInfo *firmware, bool retained);
-    // Builds (when bytes is empty) and publishes an ACK; the envelope stays in bytes for a retry.
-    bool publishAck(const NivaloAck &ack, char *bytes, size_t capacity, uint16_t *length);
-    void queueAck(const NivaloAck &ack, const char *bytes, uint16_t length);
+    // Builds (when bytes is empty) and publishes an ACK with message (NULL: none); the envelope
+    // stays in bytes for a retry.
+    bool publishAck(const NivaloAck &ack, const char *message, char *bytes, size_t capacity, uint16_t *length);
+    void queueAck(const NivaloAck &ack, const char *message, const char *bytes, uint16_t length);
     void drainAcks();
     bool publishBatch();
     void bufferTelemetry(const char *envelope, size_t length);
@@ -320,6 +355,19 @@ private:
     uint32_t _heartbeatSeq = 0U;
     int64_t _nextHeartbeatUs = 0;
 
+    // Safe actuators: the confirmed session, the running invocation and the OTA hook.
+    void serviceSession();
+    NivaloSessionMonitor _sessionMonitor;
+    NivaloInvocation _invocation;
+    NivaloOtaHook _otaHook = NULL;
+    void *_otaHookContext = NULL;
+    // The session epoch the downlink in the inbox arrived in and when (monotonic ms), and the same
+    // for the one the executor works on.
+    NivaloEpoch _inboxEpoch;
+    NivaloEpoch _workingEpoch;
+    int64_t _inboxReceivedMs = 0;
+    int64_t _workingReceivedMs = 0;
+
     // One downlink copied out of PubSubClient's buffer, handled on the next loop pass, and the
     // copy the executor works on while the inbox refills.
     NivaloOperation _inbox;
@@ -331,10 +379,13 @@ private:
     // envelope, so a retry sends identical bytes (section 3); a deferred one is built when the
     // clock is valid.
     static constexpr size_t AckQueueCapacity = 6U;
-    static constexpr size_t AckEnvelopeCapacity = 384U;
+    // Room for an optional message (spec 10.5, up to 95 bytes before JSON escaping).
+    static constexpr size_t AckEnvelopeCapacity = NivaloAckEnvelopeCapacity;
     struct QueuedAck
     {
         NivaloAck ack;
+        // The message chosen when the ACK was queued, for an envelope built later.
+        char message[NivaloV11::MaxAckMessageBytes + 1U] = {0};
         uint16_t length = 0U;
         char bytes[AckEnvelopeCapacity] = {0};
     };

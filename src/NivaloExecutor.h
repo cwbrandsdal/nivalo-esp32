@@ -56,6 +56,22 @@ enum NivaloActivationOutcome
     NIVALO_ACTIVATION_UNCERTAIN = 2
 };
 
+// Where an OTA job stands, for an application that must hold its outputs safe during an update
+// (NivaloDevice::onOta). Reported only; nothing the receiver does changes an OTA decision.
+enum NivaloOtaPhase
+{
+    // The job passed every precheck and was claimed; the download starts next.
+    NIVALO_OTA_PHASE_STARTING = 0,
+    // The job ended without a restart (download refused or aborted, image rejected, activation
+    // refused, storage error); the running image stays.
+    NIVALO_OTA_PHASE_FAILED = 1,
+    // The new image is (or may be) selected; the restart follows.
+    NIVALO_OTA_PHASE_RESTARTING = 2
+};
+
+// NivaloDevice::onOta(): OTA progress, for an application that must hold its outputs safe.
+typedef void (*NivaloOtaHook)(void *context, NivaloOtaPhase phase);
+
 enum NivaloRefreshOutcome
 {
     // Every packet of the catalog was published.
@@ -107,6 +123,8 @@ public:
     virtual bool hashRunningSlot(uint32_t sizeBytes, char sha256Hex[65]) = 0;
     // Restarts the device; does not return on hardware.
     virtual void restart() = 0;
+    // OTA progress (NivaloOtaPhase), reported synchronously on the executor's task.
+    virtual void otaPhase(NivaloOtaPhase phase) { (void)phase; }
 };
 
 class NivaloExecutor

@@ -6,6 +6,7 @@
 #include <WiFiClient.h>
 #include <WiFiClientSecure.h>
 
+#include "NivaloActivityClient.h"
 #include "NivaloReconnectPolicy.h"
 
 // Builds the Last Will for the CONNECT attempt about to be made (a fresh envelope with that
@@ -43,6 +44,15 @@ public:
     // Closes the transport without DISCONNECT, so the broker publishes the Will.
     void drop();
     PubSubClient &client();
+    // Monotonic ms since boot of the last complete packet from the broker on this connection
+    // (CONNACK, downlinks, PINGRESP); 0 before its first.
+    int64_t lastInboundMs() const { return _activity.lastPacketMs(); }
+    // When the broker acknowledged both subscriptions of this connection (monotonic ms); 0 before.
+    int64_t subscribedAtMs() const { return _activity.subscribedAtMs(); }
+    // Writes an MQTT PINGREQ while connected (MQTT 3.1.1 lets a client ping at any time); the
+    // broker's PINGRESP shows it is still there. False when nothing was written. A write that
+    // sent only part of the packet would break the framing, so it closes the connection.
+    bool sendPing();
     // True once after a CONNECT whose two SUBSCRIBE packets were both written. PubSubClient
     // cannot observe SUBACK, so this is the profile's point for the birth (section 8.1).
     bool takeJustConnected();
@@ -70,6 +80,9 @@ private:
     PubSubClient _mqtt;
     NivaloReconnectPolicy _retryPolicy;
     String _host, _clientId, _username, _password, _commandsFilter, _otaFilter, _availabilityTopic;
+    // The transport PubSubClient reads and writes through: the TLS or plain client, unchanged,
+    // with the time of the last inbound byte.
+    NivaloActivityClient _activity;
     NivaloWillBuilder _willBuilder = NULL;
     void *_willContext = NULL;
     uint16_t _port = 8883;
