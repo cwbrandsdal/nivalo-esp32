@@ -75,7 +75,19 @@ bool NivaloSdkRegistry::nameTaken(NivaloCapabilityKind kind, const char *name) c
 
 bool NivaloSdkRegistry::addFunction(const char *name, NivaloFunctionHandler handler, const NivaloFunctionMetadata &metadata)
 {
-    if (_sealed || !nivaloIsFunctionName(name) || handler == NULL || _functionCount >= NIVALO_MAX_REGISTERED_FUNCTIONS ||
+    return handler != NULL && add(name, handler, NULL, NULL, metadata);
+}
+
+bool NivaloSdkRegistry::addSketchFunction(const char *name, NivaloSketchAdapter adapter, NivaloSketchHandler handler,
+                                          const NivaloFunctionMetadata &metadata)
+{
+    return adapter != NULL && handler != NULL && add(name, NULL, adapter, handler, metadata);
+}
+
+bool NivaloSdkRegistry::add(const char *name, NivaloFunctionHandler handler, NivaloSketchAdapter adapter,
+                            NivaloSketchHandler sketchHandler, const NivaloFunctionMetadata &metadata)
+{
+    if (_sealed || !nivaloIsFunctionName(name) || _functionCount >= NIVALO_MAX_REGISTERED_FUNCTIONS ||
         nameTaken(NIVALO_KIND_FUNCTION, name) || !validMetadata(metadata))
     {
         return false;
@@ -91,6 +103,8 @@ bool NivaloSdkRegistry::addFunction(const char *name, NivaloFunctionHandler hand
     registered.sortOrder = metadata.sortOrder < 0 ? (int)_functionCount : metadata.sortOrder;
     registered.handler = handler;
     registered.validateArguments = metadata.validateArguments;
+    registered.adapter = adapter;
+    registered.sketchHandler = sketchHandler;
     _functionCount++;
     return true;
 }

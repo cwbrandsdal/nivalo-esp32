@@ -191,6 +191,20 @@ target_link_libraries(nivalo_service_tests PRIVATE Threads::Threads)
 nivalo_warnings(nivalo_service_tests)
 add_test(NAME nivalo_service_tests COMMAND nivalo_service_tests)
 
+# The starter API's function handlers and their handoff to the sketch's task (NivaloHandoff,
+# NivaloSketchFunctions) on the real executor, arguments and invocation: the final clock check
+# before the handler, no effect twice, atomic withdrawal (also on two real threads), argument typing.
+add_executable(nivalo_handoff_tests
+    test_handoff.cpp
+    ../../src/NivaloHandoff.cpp
+    ../../src/NivaloSketchFunctions.cpp
+)
+target_include_directories(nivalo_handoff_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
+target_link_libraries(nivalo_handoff_tests PRIVATE nivalo_v11 Threads::Threads)
+target_compile_definitions(nivalo_handoff_tests PRIVATE NIVALO_PROTOCOL_DIR="${NIVALO_PROTOCOL_DIR}")
+nivalo_warnings(nivalo_handoff_tests)
+add_test(NAME nivalo_handoff_tests COMMAND nivalo_handoff_tests)
+
 # The serial console and CLI replies on one shared, backpressured port: whole console lines only,
 # nothing of the console's once a CLI request starts; random interleavings.
 add_executable(nivalo_console_cli_tests test_console_cli.cpp)

@@ -153,9 +153,32 @@ public:
     void deliver(const NivaloOperation &operation);
     // The invocation identified by token, whose handler returned NIVALO_FUNCTION_PENDING,
     // finished. Called on the executor's task only. False (and nothing changes) for a stale,
-    // unknown or zero token, for NIVALO_FUNCTION_PENDING, or when the terminal result could not be
-    // made durable; busy() ends only once it is.
+    // unknown or zero token, for an invocation whose handler has not run (offered), for
+    // NIVALO_FUNCTION_PENDING, or when the terminal result could not be made durable; busy() ends
+    // only once it is.
     bool completeFunction(uint32_t token, NivaloFunctionOutcome outcome);
+
+    // --- Handlers on another task (NivaloHandoff.h, the starter API's sketch handoff) ---------------
+    // On: a claimed generic invocation is armed as before, then offered instead of run. Its final
+    // fresh reading and its handler call (checkOffered(), invokeOffered()) run on the handler's task,
+    // which owns the executor meanwhile; resolveOffered() then records the outcome here. Off (the
+    // default): the reading and the handler call follow the arming, on this task, as before.
+    void handOffInvocations(bool on) { _handOff = on; }
+    // The token of the offered invocation; 0 when none waits.
+    uint32_t offeredToken() const { return _offered ? _token : 0U; }
+    // The handler's task: the final fresh reading against the deadline (trusted synchronisations
+    // folded in first), immediately before the handler. False: *refusal is expired or
+    // clock_unsynced (*deferred: it waits for a valid clock) and the handler must not run.
+    bool checkOffered(NivaloResult *refusal, bool *deferred);
+    // The handler's task, straight after checkOffered() passed: the handler call.
+    NivaloFunctionOutcome invokeOffered();
+    // This task again: the handler ran and returned outcome (PENDING leaves the invocation open for
+    // completeFunction()), or checkOffered() refused it (invoked false). The arguments are
+    // released; a terminal result is journaled and ACKed.
+    void resolveOffered(bool invoked, NivaloFunctionOutcome outcome, const NivaloResult &refusal, bool deferred);
+    // This task, while the handler's task cannot take the offer: a fresh reading that refuses it
+    // withdraws it and records the refusal. True when it was withdrawn.
+    bool withdrawOfferedIfRefused();
     // The download identified by token, which returned NIVALO_DOWNLOAD_PENDING, finished.
     bool completeDownload(uint32_t token, NivaloDownloadOutcome outcome);
     // A fresh clock reading against the active operation's deadline (section 9).
@@ -229,6 +252,9 @@ private:
     NivaloImageIdentity _runningImage;
     bool _blocked = true;
     bool _busy = false;
+    bool _handOff = false;
+    // A claimed and armed invocation waits for its handler's task (handOffInvocations()).
+    bool _offered = false;
     uint32_t _token = 0U;
     uint32_t _lastToken = 0U;
     NivaloDeadline _deadline;

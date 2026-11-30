@@ -1,5 +1,6 @@
 #pragma once
 #include <Arduino.h>
+#include "NivaloExecutor.h"                 // NivaloOtaPhase
 
 // The starter API (README, "Starter API"): one global Nivalo object for a standalone sketch.
 //
@@ -10,19 +11,92 @@
 // The build profile (platformio.ini, README "Build profile") supplies the environment, firmware
 // identity and board. begin() starts one service task that claims the board, keeps it online and
 // owns the serial port. The sketch's own task never waits for the network, USB or flash. Call
-// every method from the sketch's task (setup() and loop()).
+// every method from the sketch's task (setup() and loop()); function handlers run there too, from
+// Nivalo.loop().
 
-// Only the SDK can make one, so Nivalo is the only NivaloClass.
+// Only the SDK can make these, so Nivalo is the only NivaloClass and an argument view is always
+// the SDK's (NivaloSketchFunctions.cpp).
 class NivaloFacadeKey;
+struct NivaloSketchAccess;
+
+class NivaloArgs {
+public:
+    /// True for an exact, case-sensitive top-level key.
+    bool has(const char *key) const;
+
+    /// Required fields. False leaves out unchanged. Text lives through this call only.
+    bool getBool(const char *key, bool &out) const;
+    bool getInt(const char *key, int32_t &out) const;
+    bool getNumber(const char *key, double &out) const;
+    bool getString(const char *key, const char *&out) const;
+
+    /// Optional fields. Only absence selects ifMissing. A wrong type still fails.
+    bool getBool(const char *key, bool &out, bool ifMissing) const;
+    bool getInt(const char *key, int32_t &out, int32_t ifMissing) const;
+    bool getNumber(const char *key, double &out, double ifMissing) const;
+    bool getString(const char *key, const char *&out, const char *ifMissing) const;
+
+private:
+    friend struct NivaloSketchAccess;
+    // The command's prepared arguments (an ArduinoJson JsonObjectConst), borrowed for the call.
+    explicit NivaloArgs(const void *arguments) : _arguments(arguments) {}
+    const void *_arguments;
+};
+
+class NivaloReply {
+public:
+    /// Effect completed. Optional text accompanies the terminal ACK.
+    static NivaloReply ok(const char *message = nullptr);
+    /// Effect certainly did not happen.
+    static NivaloReply fail(const char *message = nullptr);
+    /// Effect may have happened.
+    static NivaloReply unknown(const char *message = nullptr);
+    /// Work has started. Save the token and complete it later.
+    static NivaloReply pending();
+
+private:
+    friend struct NivaloSketchAccess;
+    // The message is copied when it is 1-95 bytes of protocol text, and left out otherwise (the
+    // console says so; the outcome stays).
+    NivaloReply(NivaloFunctionOutcome outcome, const char *message);
+    NivaloFunctionOutcome _outcome;
+    char _message[NivaloV11::MaxAckMessageBytes + 1U];
+    bool _messageOmitted;
+};
+
+enum class NivaloDanger { Safe, Operational, Disruptive, Dangerous };
+
+struct NivaloFunctionOptions {
+    /// Optional catalog hints. The SDK copies valid values on registration.
+    NivaloFunctionOptions(const char *displayName = nullptr,
+                          NivaloDanger danger = NivaloDanger::Safe,
+                          const char *argumentExample = nullptr);
+
+    // Shown in the console (1-128 bytes of text); how carefully a call is confirmed; a JSON object
+    // the console offers as example arguments (at most 256 bytes).
+    const char *displayName;
+    NivaloDanger danger;
+    const char *argumentExample;
+};
+
+using NivaloHandler = NivaloReply (*)(NivaloArgs);
 
 class NivaloClass {
 public:
+    /// Register before begin. False means the definition was refused.
+    bool function(const char *name, NivaloHandler handler, NivaloFunctionOptions options = {});
+
     /// Start the service. True means started locally. Setup or connection may still be pending.
     bool begin();
     /// Service one ready sketch callback and bounded local work, then return.
     void loop();
     /// Last observed live, confirmed MQTT session with a valid clock.
     bool connected() const;
+
+    /// Nonzero only inside this sketch's active function call.
+    uint32_t functionToken() const;
+    /// From the sketch loop, enqueue this pending invocation's terminal reply once.
+    bool complete(uint32_t token, NivaloReply reply);
 
     // Use the global Nivalo.
     constexpr explicit NivaloClass(const NivaloFacadeKey &) {}

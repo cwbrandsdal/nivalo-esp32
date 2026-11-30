@@ -46,6 +46,17 @@ bool NivaloDevice::function(const char *name, NivaloFunctionHandler handler, con
     return _sdkRegistry.addFunction(name, handler, metadata);
 }
 
+bool NivaloDevice::function(const char *name, NivaloSketchAdapter adapter, NivaloSketchHandler handler,
+                            const NivaloFunctionMetadata &metadata)
+{
+    return _sdkRegistry.addSketchFunction(name, adapter, handler, metadata);
+}
+
+void NivaloDevice::handOffInvocations(NivaloHandoff &handoff)
+{
+    handoff.attach(_executor);
+}
+
 #define NIVALO_VARIABLE_OVERLOAD(cppType, registryType)                                 \
     bool NivaloDevice::variable(const char *name, cppType *reference, const char *unit)  \
     {                                                                                    \
@@ -273,11 +284,13 @@ bool NivaloDevice::Platform::prepareFunction(const NivaloOperation &operation)
 bool NivaloDevice::Platform::armPrepared(uint32_t token)
 {
     const NivaloRegisteredFunction *function = _device._preparedFunction;
-    if (function == NULL || function->handler == NULL || !_device._prepared.ready())
+    if (function == NULL || (function->handler == NULL && function->adapter == NULL) || !_device._prepared.ready())
     {
         return false;
     }
     _device._armedHandler = function->handler;
+    _device._armedAdapter = function->adapter;
+    _device._armedSketchHandler = function->sketchHandler;
     _device._armedArguments = _device._prepared.object();
     // Completions for this invocation are accepted from now on, also from a task the handler
     // starts before it returns. The lock is taken here, before the executor's final clock
@@ -298,14 +311,25 @@ void NivaloDevice::Platform::disarmPrepared()
     _device._completionQueued = false;
     portEXIT_CRITICAL(&completionLock);
     _device._armedHandler = NULL;
+    _device._armedAdapter = NULL;
     _device._invocation.disarm();
 }
 
 NivaloFunctionOutcome NivaloDevice::Platform::invokePrepared()
 {
     // The handler call is the first thing here: it directly follows the final clock reading.
-    const NivaloFunctionOutcome outcome = _device._armedHandler(_device._armedArguments);
+    char message[NivaloV11::MaxAckMessageBytes + 1U] = {0};
+    const NivaloFunctionOutcome outcome =
+        _device._armedAdapter != NULL
+            ? _device._armedAdapter(_device._armedSketchHandler, _device._armedArguments, message)
+            : _device._armedHandler(_device._armedArguments);
     _device._armedHandler = NULL;
+    _device._armedAdapter = NULL;
+    // A starter-API reply's message belongs to this result (a PENDING reply has none).
+    if (message[0] != '\0')
+    {
+        (void)_device._invocation.setMessage(_device._executor.activeToken(), message);
+    }
     if (outcome != NIVALO_FUNCTION_PENDING)
     {
         // Final: the handler's message is fixed with this result.
@@ -324,6 +348,8 @@ void NivaloDevice::Platform::releasePrepared()
     _device._prepared.release();
     _device._preparedFunction = NULL;
     _device._armedHandler = NULL;
+    _device._armedAdapter = NULL;
+    _device._armedSketchHandler = NULL;
     _device._armedArguments = JsonObjectConst();
 }
 

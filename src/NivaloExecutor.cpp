@@ -57,6 +57,7 @@ void NivaloExecutor::begin(const char *deviceId, const NivaloJournal *journal, N
     _ota = ota;
     _runningImage = runningImage;
     _busy = false;
+    _offered = false;
     _token = 0U;
     _deadline.stop();
     _reconcile = RECONCILE_NONE;
@@ -399,6 +400,14 @@ void NivaloExecutor::execute(const NivaloOperation &operation)
         (void)finish(functionResult(NIVALO_FUNCTION_FAILED));
         return;
     }
+    if (_handOff)
+    {
+        // The final reading and the handler call run together on the handler's task
+        // (checkOffered(), invokeOffered()); resolveOffered() then takes the steps that follow
+        // them below.
+        _offered = true;
+        return;
+    }
     if (!recheck(&rejected, &rejectedDeferred))
     {
         _platform.disarmPrepared();
@@ -468,12 +477,62 @@ void NivaloExecutor::finishOta(const NivaloResult &result, bool deferred)
 
 bool NivaloExecutor::completeFunction(uint32_t token, NivaloFunctionOutcome outcome)
 {
-    if (_blocked || !_busy || token == 0U || token != _token ||
+    if (_blocked || !_busy || _offered || token == 0U || token != _token ||
         _journal.operationClass != NIVALO_OPERATION_COMMAND || outcome == NIVALO_FUNCTION_PENDING)
     {
         return false;
     }
     return finish(functionResult(outcome));
+}
+
+bool NivaloExecutor::checkOffered(NivaloResult *refusal, bool *deferred)
+{
+    return _offered && recheck(refusal, deferred);
+}
+
+NivaloFunctionOutcome NivaloExecutor::invokeOffered()
+{
+    // The handler call is the first thing here: it directly follows checkOffered().
+    return _platform.invokePrepared();
+}
+
+void NivaloExecutor::resolveOffered(bool invoked, NivaloFunctionOutcome outcome, const NivaloResult &refusal,
+                                    bool deferred)
+{
+    if (!_offered)
+    {
+        return;
+    }
+    _offered = false;
+    // The same steps as the inline path in execute(), after the reading and the handler call.
+    if (!invoked)
+    {
+        _platform.disarmPrepared();
+        _platform.releasePrepared();
+        (void)finish(refusal, deferred);
+        return;
+    }
+    _platform.releasePrepared();
+    if (outcome != NIVALO_FUNCTION_PENDING)
+    {
+        (void)finish(functionResult(outcome));
+    }
+}
+
+bool NivaloExecutor::withdrawOfferedIfRefused()
+{
+    if (!_offered)
+    {
+        return false;
+    }
+    NivaloResult refusal;
+    bool deferred = false;
+    if (recheck(&refusal, &deferred))
+    {
+        return false;
+    }
+    resolveOffered(false, NIVALO_FUNCTION_FAILED, refusal, deferred);
+    return true;
 }
 
 bool NivaloExecutor::completeDownload(uint32_t token, NivaloDownloadOutcome outcome)

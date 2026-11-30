@@ -22,6 +22,13 @@ typedef NivaloFunctionOutcome (*NivaloFunctionHandler)(JsonObjectConst arguments
 // invalid_command without calling the handler.
 typedef bool (*NivaloArgumentValidator)(JsonObjectConst arguments);
 
+// A starter-API handler (Nivalo.h's NivaloHandler), kept opaque here, and the adapter that calls it
+// with the prepared arguments. The adapter returns the handler's outcome and writes its reply
+// message into message (NivaloV11::MaxAckMessageBytes + 1 bytes): 1-95 bytes of text, or empty.
+typedef void (*NivaloSketchHandler)();
+typedef NivaloFunctionOutcome (*NivaloSketchAdapter)(NivaloSketchHandler handler, JsonObjectConst arguments,
+                                                     char *message);
+
 struct NivaloFunctionMetadata
 {
     const char *displayName = NULL;  // text, at most 128 bytes
@@ -61,6 +68,9 @@ struct NivaloRegisteredFunction
     int sortOrder = 0;
     NivaloFunctionHandler handler = NULL;
     NivaloArgumentValidator validateArguments = NULL;
+    // A starter-API handler: adapter calls sketchHandler (handler is NULL then).
+    NivaloSketchAdapter adapter = NULL;
+    NivaloSketchHandler sketchHandler = NULL;
 };
 
 struct NivaloRegisteredVariable
@@ -77,6 +87,9 @@ class NivaloSdkRegistry : public NivaloCatalogSource
 {
 public:
     bool addFunction(const char *name, NivaloFunctionHandler handler, const NivaloFunctionMetadata &metadata);
+    // The same rules, for a starter-API handler and its adapter.
+    bool addSketchFunction(const char *name, NivaloSketchAdapter adapter, NivaloSketchHandler handler,
+                           const NivaloFunctionMetadata &metadata);
     bool addVariable(const char *name, void *reference, NivaloVariableType type, const char *unit);
     // After the catalog is published, registrations are refused so the reported catalog and its
     // revision stay consistent for the whole run.
@@ -100,6 +113,8 @@ public:
 
 private:
     bool nameTaken(NivaloCapabilityKind kind, const char *name) const;
+    bool add(const char *name, NivaloFunctionHandler handler, NivaloSketchAdapter adapter, NivaloSketchHandler sketchHandler,
+             const NivaloFunctionMetadata &metadata);
     NivaloRegisteredFunction _functions[NIVALO_MAX_REGISTERED_FUNCTIONS];
     NivaloRegisteredVariable _variables[NIVALO_MAX_REGISTERED_VARIABLES];
     size_t _functionCount = 0U;

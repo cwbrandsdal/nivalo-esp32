@@ -18,6 +18,7 @@
 #include "NivaloDeviceStore.h"
 #include "NivaloDownlink.h"
 #include "NivaloExecutor.h"
+#include "NivaloHandoff.h"
 #include "NivaloInvocation.h"
 #include "NivaloLinkManager.h"
 #include "NivaloLinkSpiTransport.h"
@@ -172,6 +173,14 @@ public:
     // Register before the first connection; the catalog is sealed once it has been reported.
     bool function(const char *name, NivaloFunctionHandler handler);
     bool function(const char *name, NivaloFunctionHandler handler, const NivaloFunctionMetadata &metadata);
+    // The starter API's (Nivalo.h): a handler of its own, called by adapter, on the task that runs
+    // handOffInvocations()'s handoff.
+    bool function(const char *name, NivaloSketchAdapter adapter, NivaloSketchHandler handler,
+                  const NivaloFunctionMetadata &metadata);
+    // The starter API's, before begin(): every generic invocation is handed off through handoff
+    // (NivaloHandoff.h) instead of run inside loop(). Its final clock reading and handler call then
+    // run on the task that calls handoff.runOffered(), never inside loop().
+    void handOffInvocations(NivaloHandoff &handoff);
     bool variable(const char *name, int *reference, const char *unit = NULL);
     bool variable(const char *name, unsigned int *reference, const char *unit = NULL);
     bool variable(const char *name, long *reference, const char *unit = NULL);
@@ -339,8 +348,11 @@ private:
     // before the claim.
     NivaloPreparedArguments _prepared;
     const NivaloRegisteredFunction *_preparedFunction = NULL;
-    // Resolved by armPrepared(), so the handler call needs nothing else.
+    // Resolved by armPrepared(), so the handler call needs nothing else: a handler, or a
+    // starter-API handler and its adapter.
     NivaloFunctionHandler _armedHandler = NULL;
+    NivaloSketchAdapter _armedAdapter = NULL;
+    NivaloSketchHandler _armedSketchHandler = NULL;
     JsonObjectConst _armedArguments;
     // Next retry of a boot reconciliation that could not read its evidence.
     int64_t _reconcileRetryAtUs = 0;

@@ -73,7 +73,9 @@ int64_t nivaloMonotonicUs()
 
 void nivaloPumpSystemClock()
 {
-    // Runs on the loop task (provisioning and the device); the queue is the only shared state.
+    // Runs on one task at a time: the one that runs provisioning and the device or, while it holds
+    // a handed-off invocation (NivaloHandoff.h), the sketch's. The queue is the only state shared
+    // with the SNTP callback.
     TimeSync sync;
     while (takeTimeSync(&sync))
     {
