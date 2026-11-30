@@ -5,45 +5,47 @@
 void NivaloHandoff::attach(NivaloExecutor &executor)
 {
     _executor = &executor;
-    executor.handOffInvocations(true);
+    executor.handOffInvocations(&NivaloHandoff::offered, this);
 }
 
-NivaloHandoff::Turn NivaloHandoff::beginService()
+void NivaloHandoff::offered(void *context)
 {
+    // Everything the sketch's step reads was set before this store.
+    static_cast<NivaloHandoff *>(context)->_state.store(OFFERED, std::memory_order_release);
+}
+
+void NivaloHandoff::service()
+{
+    if (_executor == NULL)
+    {
+        return;
+    }
     uint8_t state = _state.load(std::memory_order_acquire);
-    if (state == TAKEN)
-    {
-        return SKETCH_HOLDS;
-    }
-    if (state == OFFERED)
-    {
-        if (!_state.compare_exchange_strong(state, (uint8_t)SERVICE, std::memory_order_acquire,
-                                            std::memory_order_relaxed))
-        {
-            // The sketch took it in the meantime.
-            return SKETCH_HOLDS;
-        }
-        // One bounded step: a fresh reading against the deadline. Unless that passed, the offer is
-        // takeable again straight away.
-        if (_executor != NULL && _executor->offeredToken() != 0U && !_executor->withdrawOfferedIfRefused())
-        {
-            _state.store(OFFERED, std::memory_order_release);
-            return OFFER_WAITING;
-        }
-    }
-    else if (state == RETURNED && _executor != NULL)
+    if (state == RETURNED)
     {
         _executor->resolveOffered(_returned.invoked, _returned.outcome, _returned.refusal, _returned.deferred);
+        _state.store(IDLE, std::memory_order_release);
+        return;
     }
-    _state.store(SERVICE, std::memory_order_relaxed);
-    return SERVICE_PASS;
-}
-
-void NivaloHandoff::endService()
-{
-    const bool waiting =
-        _executor != NULL && _executor->offeredToken() != 0U && !_executor->withdrawOfferedIfRefused();
-    _state.store(waiting ? OFFERED : IDLE, std::memory_order_release);
+    if (state != OFFERED)
+    {
+        return;
+    }
+    NivaloResult refusal;
+    bool deferred = false;
+    if (_executor->checkOffered(&refusal, &deferred))
+    {
+        // Still permitted: it stays takeable.
+        return;
+    }
+    if (!_state.compare_exchange_strong(state, (uint8_t)WITHDRAWING, std::memory_order_acquire,
+                                        std::memory_order_relaxed))
+    {
+        // The sketch took it first; its own reading decides, and it returns the result.
+        return;
+    }
+    _executor->resolveOffered(false, NIVALO_FUNCTION_FAILED, refusal, deferred);
+    _state.store(IDLE, std::memory_order_release);
 }
 
 bool NivaloHandoff::takeCompletion(NivaloHandoffCompletion *completion)

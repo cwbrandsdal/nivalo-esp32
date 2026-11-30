@@ -20,6 +20,7 @@ uint8_t syncCount = 0U;
 NivaloClock systemClock;
 NivaloTrustedSyncObserver observer = NULL;
 void *observerContext = NULL;
+bool held = false;
 
 void onTimeSync(struct timeval *tv)
 {
@@ -73,9 +74,12 @@ int64_t nivaloMonotonicUs()
 
 void nivaloPumpSystemClock()
 {
-    // Runs on one task at a time: the one that runs provisioning and the device or, while it holds
-    // a handed-off invocation (NivaloHandoff.h), the sketch's. The queue is the only state shared
-    // with the SNTP callback.
+    // Runs on the task that runs provisioning and the device. While held, another task may copy
+    // the clock: nothing changes it then. The queue is shared with the SNTP callback, under its lock.
+    if (held)
+    {
+        return;
+    }
     TimeSync sync;
     while (takeTimeSync(&sync))
     {
@@ -90,6 +94,21 @@ bool nivaloSystemClockValid()
 {
     nivaloPumpSystemClock();
     return systemClock.valid(esp_timer_get_time());
+}
+
+void nivaloHoldSystemClock(bool hold) { held = hold; }
+
+size_t nivaloPeekSystemClockSyncs(int64_t *utcMs, int64_t *monotonicUs, size_t capacity)
+{
+    size_t count = 0U;
+    portENTER_CRITICAL(&syncLock);
+    for (; count < syncCount && count < capacity; ++count)
+    {
+        utcMs[count] = syncQueue[count].utcMs;
+        monotonicUs[count] = syncQueue[count].monotonicUs;
+    }
+    portEXIT_CRITICAL(&syncLock);
+    return count;
 }
 
 void nivaloSetTrustedSyncObserver(NivaloTrustedSyncObserver trustedObserver, void *context)

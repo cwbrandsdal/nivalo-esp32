@@ -5,21 +5,26 @@
 // Nivalo service, Nivalo.cpp) to the task that runs its handler (the sketch's loop()). Without
 // Arduino, so the host tests run it, also on two real threads.
 //
-// Exactly one task at a time touches the executor, the clock it reads, the prepared arguments and
-// the invocation. The slot's state says which:
-// - IDLE or SERVICE: the service owns them (nothing is offered, or it is in its pass);
-// - OFFERED: an invocation waits and neither task touches anything. One compare-and-swap decides
-//   what comes next: the sketch takes the invocation, or the service starts its next pass;
-// - TAKEN: the sketch owns them. It takes the final fresh clock reading and, only when that
-//   permits the effect, calls the handler, back to back. The service parks: it touches nothing;
-// - RETURNED: the sketch is done; the service owns them again and records the result.
+// The service never holds the slot: it goes on with its normal work (the MQTT loop and keepalive,
+// USB identification and CLI replies) while an invocation is offered, and it only starts no new
+// one, because the executor is busy. What the sketch's step reads stays as it was when the
+// invocation was offered, until it is resolved: the claim, the deadline, the held clock, the
+// prepared arguments and the armed handler (NivaloExecutor::handOffInvocations()). The sketch keeps
+// what the handler returns for the service, which alone records it in the invocation and the
+// journal.
+//
+// The slot's state:
+// - IDLE: nothing is offered;
+// - OFFERED: an invocation waits and may be taken at any moment. One compare-and-swap decides who
+//   has it: the sketch, to run it, or the service, to withdraw it once its deadline has passed;
+//   the loser leaves it alone;
+// - TAKEN: the sketch takes the final fresh clock reading and, only when that permits the effect,
+//   calls the handler, back to back;
+// - RETURNED: the sketch is done; the service records the result;
+// - WITHDRAWING: the service records the refusal of an invocation the sketch did not take.
 // So the reading that authorises an effect is taken on the handler's task immediately before the
-// handler, after every service step of the invocation. While an offer waits, the service keeps it
-// takeable: each tick it only claims the slot for one fresh reading against the deadline, and puts
-// it back unless that passed; nothing that can block runs until the offer is taken or withdrawn.
-// A waiting invocation is withdrawn (expired, clock_unsynced) only in that step, while the sketch
-// cannot take it; once taken, it is never timed out as a no-effect failure, and never offered
-// again.
+// handler. An invocation is withdrawn (expired, clock_unsynced) only while nobody has taken it;
+// once taken, it is never timed out as a no-effect failure, and never offered again.
 //
 // A handler that returns PENDING leaves its invocation open. The sketch completes it later, once,
 // with outcome and message as one record (complete()); the service applies the record while the
@@ -53,25 +58,14 @@ public:
     void attach(NivaloExecutor &executor);
 
     // --- The service's task ---------------------------------------------------------------------
-    // What the service may do in this pass (beginService()).
-    enum Turn
-    {
-        // The service owns everything: run the whole pass, then endService().
-        SERVICE_PASS,
-        // An offer waits for the sketch and stays takeable; its deadline was checked (an offer
-        // whose deadline passed is withdrawn and gives SERVICE_PASS instead). Do nothing that can
-        // block and touch nothing the executor, the clock or the arguments use; feed the watchdog.
-        OFFER_WAITING,
-        // The sketch holds an invocation: touch nothing it uses, and don't feed the watchdog.
-        SKETCH_HOLDS
-    };
-    // First thing in a pass. Records the result of an invocation the sketch returned.
-    Turn beginService();
-    // Last thing in a pass that beginService() gave SERVICE_PASS: an invocation the executor offered
-    // becomes takeable, unless a fresh reading refuses it now; then it is withdrawn and its refusal
-    // recorded.
-    void endService();
-    // In a pass: the next completion the sketch queued. Apply it only when completionApplies().
+    // Once per pass; never waits and never blocks. Records the result of an invocation the sketch
+    // returned, or withdraws an offered one whose deadline has passed (a fresh reading), unless the
+    // sketch takes it first.
+    void service();
+    // The sketch is running an invocation's final check and handler. The service stops feeding the
+    // watchdog meanwhile, so a handler that never returns restarts the board.
+    bool sketchHolds() const { return _state.load(std::memory_order_relaxed) == TAKEN; }
+    // The next completion the sketch queued. Apply it only when completionApplies().
     bool takeCompletion(NivaloHandoffCompletion *completion);
     // The completion belongs to the executor's active invocation, whose handler has returned
     // PENDING. Anything else (a stale token, a handler that returned a result) is dropped.
@@ -93,10 +87,10 @@ private:
     enum State
     {
         IDLE = 0,
-        SERVICE,
         OFFERED,
         TAKEN,
-        RETURNED
+        RETURNED,
+        WITHDRAWING
     };
     // What the sketch returns: the handler's outcome, or the final reading's refusal.
     struct Returned
@@ -106,6 +100,9 @@ private:
         NivaloResult refusal;
         bool deferred = false;
     };
+
+    // The executor's offer callback, on the service's task: the invocation is takeable from now on.
+    static void offered(void *context);
 
     NivaloExecutor *_executor = NULL;
     std::atomic<uint8_t> _state{IDLE};

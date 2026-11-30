@@ -54,6 +54,7 @@ bool NivaloDevice::function(const char *name, NivaloSketchAdapter adapter, Nival
 
 void NivaloDevice::handOffInvocations(NivaloHandoff &handoff)
 {
+    _handsOff = true;
     handoff.attach(_executor);
 }
 
@@ -325,6 +326,13 @@ NivaloFunctionOutcome NivaloDevice::Platform::invokePrepared()
             : _device._armedHandler(_device._armedArguments);
     _device._armedHandler = NULL;
     _device._armedAdapter = NULL;
+    if (_device._handsOff)
+    {
+        // On the handoff's task: the invocation and the completion mailbox stay the executor's task's
+        // (recordInvocation()).
+        memcpy(_device._handedOffMessage, message, sizeof(message));
+        return outcome;
+    }
     // A starter-API reply's message belongs to this result (a PENDING reply has none).
     if (message[0] != '\0')
     {
@@ -341,6 +349,48 @@ NivaloFunctionOutcome NivaloDevice::Platform::invokePrepared()
         portEXIT_CRITICAL(&completionLock);
     }
     return outcome;
+}
+
+void NivaloDevice::Platform::recordInvocation(NivaloFunctionOutcome outcome)
+{
+    // What invokePrepared() does after the handler call on the inline path.
+    const uint32_t token = _device._executor.activeToken();
+    if (_device._handedOffMessage[0] != '\0')
+    {
+        (void)_device._invocation.setMessage(token, _device._handedOffMessage);
+        _device._handedOffMessage[0] = '\0';
+    }
+    if (outcome != NIVALO_FUNCTION_PENDING)
+    {
+        _device._invocation.complete(token, outcome);
+        portENTER_CRITICAL(&completionLock);
+        _device._completionToken = 0U;
+        _device._completionQueued = false;
+        portEXIT_CRITICAL(&completionLock);
+    }
+}
+
+void NivaloDevice::Platform::holdClock(bool held)
+{
+    nivaloHoldSystemClock(held);
+}
+
+NivaloClockReading NivaloDevice::Platform::peekClock(NivaloDeadline *deadline)
+{
+    // Held: nothing changes the shared clock, so a copy is consistent; queued synchronisations are
+    // folded into the copies only.
+    NivaloClock clock = _device._clock;
+    int64_t utcMs[4];
+    int64_t monotonicUs[4];
+    const size_t count = nivaloPeekSystemClockSyncs(utcMs, monotonicUs, 4U);
+    for (size_t index = 0U; index < count; ++index)
+    {
+        if (clock.onSync(utcMs[index], monotonicUs[index]) && deadline != NULL)
+        {
+            deadline->observe(utcMs[index], monotonicUs[index]);
+        }
+    }
+    return clock.read(_device.monotonicUs());
 }
 
 void NivaloDevice::Platform::releasePrepared()

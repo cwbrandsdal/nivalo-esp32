@@ -6,7 +6,7 @@
 // reads and the console, every network and flash operation and every journal write. The sketch's
 // task reads what the service publishes, and runs function handlers: the service hands each claimed
 // invocation over (NivaloHandoff.h), and the sketch's Nivalo.loop() takes its final clock reading
-// and calls its handler, back to back, while the service waits.
+// and calls its handler, back to back, while the service goes on with its own work.
 
 #include "Nivalo.h"
 
@@ -133,28 +133,15 @@ void Service::run()
     (void)_provisioning.begin(config);
     for (;;)
     {
-        switch (_handoff.beginService())
-        {
-        case NivaloHandoff::SKETCH_HOLDS:
-            // The sketch runs an invocation's final clock reading and its handler: this task
-            // touches nothing they use. Nor does it feed the watchdog, so a handler that never
-            // returns restarts the board.
-            vTaskDelay(1);
-            continue;
-        case NivaloHandoff::OFFER_WAITING:
-            // An offer waits for the sketch's Nivalo.loop() and stays takeable: nothing that can
-            // block (USB, network, flash) runs until it is taken, or withdrawn once its deadline
-            // passes (checked every tick).
-            (void)esp_task_wdt_reset();
-            vTaskDelay(1);
-            continue;
-        case NivaloHandoff::SERVICE_PASS:
-            break;
-        }
+        // Never waits: records what the sketch returned, or withdraws an offer whose deadline has
+        // passed. An offer stays takeable through everything below; what the sketch's step reads
+        // stays as it was offered (NivaloHandoff.h).
+        _handoff.service();
         if (nivaloTakeOmittedReplyMessage())
             _log.line(NIVALO_LOG_WARNING,
                       "function: a reply's message was left out (it must be 1-95 bytes of text); the outcome stands");
-        (void)esp_task_wdt_reset();
+        // Not while the sketch runs a handler: one that never returns restarts the board.
+        if (!_handoff.sketchHolds()) (void)esp_task_wdt_reset();
         _provisioning.loop();
         switch (_policy.next(_provisioning.ready(),
                              NivaloServicePolicy::sameIdentity(_provisioning.credentials(), _identity),
@@ -175,7 +162,6 @@ void Service::run()
             _device.loop();
         }
         publish();
-        _handoff.endService();
         // Blocks until the next tick, so the idle task (watched on the ESP32 and S3) and, on the C3,
         // the sketch's task run in between.
         vTaskDelay(1);

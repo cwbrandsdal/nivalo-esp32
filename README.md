@@ -360,26 +360,30 @@ void loop() { Nivalo.loop(); }
 - **Where a handler runs.** A handler runs on the sketch's task, inside
   `Nivalo.loop()`, at most one per pass. Each command goes through these steps:
   1. The service checks the command, prepares its arguments, journals the
-     claim, arms the invocation and offers it (`NivaloHandoff.h`). Until the
-     sketch takes the offer, the service keeps it takeable. Each tick it only
-     checks the offer's deadline and feeds the watchdog. USB, network and flash
-     work wait until the offer is taken or, once its deadline has passed,
-     withdrawn. So call `Nivalo.loop()` often.
+     claim, arms the invocation and offers it (`NivaloHandoff.h`). The sketch
+     can take the offer at any moment with one compare-and-swap, and the
+     service never holds it. The service goes on with its normal work: the MQTT
+     loop and keepalive, USB identification and CLI replies. It starts no other
+     command meanwhile. What the sketch's step reads stays exactly as it was
+     offered: the claim and deadline, the clock (no synchronisation is folded
+     into it until the invocation is resolved), the prepared arguments and the
+     armed handler.
   2. `Nivalo.loop()` takes it, takes the final fresh clock reading against the
      command's deadline (trusted synchronisations folded in first), and calls
      the handler. Nothing comes between the reading and the call. An expired
      deadline (`expired`) or an untrusted clock (`clock_unsynced`) means the
      handler is never called.
-  3. While the sketch holds the invocation, the service waits and touches
-     nothing the handler's reading or arguments use. It doesn't feed the
-     watchdog either. So return within milliseconds: a handler that never
-     returns restarts the board, and the command is then reported as "may have
-     run".
-  4. The service journals the result and sends it.
+  3. The sketch keeps what the handler returns. While a handler runs, the
+     service doesn't feed the watchdog, so return within milliseconds: a
+     handler that never returns restarts the board, and the command is then
+     reported as "may have run".
+  4. The service records the result in the invocation and the journal, and
+     sends it.
 
-  An offer that isn't taken by its deadline is withdrawn during a service pass,
-  never after the sketch took it. A duplicate delivery is answered from the
-  journal and never runs twice.
+  The service withdraws an offer only once its deadline has passed, again with
+  one compare-and-swap. That loses cleanly to a take: once the sketch has the
+  invocation, it's never timed out or run twice. A duplicate delivery is
+  answered `running`, or from the journal, and never runs again.
 - **Work that takes longer.** In the handler:
   1. Save `Nivalo.functionToken()`, which is nonzero only during the handler
      call.
@@ -1422,12 +1426,16 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
     handler ran or while offered, and stale, repeated, early or speculative
     completions each apply the effect at most once, with each message on its
     own invocation;
-  - an offer stays takeable while the service has blocking work, which waits
-    for the pickup;
-  - an offer that expires is withdrawn only before the sketch takes it: a
-    forced pickup and a forced withdrawal on two threads, then 3,000 free
-    running commands that each get exactly one result and run exactly when
-    they succeed;
+  - the service keeps its MQTT and USB work going while an offer waits longer
+    than the keepalive, and the sketch can take the offer while the service is
+    inside that work;
+  - an offer is withdrawn only once its deadline has passed. A take that lands
+    between the service's check and its withdrawal wins, and its result stands.
+    On two threads: a forced pickup and a forced withdrawal, a take racing a
+    withdrawal at the deadline (2,000 rounds, exactly one wins each time), and
+    3,000 free-running commands that each get exactly one result and run
+    exactly when they succeed. Synchronisations queued during an offer wait
+    for its end;
   - a registration whose string copy can't be allocated is refused;
   - arguments of the wrong type, missing, out of range or with a wrong key
     case never reach the output;
