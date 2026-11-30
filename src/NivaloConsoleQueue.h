@@ -17,6 +17,8 @@
 // - A port that takes less of a line than it said it would (or than the line, for another
 //   output) breaks that contract: the console stops writing to it until reboot, with the rest
 //   counted as dropped. Its cut line can then reach at most one CLI reply.
+// - Fail closed: when a port must be silenced and the list of silenced ports is full, all
+//   console output stops until reboot (every port, and sinks, which may write to one).
 
 #include <stdarg.h>
 #include <stddef.h>
@@ -76,7 +78,7 @@ public:
     // port.
     void push(Output *output, NivaloLogSink sink, void *sinkContext, NivaloLogLevel level, const char *text)
     {
-        if (sink == NULL && silenced(output)) return;
+        if (_allSilenced || (sink == NULL && silenced(output))) return;
         static const char Continued[] = "Nivalo   ";
         const size_t room = MaxLineBytes - 2U;
         size_t length = strlen(text);
@@ -123,6 +125,13 @@ public:
     {
         while (_count > 0U)
         {
+            if (_allSilenced)
+            {
+                // Everything queued goes, and nothing is counted: there is nowhere to say so.
+                _count = 0U;
+                _dropped = 0U;
+                return;
+            }
             Line &line = _lines[_head];
             if (line.sink == NULL && silenced(line.output))
             {
@@ -162,7 +171,7 @@ public:
             pop();
             if (taken < length) cutShort(serialOutput);
         }
-        if (_dropped > 0U)
+        if (_dropped > 0U && !_allSilenced)
         {
             char notice[LineCapacity];
             formatNotice(notice, sizeof(notice), "console: %lu line%s dropped while the port was busy; current status follows",
@@ -231,13 +240,18 @@ private:
 
     bool silenced(const Output *output) const
     {
+        if (_allSilenced) return true;
         for (size_t index = 0U; index < _silencedCount; ++index)
             if (_silenced[index] == output) return true;
         return false;
     }
     void silence(Output *output)
     {
-        if (output != NULL && !silenced(output) && _silencedCount < SilencedCapacity) _silenced[_silencedCount++] = output;
+        if (output == NULL || silenced(output)) return;
+        if (_silencedCount < SilencedCapacity)
+            _silenced[_silencedCount++] = output;
+        else
+            _allSilenced = true;
     }
     // output took less of a line than it had room for: silenced until reboot, the line counted.
     void cutShort(Output *output)
@@ -263,6 +277,8 @@ private:
     static const size_t SilencedCapacity = 4U;
     Output *_silenced[SilencedCapacity] = {NULL, NULL, NULL, NULL};
     size_t _silencedCount = 0U;
+    // A port had to be silenced with the list full: no console output at all until reboot.
+    bool _allSilenced = false;
 };
 
 #endif

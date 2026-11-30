@@ -387,7 +387,9 @@ actually happened.
   another `output` takes less than the line), the console writes nothing more
   to it until the board restarts. That cut line can spoil at most the next CLI
   response on that port: the CLI times out and the operator runs the command
-  again. Nothing is stored wrongly.
+  again. Nothing is stored wrongly. The console keeps track of four such
+  ports (the CLI's included); should a fifth need it, all console output
+  stops until restart.
 - **No flooding.** A line prints when something changes, not for every retry:
   a reconnect loop prints its reason once and once more when the back-off
   reaches its longest wait, and the same line is never queued twice in a row.

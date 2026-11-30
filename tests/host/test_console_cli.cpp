@@ -211,6 +211,60 @@ void shortWriteSilencesThePort()
     }
 }
 
+// The list of silenced ports full, then a fifth port that must be silenced (a CLI request on it,
+// or a short write as another output): no console output at all from then on, to any port or
+// sink.
+void fullSilencedListFailsClosed()
+{
+    struct Sink
+    {
+        static void deliver(NivaloLogLevel, const char *, void *context) { ++*static_cast<int *>(context); }
+    };
+    for (int viaCli = 0; viaCli < 2; ++viaCli)
+    {
+        const std::string context = viaCli != 0 ? "fifth CLI port" : "fifth port cut short";
+        Queue queue;
+        SharedPort taken[4], fifth, serial, other;
+        int sinkLines = 0;
+        for (int index = 0; index < 4; ++index) queue.cliStarted(&taken[index]);
+        // The list is full, and the console still writes elsewhere.
+        queue.push(&serial, NULL, NULL, NIVALO_LOG_INFO, "Nivalo on Serial");
+        queue.push(&other, NULL, NULL, NIVALO_LOG_INFO, "Nivalo on another output");
+        queue.push(NULL, Sink::deliver, &sinkLines, NIVALO_LOG_INFO, "Nivalo to the sink");
+        queue.drain(true, serial, &serial);
+        require(serial.consoleWrites.size() == 1U && other.consoleWrites.size() == 1U && sinkLines == 1,
+                context + ": test setup");
+        // Lines still queued when it happens never go out either.
+        if (viaCli != 0)
+        {
+            queue.push(NULL, Sink::deliver, &sinkLines, NIVALO_LOG_INFO, "Nivalo queued for the sink");
+            queue.cliStarted(&fifth);
+        }
+        else
+        {
+            fifth.accepts = 3U;
+            queue.push(&fifth, NULL, NULL, NIVALO_LOG_INFO, "Nivalo cut");
+            queue.push(NULL, Sink::deliver, &sinkLines, NIVALO_LOG_INFO, "Nivalo queued for the sink");
+            queue.drain(true, serial, &serial);
+            require(fifth.consoleWrites.size() == 1U && fifth.shortConsoleWrite, context + ": test setup");
+            fifth.accepts = SIZE_MAX;
+        }
+        const size_t writes[3] = {serial.consoleWrites.size(), other.consoleWrites.size(), fifth.consoleWrites.size()};
+        for (int pass = 0; pass < 20; ++pass)
+        {
+            queue.push(&serial, NULL, NULL, NIVALO_LOG_INFO, "Nivalo later on Serial");
+            queue.push(&other, NULL, NULL, NIVALO_LOG_INFO, "Nivalo later on another output");
+            queue.push(&fifth, NULL, NULL, NIVALO_LOG_INFO, "Nivalo later on the fifth port");
+            queue.push(NULL, Sink::deliver, &sinkLines, NIVALO_LOG_INFO, "Nivalo later to the sink");
+            queue.push(&taken[0], NULL, NULL, NIVALO_LOG_INFO, "Nivalo later on a silenced port");
+            queue.drain(pass % 2 == 0, serial, &serial);
+        }
+        require(serial.consoleWrites.size() == writes[0] && other.consoleWrites.size() == writes[1] &&
+                    fifth.consoleWrites.size() == writes[2] && sinkLines == 1 && taken[0].consoleWrites.empty(),
+                context + ": console output went on with the silenced-port list full");
+    }
+}
+
 // A port that drains slowly (a UART FIFO, or a USB host reading in bursts), random console
 // traffic of any length, a CLI request at a random point, then more of both.
 void randomInterleavings()
@@ -295,6 +349,7 @@ int main()
     cliKeepsThePort();
     otherOutputAndOtherPorts();
     shortWriteSilencesThePort();
+    fullSilencedListFailsClosed();
     randomInterleavings();
     std::cout << "console and CLI on one port: whole lines, frames whole and alone\n";
     return 0;
