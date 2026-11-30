@@ -247,6 +247,23 @@ int framerCases()
             type = framer.feed(byte);
         }
         V11_CHECK(type == NivaloMqttFramer::Suback && !framer.subackGranted(), "a SUBACK without a return code");
+        // Every success code (the granted QoS 0-2) counts; every reserved one is a refusal.
+        for (uint8_t code = 0U; code <= 0x02U; code++)
+        {
+            for (uint8_t byte : std::vector<uint8_t>{0x90, 0x03, 0x00, 0x04, code})
+            {
+                type = framer.feed(byte);
+            }
+            V11_CHECK(type == NivaloMqttFramer::Suback && framer.subackGranted(), "success code " << (int)code);
+        }
+        for (uint8_t code : std::vector<uint8_t>{0x03, 0x10, 0x7F, 0x81, 0xFF})
+        {
+            for (uint8_t byte : std::vector<uint8_t>{0x90, 0x03, 0x00, 0x05, code})
+            {
+                type = framer.feed(byte);
+            }
+            V11_CHECK(type == NivaloMqttFramer::Suback && !framer.subackGranted(), "reserved code " << (int)code);
+        }
         for (uint8_t byte : std::vector<uint8_t>{0xD0, 0x00})
         {
             type = framer.feed(byte);

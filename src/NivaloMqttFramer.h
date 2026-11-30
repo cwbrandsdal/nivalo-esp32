@@ -63,12 +63,13 @@ public:
             _state = Body;
             return 0U;
         default:
-            // SUBACK: a 2-byte packet identifier, then one return code per filter; 0x80 and above
-            // refuse the subscription (MQTT 3.1.1 section 3.9.3).
+            // SUBACK: a 2-byte packet identifier, then one return code per filter. Only 0x00-0x02
+            // (the granted QoS) are success; 0x80 refuses and anything else is reserved, so it
+            // counts as refused too (MQTT 3.1.1 section 3.9.3).
             if (_type == Suback && _bodyIndex++ >= 2U)
             {
                 _subackCodes++;
-                _subackGranted = _subackGranted && byte < 0x80U;
+                _subackGranted = _subackGranted && byte <= 0x02U;
             }
             if (--_remaining == 0U)
             {

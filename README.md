@@ -545,7 +545,8 @@ ACK message:
     transport knows of, `shutdown()` included, and a lost epoch is never
     established again.
   - `subscribedAtMonotonicMs`: when the broker granted both subscriptions (the
-    second SUBACK with a success return code; a refused one never counts).
+    second SUBACK with a success return code, 0x00-0x02; a refusal or a
+    reserved code never counts).
   - `confirmed`: a complete packet from the broker (its CONNACK, a downlink, a
     PINGRESP; partial reads do not count) arrived within `confirmWindowMs`.
     `confirmedSinceMonotonicMs` and `confirmedForMs` say since when that has
@@ -642,13 +643,29 @@ Turn the broker probe on in `setup()` so contact is judged within 20 s:
 device.probeBroker(10);
 ```
 
-and in the handler (`now()` is the device's monotonic ms, `esp_timer_get_time() / 1000`):
+and in the handler (`now()` is the device's monotonic ms, `esp_timer_get_time() / 1000`). The
+heater's state and its deadline change together, in one critical section, and the deadline is set
+before the output is energized. That way the lease timer, which runs on another task, never sees
+the heater on with an old deadline:
 
 ```cpp
 static const uint32_t RearmDelayMs = 60000U;      // a heuristic, see above
 static const int64_t OnLeaseMs = 15 * 60000;      // the output's own lease
-uint32_t lastSeq = 0U;                            // the command that last set the output
-int64_t onUntilMs = 0;                            // off at this time unless renewed
+uint32_t lastSeq = 0U;                            // the command that last set the output (loop task only)
+
+// Guarded by heaterLock: the output, its pin and its deadline change only together.
+portMUX_TYPE heaterLock = portMUX_INITIALIZER_UNLOCKED;
+bool heaterOn = false;
+int64_t heaterOffAtMs = 0;                        // off at this time unless renewed
+
+static void driveHeater(bool on, int64_t offAtMs)
+{
+    portENTER_CRITICAL(&heaterLock);
+    heaterOffAtMs = offAtMs;                      // the deadline first, then the pin
+    heaterOn = on;
+    digitalWrite(HEATER_PIN, on ? HIGH : LOW);
+    portEXIT_CRITICAL(&heaterLock);
+}
 
 NivaloFunctionOutcome setHeater(JsonObjectConst arguments)
 {
@@ -665,7 +682,7 @@ NivaloFunctionOutcome setHeater(JsonObjectConst arguments)
     }
     if (!arguments["on"].as<bool>())
     {
-        heaterOff();  // off is never refused
+        driveHeater(false, 0);  // off is never refused
         lastSeq = context.commandSeq;
         return NIVALO_FUNCTION_SUCCEEDED;
     }
@@ -674,17 +691,19 @@ NivaloFunctionOutcome setHeater(JsonObjectConst arguments)
         device.setFunctionMessage("refused: the device reconnected less than 60 s ago; send it again");
         return NIVALO_FUNCTION_FAILED;
     }
-    heaterOn();
+    driveHeater(true, now() + OnLeaseMs);  // renewed only by another command
     lastSeq = context.commandSeq;
-    onUntilMs = now() + OnLeaseMs;  // renewed only by another command
     return NIVALO_FUNCTION_SUCCEEDED;
 }
 
 // In a timer or task that runs even while loop() blocks:
-if (heaterIsOn() && now() >= onUntilMs)
+portENTER_CRITICAL(&heaterLock);
+if (heaterOn && now() >= heaterOffAtMs)
 {
-    heaterOff();
+    heaterOn = false;
+    digitalWrite(HEATER_PIN, LOW);
 }
+portEXIT_CRITICAL(&heaterLock);
 ```
 
 ## Firmware updates (OTA)
@@ -815,7 +834,8 @@ read.
 - the publish-age and re-arm filters: commands queued through an outage, or
   arriving before the subscriptions were granted or within the re-arm delay
   (counted again after a gap, never restored by a probe change), are refused;
-  refused SUBACKs are told apart;
+  SUBACKs with a refusal or a reserved return code (anything but 0x00-0x02)
+  never count;
 - the delivery's `sentAt` read from the envelope;
 - that a handler's context and ACK message belong only to its own invocation
   and its final result (never a `replay_suppressed` or `id_conflict` answer,
