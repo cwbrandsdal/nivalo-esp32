@@ -113,27 +113,6 @@ bool pendingIdentityWasCommitted(const NivaloRuntimeCredentials &credentials,
            credentials.mqttPassword == attempt.mqttCredential &&
            credentials.devicePrivateKeyPem == attempt.privateKeyPem;
 }
-
-bool sameDeviceIdentity(const NivaloRuntimeCredentials &a, const NivaloRuntimeCredentials &b)
-{
-    return a.deviceId == b.deviceId && a.mqttHost == b.mqttHost && a.mqttPort == b.mqttPort &&
-           a.mqttClientId == b.mqttClientId && a.mqttUsername == b.mqttUsername &&
-           a.mqttPassword == b.mqttPassword && a.mqttCaCertificate == b.mqttCaCertificate;
-}
-
-bool copyDeviceIdentity(const NivaloRuntimeCredentials &from, NivaloRuntimeCredentials &to)
-{
-    to = NivaloRuntimeCredentials();
-    to.deviceId = from.deviceId;
-    to.mqttHost = from.mqttHost;
-    to.mqttPort = from.mqttPort;
-    to.mqttClientId = from.mqttClientId;
-    to.mqttUsername = from.mqttUsername;
-    to.mqttPassword = from.mqttPassword;
-    to.mqttCaCertificate = from.mqttCaCertificate;
-    // A String whose copy could not be allocated is left empty.
-    return sameDeviceIdentity(from, to);
-}
 } // namespace NivaloCredentialRecords
 
 using NivaloCredentialRecords::isCanonicalUuid;

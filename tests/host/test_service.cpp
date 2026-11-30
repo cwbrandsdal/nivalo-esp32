@@ -1,5 +1,5 @@
 // The starter API's service task (Nivalo.cpp): when it starts the device and when it restarts the
-// board for another identity (NivaloServicePolicy.h, NivaloCredentials), and the bounded mailbox
+// board for another identity (NivaloServicePolicy.h), and the bounded mailbox
 // between the sketch's task and the service (NivaloMailbox.h), also on two real threads.
 #include "NivaloCredentials.h"
 #include "NivaloMailbox.h"
@@ -78,15 +78,13 @@ NivaloRuntimeCredentials claimed()
 
 void deviceIdentity()
 {
-    using NivaloCredentialRecords::copyDeviceIdentity;
-    using NivaloCredentialRecords::sameDeviceIdentity;
     const NivaloRuntimeCredentials running = claimed();
 
     NivaloRuntimeCredentials wifiChanged = running;
     wifiChanged.wifiSsid = "home";
     wifiChanged.wifiPassword = "home-password";
     wifiChanged.claimCodeSha256 = "";
-    require(sameDeviceIdentity(running, wifiChanged), "a Wi-Fi change keeps the identity");
+    require(Policy::sameIdentity(running, wifiChanged), "a Wi-Fi change keeps the identity");
 
     String NivaloRuntimeCredentials::*const fields[] = {
         &NivaloRuntimeCredentials::deviceId,     &NivaloRuntimeCredentials::mqttHost,
@@ -96,17 +94,17 @@ void deviceIdentity()
     {
         NivaloRuntimeCredentials other = running;
         other.*fields[index] += "x";
-        require(!sameDeviceIdentity(running, other), "every MQTT credential is part of the identity");
+        require(!Policy::sameIdentity(running, other), "every MQTT credential is part of the identity");
     }
     NivaloRuntimeCredentials otherPort = running;
     otherPort.mqttPort = 8884U;
-    require(!sameDeviceIdentity(running, otherPort), "the broker port is part of the identity");
+    require(!Policy::sameIdentity(running, otherPort), "the broker port is part of the identity");
 
     NivaloRuntimeCredentials copy;
     copy.wifiPassword = "stale";
     copy.devicePrivateKeyPem = "stale";
-    require(copyDeviceIdentity(running, copy), "the identity copies");
-    require(sameDeviceIdentity(running, copy), "the copy is the identity");
+    require(Policy::copyIdentity(running, copy), "the identity copies");
+    require(Policy::sameIdentity(running, copy), "the copy is the identity");
     require(copy.wifiSsid.length() == 0U && copy.wifiPassword.length() == 0U &&
                 copy.devicePrivateKeyPem.length() == 0U && copy.claimCodeSha256.length() == 0U,
             "the copy holds no Wi-Fi credentials, proof key or claim receipt");

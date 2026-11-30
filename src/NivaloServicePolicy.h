@@ -1,8 +1,8 @@
 #ifndef NIVALO_SERVICE_POLICY_H
 #define NIVALO_SERVICE_POLICY_H
 
-// When the Nivalo service task (Nivalo.cpp) starts its device, and when it restarts the board
-// instead. Without Arduino, so the host tests run it.
+// When the Nivalo service task (Nivalo.cpp) starts its device, when it restarts the board instead,
+// and what counts as the device's identity. Without Arduino, so the host tests run it.
 //
 // - The device starts once provisioning is ready, and at most once per boot: a running device is
 //   never started again.
@@ -55,6 +55,33 @@ public:
     }
 
     bool running() const { return _running; }
+
+    // The MQTT identity a device runs with: device ID, broker, client ID, username, password and
+    // CA. A Wi-Fi change keeps it; USB provisioning can replace it. Credentials:
+    // NivaloRuntimeCredentials.
+    template <typename Credentials>
+    static bool sameIdentity(const Credentials &a, const Credentials &b)
+    {
+        return a.deviceId == b.deviceId && a.mqttHost == b.mqttHost && a.mqttPort == b.mqttPort &&
+               a.mqttClientId == b.mqttClientId && a.mqttUsername == b.mqttUsername &&
+               a.mqttPassword == b.mqttPassword && a.mqttCaCertificate == b.mqttCaCertificate;
+    }
+
+    // to = from's MQTT identity and nothing else (no Wi-Fi, proof key or claim receipt). False
+    // when a copy could not be allocated (Arduino leaves that String empty).
+    template <typename Credentials>
+    static bool copyIdentity(const Credentials &from, Credentials &to)
+    {
+        to = Credentials();
+        to.deviceId = from.deviceId;
+        to.mqttHost = from.mqttHost;
+        to.mqttPort = from.mqttPort;
+        to.mqttClientId = from.mqttClientId;
+        to.mqttUsername = from.mqttUsername;
+        to.mqttPassword = from.mqttPassword;
+        to.mqttCaCertificate = from.mqttCaCertificate;
+        return sameIdentity(from, to);
+    }
 
 private:
     bool _running = false;

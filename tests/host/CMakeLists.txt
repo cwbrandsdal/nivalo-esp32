@@ -184,10 +184,10 @@ add_test(NAME nivalo_provisioning_store_tests COMMAND nivalo_provisioning_store_
 # another identity, and the bounded mailbox between the sketch's task and the service, also on two
 # real threads.
 find_package(Threads REQUIRED)
-add_executable(nivalo_service_tests test_service.cpp ../../src/NivaloCredentials.cpp)
-target_include_directories(nivalo_service_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
-target_link_libraries(nivalo_service_tests PRIVATE nivalo_v11 Threads::Threads)
-target_compile_definitions(nivalo_service_tests PRIVATE ARDUINOJSON_ENABLE_ARDUINO_STRING=1)
+add_executable(nivalo_service_tests test_service.cpp)
+target_include_directories(nivalo_service_tests PRIVATE ../../src "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
+target_compile_features(nivalo_service_tests PRIVATE cxx_std_11)
+target_link_libraries(nivalo_service_tests PRIVATE Threads::Threads)
 nivalo_warnings(nivalo_service_tests)
 add_test(NAME nivalo_service_tests COMMAND nivalo_service_tests)
 

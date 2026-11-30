@@ -78,8 +78,8 @@ void Service::run()
     for (;;)
     {
         _provisioning.loop();
-        const bool sameIdentity = !_policy.running() ||
-                                  NivaloCredentialRecords::sameDeviceIdentity(_provisioning.credentials(), _identity);
+        const bool sameIdentity =
+            !_policy.running() || NivaloServicePolicy::sameIdentity(_provisioning.credentials(), _identity);
         switch (_policy.next(_provisioning.ready(), sameIdentity, millis()))
         {
         case NivaloServicePolicy::START_DEVICE:
@@ -104,7 +104,7 @@ void Service::startDevice()
     const uint32_t attemptedAt = millis();
     bool ok = false;
     bool permanent = false;
-    if (!NivaloCredentialRecords::copyDeviceIdentity(_provisioning.credentials(), _identity))
+    if (!NivaloServicePolicy::copyIdentity(_provisioning.credentials(), _identity))
     {
         _log.line(NIVALO_LOG_WARNING,
                   "device: out of memory while copying the credentials (temporary: a later start may succeed)");
