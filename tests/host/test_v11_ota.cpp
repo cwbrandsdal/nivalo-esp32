@@ -7,6 +7,7 @@
 #include "NivaloOtaPolicy.h"
 #include "v11_test_support.h"
 
+#include <cctype>
 #include <cstring>
 #include <map>
 #include <vector>
@@ -50,7 +51,9 @@ struct Device
     }
 };
 
-bool parseOta(JsonVariantConst payload, NivaloOperation *operation)
+// What the receiver makes of an OTA job: dropped, or identified (then operation->valid says
+// whether it runs or is answered invalid_command).
+NivaloDownlinkOutcome receiveOta(JsonVariantConst payload, NivaloOperation *operation)
 {
     char id[37];
     std::snprintf(id, sizeof(id), "55555555-5555-4555-8555-5555%08lx", payload["commandSeq"].as<unsigned long>());
@@ -61,8 +64,12 @@ bool parseOta(JsonVariantConst payload, NivaloOperation *operation)
     NivaloTopics topics;
     topics.configure(DeviceId);
     return nivaloParseDownlink(topics, topic.c_str(), reinterpret_cast<const uint8_t *>(envelope.data()), envelope.size(),
-                               operation) == NIVALO_DOWNLINK_IDENTIFIED &&
-           operation->valid;
+                               operation);
+}
+
+bool parseOta(JsonVariantConst payload, NivaloOperation *operation)
+{
+    return receiveOta(payload, operation) == NIVALO_DOWNLINK_IDENTIFIED && operation->valid;
 }
 
 NivaloOtaManifest manifestFrom(JsonVariantConst value)
@@ -86,6 +93,7 @@ const char *precheckName(NivaloOtaPrecheck result)
     case NIVALO_OTA_PRECHECK_SECURITY_VERSION: return "security-version";
     case NIVALO_OTA_PRECHECK_SIZE: return "size";
     case NIVALO_OTA_PRECHECK_ORIGIN: return "origin";
+    case NIVALO_OTA_PRECHECK_ENVIRONMENT: return "environment";
     }
     return "?";
 }
@@ -265,6 +273,78 @@ int floorCases(JsonObjectConst root)
     return checked;
 }
 
+// A staging or production build takes a download only from its own environment's API: the URL is
+// not covered by the manifest signature, and the device's configured apiOrigin is the sketch's. A
+// sketch that configures another environment's origin cannot make a release image fetch from it.
+int environmentCases(JsonObjectConst root)
+{
+    int checked = 0;
+    JsonObjectConst mock = root["mockImage"].as<JsonObjectConst>();
+    NivaloOperation operation;
+    Device device(root["device"].as<JsonObjectConst>(), JsonObjectConst());
+    V11_CHECK(parseOta(mock["payload"], &operation), "mock job parses");
+    NivaloOrigin download;
+    V11_CHECK(nivaloParseHttpsOrigin(operation.url, true, &download), "mock download origin");
+    const std::string own = std::string("https://") + download.host + ":" + std::to_string(download.port);
+    const std::string otherPort = std::string("https://") + download.host + ":" + std::to_string(download.port + 1U);
+
+    struct Case
+    {
+        const char *name;
+        const char *environment;
+        NivaloOtaPrecheck expect;
+    };
+    const Case cases[] = {
+        {"developer build: no environment origin", NULL, NIVALO_OTA_PRECHECK_OK},
+        {"download on the build's environment", own.c_str(), NIVALO_OTA_PRECHECK_OK},
+
+        // The sketch configured this other API as apiOrigin, and the job's URL is on it.
+        {"download on another environment", "https://iot-api-staging.nivalo.io", NIVALO_OTA_PRECHECK_ENVIRONMENT},
+        {"download on another port", otherPort.c_str(), NIVALO_OTA_PRECHECK_ENVIRONMENT},
+        {"environment origin that is not an HTTPS origin", "http://iot-api.nivalo.io", NIVALO_OTA_PRECHECK_ENVIRONMENT},
+    };
+    for (const Case &c : cases)
+    {
+        context() = std::string("environment origin: ") + c.name;
+        device.ota.environmentOrigin = c.environment;
+        const NivaloOtaPrecheck result = nivaloOtaPrecheck(device.ota, operation);
+        V11_CHECK(result == c.expect, precheckName(result) << " expected " << precheckName(c.expect));
+        checked++;
+    }
+
+    // Wire URLs are lowercase https:// with a lowercase host. The receiver identifies a job with
+    // either in capitals and answers it invalid_command (identified, not valid) before a precheck
+    // runs, so the environment check only ever sees lowercase URLs. Scheme and host are checked
+    // apart, so one rule cannot hide a regression of the other.
+    const std::string url = str(mock["payload"]["url"]);
+    const size_t hostEnd = url.find_first_of(":/", 8U);
+    std::string upperScheme = url, upperHost = url;
+    for (size_t i = 0U; i < 5U; ++i) upperScheme[i] = (char)std::toupper((unsigned char)upperScheme[i]);
+    for (size_t i = 8U; i < hostEnd; ++i) upperHost[i] = (char)std::toupper((unsigned char)upperHost[i]);
+    const struct
+    {
+        const char *name;
+        std::string url;
+        bool valid;
+    } urls[] = {{"job URL as sent", url, true},
+                {"job URL with its scheme in capitals", upperScheme, false},
+                {"job URL with its host in capitals", upperHost, false}};
+    for (const auto &variant : urls)
+    {
+        context() = variant.name;
+        DynamicJsonDocument job(8192);
+        job.set(mock["payload"]);
+        job["url"] = variant.url;
+        NivaloOperation received;
+        const NivaloDownlinkOutcome outcome = receiveOta(job.as<JsonVariantConst>(), &received);
+        V11_CHECK(outcome == NIVALO_DOWNLINK_IDENTIFIED && received.valid == variant.valid,
+                  (outcome == NIVALO_DOWNLINK_IDENTIFIED ? "identified" : "dropped")
+                      << (received.valid ? ", valid" : ", invalid") << " for " << variant.url);
+        checked++;
+    }
+    return checked;
+}
+
 int recordCases()
 {
     int checked = 0;
@@ -340,6 +420,7 @@ int main()
     checked += precheckCases(root);
     checked += descriptorCases();
     checked += floorCases(root);
+    checked += environmentCases(root);
     checked += recordCases();
     return finish("OTA vectors", checked);
 }

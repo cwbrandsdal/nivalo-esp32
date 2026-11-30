@@ -2,6 +2,9 @@
 
 #include <ArduinoJson.h>
 #include <ctype.h>
+#include <string.h>
+
+#include "NivaloUrlHost.h"
 
 // Moved unchanged from NivaloProvisioning.cpp (nivalo-esp32 main at 15a7fbd).
 namespace NivaloCredentialRecords
@@ -59,6 +62,8 @@ String serializePending(const NivaloPendingClaimAttempt &a)
     DynamicJsonDocument d(4096); d["wifiSsid"]=a.wifiSsid; d["wifiPassword"]=a.wifiPassword; d["claimCode"]=a.claimCode;
     d["attemptId"]=a.attemptId; d["nonce"]=a.nonce; d["publicKeyPem"]=a.publicKeyPem; d["privateKeyPem"]=a.privateKeyPem;
     d["mqttCredential"]=a.mqttCredential; d["credentialSha256"]=a.credentialSha256; d["signatureBase64"]=a.signatureBase64;
+    // Only when known, so an attempt without one keeps main's bytes.
+    if (a.claimOrigin.length() > 0U) d["claimOrigin"] = a.claimOrigin;
     String out; serializeJson(d,out); return out;
 }
 
@@ -67,7 +72,38 @@ bool parsePending(const String &json, NivaloPendingClaimAttempt &a)
     DynamicJsonDocument d(4096); if(deserializeJson(d,json)!=DeserializationError::Ok)return false;
     a.wifiSsid=d["wifiSsid"]|""; a.wifiPassword=d["wifiPassword"]|""; a.claimCode=d["claimCode"]|"";
     a.attemptId=d["attemptId"]|""; a.nonce=d["nonce"]|""; a.publicKeyPem=d["publicKeyPem"]|""; a.privateKeyPem=d["privateKeyPem"]|"";
-    a.mqttCredential=d["mqttCredential"]|""; a.credentialSha256=d["credentialSha256"]|""; a.signatureBase64=d["signatureBase64"]|""; return a.valid();
+    a.mqttCredential=d["mqttCredential"]|""; a.credentialSha256=d["credentialSha256"]|""; a.signatureBase64=d["signatureBase64"]|"";
+    a.claimOrigin=d["claimOrigin"]|""; return a.valid();
+}
+
+bool claimOrigin(const char *claimUrl, String &origin)
+{
+    char text[NivaloUrlOriginCapacity];
+    if (!nivaloUrlOrigin(claimUrl, text, sizeof(text))) return false;
+    origin = text;
+    return true;
+}
+
+bool normalizeClaimUrl(const char *claimUrl, String &normalized)
+{
+    normalized = String();
+    if (claimUrl == NULL) return true;
+    const size_t prefix = nivaloUrlOriginPrefixLength(claimUrl);
+    char head[NivaloUrlOriginCapacity];
+    for (size_t i = 0U; i < prefix; ++i) head[i] = (char)tolower((unsigned char)claimUrl[i]);
+    head[prefix] = '\0';
+    // A copy cut short (the origin alone would claim at "/") never stands in for the URL.
+    if (!normalized.concat(head) || !normalized.concat(claimUrl + prefix) || normalized.length() != strlen(claimUrl))
+    {
+        normalized = String();
+        return false;
+    }
+    return true;
+}
+bool pendingMadeFor(const NivaloPendingClaimAttempt &attempt, const char *claimUrl)
+{
+    String origin;
+    return attempt.claimOrigin.length() > 0U && claimOrigin(claimUrl, origin) && attempt.claimOrigin == origin;
 }
 
 bool pendingIdentityWasCommitted(const NivaloRuntimeCredentials &credentials,

@@ -1,4 +1,5 @@
 #include "NivaloProvisioning.h"
+#include "NivaloBuildConfig.h"
 #include "NivaloClaimResponse.h"
 #include "NivaloCliClaimRecoveryPolicy.h"
 #include "NivaloConnection.h"
@@ -89,6 +90,17 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
 {
     _config = config;
     _log.configure(_config.log);
+    // Scheme and host lower-cased once here, so admission, attempts and the claim exchange agree.
+    // A copy that cannot be allocated stops begin() before anything touches NVS: boot recovery on
+    // an empty claim URL would take this service's own pending claim for another's and discard it.
+    // A restart then resumes the claim.
+    if (!NivaloCredentialRecords::normalizeClaimUrl(config.claimUrl, _claimUrl))
+    {
+        _config.claimUrl = "";
+        setError("Out of memory while preparing the claim URL; restart the board");
+        return false;
+    }
+    if (config.claimUrl != NULL) _config.claimUrl = _claimUrl.c_str();
     _store.setConsole(&_log);
     _cliSerial = _config.enableCliSerial ? (_config.cliSerial == NULL ? &Serial : _config.cliSerial) : NULL;
     if (_cliSerial != NULL && _cliLine == NULL)
@@ -137,10 +149,21 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
     // interrupted claim commit: never taken as absent, and left as it is. Credentials whose
     // protocol state reads back need nothing from it; anything else waits for a restart that can
     // read it (or the setup button, which starts over with a new claim).
-    NivaloBootOperations<NivaloProvisioningStore> operations = {_store, _deviceState, _credentials, _claimAttempt,
-                                                                 NivaloRuntimeCredentials()};
-    switch (NivaloProvisioningBoot::decide(operations))
+    // A claim URL of another environment is reported once here, and every claim is refused.
+    (void)claimServiceAllowed();
+    NivaloBootOperations<NivaloProvisioningStore> operations = {_store,         _deviceState, _credentials, _claimAttempt,
+                                                                 NivaloRuntimeCredentials(), _config.claimUrl, false};
+    const NivaloProvisioningBoot::Start decided = NivaloProvisioningBoot::decide(operations);
+    const NivaloProvisioningBoot::Start start = NivaloProvisioningBoot::admitPendingClaim(decided, operations);
+    if (decided == NivaloProvisioningBoot::RESUME_CLAIM && start != NivaloProvisioningBoot::RESUME_CLAIM)
+        _log.line(NIVALO_LOG_WARNING,
+                  "claim: the unfinished claim was made for another Nivalo environment, or by older firmware; "
+                  "it was discarded unsent. Claim the device again");
+    switch (start)
     {
+    case NivaloProvisioningBoot::PENDING_DISCARD_FAILED:
+        setError("Pending claim for another environment could not be discarded; restart the board");
+        return false;
     case NivaloProvisioningBoot::USB_RECOVERY_FAILED:
         setError("Interrupted CLI provisioning recovery failed; restart the board");
         return false;
@@ -584,6 +607,7 @@ void NivaloProvisioning::handleCliLine(char *line, size_t length)
 
 bool NivaloProvisioning::handleCliClaim(JsonObject root, const String &requestId)
 {
+    if (!claimServiceAllowed()) return false;
     if (!_cliProvisioningAllowed || _cliClaimRequestId.length() > 0U || root.size() != 5U ||
         !root["expectedHardwareId"].is<const char *>() ||
         !root["wifi"].is<JsonObject>() || !root["claim"].is<JsonObject>()) return false;
@@ -675,7 +699,8 @@ bool NivaloProvisioning::handleCliClaim(JsonObject root, const String &requestId
     _pending.wifiSsid = wifiSsid;
     _pending.wifiPassword = wifiPassword;
     _pendingClaimCode = claimCode;
-    const bool reuseCliPendingAttempt = _claimAttempt.valid() && claimCode == _claimAttempt.claimCode;
+    const bool reuseCliPendingAttempt = _claimAttempt.valid() && claimCode == _claimAttempt.claimCode &&
+                                        NivaloCredentialRecords::pendingMadeFor(_claimAttempt, _config.claimUrl);
     if (reuseCliPendingAttempt)
     {
         _claimAttempt.wifiSsid = wifiSsid;
@@ -1035,10 +1060,16 @@ void NivaloProvisioning::handlePortalSubmit()
         _web.send(400, "text/plain", "Invalid setup values");
         return;
     }
+    if (!_changingWifiOnly && !claimServiceAllowed())
+    {
+        _web.send(500, "text/plain", "This device's firmware is set up for another Nivalo environment and cannot be claimed");
+        return;
+    }
     _pending = NivaloRuntimeCredentials(); _pending.wifiSsid = ssid; _pending.wifiPassword = password; _pendingClaimCode = claim;
     if (!_changingWifiOnly)
     {
-        bool reusePendingAttempt = _claimAttempt.valid() && claim == _claimAttempt.claimCode;
+        bool reusePendingAttempt = _claimAttempt.valid() && claim == _claimAttempt.claimCode &&
+                                   NivaloCredentialRecords::pendingMadeFor(_claimAttempt, _config.claimUrl);
         if (reusePendingAttempt)
         {
             _claimAttempt.wifiSsid = ssid;
@@ -1068,8 +1099,24 @@ String NivaloProvisioning::hardwareId() const
     uint64_t mac = ESP.getEfuseMac(); char value[32]; snprintf(value, sizeof(value), "esp32-%04lx%08lx", (unsigned long)(mac >> 32U), (unsigned long)mac); return value;
 }
 
+bool NivaloProvisioning::claimServiceAllowed()
+{
+    if (NivaloBuild::claimUrlAllowed(_config.claimUrl)) return true;
+    // Hosts only: a configured URL can carry a credential.
+    char host[NivaloUrlOriginCapacity], expected[NivaloUrlOriginCapacity];
+    nivaloUrlHost(_config.claimUrl, host, sizeof(host));
+    nivaloUrlHost(NIVALO_BUILD_API_ORIGIN, expected, sizeof(expected));
+    _log.line(NIVALO_LOG_ERROR, "claim: refused: this %s build claims only through %s, not %s", NIVALO_BUILD_ENVIRONMENT,
+              expected, host[0] != '\0' ? host : "(no claim URL)");
+    return false;
+}
+
 bool NivaloProvisioning::createPendingAttempt(const String &claimCode, const String &ssidValue, const String &wifiPasswordValue)
 {
+    // The attempt belongs to this image's claim service for good (NivaloProvisioningBoot::admitPendingClaim()).
+    String claimOrigin;
+    if (!NivaloBuild::claimUrlAllowed(_config.claimUrl) ||
+        !NivaloCredentialRecords::claimOrigin(_config.claimUrl, claimOrigin)) return false;
     mbedtls_entropy_context entropy; mbedtls_ctr_drbg_context random; mbedtls_pk_context key;
     mbedtls_entropy_init(&entropy); mbedtls_ctr_drbg_init(&random); mbedtls_pk_init(&key);
     const char personalization[] = "nivalo-device-claim";
@@ -1104,6 +1151,7 @@ bool NivaloProvisioning::createPendingAttempt(const String &claimCode, const Str
         _claimAttempt.claimCode=claimCode; _claimAttempt.attemptId=attempt; _claimAttempt.nonce=nonceText;
         _claimAttempt.publicKeyPem=(char*)publicPem; _claimAttempt.privateKeyPem=(char*)privatePem;
         _claimAttempt.mqttCredential=credential; _claimAttempt.credentialSha256=credentialHashText; _claimAttempt.signatureBase64=(char*)base64;
+        _claimAttempt.claimOrigin=claimOrigin;
     }
     mbedtls_pk_free(&key); mbedtls_ctr_drbg_free(&random); mbedtls_entropy_free(&entropy); return result == 0 && _claimAttempt.valid();
 }
@@ -1147,6 +1195,8 @@ bool NivaloProvisioning::exchangeClaim()
 {
     if (!clockPermitsTls()) { _lastError="Clock is not synchronized; claim HTTPS was not attempted"; return false; }
     if (_config.claimUrl == NULL || strncmp(_config.claimUrl, "https://", 8) != 0 || !_claimAttempt.valid()) { _lastError="Pending claim is invalid"; return false; }
+    // The claim code and proposed credential go only to the service the attempt was made for.
+    if (!NivaloBuild::claimUrlAllowed(_config.claimUrl) || !NivaloCredentialRecords::pendingMadeFor(_claimAttempt, _config.claimUrl)) { _lastError="Pending claim belongs to another environment"; return false; }
     DynamicJsonDocument request(3072); request["attemptId"]=_claimAttempt.attemptId; request["claimCode"]=_claimAttempt.claimCode;
     request["mqttCredential"]=_claimAttempt.mqttCredential; request["hardware"]["hardwareId"]=hardwareId();
     request["hardware"]["hardwareType"]=_config.hardwareType; request["proof"]["algorithm"]="ecdsa-p256-sha256";

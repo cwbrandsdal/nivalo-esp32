@@ -104,3 +104,90 @@ void nivaloDescribeEnvironment(const char *apiUrl, char *output, size_t capacity
         snprintf(output, capacity, "API %s", host);
     }
 }
+
+bool nivaloUrlOrigin(const char *url, char *output, size_t capacity)
+{
+    if (output == NULL || capacity == 0U)
+    {
+        return false;
+    }
+    output[0] = '\0';
+    if (url == NULL)
+    {
+        return false;
+    }
+    static const char Scheme[] = "https://";
+    for (size_t index = 0U; index < sizeof(Scheme) - 1U; ++index)
+    {
+        // Stops at the first difference, so a shorter URL ends here at its terminator.
+        if (tolower((unsigned char)url[index]) != Scheme[index])
+        {
+            return false;
+        }
+    }
+    const char *host = url + sizeof(Scheme) - 1U;
+    size_t hostLength = 0U;
+    while (host[hostLength] != '\0' && host[hostLength] != ':' && host[hostLength] != '/')
+    {
+        const char c = host[hostLength];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-') ||
+            ++hostLength > 253U)
+        {
+            return false;
+        }
+    }
+    if (hostLength == 0U || host[0] == '.' || host[0] == '-' || host[hostLength - 1U] == '.' ||
+        host[hostLength - 1U] == '-')
+    {
+        return false;
+    }
+    const char *rest = host + hostLength;
+    unsigned long port = 443UL;
+    if (*rest == ':')
+    {
+        ++rest;
+        size_t digits = 0U;
+        port = 0UL;
+        while (rest[digits] >= '0' && rest[digits] <= '9')
+        {
+            if (digits == 5U)
+            {
+                return false;
+            }
+            port = port * 10UL + (unsigned long)(rest[digits] - '0');
+            ++digits;
+        }
+        if (digits == 0U || rest[0] == '0' || port > 65535UL)
+        {
+            return false;
+        }
+        rest += digits;
+    }
+    if (*rest != '\0' && *rest != '/')
+    {
+        return false;
+    }
+    const int written = snprintf(output, capacity, "https://%.*s:%lu", (int)hostLength, host, port);
+    if (written < 0 || (size_t)written >= capacity)
+    {
+        output[0] = '\0';
+        return false;
+    }
+    for (char *c = output + sizeof(Scheme) - 1U; *c != ':'; ++c)
+    {
+        *c = (char)tolower((unsigned char)*c);
+    }
+    return true;
+}
+
+size_t nivaloUrlOriginPrefixLength(const char *url)
+{
+    char origin[NivaloUrlOriginCapacity];
+    if (!nivaloUrlOrigin(url, origin, sizeof(origin)))
+    {
+        return 0U;
+    }
+    // "https://" and the host, up to the port, the path or the end.
+    const size_t schemeLength = 8U;
+    return schemeLength + strcspn(url + schemeLength, ":/");
+}

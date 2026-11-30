@@ -67,14 +67,32 @@ jobs:
           echo "181671ca174988f2601e1cdf2b40a552682db8eaa047de33117e67e70338b63e  $lint_dir/arduino-lint.tar.gz" | sha256sum --check --strict
           tar -xzf "$lint_dir/arduino-lint.tar.gz" -C "$lint_dir" arduino-lint
           "$lint_dir/arduino-lint" --compliance specification --library-manager=false --project-type library --recursive=false
-      - name: Cache PlatformIO platform and toolchain
+      # The cache also holds PlatformIO's build cache: objects whose sources and flags are unchanged
+      # (the Arduino core, mostly) are reused instead of compiled again.
+      - name: Cache PlatformIO platform, toolchains and compiled objects
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: ~/.platformio
-          key: platformio-6.1.19-${{ runner.os }}-${{ hashFiles('examples/*/platformio.ini') }}
+          key: platformio-6.1.19-${{ runner.os }}-${{ hashFiles('examples/*/platformio.ini', 'templates/*/platformio.ini') }}
           restore-keys: |
             platformio-6.1.19-${{ runner.os }}-
+      - name: Share compiled objects between PlatformIO builds
+        run: echo "PLATFORMIO_BUILD_CACHE_DIR=$HOME/.platformio/build-cache" >> "$GITHUB_ENV"
       - name: Build standalone example (Feather staging and production, ESP32-S3 dev kit staging)
         run: pio run --project-dir examples/Esp32Only --environment featheresp32 --environment featheresp32-production --environment esp32-s3-devkitc-1
       - name: Build ESP32-STM32 bridge example
         run: pio run --project-dir examples/Esp32Stm32Bridge --environment featheresp32
+      # Rendered as a user's project would be, with this checkout as the SDK instead of a commit.
+      - name: Build and inspect the starter template (Feather product-bound production, ESP32-S3 and ESP32-C3 USB-only)
+        run: |
+          product_id=00000000-0000-4000-8000-000000000001
+          bound="$RUNNER_TEMP/template-bound"
+          usb="$RUNNER_TEMP/template-usb"
+          python scripts/render_template.py --output "$bound" --sdk-path "$GITHUB_WORKSPACE" --board featheresp32 \
+            --environment production --product-id "$product_id" --security-version 1 --firmware-version 1.0.0
+          python scripts/render_template.py --output "$usb" --sdk-path "$GITHUB_WORKSPACE"
+          pio run --project-dir "$bound"
+          pio run --project-dir "$usb" --environment esp32-s3-devkitc-1 --environment esp32-c3-devkitm-1
+          python scripts/inspect_firmware_image.py "$bound/.pio/build/featheresp32" --chip esp32 --product-id "$product_id" --security-version 1
+          python scripts/inspect_firmware_image.py "$usb/.pio/build/esp32-s3-devkitc-1" --chip esp32s3
+          python scripts/inspect_firmware_image.py "$usb/.pio/build/esp32-c3-devkitm-1" --chip esp32c3

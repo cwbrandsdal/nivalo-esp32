@@ -109,6 +109,14 @@ void NivaloDevice::reportOtaAck(const NivaloAck &ack)
                      host[0] != '\0' ? host : "a configured API origin");
             break;
         }
+        case NIVALO_OTA_PRECHECK_ENVIRONMENT:
+        {
+            char host[96];
+            nivaloUrlHost(_ota.environmentOrigin, host, sizeof(host));
+            snprintf(reason, sizeof(reason), "this %s build downloads updates only from %s",
+                     nivaloBuildIsProduction() ? "production" : "staging", host);
+            break;
+        }
         default:
             snprintf(reason, sizeof(reason), "the update was rejected");
             break;

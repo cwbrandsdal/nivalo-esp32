@@ -1,4 +1,5 @@
 #include "NivaloOtaPolicy.h"
+#include "NivaloUrlHost.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -343,6 +344,15 @@ NivaloOtaPrecheck nivaloOtaPrecheck(const NivaloOtaDevice &device, const NivaloO
         strcmp(download.host, configured.host) != 0)
     {
         return NIVALO_OTA_PRECHECK_ORIGIN;
+    }
+    if (device.environmentOrigin != NULL)
+    {
+        char wanted[NivaloUrlOriginCapacity], actual[NivaloUrlOriginCapacity];
+        if (!nivaloUrlOrigin(device.environmentOrigin, wanted, sizeof(wanted)) ||
+            !nivaloUrlOrigin(operation.url, actual, sizeof(actual)) || strcmp(wanted, actual) != 0)
+        {
+            return NIVALO_OTA_PRECHECK_ENVIRONMENT;
+        }
     }
     return NIVALO_OTA_PRECHECK_OK;
 }

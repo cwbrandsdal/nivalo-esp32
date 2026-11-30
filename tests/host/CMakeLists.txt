@@ -133,6 +133,7 @@ add_library(nivalo_v11 STATIC
     ../../src/NivaloClaimResponse.cpp
     ../../src/NivaloSession.cpp
     ../../src/NivaloInvocation.cpp
+    ../../src/NivaloUrlHost.cpp
 )
 target_include_directories(nivalo_v11 PUBLIC ../../src "${NIVALO_HOST_INCLUDE}")
 target_compile_features(nivalo_v11 PUBLIC cxx_std_11)
@@ -171,7 +172,6 @@ add_executable(nivalo_provisioning_store_tests
     test_provisioning_store.cpp
     ../../src/NivaloCredentials.cpp
     ../../src/NivaloDeviceStore.cpp
-    ../../src/NivaloUrlHost.cpp
 )
 target_include_directories(nivalo_provisioning_store_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
 target_link_libraries(nivalo_provisioning_store_tests PRIVATE nivalo_v11)
@@ -195,6 +195,77 @@ target_include_directories(nivalo_cli_reply_tests PRIVATE ../../src "${NIVALO_HO
 target_compile_features(nivalo_cli_reply_tests PRIVATE cxx_std_11)
 nivalo_warnings(nivalo_cli_reply_tests)
 add_test(NAME nivalo_cli_reply_tests COMMAND nivalo_cli_reply_tests)
+
+# The build profile (NivaloBuildConfig.h): the text and UUIDs it accepts at compile time are the ones
+# the device accepts at runtime.
+add_executable(nivalo_build_config_tests test_build_config.cpp)
+target_link_libraries(nivalo_build_config_tests PRIVATE nivalo_v11)
+nivalo_warnings(nivalo_build_config_tests)
+add_test(NAME nivalo_build_config_tests COMMAND nivalo_build_config_tests)
+
+# Every firmware trust anchor the SDK ships is an ECDSA P-256 public key the device's mbedtls parses.
+add_executable(nivalo_firmware_trust_tests test_firmware_trust.cpp ../../src/NivaloFirmwareTrust.cpp)
+target_include_directories(nivalo_firmware_trust_tests PRIVATE ../../src)
+target_compile_features(nivalo_firmware_trust_tests PRIVATE cxx_std_11)
+target_link_libraries(nivalo_firmware_trust_tests PRIVATE nivalo_host_mbedtls)
+nivalo_warnings(nivalo_firmware_trust_tests)
+add_test(NAME nivalo_firmware_trust_tests COMMAND nivalo_firmware_trust_tests)
+
+# Build profile probes (build_config_probe.cpp), compiled as C++11 like Arduino-ESP32 2.0.17: each
+# valid profile resolves its environment, trust, identity and board as documented...
+foreach(probe DEFAULTS DEVELOPER_OWN_KEYS GENERIC_AFTER_PIXEL_DEFAULTS STAGING_FEATHER_USB_ONLY PRODUCTION_S3_BOUND STAGING_C3_BOUND)
+    string(TOLOWER "nivalo_build_config_accepts_${probe}" target)
+    # The probe compiles NivaloFirmwareTrust.cpp into itself, with its own flags.
+    add_executable(${target} build_config_probe.cpp ../../src/NivaloUrlHost.cpp)
+    target_include_directories(${target} PRIVATE ../../src)
+    target_compile_definitions(${target} PRIVATE NIVALO_PROBE_ACCEPT_${probe})
+    set_target_properties(${target} PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON)
+    nivalo_warnings(${target})
+    add_test(NAME ${target} COMMAND ${target})
+endforeach()
+
+# ...and each invalid input fails to compile, with its own message as an error (compile_must_fail.cmake).
+if(NOT MSVC)
+    set(NIVALO_BUILD_CONFIG_REJECTIONS
+        "BOTH_ENVIRONMENTS=Select one environment"
+        "ENVIRONMENT_ZERO=NIVALO_ENVIRONMENT_PRODUCTION selects production: set it to 1"
+        "ORIGIN_OF_OTHER_ENVIRONMENT=NIVALO_API_ORIGIN is not this build's environment"
+        "CUSTOM_ORIGIN=NIVALO_API_ORIGIN is not this build's environment"
+        "CLAIM_URL_OF_OTHER_ENVIRONMENT=NIVALO_DEVICE_CLAIM_URL is not this build's environment"
+        "LOCAL_KEY=A staging or production build's firmware signing keys come from the SDK"
+        "RESOLVED_ORIGIN=NIVALO_BUILD_* values come from the build profile"
+        "RESOLVED_BOARD_PIN=come from the board profile"
+        "PRODUCT_UPPERCASE=NIVALO_PRODUCT_ID must be the product's firmware product ID"
+        "PRODUCT_ZERO=NIVALO_PRODUCT_ID must be the product's firmware product ID"
+        "PRODUCT_NOT_UUID=NIVALO_PRODUCT_ID must be the product's firmware product ID"
+        "PRODUCT_WITHOUT_VERSION=Set NIVALO_PRODUCT_ID and NIVALO_SECURITY_VERSION"
+        "PRODUCT_VERSION_ZERO=Set NIVALO_PRODUCT_ID and NIVALO_SECURITY_VERSION"
+        "VERSION_WITHOUT_PRODUCT=Set NIVALO_PRODUCT_ID and NIVALO_SECURITY_VERSION"
+        "VERSION_TOO_LARGE=NIVALO_SECURITY_VERSION must be a whole number"
+        "VERSION_NEGATIVE=NIVALO_SECURITY_VERSION must be a whole number"
+        "VERSION_FRACTION=NIVALO_SECURITY_VERSION must be a whole number"
+        "FIRMWARE_VERSION_EMPTY=NIVALO_IOT_FIRMWARE_VERSION must be 1-64 bytes of text"
+        "FIRMWARE_VERSION_TOO_LONG=NIVALO_IOT_FIRMWARE_VERSION must be 1-64 bytes of text"
+        "FIRMWARE_VERSION_LEADING_SPACE=NIVALO_IOT_FIRMWARE_VERSION must be 1-64 bytes of text"
+        "FIRMWARE_VERSION_CONTROL=NIVALO_IOT_FIRMWARE_VERSION must be 1-64 bytes of text"
+        "FIRMWARE_VERSION_NOT_UTF8=NIVALO_IOT_FIRMWARE_VERSION must be 1-64 bytes of text"
+        "HARDWARE_NAME_TRAILING_SPACE=NIVALO_IOT_HARDWARE_NAME must be 1-64 bytes of text"
+        "PLAINTEXT_NVS_TWO=NIVALO_ALLOW_PLAINTEXT_NVS must be 0 or 1"
+        "TWO_BOARDS=Select one board profile"
+        "BOARD_ZERO=NIVALO_BOARD_C3_DEVKITM_1 selects the ESP32-C3-DevKitM-1 board profile: set it to 1"
+        "BOARD_ON_OTHER_CHIP=NIVALO_BOARD_FEATHER_ESP32 is for the original ESP32 Feather")
+    foreach(rejection IN LISTS NIVALO_BUILD_CONFIG_REJECTIONS)
+        string(FIND "${rejection}" "=" separator)
+        string(SUBSTRING "${rejection}" 0 ${separator} probe)
+        math(EXPR start "${separator} + 1")
+        string(SUBSTRING "${rejection}" ${start} -1 message)
+        string(TOLOWER "nivalo_build_config_rejects_${probe}" name)
+        add_test(NAME ${name}
+            COMMAND ${CMAKE_COMMAND} "-DCOMPILER=${CMAKE_CXX_COMPILER}" "-DINCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/../../src"
+                "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/build_config_probe.cpp" "-DPROBE=NIVALO_PROBE_REJECT_${probe}"
+                "-DMESSAGE=${message}" -P "${CMAKE_CURRENT_SOURCE_DIR}/compile_must_fail.cmake")
+    endforeach()
+endif()
 
 # Every uplink the firmware builds is checked against the protocol's reference model.
 find_package(Python3 COMPONENTS Interpreter)

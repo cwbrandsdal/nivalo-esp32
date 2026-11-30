@@ -22,8 +22,23 @@ public:
 
     unsigned int length() const { return static_cast<unsigned int>(_value.size()); }
     const char *c_str() const { return _value.c_str(); }
+    // Tests make a later concat() fail as a failed allocation does on the device (Arduino-ESP32
+    // leaves the string unchanged and returns false): concatsBeforeFailure() successful calls
+    // first, then one failure; -1 never fails.
+    static int &concatsBeforeFailure()
+    {
+        static int count = -1;
+        return count;
+    }
     bool concat(const char *text)
     {
+        int &remaining = concatsBeforeFailure();
+        if (remaining == 0)
+        {
+            remaining = -1;
+            return false;
+        }
+        if (remaining > 0) --remaining;
         if (text != NULL) _value += text;
         return true;
     }

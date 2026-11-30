@@ -213,6 +213,7 @@ boolean NivaloDevice::begin(const NivaloDeviceConfig &config)
     }
     _pins = config.pins;
     _hardSerial = config.secondarySerial;
+    _statusPixel.setEnabled(config.statusPixel);
     _watchdogEnabled = config.watchdogEnabled;
     if (_watchdogEnabled)
     {
@@ -315,6 +316,20 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
                                    "device: MQTT configuration rejected: duplicate firmware signing keyId");
             }
         }
+        // A staging or production build trusts its environment's release keys and no others, and
+        // keeps the SDK's own entries for them, never the caller's array.
+        if (nivaloBuildIsReleaseProfile())
+        {
+            const NivaloFirmwareSigningKey *anchor = nivaloBuildFirmwareAnchor(
+                config.firmwareSigningKeys[i].keyId, config.firmwareSigningKeys[i].publicKeyPem);
+            if (anchor == NULL || i >= NivaloFirmwareTrustMaxKeys)
+            {
+                return startFailed(NIVALO_START_PERMANENT,
+                                   "device: MQTT configuration rejected: a staging or production build trusts only "
+                                   "its environment's firmware keys (NivaloFirmwareTrust.cpp)");
+            }
+            _releaseKeys[i] = *anchor;
+        }
     }
 
     // Every allocation that can fail comes before the boot counter advances, so a failed start
@@ -389,12 +404,14 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     // OTA: the running image's own identity, the committed floor of its product, the slot size.
     const NivaloImageIdentity &running = nivaloRunningImageIdentity();
     const esp_partition_t *inactive = esp_ota_get_next_update_partition(NULL);
-    _ota.keys = config.firmwareSigningKeys;
+    _ota.keys = nivaloBuildIsReleaseProfile() ? _releaseKeys : config.firmwareSigningKeys;
     _ota.keyCount = config.firmwareSigningKeyCount;
     _ota.productId = running.productId;
     _ota.runningSecurityVersion = running.securityVersion;
     _ota.maxImageBytes = inactive == NULL ? 0U : inactive->size;
     _ota.apiOrigin = config.apiOrigin == NULL ? NULL : _apiOrigin.c_str();
+    // A staging or production build downloads updates only from its own environment's API.
+    _ota.environmentOrigin = nivaloBuildIsReleaseProfile() ? nivaloBuildApiOrigin() : NULL;
 
     // Reconcile a claimed operation before connecting (section 11.4 step 4). The executor reads
     // the committed floor and the pending record itself; a pending record is cleared only once no
