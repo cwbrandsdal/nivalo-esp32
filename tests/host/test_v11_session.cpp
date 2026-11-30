@@ -153,6 +153,28 @@ int sessionCases()
         checked++;
     }
 
+    context() = "session: changing the probe never restores or extends a confirmation";
+    {
+        NivaloSessionMonitor monitor;
+        V11_CHECK(monitor.setProbeInterval(10U), "probe");
+        monitor.update(true, 7U, 1U, true, Utc, 2000, 2000, 2010);
+        // 21 s of silence ended the 20 s window.
+        V11_CHECK(!monitor.snapshot(23000).confirmed, "confirmed after the window");
+        // A longer window does not bring it back without a packet.
+        V11_CHECK(monitor.setProbeInterval(0U), "probe off");
+        V11_CHECK(!monitor.snapshot(23000).confirmed, "probeBroker(0) restored the confirmation");
+        monitor.update(true, 7U, 1U, true, Utc, 30000, 0, 2010);
+        V11_CHECK(!monitor.snapshot(30000).confirmed, "an older inbound time restored it");
+        // The next packet starts it again, from that packet.
+        monitor.update(true, 7U, 1U, true, Utc, 31000, 31000, 2010);
+        NivaloSession s = monitor.snapshot(31000);
+        V11_CHECK(s.confirmed && s.confirmedSinceMonotonicMs == 31000, "since " << s.confirmedSinceMonotonicMs);
+        // A shorter window applies at once: 70 s from 31 s, cut to 20 s.
+        V11_CHECK(monitor.snapshot(60000).confirmed, "the 70 s window");
+        V11_CHECK(monitor.setProbeInterval(10U) && !monitor.snapshot(60000).confirmed, "a shorter window was ignored");
+        checked++;
+    }
+
     context() = "session: established without a valid clock";
     {
         NivaloSessionMonitor monitor;
@@ -203,6 +225,33 @@ int framerCases()
         V11_CHECK(types.size() == 5U && types[0] == 2U && types[1] == NivaloMqttFramer::Suback &&
                       types[2] == NivaloMqttFramer::Suback && types[3] == 13U && types[4] == 3U,
                   "packet types");
+        checked++;
+    }
+
+    context() = "framer: a refused subscription is told apart";
+    {
+        NivaloMqttFramer framer;
+        uint8_t type = 0U;
+        for (uint8_t byte : std::vector<uint8_t>{0x90, 0x03, 0x00, 0x01, 0x01})
+        {
+            type = framer.feed(byte);
+        }
+        V11_CHECK(type == NivaloMqttFramer::Suback && framer.subackGranted(), "a granted SUBACK");
+        for (uint8_t byte : std::vector<uint8_t>{0x90, 0x03, 0x00, 0x02, 0x80})
+        {
+            type = framer.feed(byte);
+        }
+        V11_CHECK(type == NivaloMqttFramer::Suback && !framer.subackGranted(), "a refused SUBACK counted as granted");
+        for (uint8_t byte : std::vector<uint8_t>{0x90, 0x02, 0x00, 0x03})
+        {
+            type = framer.feed(byte);
+        }
+        V11_CHECK(type == NivaloMqttFramer::Suback && !framer.subackGranted(), "a SUBACK without a return code");
+        for (uint8_t byte : std::vector<uint8_t>{0xD0, 0x00})
+        {
+            type = framer.feed(byte);
+        }
+        V11_CHECK(type == 13U && !framer.subackGranted(), "another packet reported a grant");
         checked++;
     }
 

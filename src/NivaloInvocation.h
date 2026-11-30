@@ -75,11 +75,12 @@ NivaloResult nivaloFunctionResult(NivaloFunctionOutcome outcome);
 // lease of the application's own (README, "Safe actuators").
 bool nivaloPublishAgeWithin(const NivaloFunctionContext &context, uint32_t maxQueuedMs);
 
-// The delivery arrived in the current session, while it was confirmed, and at least rearmDelayMs
-// after the later of: the broker acknowledged both subscriptions, and its confirmation began
-// (the broker heard without a gap since). A publish delayed on its way from the platform arrives
-// within the delay when the delay is longer than that delay; a longer one is the residual case
-// (README, "Safe actuators").
+// A heuristic, not a proof: the delivery arrived in the current session, while it was confirmed,
+// and at least rearmDelayMs after the later of: the broker granted both subscriptions, and the
+// broker started being heard without a gap. Nothing published before the subscription arrives
+// (clean session, no retained commands), and the delay is meant to outlast an ordinary delay on
+// the way from the platform. Nothing bounds a single publication's delay today, so one held up
+// longer passes (README, "Safe actuators"; nivalo-platform#455, nivalo-protocol#7).
 bool nivaloArrivedAfterRearm(const NivaloFunctionContext &context, const NivaloSession &session, uint32_t rearmDelayMs);
 
 #endif

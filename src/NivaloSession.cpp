@@ -7,6 +7,11 @@ bool NivaloSessionMonitor::setProbeInterval(uint16_t seconds)
         return false;
     }
     _probeIntervalMs = (uint32_t)seconds * 1000U;
+    // Only ever shorten the running confirmation; a silence that already ended it stays ended.
+    if (_confirmedUntilMs > 0 && _confirmedUntilMs > _lastInboundMs + (int64_t)confirmWindowMs())
+    {
+        _confirmedUntilMs = _lastInboundMs + (int64_t)confirmWindowMs();
+    }
     return true;
 }
 
@@ -37,6 +42,7 @@ void NivaloSessionMonitor::update(bool connected, uint32_t boot, uint32_t connec
         // pass: without one the session is not confirmed.
         _lastInboundMs = lastInboundMs > 0 ? lastInboundMs : 0;
         _confirmedSinceMs = _lastInboundMs;
+        _confirmedUntilMs = _lastInboundMs > 0 ? _lastInboundMs + (int64_t)confirmWindowMs() : 0;
         _session.subscribedAtMonotonicMs = subscribedAtMs > 0 ? subscribedAtMs : 0;
         _lastProbeMs = monotonicMs;
         return;
@@ -65,7 +71,7 @@ NivaloSession NivaloSessionMonitor::snapshot(int64_t monotonicMs) const
         const int64_t since = heard ? _lastInboundMs : _session.establishedAtMonotonicMs;
         const int64_t silent = monotonicMs > since ? monotonicMs - since : 0;
         session.brokerSilentMs = silent > (int64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)silent;
-        session.confirmed = heard && silent < (int64_t)session.confirmWindowMs;
+        session.confirmed = heard && monotonicMs < _confirmedUntilMs;
     }
     session.confirmedSinceMonotonicMs = session.confirmed ? _confirmedSinceMs : 0;
     const int64_t confirmedFor = session.confirmed && monotonicMs > _confirmedSinceMs ? monotonicMs - _confirmedSinceMs : 0;

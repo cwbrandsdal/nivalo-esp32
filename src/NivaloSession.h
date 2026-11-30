@@ -48,7 +48,8 @@ public:
     static constexpr uint16_t MaximumProbeSeconds = 55U;
 
     // 0 turns probing off; otherwise MinimumProbeSeconds-MaximumProbeSeconds. False (and nothing
-    // changes) for anything else.
+    // changes) for anything else. A change never extends the current confirmation: a longer window
+    // applies from the next packet, a shorter one at once.
     bool setProbeInterval(uint16_t seconds);
     uint32_t probeIntervalMs() const { return _probeIntervalMs; }
     uint32_t confirmWindowMs() const;
@@ -63,21 +64,24 @@ public:
                 int64_t lastInboundMs, int64_t subscribedAtMs);
     // A disconnect or shutdown known before the next update(): not established from now on.
     void markLost() { _session.established = false; }
-    // A later complete packet of the established session. A gap of confirmWindowMs or more since
-    // the previous one ended the confirmation, so it starts again from this packet.
+    // A later complete packet of the established session. Each packet confirms the session until
+    // its time plus the window then in force; a packet that arrives after that deadline starts the
+    // confirmation (and the unbroken contact a re-arm delay counts from) again. Nothing else ever
+    // restores it.
     void noteInbound(int64_t lastInboundMs)
     {
         if (!_session.established || lastInboundMs <= _lastInboundMs)
         {
             return;
         }
-        if (_lastInboundMs <= 0 || lastInboundMs - _lastInboundMs >= (int64_t)confirmWindowMs())
+        if (_confirmedUntilMs <= 0 || lastInboundMs >= _confirmedUntilMs)
         {
             _confirmedSinceMs = lastInboundMs;
         }
         _lastInboundMs = lastInboundMs;
+        _confirmedUntilMs = lastInboundMs + (int64_t)confirmWindowMs();
     }
-    // Both SUBACKs of the established session arrived.
+    // Both subscriptions of the established session were granted (SUBACK return codes below 0x80).
     void noteSubscribed(int64_t subscribedAtMs)
     {
         if (_session.established && _session.subscribedAtMonotonicMs == 0 && subscribedAtMs > 0)
@@ -96,6 +100,8 @@ private:
     NivaloSession _session;
     int64_t _lastInboundMs = 0;
     int64_t _confirmedSinceMs = 0;
+    // Confirmed while the monotonic time is below this; 0 before any packet of this session.
+    int64_t _confirmedUntilMs = 0;
     int64_t _lastProbeMs = 0;
     bool _hasEstablished = false;
     uint32_t _probeIntervalMs = 0U;

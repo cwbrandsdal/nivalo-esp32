@@ -13,6 +13,8 @@ public:
     // A new connection: the next byte is a fixed header.
     void reset()
     {
+        _subackCodes = 0U;
+        _subackGranted = false;
         _state = Header;
         _remaining = 0U;
         _multiplier = 1U;
@@ -35,6 +37,9 @@ public:
         {
         case Header:
             _type = (uint8_t)(byte >> 4);
+            _bodyIndex = 0U;
+            _subackCodes = 0U;
+            _subackGranted = true;
             _state = Length;
             _remaining = 0U;
             _multiplier = 1U;
@@ -58,6 +63,13 @@ public:
             _state = Body;
             return 0U;
         default:
+            // SUBACK: a 2-byte packet identifier, then one return code per filter; 0x80 and above
+            // refuse the subscription (MQTT 3.1.1 section 3.9.3).
+            if (_type == Suback && _bodyIndex++ >= 2U)
+            {
+                _subackCodes++;
+                _subackGranted = _subackGranted && byte < 0x80U;
+            }
             if (--_remaining == 0U)
             {
                 _state = Header;
@@ -66,6 +78,9 @@ public:
             return 0U;
         }
     }
+
+    // Right after feed() returned Suback: every return code of it granted its subscription.
+    bool subackGranted() const { return _type == Suback && _subackCodes > 0U && _subackGranted; }
 
 private:
     // Type 0 is reserved in MQTT 3.1.1: such a packet still ends, but reports nothing.
@@ -82,6 +97,9 @@ private:
     uint32_t _multiplier = 1U;
     uint8_t _lengthBytes = 0U;
     uint8_t _type = 0U;
+    uint32_t _bodyIndex = 0U;
+    uint32_t _subackCodes = 0U;
+    bool _subackGranted = false;
     bool _broken = false;
 };
 
