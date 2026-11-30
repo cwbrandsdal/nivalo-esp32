@@ -6,11 +6,14 @@
 // reads and the console, every network and flash operation and every journal write. The sketch's
 // task reads what the service publishes, and runs function handlers: the service hands each claimed
 // invocation over (NivaloHandoff.h), and the sketch's Nivalo.loop() takes its final clock reading
-// and calls its handler, back to back, while the service goes on with its own work.
+// and calls its handler, back to back, while the service goes on with its own work. A handler that
+// does not return within its budget restarts the board from an esp_timer, whatever the service is
+// doing.
 
 #include "Nivalo.h"
 
 #include <esp_task_wdt.h>
+#include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
@@ -46,17 +49,50 @@ const uint16_t ServiceWatchdogSeconds = 120U;
 // The CLI's rate.
 const unsigned long SerialBaud = 115200UL;
 
+// The handoff's handler timer: one esp_timer, made once. Its callback runs on the esp_timer task.
+class HandlerTimer : public NivaloHandoffTimer
+{
+public:
+    // Only a service that never started is deleted; its timer never ran.
+    ~HandlerTimer() override
+    {
+        if (_timer != NULL) (void)esp_timer_delete(_timer);
+    }
+    bool create(esp_timer_cb_t callback, void *argument)
+    {
+        esp_timer_create_args_t args = {};
+        args.callback = callback;
+        args.arg = argument;
+        args.dispatch_method = ESP_TIMER_TASK;
+        args.name = "nivalo-handler";
+        return esp_timer_create(&args, &_timer) == ESP_OK;
+    }
+    void start(uint32_t ms) override
+    {
+        (void)esp_timer_stop(_timer);
+        (void)esp_timer_start_once(_timer, (uint64_t)ms * 1000ULL);
+    }
+    void stop() override { (void)esp_timer_stop(_timer); }
+    uint32_t nowMs() override { return (uint32_t)(esp_timer_get_time() / 1000LL); }
+
+private:
+    esp_timer_handle_t _timer = NULL;
+};
+
 class Service
 {
 public:
-    // Before the task starts: the functions registered before begin() (NULL: none), and the
-    // handoff. False when the device could not copy them.
+    // Before the task starts: the functions registered before begin() (NULL: none), the handoff
+    // and its handler timer. False when the device could not copy them.
     bool adopt(const NivaloSdkRegistry *functions);
+    // Before the task starts: false when the handler timer could not be made.
+    bool startHandlerTimer();
     void run();
     bool connected() const { return _connected.load(std::memory_order_acquire); }
     NivaloHandoff &handoff() { return _handoff; }
 
 private:
+    static void onHandlerTimer(void *argument);
     void watch();
     void startDevice();
     void restartBoard();
@@ -67,6 +103,7 @@ private:
     NivaloProvisioning _provisioning;
     NivaloDevice _device;
     NivaloHandoff _handoff;
+    HandlerTimer _handlerTimer;
     // The identity of the last device start. The device keeps pointers into it (its CA text) for
     // the whole session, so this is the service's own copy, which provisioning never changes.
     NivaloRuntimeCredentials _identity;
@@ -105,6 +142,30 @@ bool Service::adopt(const NivaloSdkRegistry *functions)
     return true;
 }
 
+bool Service::startHandlerTimer()
+{
+    if (!_handlerTimer.create(&Service::onHandlerTimer, this)) return false;
+    _handoff.useTimer(_handlerTimer);
+    return true;
+}
+
+// The esp_timer task, whatever the service's task is doing (a connect can block it for about 45 s).
+// A handler that has not returned keeps its output as it set it, so the board restarts, and
+// setup() brings the outputs up safe; the claimed command then reads "may have run". The console's
+// queue is the service task's, so the one line goes straight to the port.
+void Service::onHandlerTimer(void *argument)
+{
+    if (!static_cast<Service *>(argument)->_handoff.handlerOverdue()) return;
+    static const char Line[] = "Nivalo function: a handler ran past 30 s (handlers must return quickly; longer work "
+                               "returns pending()); restarting\r\n";
+    // Nothing here waits on the port, which a USB host may not be reading: the line is written only
+    // if the port takes it whole now, and gets a moment to leave.
+    const size_t length = sizeof(Line) - 1U;
+    if (Serial.availableForWrite() >= (int)length) (void)Serial.write(reinterpret_cast<const uint8_t *>(Line), length);
+    vTaskDelay(pdMS_TO_TICKS(50));
+    esp_restart();
+}
+
 void runService(void *argument)
 {
     static_cast<Service *>(argument)->run();
@@ -140,17 +201,6 @@ void Service::run()
         if (nivaloTakeOmittedReplyMessage())
             _log.line(NIVALO_LOG_WARNING,
                       "function: a reply's message was left out (it must be 1-95 bytes of text); the outcome stands");
-        // A handler that does not return keeps its output as it set it: past the budget the board
-        // restarts, and setup() brings the outputs up safe. The claimed command then reads "may
-        // have run".
-        if (_handoff.handlerOverdue(millis()))
-        {
-            _log.line(NIVALO_LOG_ERROR,
-                      "function: a handler has not returned within %lu s (handlers must return quickly; longer work "
-                      "returns pending()); restarting",
-                      (unsigned long)(NivaloHandoff::HandlerBudgetMs / 1000U));
-            restartAfter(100U);
-        }
         (void)esp_task_wdt_reset();
         _provisioning.loop();
         switch (_policy.next(_provisioning.ready(),
@@ -318,6 +368,13 @@ bool NivaloClass::begin()
     {
         delete created;
         reportStartFailure("not enough memory for the functions");
+        return false;
+    }
+    // Made once and never deleted, like the service itself.
+    if (!created->startHandlerTimer())
+    {
+        delete created;
+        reportStartFailure("not enough memory for the handler timer");
         return false;
     }
     TaskHandle_t task = NULL;

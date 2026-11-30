@@ -5,34 +5,37 @@
 // synchronisation since boot is observed (the observer is installed before setup()) and judged
 // once, so provisioning (claim HTTPS, MQTT identity check), the MQTT session and OTA downloads all
 // open TLS under the same validity. A retained wall clock from before a warm restart never counts.
+//
+// One critical section, the clock lock, covers the clock's trust state, the queue of
+// synchronisations not folded yet (NivaloSyncQueue) and, through the observer, the active
+// operation's deadline (NivaloExecutor). Whichever task folds the queue (the service, or the sketch's
+// final check before a handler) does it under the lock, so every trusted synchronisation shortens the
+// deadline exactly once, and a reading taken under the lock has folded every synchronisation stamped
+// before it.
 
-#include <stddef.h>
 #include <stdint.h>
 
 #include "NivaloClock.h"
 
 typedef void (*NivaloTrustedSyncObserver)(void *context, int64_t utcMs, int64_t monotonicUs);
 
-// The shared clock. Fold pending synchronisations with nivaloPumpSystemClock() before reading it.
-NivaloClock &nivaloSystemClock();
 // Folds queued synchronisations into the clock; each trusted one is passed to the observer.
 void nivaloPumpSystemClock();
-// Pumps, then answers validity now.
+// Folds, then reads the clock now by its own rules: for TLS, envelopes and the session.
+NivaloClockReading nivaloReadSystemClock();
+// Folds, then answers validity now (nivaloReadSystemClock().valid).
 bool nivaloSystemClockValid();
 int64_t nivaloMonotonicUs();
-// One observer (the device's executor, for its deadline). NULL removes it.
+// One observer (the device's executor, for its deadline), called with the clock lock held: it must
+// only do arithmetic. NULL removes it.
 void nivaloSetTrustedSyncObserver(NivaloTrustedSyncObserver observer, void *context);
-// A handed-off invocation's view of the clock (NivaloHandoff.h), for another task's final check.
-// From nivaloBeginClockSnapshot() (on the task that pumps) until nivaloEndClockSnapshot(), the clock
-// as it was then is kept, with every synchronisation since: those the pump folds as well as those
-// still queued. The clock itself carries on for everything else (TLS, the MQTT session).
-static const size_t NivaloClockSnapshotSyncs = 12U;
-void nivaloBeginClockSnapshot();
-// Ends it, then folds what is queued, so the clock is current before anything is published.
-void nivaloEndClockSnapshot();
-// Any task: the clock as the snapshot began, and the synchronisations since (UTC ms, monotonic us,
-// oldest first, at most NivaloClockSnapshotSyncs; *count of them). False when that history is
-// incomplete: more arrived than the queue or the snapshot keeps, so a check on it must refuse.
-bool nivaloReadClockSnapshot(NivaloClock *clock, int64_t *utcMs, int64_t *monotonicUs, size_t *count);
+
+// The executor's clock lock (NivaloExecutorPlatform::lockClock()), a critical section: hold it only
+// for the reading below and arithmetic on the deadline.
+void nivaloLockSystemClock();
+void nivaloUnlockSystemClock();
+// With the lock held: folds, then reads the time, for a deadline. Not valid while trust is lost
+// (NivaloSyncQueue::trustLost()).
+NivaloClockReading nivaloReadSystemClockLocked();
 
 #endif

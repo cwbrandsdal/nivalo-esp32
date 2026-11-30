@@ -370,35 +370,6 @@ void NivaloDevice::Platform::recordInvocation(NivaloFunctionOutcome outcome)
     }
 }
 
-void NivaloDevice::Platform::snapshotClock(bool on)
-{
-    if (on)
-        nivaloBeginClockSnapshot();
-    else
-        nivaloEndClockSnapshot();
-}
-
-NivaloClockReading NivaloDevice::Platform::peekClock(NivaloDeadline *deadline)
-{
-    // The snapshot and every synchronisation since, folded into copies only.
-    NivaloClock clock;
-    int64_t utcMs[NivaloClockSnapshotSyncs];
-    int64_t monotonicUs[NivaloClockSnapshotSyncs];
-    size_t count = 0U;
-    const bool complete = nivaloReadClockSnapshot(&clock, utcMs, monotonicUs, &count);
-    for (size_t index = 0U; index < count; ++index)
-    {
-        if (clock.onSync(utcMs[index], monotonicUs[index]) && deadline != NULL)
-        {
-            deadline->observe(utcMs[index], monotonicUs[index]);
-        }
-    }
-    NivaloClockReading reading = clock.read(_device.monotonicUs());
-    // A synchronisation was lost: it may have shortened the deadline, so no effect is authorised.
-    if (!complete) reading.valid = false;
-    return reading;
-}
-
 void NivaloDevice::Platform::releasePrepared()
 {
     _device._prepared.release();

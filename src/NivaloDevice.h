@@ -262,8 +262,8 @@ private:
         bool hashRunningSlot(uint32_t sizeBytes, char sha256Hex[65]) override;
         void restart() override;
         void otaPhase(NivaloOtaPhase phase) override;
-        void snapshotClock(bool on) override;
-        NivaloClockReading peekClock(NivaloDeadline *deadline) override;
+        void lockClock() override;
+        void unlockClock() override;
         void recordInvocation(NivaloFunctionOutcome outcome) override;
 
     private:
@@ -327,8 +327,6 @@ private:
     NivaloFirmwareInfo _firmware;
 
     NivaloTopics _topics;
-    // The process-wide clock (NivaloSystemClock.h), shared with provisioning.
-    NivaloClock &_clock;
     NivaloDeviceStore _store;
     Platform _platform;
     NivaloExecutor _executor;

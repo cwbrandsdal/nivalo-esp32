@@ -81,3 +81,42 @@ bool NivaloDeadline::permits(const NivaloClockReading &reading, bool *clockInval
     observe(reading.utcMs, reading.monotonicUs);
     return reading.monotonicUs < _deadlineUs;
 }
+
+void NivaloSyncQueue::push(int64_t utcMs, int64_t monotonicUs)
+{
+    const bool full = _count == Capacity;
+    if (full)
+    {
+        for (uint8_t index = 1U; index < _count; ++index)
+        {
+            _syncs[index - 1U] = _syncs[index];
+        }
+        _count--;
+    }
+    _syncs[_count].utcMs = utcMs;
+    _syncs[_count].monotonicUs = monotonicUs;
+    _count++;
+    if (full)
+    {
+        _trustLost = true;
+        // This one arrived with the loss: none of those queued now is fresh.
+        _queuedAtLoss = _count;
+    }
+}
+
+void NivaloSyncQueue::drain(Fold fold, void *context)
+{
+    for (uint8_t index = 0U; index < _count; ++index)
+    {
+        const bool fresh = _queuedAtLoss == 0U;
+        if (!fresh)
+        {
+            _queuedAtLoss--;
+        }
+        if (fold(context, _syncs[index].utcMs, _syncs[index].monotonicUs) && fresh)
+        {
+            _trustLost = false;
+        }
+    }
+    _count = 0U;
+}

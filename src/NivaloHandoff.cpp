@@ -48,20 +48,46 @@ void NivaloHandoff::service()
     _state.store(IDLE, std::memory_order_release);
 }
 
-bool NivaloHandoff::handlerOverdue(uint32_t nowMs)
+void NivaloHandoff::armBudget(uint32_t token)
 {
-    if (_state.load(std::memory_order_relaxed) != TAKEN)
+    if (_timer == NULL)
     {
-        _watchingHeld = false;
+        return;
+    }
+    // The time first: a callback that sees this token sees this time (or a later invocation's).
+    _budgetSinceMs.store(_timer->nowMs(), std::memory_order_relaxed);
+    _budgetToken.store(token, std::memory_order_release);
+    _timer->start(HandlerBudgetMs);
+}
+
+void NivaloHandoff::disarmBudget(uint32_t token)
+{
+    uint32_t expected = token;
+    // Lost only to a callback that has already claimed it: the board is restarting.
+    if (_timer != NULL && _budgetToken.compare_exchange_strong(expected, 0U, std::memory_order_acq_rel))
+    {
+        _timer->stop();
+    }
+}
+
+bool NivaloHandoff::handlerOverdue()
+{
+    if (_timer == NULL)
+    {
         return false;
     }
-    if (!_watchingHeld)
+    uint32_t token = _budgetToken.load(std::memory_order_acquire);
+    if (token == 0U)
     {
-        _watchingHeld = true;
-        _heldSinceMs = nowMs;
         return false;
     }
-    return static_cast<uint32_t>(nowMs - _heldSinceMs) >= HandlerBudgetMs;
+    // A callback of an earlier start that ran late sees a later invocation's time, not yet due.
+    const uint32_t sinceMs = _budgetSinceMs.load(std::memory_order_relaxed);
+    if (static_cast<uint32_t>(_timer->nowMs() - sinceMs) < HandlerBudgetMs)
+    {
+        return false;
+    }
+    return _budgetToken.compare_exchange_strong(token, 0U, std::memory_order_acq_rel);
 }
 
 bool NivaloHandoff::takeCompletion(NivaloHandoffCompletion *completion)
@@ -89,6 +115,7 @@ bool NivaloHandoff::runOffered()
     }
     Returned returned;
     const uint32_t token = _executor->offeredToken();
+    armBudget(token);
     if (_executor->checkOffered(&returned.refusal, &returned.deferred))
     {
         _callToken = token;
@@ -103,6 +130,8 @@ bool NivaloHandoff::runOffered()
             _completionAdmitted = true;
         }
     }
+    // As soon as the handler returns, whatever it returned, or the check refused.
+    disarmBudget(token);
     _returned = returned;
     _state.store(RETURNED, std::memory_order_release);
     return true;

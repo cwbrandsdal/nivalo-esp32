@@ -36,7 +36,7 @@ bool NivaloDevice::publishEnvelope(const char *topic, const char *payload, size_
     }
     char messageId[37];
     nextMessageId(messageId);
-    const size_t envelope = nivaloBuildEnvelope(_deviceId.c_str(), messageId, _clock.read(monotonicUs()).utcMs,
+    const size_t envelope = nivaloBuildEnvelope(_deviceId.c_str(), messageId, nivaloReadSystemClock().utcMs,
                                                 correlationId, firmware, payload, length, _envelope, sizeof(_envelope));
     // Each write can block up to the socket timeout; the loop's watchdog is fed before each one.
     feedWatchdog();
@@ -63,7 +63,7 @@ bool NivaloDevice::publishAck(const NivaloAck &ack, const char *message, char *b
         nextMessageId(messageId);
         const size_t envelope =
             payloadLength == 0U ? 0U
-                                : nivaloBuildEnvelope(_deviceId.c_str(), messageId, _clock.read(monotonicUs()).utcMs,
+                                : nivaloBuildEnvelope(_deviceId.c_str(), messageId, nivaloReadSystemClock().utcMs,
                                                       ack.id, NULL, payload, payloadLength, bytes, capacity);
         if (envelope == 0U)
         {
@@ -188,7 +188,7 @@ bool NivaloDevice::publishBatch()
         {
             char messageId[37];
             nextMessageId(messageId);
-            const size_t envelope = nivaloBuildEnvelope(_deviceId.c_str(), messageId, _clock.read(monotonicUs()).utcMs,
+            const size_t envelope = nivaloBuildEnvelope(_deviceId.c_str(), messageId, nivaloReadSystemClock().utcMs,
                                                         NULL, NULL, payload, length, _envelope, sizeof(_envelope));
             if (envelope == 0U)
             {
@@ -219,7 +219,7 @@ bool NivaloDevice::openSample()
     {
         return true;
     }
-    const int64_t now = _clock.read(monotonicUs()).utcMs;
+    const int64_t now = nivaloReadSystemClock().utcMs;
     if (!_batch.beginSample(now))
     {
         // Eight samples already, or a second sample in the same millisecond: start a new batch.

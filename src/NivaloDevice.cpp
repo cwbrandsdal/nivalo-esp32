@@ -40,7 +40,7 @@ void NivaloDevice::feedWatchdog()
 
 bool NivaloDevice::clockValid() const
 {
-    return _clock.valid(esp_timer_get_time());
+    return nivaloSystemClockValid();
 }
 
 bool NivaloDevice::needsReclaim() const
@@ -112,7 +112,7 @@ const char *NivaloDevice::buildWill(void *context)
     const size_t length = nivaloEndPayload(device._epoch, false, payload, sizeof(payload));
     device.nextMessageId(messageId);
     const size_t envelope = nivaloBuildEnvelope(device._deviceId.c_str(), messageId,
-                                                device._clock.read(device.monotonicUs()).utcMs, NULL, NULL, payload,
+                                                nivaloReadSystemClock().utcMs, NULL, NULL, payload,
                                                 length, device._envelope, sizeof(device._envelope));
     return length == 0U || envelope == 0U ? NULL : device._envelope;
 }

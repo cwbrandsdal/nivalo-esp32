@@ -86,10 +86,21 @@ NivaloStoreRead NivaloDevice::Platform::readFloor(uint32_t *floor)
     return _device._store.loadFloor(_device._ota.productId, floor);
 }
 
+void NivaloDevice::Platform::lockClock()
+{
+    nivaloLockSystemClock();
+}
+
+void NivaloDevice::Platform::unlockClock()
+{
+    nivaloUnlockSystemClock();
+}
+
 NivaloClockReading NivaloDevice::Platform::readClock()
 {
-    _device.pumpClock();
-    return _device._clock.read(_device.monotonicUs());
+    // The executor holds the clock lock: folds (each trusted synchronisation also reaches the
+    // executor's deadline through onTrustedSync()), then reads the time.
+    return nivaloReadSystemClockLocked();
 }
 
 void NivaloDevice::Platform::publishAck(const NivaloAck &ack)

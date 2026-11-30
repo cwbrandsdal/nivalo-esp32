@@ -7,15 +7,18 @@
 //
 // The service never holds the slot: it goes on with its normal work (the MQTT loop and keepalive,
 // USB identification and CLI replies) while an invocation is offered, and it only starts no new
-// one, because the executor is busy. What the sketch's step reads stays as it was when the
-// invocation was offered, until it is resolved: the claim, the deadline as offered, the clock's
-// snapshot with the synchronisations since, the prepared arguments and the armed handler
-// (NivaloExecutor::handOffInvocations()). The sketch keeps what the handler returns for the
-// service, which alone records it in the invocation and the journal.
+// one, because the executor is busy. The claim, the prepared arguments and the armed handler stay
+// as they were offered until the invocation is resolved (NivaloExecutor::handOffInvocations()). The
+// deadline is shared under the clock lock (NivaloSystemClock.h): the sketch's final check folds
+// what is queued, reads the time and decides in one critical section, then calls the handler. The
+// sketch keeps what the handler returns for the service, which alone records it in the invocation
+// and the journal.
 //
-// A handler must return quickly; work that takes longer returns PENDING and completes later. One
-// still running HandlerBudgetMs after the service saw it taken is overdue (handlerOverdue()), and
-// the service restarts the board.
+// A handler must return quickly; work that takes longer returns PENDING and completes later. The
+// sketch starts a one-shot timer (NivaloHandoffTimer) for HandlerBudgetMs when it takes an
+// invocation and stops it as soon as the handler returns, PENDING included. If it fires first,
+// its callback, on a task of its own and independent of the service's passes, finds the
+// invocation overdue (handlerOverdue()) and restarts the board.
 //
 // The slot's state:
 // - IDLE: nothing is offered;
@@ -51,25 +54,38 @@ struct NivaloHandoffCompletion
     char message[NivaloV11::MaxAckMessageBytes + 1U];
 };
 
+// The one-shot timer that bounds a handler (on the board an esp_timer, whose callback runs on the
+// esp_timer task). When it fires, its callback calls NivaloHandoff::handlerOverdue().
+class NivaloHandoffTimer
+{
+public:
+    virtual ~NivaloHandoffTimer() {}
+    // The sketch's task: (re)starts it to fire once after ms, or stops it.
+    virtual void start(uint32_t ms) = 0;
+    virtual void stop() = 0;
+    // Any task: milliseconds of the monotonic clock the timer runs on.
+    virtual uint32_t nowMs() = 0;
+};
+
 class NivaloHandoff
 {
 public:
+    static const uint32_t HandlerBudgetMs = 30000U;
+
     NivaloHandoff() {}
     NivaloHandoff(const NivaloHandoff &) = delete;
     NivaloHandoff &operator=(const NivaloHandoff &) = delete;
 
     // Before either task uses it: invocations of executor are handed off from now on.
     void attach(NivaloExecutor &executor);
+    // Before either task uses it: the handler timer. Without one, handlers are not bounded.
+    void useTimer(NivaloHandoffTimer &timer) { _timer = &timer; }
 
     // --- The service's task ---------------------------------------------------------------------
-    static const uint32_t HandlerBudgetMs = 30000U;
     // Once per pass; never waits and never blocks. Records the result of an invocation the sketch
     // returned, or withdraws an offered one whose deadline has passed (a fresh reading), unless the
     // sketch takes it first.
     void service();
-    // Once per pass: true once the sketch has held one invocation (its final check and handler) for
-    // HandlerBudgetMs, counted from the first pass that saw it held (wrap-safe).
-    bool handlerOverdue(uint32_t nowMs);
     // The next completion the sketch queued; none while an invocation is offered or held, so an
     // early one waits until the handler's PENDING is recorded. Apply it only when
     // completionApplies().
@@ -78,9 +94,16 @@ public:
     // PENDING. Anything else (a stale token, a handler that returned a result) is dropped.
     bool completionApplies(const NivaloHandoffCompletion &completion) const;
 
+    // --- The timer's callback --------------------------------------------------------------------
+    // True, once, when the invocation the sketch is running has been running for HandlerBudgetMs
+    // since it was taken: restart the board. A late or stale call (the handler returned, or the
+    // timer was started again for a later invocation) is false.
+    bool handlerOverdue();
+
     // --- The sketch's task ------------------------------------------------------------------------
-    // Takes the offered invocation, if any, and runs its final check and, only when that passes,
-    // its handler. Never waits. True when it took one.
+    // Takes the offered invocation, if any, starts the handler timer, and runs its final check and,
+    // only when that passes, its handler; the timer stops when that returns. Never waits. True when
+    // it took one.
     bool runOffered();
     // The invocation's token while its handler runs; 0 otherwise.
     uint32_t callToken() const { return _inCall ? _callToken : 0U; }
@@ -110,8 +133,15 @@ private:
 
     // The executor's offer callback, on the service's task: the invocation is takeable from now on.
     static void offered(void *context);
+    void armBudget(uint32_t token);
+    void disarmBudget(uint32_t token);
 
     NivaloExecutor *_executor = NULL;
+    NivaloHandoffTimer *_timer = NULL;
+    // The invocation the timer runs for (0: none), and when it was taken. Written by the sketch,
+    // which stores the time first; the callback claims the token with a compare-and-swap.
+    std::atomic<uint32_t> _budgetToken{0U};
+    std::atomic<uint32_t> _budgetSinceMs{0U};
     std::atomic<uint8_t> _state{IDLE};
     // Written by the sketch while it holds the slot, read by the service after RETURNED.
     Returned _returned;
@@ -121,9 +151,6 @@ private:
     bool _inCall = false;
     bool _completionAdmitted = false;
     NivaloMailbox<NivaloHandoffCompletion, 2U> _completions;
-    // The service's own: since when it has seen the current invocation held.
-    bool _watchingHeld = false;
-    uint32_t _heldSinceMs = 0U;
 };
 
 #endif

@@ -147,7 +147,7 @@ static bool isLocalBrokerHost(const char *host)
     return false;
 }
 
-NivaloDevice::NivaloDevice() : _clock(nivaloSystemClock()), _platform(*this), _executor(_platform)
+NivaloDevice::NivaloDevice() : _platform(*this), _executor(_platform)
 {
     _hardSerial = NULL;
     _baud = 0;

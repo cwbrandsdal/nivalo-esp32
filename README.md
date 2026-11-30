@@ -364,25 +364,28 @@ void loop() { Nivalo.loop(); }
      can take the offer at any moment with one compare-and-swap, and the
      service never holds it. The service goes on with its normal work: the MQTT
      loop and keepalive, USB identification and CLI replies. It starts no other
-     command meanwhile. What the sketch's step reads stays exactly as it was
-     offered: the claim, the deadline as offered, the prepared arguments and
-     the armed handler. It also reads a snapshot of the clock, kept with every
-     synchronisation since, while the clock itself stays current for TLS and
-     the MQTT session. If more synchronisations arrive than that history keeps,
-     the check refuses (`clock_unsynced`), because a lost one might have
-     shortened the deadline.
-  2. `Nivalo.loop()` takes it, takes the final fresh clock reading against the
-     command's deadline (trusted synchronisations folded in first), and calls
-     the handler. Nothing comes between the reading and the call. An expired
-     deadline (`expired`) or an untrusted clock (`clock_unsynced`) means the
-     handler is never called.
+     command meanwhile. The claim, the prepared arguments and the armed handler
+     stay as they were offered.
+  2. `Nivalo.loop()` takes it and makes the final check in one critical
+     section, the clock lock: it folds the queued SNTP synchronisations, reads
+     the time and decides. Then it leaves the critical section and calls the
+     handler, with nothing in between. The command's deadline is monotonic:
+     `expiresAt` converted at the claim reading, and only ever made earlier by a
+     later trusted synchronisation, whichever task folds it. An expired deadline
+     (`expired`) or an untrusted clock (`clock_unsynced`) means the handler is
+     never called. If the SNTP queue overflows, a synchronisation that may have
+     shortened the deadline is lost, so every check refuses (`clock_unsynced`)
+     until a synchronisation that arrives after the loss is trusted.
   3. The sketch keeps what the handler returns. A handler must return quickly,
-     and work that takes longer returns `pending()`. A handler still running
-     30 s after the service saw it taken restarts the board, because its output
-     would otherwise stay as it set it. `setup()` then brings the outputs up
-     safe, and the command reads "may have run".
-  4. The service brings the clock up to date, records the result in the
-     invocation and the journal, and sends it.
+     and work that takes longer returns `pending()`. Taking the invocation
+     starts a one-shot 30 s timer, which stops as soon as the handler returns
+     (`pending()` included). If it fires first, its callback, on the esp_timer
+     task and independent of the service, prints one line and restarts the
+     board, because the output would otherwise stay as the handler set it.
+     `setup()` then brings the outputs up safe, and the command reads "may have
+     run".
+  4. The service records the result in the invocation and the journal, and
+     sends it.
 
   The service withdraws an offer only once its deadline has passed, again with
   one compare-and-swap. That loses cleanly to a take: once the sketch has the
@@ -1419,11 +1422,13 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   current and previous, is an ECDSA P-256 public key the device's mbedtls
   parses, with a unique key ID;
 - `nivalo_handoff_tests`: the starter API's functions on the real executor,
-  prepared arguments, invocation, handoff and handler adapter, against a fake
-  platform with a durable journal, a settable clock and a GPIO that counts its
+  prepared arguments, invocation, handoff, handler adapter and SNTP queue,
+  against a fake platform with a durable journal, a settable clock under one
+  lock, a handler timer on a clock the test moves and a GPIO that counts its
   writes. They check:
-  - the sketch's pass takes the final clock reading and calls the handler back
-    to back, and folds a synchronisation queued after the offer first;
+  - the sketch's pass takes the final clock reading under the lock and then
+    calls the handler, and folds a synchronisation queued after the offer
+    first;
   - an expired deadline (UTC or monotonic) or an untrusted clock never calls
     the handler;
   - a duplicate while offered, held or done, a replay, a reset after the
@@ -1439,12 +1444,15 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
     withdrawal at the deadline (2,000 rounds, exactly one wins each time), and
     3,000 free-running commands that each get exactly one result and run
     exactly when they succeed;
-  - a handler held past its 30 s budget is overdue, timed per invocation from
-    the first pass that saw it; a synchronisation history that overflowed
-    (queue or snapshot) refuses with `clock_unsynced`; an early completion
-    arriving between the service's step and its drain stays queued and
-    applies; the clock is current before an offer's result is published; and
-    neither task's check changes the deadline the other starts from;
+  - the handler timer restarts the board at 30 s while the service is blocked
+    in a 45 s pass; `pending()` stops it; each invocation is timed from its own
+    take, and a late callback of an earlier start does nothing;
+  - a synchronisation made while the check reads the time waits for the lock,
+    so it's stamped after that reading, never left out of it; an overflowed
+    SNTP queue refuses every check, across commands, until a fresh trusted
+    synchronisation (not the ones queued at the loss, not an untrusted one);
+    and an early completion arriving between the service's step and its drain
+    stays queued and applies;
   - a registration whose string copy can't be allocated is refused;
   - arguments of the wrong type, missing, out of range or with a wrong key
     case never reach the output;
