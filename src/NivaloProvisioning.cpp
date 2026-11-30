@@ -58,27 +58,25 @@ static bool constantTimeEqual(const String &left, const String &right)
     return difference == 0U;
 }
 
+// The reads are main's (NivaloProvisioningStoreCore.h); the console reports only the flags they
+// set, and what follows is decided as before.
 bool NivaloProvisioningStore::load(NivaloRuntimeCredentials &credentials)
 {
-    const char *slot = "slotA";
-    bool damaged = false;
-    const bool loaded = _core.load(credentials, &slot, &damaged);
-    // Reported from the text already read; what follows is decided as before (no credentials).
-    if (damaged && _console != NULL)
-        _console->line(NIVALO_LOG_ERROR, "storage: the saved credentials (%s) are damaged, so this start has none", slot);
+    const bool loaded = _core.load(credentials);
+    if (_core._loadedUnparsed && _console != NULL)
+        _console->line(NIVALO_LOG_ERROR, "storage: the saved credentials (%s) could not be parsed, so this start has none",
+                       _core._loadedSlot);
     return loaded;
 }
 bool NivaloProvisioningStore::loadCliStaged(NivaloRuntimeCredentials &credentials)
 {
-    String read;
-    if (_core.loadCliStaged(credentials, &read)) return true;
-    // Reported from the text already read: as before, anything that is not a stage is no stage,
-    // and it is left as it is.
-    if (_core._opened && read != NivaloCliStageTombstone && _console != NULL)
+    const bool staged = _core.loadCliStaged(credentials);
+    // As before, anything that is not a stage is no stage, and it is left as it is.
+    if (_core._cliStageUnparsed && _console != NULL)
         _console->line(NIVALO_LOG_WARNING,
-                       "storage: an interrupted USB provisioning record is damaged; it is ignored and kept, and the "
-                       "saved credentials are used");
-    return false;
+                       "storage: an interrupted USB provisioning record could not be parsed; it is ignored and kept, "
+                       "and the saved credentials are used");
+    return staged;
 }
 // The setup access point's address (the SoftAP default, pinned): the portal's HTTP server listens
 // only there, never on the station's LAN address.
@@ -92,16 +90,6 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
     _config = config;
     _log.configure(_config.log);
     _store.setConsole(&_log);
-    NivaloBannerInfo banner;
-    banner.firmwareVersion = _config.firmwareVersion;
-    banner.hardware = _config.hardwareType;
-    banner.apiUrl = _config.claimUrl;
-    // As _store.begin() decides below.
-    banner.storage = _config.localDeveloperFixture != NULL ? "compiled in (local developer fixture)"
-                     : nivaloNvsEncrypted()                ? "in encrypted NVS"
-                     : _config.allowPlaintextNvs           ? "in plain NVS (readable with physical access)"
-                                                           : "not stored: NVS is not encrypted";
-    _log.banner(banner);
     _cliSerial = _config.enableCliSerial ? (_config.cliSerial == NULL ? &Serial : _config.cliSerial) : NULL;
     if (_cliSerial != NULL && _cliLine == NULL)
         _cliLine = new (std::nothrow) char[NivaloCliProvisioningPolicy::MaximumLineLength + 1U];
@@ -112,6 +100,16 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
     }
     bool storeAvailable = _store.begin(_config.allowPlaintextNvs);
     _cliProvisioningAllowed = storeAvailable && _config.localDeveloperFixture == NULL;
+    // What _store.begin() decided; queued only.
+    NivaloBannerInfo banner;
+    banner.firmwareVersion = _config.firmwareVersion;
+    banner.hardware = _config.hardwareType;
+    banner.apiUrl = _config.claimUrl;
+    banner.storage = _config.localDeveloperFixture != NULL ? "compiled in (local developer fixture)"
+                     : _store.storageProtected()           ? "in encrypted NVS"
+                     : _config.allowPlaintextNvs           ? "in plain NVS (readable with physical access)"
+                                                           : "not stored: NVS is not encrypted";
+    _log.banner(banner);
     if (_config.localDeveloperFixture != NULL)
     {
         _credentials = *_config.localDeveloperFixture;
@@ -520,16 +518,15 @@ void NivaloProvisioning::handleCliSerial()
     }
     if (_cliSerial == NULL || _cliLine == NULL) return;
     _cliFrame.expire(millis(), _cliLine);
-    // A CLI claim in progress still owes its reply: the console stays off this port until then.
-    nivaloConsoleCliOwesReply(_cliSerial, _cliClaimRequestId.length() > 0U);
 
     size_t processed = 0U;
     while (_cliSerial->available() > 0 && processed++ < 256U)
     {
         const int next = _cliSerial->read();
         if (next < 0) break;
-        // CLI traffic: from here until the session is over the console writes nothing to this port.
-        if (processed == 1U) nivaloConsoleCliTraffic(_cliSerial);
+        // A CLI request (a JSON object) has started: the console hands this port over to the CLI
+        // until reboot, before any reply can be written (NivaloConsoleQueue.h).
+        if (next == '{') nivaloConsoleCliStarted(_cliSerial);
         const NivaloCliFrameResult result = _cliFrame.push(static_cast<char>(next), millis(), _cliLine);
         if (result == NIVALO_CLI_FRAME_READY)
         {
@@ -834,26 +831,10 @@ void NivaloProvisioning::sendCliResponse(const char *schema, const String &reque
             response["hardwareId"] = hardwareId();
         }
     }
-    writeCliFrame(response);
+    serializeJson(response, *_cliSerial);
+    _cliSerial->write('\n');
 }
 
-void NivaloProvisioning::writeCliFrame(const JsonDocument &response)
-{
-    // One complete frame in one write. The CLI session on this port keeps every console line off
-    // it until the session is over, and the frame starts with a line end when a console line or an
-    // earlier reply was left unfinished here (NivaloConsoleQueue.h).
-    char frame[512];
-    if (measureJson(response) + 2U > sizeof(frame))
-    {
-        // Larger than any reply this firmware builds (their documents hold at most 384 bytes).
-        _log.line(NIVALO_LOG_ERROR, "USB: a reply was too large to send");
-        return;
-    }
-    size_t length = 1U + serializeJson(response, frame + 1, sizeof(frame) - 1U);
-    frame[length++] = '\n';
-    if (!nivaloConsoleWriteReply(_cliSerial, frame, length))
-        _log.line(NIVALO_LOG_WARNING, "USB: a reply was cut short; the CLI will time out and ask again");
-}
 void NivaloProvisioning::sendCliClaimResponse(const String &requestId, bool ok)
 {
     if (_cliSerial == NULL) return;
@@ -876,7 +857,8 @@ void NivaloProvisioning::sendCliClaimResponse(const String &requestId, bool ok)
             response["deviceId"] = _credentials.deviceId;
         }
     }
-    writeCliFrame(response);
+    serializeJson(response, *_cliSerial);
+    _cliSerial->write('\n');
     _cliSerial->flush();
 }
 

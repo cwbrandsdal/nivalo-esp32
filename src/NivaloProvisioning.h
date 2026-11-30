@@ -123,7 +123,6 @@ private:
     bool protocolStateReady(const String &deviceId);
     void sendCliResponse(const char *schema, const String &requestId, bool ok, bool includeIdentity = false);
     void sendCliClaimResponse(const String &requestId, bool ok);
-    void writeCliFrame(const JsonDocument &response);
     void failCliClaim();
     void resetCliFrame();
     void startWifi(const String &ssid, const String &password);

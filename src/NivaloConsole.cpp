@@ -15,7 +15,6 @@ struct SerialPort
 };
 
 NivaloLineQueue<Print> queue;
-NivaloCliSession cliSession;
 SerialPort serialPortWriter;
 
 // FNV-1a of the last queued line: the same line straight after it is not queued again, so a step
@@ -45,23 +44,10 @@ void formatInto(char *output, size_t capacity, const char *format, ...)
     va_end(arguments);
 }
 
-void drain(bool synchronous) { queue.drain(synchronous, serialPortWriter, serialPort(), cliSession, millis()); }
+void drain(bool synchronous) { queue.drain(synchronous, serialPortWriter, serialPort()); }
 } // namespace
 
-void nivaloConsoleCliTraffic(Print *port)
-{
-    if (port != NULL) cliSession.touch(port, millis());
-}
-
-void nivaloConsoleCliOwesReply(Print *port, bool owed)
-{
-    if (port != NULL) cliSession.owe(port, owed, millis());
-}
-
-bool nivaloConsoleWriteReply(Print *port, char *frame, size_t length)
-{
-    return port != NULL && queue.writeReply(port, cliSession, millis(), frame, length);
-}
+void nivaloConsoleCliStarted(Print *port) { queue.cliStarted(port, serialPortWriter, serialPort()); }
 void NivaloConsole::configure(const NivaloLogConfig &config)
 {
     _config = config;

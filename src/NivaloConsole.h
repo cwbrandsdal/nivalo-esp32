@@ -10,9 +10,9 @@
 //   (availableForWrite()), so nothing waits for the port or a USB host. A full queue drops whole
 //   lines; once the queue drains the number dropped is printed, with the banner and the current
 //   phases again;
-// - while a provisioning CLI session is active on a port (from the first CLI byte read there
-//   until a few seconds pass with no CLI traffic and no reply owed) nothing of the console's is
-//   written to that port, and each CLI reply is one complete frame in one write;
+// - once a provisioning CLI request starts on a port, the console hands that port over to the CLI
+//   until reboot: it finishes a line it had started there and then writes nothing more there;
+//   the CLI writes its replies as before;
 // - a sink or another output is called only from service(), never from inside an operation.
 // Lines start with "Nivalo ", never '{', and have control bytes replaced, so one can never be
 // taken for a frame. Secrets (Wi-Fi password, claim and setup codes, MQTT password, keys, signed
@@ -84,13 +84,8 @@ private:
     uint32_t _replayed = 0U;
 };
 
-// The provisioning CLI on port: bytes were read there. Starts or extends its session.
-void nivaloConsoleCliTraffic(Print *port);
-// Whether a CLI reply is still owed on port (a CLI claim in progress): the session lasts until it
-// is written.
-void nivaloConsoleCliOwesReply(Print *port, bool owed);
-// One CLI reply on port in one write (NivaloLineQueue::writeReply()): frame[0] is spare for a line
-// end, frame[1] to frame[length - 1] the JSON and its '\n'. true when it went out whole.
-bool nivaloConsoleWriteReply(Print *port, char *frame, size_t length);
+// A provisioning CLI request started on port: the console hands the port over to the CLI until
+// reboot (NivaloLineQueue::cliStarted()).
+void nivaloConsoleCliStarted(Print *port);
 
 #endif

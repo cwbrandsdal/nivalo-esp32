@@ -89,17 +89,22 @@ public:
     }
     bool storageProtected() const { return _protected; }
 
-    // *slot (optional): the slot read. *damaged (optional): it held text that did not parse.
-    // Both only report what was read; the result is main's.
-    bool load(NivaloRuntimeCredentials &credentials, const char **slot = 0, bool *damaged = 0)
+    // For reporting only, set from what the last load() and loadCliStaged() already hold (no
+    // copy, no second read): the slot load() read and whether it held text that did not parse,
+    // and whether the USB stage held text that is neither a stage nor its tombstone.
+    const char *_loadedSlot = "slotA";
+    bool _loadedUnparsed = false;
+    bool _cliStageUnparsed = false;
+
+    bool load(NivaloRuntimeCredentials &credentials)
     {
-        if (damaged != 0) *damaged = false;
+        _loadedUnparsed = false;
         if (!_opened) return false;
         String active = _preferences.getString("active", "A");
-        if (slot != 0) *slot = active == "B" ? "slotB" : "slotA";
         String value = _preferences.getString(active == "B" ? "slotB" : "slotA", "");
         const bool loaded = value.length() > 0U && NivaloCredentialRecords::parseCredentials(value, credentials);
-        if (damaged != 0) *damaged = !loaded && value.length() > 0U;
+        _loadedSlot = active == "B" ? "slotB" : "slotA";
+        _loadedUnparsed = !loaded && value.length() > 0U;
         return loaded;
     }
     bool commit(const NivaloRuntimeCredentials &credentials)
@@ -145,13 +150,14 @@ public:
         return _preferences.putString("pending", NivaloPendingClaimTombstone) == length &&
                _preferences.getString("pending", "") == NivaloPendingClaimTombstone;
     }
-    // *read (optional): the text read, for reporting only.
-    bool loadCliStaged(NivaloRuntimeCredentials &credentials, String *read = 0)
+    bool loadCliStaged(NivaloRuntimeCredentials &credentials)
     {
+        _cliStageUnparsed = false;
         if (!_opened) return false;
         const String value = _preferences.getString("cliStage", NivaloCliStageTombstone);
-        if (read != 0) *read = value;
-        return NivaloCredentialRecords::parseCredentials(value, credentials);
+        const bool staged = NivaloCredentialRecords::parseCredentials(value, credentials);
+        _cliStageUnparsed = !staged && value != NivaloCliStageTombstone;
+        return staged;
     }
     bool stageCli(const NivaloRuntimeCredentials &credentials)
     {

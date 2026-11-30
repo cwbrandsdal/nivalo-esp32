@@ -372,17 +372,15 @@ actually happened.
   once it drains, the board says how many were dropped and prints the banner
   and the current phase again. A `sink` or another `output` is called only
   from `loop()`, never inside an operation.
-- **The CLI has its port to itself.** While a provisioning CLI session is
-  active on a port (from the first CLI byte read there until 3 s pass with no
-  CLI traffic and no response owed; a USB claim keeps it open until its
-  response is written), nothing of the console's is written to that port. Its
-  lines are dropped, and once the session is over the board says how many and
-  prints the banner and the current phase again. Each CLI response is one
-  complete frame written in one call, on a line of its own: it starts with a
-  line end when a console line was partly written there or an earlier
-  response was cut short, and a response the port cuts short is reported and
-  never continued. Outside a session the console writes as above. Lines start
-  with `Nivalo ` and have control bytes replaced; the CLI ignores every line
+- **The CLI has its port to itself.** Once a provisioning CLI request starts
+  on a port (its first `{` is read), the console hands that port over to the
+  CLI until the board restarts. A line it had partly written there is finished
+  first, so the first response starts on a line of its own, and nothing more of
+  the console's is ever written to that port. Restart the board to see its
+  status there again (storing credentials over USB restarts it; a USB claim
+  does not). The CLI writes its
+  responses exactly as before. Before any CLI request, lines start with
+  `Nivalo ` and have control bytes replaced, and the CLI ignores every line
   that is not its NDJSON response.
 - **No flooding.** A line prints when something changes, not for every retry:
   a reconnect loop prints its reason once and once more when the back-off
@@ -747,9 +745,10 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   results, logged errors and bytes; also console URLs reduced to their host and
   MQTT hosts that are URLs refused;
 - `nivalo_console_cli_tests`: the console and CLI responses on one shared
-  port: nothing of the console's during a CLI session (also while a response
-  is owed), every response a complete frame on a line of its own, nothing
-  continuing a frame or line cut short, and random interleavings of all of it;
+  port: before a CLI request lines go out as before; once one starts, a line
+  already started is finished, nothing more of the console's reaches that
+  port (on `Serial` or another output), and the responses are whole frames on
+  lines of their own; random interleavings of all of it;
 - `nivalo_v11_claim_tests`: claim exchange responses through
   `NivaloClaimResponse` (validation and credential extraction, with the
   response buffer wiped before any value is read).
