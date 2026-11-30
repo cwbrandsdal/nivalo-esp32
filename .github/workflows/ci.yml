@@ -83,12 +83,14 @@ jobs:
       - name: Build ESP32-STM32 bridge example
         run: pio run --project-dir examples/Esp32Stm32Bridge --environment featheresp32
       - name: Build and inspect the starter template (Feather product-bound, ESP32-S3 and ESP32-C3 USB-only)
+        # Inspect the bound image before the next run: other build flags change PlatformIO's
+        # project checksum, and it then empties .pio/build.
         run: |
           product_id=00000000-0000-4000-8000-000000000001
+          build=templates/platformio/.pio/build
           PLATFORMIO_BUILD_FLAGS="-DNIVALO_PRODUCT_ID=\\\"$product_id\\\" -DNIVALO_SECURITY_VERSION=1" \
             pio run --project-dir templates/platformio --environment featheresp32
-          pio run --project-dir templates/platformio --environment esp32-s3-devkitc-1 --environment esp32-c3-devkitm-1
-          build=templates/platformio/.pio/build
           python scripts/inspect_firmware_image.py "$build/featheresp32" --chip esp32 --product-id "$product_id" --security-version 1
+          pio run --project-dir templates/platformio --environment esp32-s3-devkitc-1 --environment esp32-c3-devkitm-1
           python scripts/inspect_firmware_image.py "$build/esp32-s3-devkitc-1" --chip esp32s3
           python scripts/inspect_firmware_image.py "$build/esp32-c3-devkitm-1" --chip esp32c3
