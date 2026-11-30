@@ -20,7 +20,6 @@
 #include <esp_mac.h>
 #include <esp_partition.h>
 #include <esp_system.h>
-#include <esp_task_wdt.h>
 #include <mbedtls/base64.h>
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/entropy.h>
@@ -395,12 +394,7 @@ void NivaloProvisioning::loop()
     else if (_state == NIVALO_PROVISIONING_CLAIMING)
     {
         if ((long)(millis()-_claimRetryAt)<0) return;
-        bool claimed = exchangeClaim();
-        // The claim exchange (at most 40 s) and the broker probe (about 35 s: DNS, connect, TLS,
-        // CONNACK) together outlast a task watchdog on this task (the Nivalo service's, 60 s), so it
-        // is fed between them. Without one this does nothing.
-        (void)esp_task_wdt_reset();
-        claimed = claimed && verifyExistingIdentity();
+        bool claimed = exchangeClaim() && verifyExistingIdentity();
         if (claimed)
         {
             claimed = _store.commit(_pending);
@@ -1199,8 +1193,9 @@ private:
     bool _overflow = false;
 };
 
-// The whole claim exchange, from connecting to the last byte of the answer: well inside the task
-// watchdog a Nivalo service feeds before and after it (60 s).
+// The claim exchange, from the start of connecting to the last byte of the answer. Connecting and
+// the TLS handshake have their own timeouts as well. DNS has none of its own; a Nivalo service's
+// task watchdog (120 s) covers a lookup that never ends.
 const unsigned long ClaimExchangeLimitMs = 40000UL;
 
 // A TLS client whose connection counts as closed once its time limit has passed. Between all its
@@ -1249,6 +1244,7 @@ bool NivaloProvisioning::exchangeClaim()
     static const char TooSlow[] = "Claim service too slow: no complete answer within 40 s";
     LimitedTlsClient tls(ClaimExchangeLimitMs);
     tls.setCACert(_config.claimCaCertificate == NULL ? NivaloConnection::defaultCaCertificate() : _config.claimCaCertificate);
+    tls.setTimeout(NivaloTcpConnectTimeoutS);
     tls.setHandshakeTimeout(NivaloTlsHandshakeTimeoutS);
     HTTPClient http; http.setConnectTimeout(5000); http.setTimeout(5000); http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
     if (!http.begin(tls, _config.claimUrl)) { _lastError="Claim HTTPS setup failed"; return false; }

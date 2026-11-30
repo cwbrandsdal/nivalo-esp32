@@ -213,14 +213,17 @@ and OTA hooks are not in `Nivalo.h` yet. A sketch that needs them uses
   with the build profile (`nivaloApplyBuildProfile()`), and the console reports
   what they do. `begin()` returns at once. `true` means the task runs, even
   while the board is unclaimed or offline. A second `begin()` returns `true`
-  and starts nothing. `false` means that something did not fit in the heap.
-  That can be the serial driver (a UART's, or USB CDC's buffers and
-  interrupt), the service (about 31 KB) or its task's stack. It can also be
-  the TLS context and buffers the service's members allocate while it is built:
-  `begin()` checks that they fit before building it, instead of relying on a
-  `std::bad_alloc` that the SDK's zero-byte emergency exception pool may turn
-  into `terminate()`. Nothing was started then, and `begin()` can be called
-  again. Until `begin()` the starter API takes no memory and starts no task.
+  and starts nothing. `false` means that the service (about 31 KB) or its
+  task's stack did not fit in the heap. Nothing was started then, and
+  `begin()` can be called again. Until `begin()` the starter API takes no
+  memory and starts no task.
+- **Resource failures at boot restart the board.** That's an acceptable
+  recovery for an IoT device, so the SDK doesn't second-guess Arduino-ESP32's
+  drivers. `Serial.begin()` runs once, the ordinary way. An allocation that
+  fails while the service is built restarts the board: `WiFiClientSecure`'s
+  TLS context uses a throwing `new`. A missing task watchdog is said once on
+  the console, and the service goes on without it. The SDK avoids hangs with a
+  generous watchdog, and it never corrupts or crosses a device identity.
 - **`loop()`** returns at once. Call it on every pass of the sketch's
   `loop()`. The sketch's task never waits for the network, the USB host, flash
   or the service.
@@ -236,16 +239,19 @@ and OTA hooks are not in `Nivalo.h` yet. A sketch that needs them uses
   `NivaloProvisioning` or `NivaloDevice` of the sketch's own. Call `Nivalo`'s
   methods from the sketch's task (`setup()` and `loop()`).
 
-The service task is subscribed to the task watchdog (60 s, the device's
-default) from its first pass on, and stays subscribed through device starts
-that fail. If the subscription can't be made (out of memory), the service says
-so once and tries again every second before it runs anything that can block.
-It feeds the watchdog on every pass. A claim feeds it once more between its two
-network steps. The claim exchange is limited to 40 s in total, from connecting
-to the last byte of the answer; an answer that takes longer counts as a network
-failure, and the claim is retried with the same attempt. The broker probe
-follows, at about 35 s. A step that hangs restarts the board instead of leaving
-USB unanswered.
+The service task is subscribed to the task watchdog from its first pass on,
+with a generous 120 s, which its device uses as well. Arduino-ESP32 2.0.17 has
+one timeout for every watched task. The subscription survives device starts
+that fail. It's fed on every pass, so only a hang resets the board, and USB
+doesn't go unanswered forever. A whole claim fits within the 120 s:
+
+- the claim exchange is limited to 40 s, from connecting to the last byte of
+  the answer;
+- the broker probe after it takes about 35 s at most.
+
+An answer that takes longer than 40 s counts as a network failure, and the
+claim is retried with the same attempt. Connecting and the TLS handshake have
+their own timeouts. A DNS lookup that never ends is left to the watchdog.
 
 On each pass the service does the following:
 
