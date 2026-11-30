@@ -86,8 +86,13 @@ builds staging in `featheresp32` (product `064c6fb6-a7f6-4646-87e3-5df87e8634f1`
 (product `66f13a6e-6d3c-48ef-845c-86f18297e55b`, `https://iot-api.nivalo.io`).
 `esp32-s3-devkitc-1` builds the staging image for an Espressif
 ESP32-S3-DevKitC-1: flash and monitor it on the port marked USB (the S3's
-native USB-Serial/JTAG port, which also carries `Serial`); the status NeoPixel
-is the kit's RGB LED on GPIO48, and `setLed` leaves that LED alone.
+native USB-Serial/JTAG port, which also carries `Serial`). `setLed` drives the
+kit's RGB LED through `LED_BUILTIN`, and the SDK's status NeoPixel is off so
+that LED has one driver. The original board revision has the LED on GPIO48;
+revision 1.1 moved it to GPIO38, so for a v1.1 board build
+`esp32-s3-devkitc-1-v1_1` instead, which uses the example's own copy of the
+esp32s3 pin variant with the LED on GPIO38. If `setLed` doesn't light the LED,
+try the other environment.
 These product IDs must be registered with the matching platform environment.
 Raise `security_version` in `platformio.ini` with every release.
 
