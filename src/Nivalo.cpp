@@ -133,13 +133,23 @@ void Service::run()
     (void)_provisioning.begin(config);
     for (;;)
     {
-        // While the sketch holds an invocation (its final clock reading and its handler), this
-        // task touches nothing the executor, the clock or the arguments use: the pass waits. It
-        // doesn't feed the watchdog either, so a handler that never returns restarts the board.
-        if (!_handoff.beginService())
+        switch (_handoff.beginService())
         {
+        case NivaloHandoff::SKETCH_HOLDS:
+            // The sketch runs an invocation's final clock reading and its handler: this task
+            // touches nothing they use. Nor does it feed the watchdog, so a handler that never
+            // returns restarts the board.
             vTaskDelay(1);
             continue;
+        case NivaloHandoff::OFFER_WAITING:
+            // An offer waits for the sketch's Nivalo.loop() and stays takeable: nothing that can
+            // block (USB, network, flash) runs until it is taken, or withdrawn once its deadline
+            // passes (checked every tick).
+            (void)esp_task_wdt_reset();
+            vTaskDelay(1);
+            continue;
+        case NivaloHandoff::SERVICE_PASS:
+            break;
         }
         if (nivaloTakeOmittedReplyMessage())
             _log.line(NIVALO_LOG_WARNING,

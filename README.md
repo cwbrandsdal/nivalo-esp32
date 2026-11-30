@@ -330,7 +330,8 @@ void loop() { Nivalo.loop(); }
   - a display name of 1-128 bytes of text;
   - an argument example that is a JSON object of at most 256 bytes.
 
-  The values are copied. `NivaloDanger` becomes the catalog's danger level.
+  The values are copied, and a copy that can't be allocated refuses the
+  registration. `NivaloDanger` becomes the catalog's danger level.
   `false` means the definition was refused. `begin()` then names the function
   on the console and returns `false` without starting anything, so the
   application's catalog is never published without a function the sketch
@@ -353,21 +354,27 @@ void loop() { Nivalo.loop(); }
 - **Replies.** `ok`, `fail`, `unknown` and `pending` become succeeded, failed
   (`handler_failed`), indeterminate (`execution_unknown`) and an open
   invocation. A message accompanies the terminal ACK when it is 1-95 bytes of
-  protocol text. Otherwise it's left out with a console line, and the outcome
-  stands.
+  protocol text. Otherwise (an empty string too) it's left out with a console
+  line, and the outcome stands. Without a message (`nullptr`), nothing is
+  said.
 - **Where a handler runs.** A handler runs on the sketch's task, inside
   `Nivalo.loop()`, at most one per pass. Each command goes through these steps:
   1. The service checks the command, prepares its arguments, journals the
-     claim, arms the invocation and offers it (`NivaloHandoff.h`).
+     claim, arms the invocation and offers it (`NivaloHandoff.h`). Until the
+     sketch takes the offer, the service keeps it takeable. Each tick it only
+     checks the offer's deadline and feeds the watchdog. USB, network and flash
+     work wait until the offer is taken or, once its deadline has passed,
+     withdrawn. So call `Nivalo.loop()` often.
   2. `Nivalo.loop()` takes it, takes the final fresh clock reading against the
      command's deadline (trusted synchronisations folded in first), and calls
      the handler. Nothing comes between the reading and the call. An expired
      deadline (`expired`) or an untrusted clock (`clock_unsynced`) means the
      handler is never called.
-  3. Meanwhile the service waits and touches nothing the handler's reading or
-     arguments use. It doesn't feed the watchdog either. So return within
-     milliseconds: a handler that never returns restarts the board, and the
-     command is then reported as "may have run".
+  3. While the sketch holds the invocation, the service waits and touches
+     nothing the handler's reading or arguments use. It doesn't feed the
+     watchdog either. So return within milliseconds: a handler that never
+     returns restarts the board, and the command is then reported as "may have
+     run".
   4. The service journals the result and sends it.
 
   An offer that isn't taken by its deadline is withdrawn during a service pass,
@@ -382,8 +389,9 @@ void loop() { Nivalo.loop(); }
   Later, from `loop()`, call `Nivalo.complete(token, NivaloReply::ok("Blink
   finished"))` once, with outcome and message as one record. A zero, stale or
   repeated token is refused, and so is a pending reply. A completion made
-  inside the handler before it returns `pending()` waits for that. One made by
-  a handler that then returns a result is dropped. The device takes no other
+  inside the handler before it returns `pending()` waits for that, and
+  `functionToken()` keeps its value until the handler returns. One made by a
+  handler that then returns a result is dropped. The device takes no other
   command until the completion is journaled. Give the physical action a time
   limit of its own: a reset after the claim reports "may have run" and never
   starts the action again.
@@ -1414,8 +1422,13 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
     handler ran or while offered, and stale, repeated, early or speculative
     completions each apply the effect at most once, with each message on its
     own invocation;
-  - an offer that expires is withdrawn only before the sketch takes it, also
-    over 3,000 invocations between two real threads;
+  - an offer stays takeable while the service has blocking work, which waits
+    for the pickup;
+  - an offer that expires is withdrawn only before the sketch takes it: a
+    forced pickup and a forced withdrawal on two threads, then 3,000 free
+    running commands that each get exactly one result and run exactly when
+    they succeed;
+  - a registration whose string copy can't be allocated is refused;
   - arguments of the wrong type, missing, out of range or with a wrong key
     case never reach the output;
   - reply messages are kept or left out by the protocol's text rule;

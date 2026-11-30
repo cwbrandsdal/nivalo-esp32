@@ -197,6 +197,7 @@ add_test(NAME nivalo_service_tests COMMAND nivalo_service_tests)
 add_executable(nivalo_handoff_tests
     test_handoff.cpp
     ../../src/NivaloHandoff.cpp
+    ../../src/NivaloSdkRegistry.cpp
     ../../src/NivaloSketchFunctions.cpp
 )
 target_include_directories(nivalo_handoff_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/fakes")

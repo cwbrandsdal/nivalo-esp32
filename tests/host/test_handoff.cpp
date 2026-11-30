@@ -22,7 +22,9 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -99,7 +101,12 @@ public:
     NivaloJournal journal;
     int terminalWrites = 0;
 
-    NivaloClockReading clock = reading("2026-11-24T12:00:30Z", 30);
+    // Time passes whichever task owns the executor, as on the device: the reading is guarded.
+    void setClock(const NivaloClockReading &value)
+    {
+        std::lock_guard<std::mutex> guard(clockLock);
+        clock = value;
+    }
     // Trusted synchronisations not yet folded: the next clock reading folds them.
     std::vector<std::pair<int64_t, int64_t>> syncs;
     NivaloExecutor *executor = NULL;
@@ -130,6 +137,7 @@ public:
         calls.push_back("clock");
         for (size_t i = 0; i < syncs.size(); i++) executor->onTrustedSync(syncs[i].first, syncs[i].second);
         syncs.clear();
+        std::lock_guard<std::mutex> guard(clockLock);
         return clock;
     }
 
@@ -180,6 +188,10 @@ public:
     NivaloActivationOutcome activateImage() override { return NIVALO_ACTIVATION_REJECTED; }
     bool hashRunningSlot(uint32_t, char[65]) override { return false; }
     void restart() override {}
+
+private:
+    std::mutex clockLock;
+    NivaloClockReading clock = reading("2026-11-24T12:00:30Z", 30);
 };
 
 // One device: the platform's durable journal survives boot(), which builds a new executor and a new
@@ -205,11 +217,15 @@ struct Bench
         const NivaloJournal stored = platform.journal;
         executor->begin(DeviceId, &stored, NULL, NivaloImageIdentity());
     }
-    // One pass of the Nivalo service (Nivalo.cpp): the completions the sketch queued, then the
-    // device's loop (here: a delivery). False when the sketch held the invocation.
-    bool servicePass(const NivaloOperation *delivery = NULL)
+    // One tick of the Nivalo service (Nivalo.cpp). In a full pass: work (what can block:
+    // provisioning, the network), the completions the sketch queued, then the device's loop (here:
+    // a delivery). True when it was a full pass; lastTurn says what it was.
+    NivaloHandoff::Turn lastTurn = NivaloHandoff::SERVICE_PASS;
+    bool servicePass(const NivaloOperation *delivery = NULL, const std::function<void()> &work = nullptr)
     {
-        if (!handoff->beginService()) return false;
+        lastTurn = handoff->beginService();
+        if (lastTurn != NivaloHandoff::SERVICE_PASS) return false;
+        if (work) work();
         NivaloHandoffCompletion completion;
         while (handoff->takeCompletion(&completion))
         {
@@ -262,12 +278,16 @@ NivaloReply blink(NivaloArgs args)
     return NivaloReply::pending();
 }
 
-// Completes during the call, then returns PENDING: the completion waits for PENDING to be recorded.
+// Completes during the call, then returns PENDING: the completion waits for PENDING to be recorded,
+// and the call keeps its token until it returns.
 NivaloReply earlyBlink(NivaloArgs)
 {
     gpio.write(true);
-    V11_CHECK(bench->handoff->complete(bench->handoff->callToken(), NIVALO_FUNCTION_SUCCEEDED, "Blink finished"),
+    const uint32_t token = bench->handoff->callToken();
+    V11_CHECK(token != 0U && bench->handoff->complete(token, NIVALO_FUNCTION_SUCCEEDED, "Blink finished"),
               "an early completion was refused");
+    V11_CHECK(bench->handoff->callToken() == token, "functionToken() changed inside the handler call");
+    V11_CHECK(!bench->handoff->complete(token, NIVALO_FUNCTION_FAILED, NULL), "a second completion was taken");
     return NivaloReply::pending();
 }
 
@@ -284,9 +304,10 @@ NivaloReply speculative(NivaloArgs)
 // moved past the deadline and a duplicate delivery.
 NivaloReply racedLight(NivaloArgs)
 {
-    bench->platform.clock = reading("2026-11-24T12:05:01Z", 331);
+    bench->platform.setClock(reading("2026-11-24T12:05:01Z", 331));
     const NivaloOperation duplicate = command(43U, "{\"on\":true}");
-    V11_CHECK(!bench->servicePass(&duplicate), "the service ran a pass while the sketch held the invocation");
+    V11_CHECK(!bench->servicePass(&duplicate) && bench->lastTurn == NivaloHandoff::SKETCH_HOLDS,
+              "the service ran a pass while the sketch held the invocation");
     gpio.write(true);
     return NivaloReply::ok("Light on");
 }
@@ -338,7 +359,7 @@ int finalCheckInHandoff()
     reset(setLight, holder);
     V11_CHECK(bench->servicePass(&on), "service pass refused");
     // The reading itself still says 12:00:31, but a trusted synchronisation says the deadline passed.
-    bench->platform.clock = reading("2026-11-24T12:00:31Z", 31);
+    bench->platform.setClock(reading("2026-11-24T12:00:31Z", 31));
     bench->platform.syncs.push_back(std::make_pair(utc("2026-11-24T12:05:30Z"), MonotonicBaseUs + 31000000LL));
     bench->clearLog();
     V11_CHECK(bench->sketchPass() && gpio.writes == 0, "the handler ran past the deadline a synchronisation set");
@@ -371,7 +392,7 @@ int clockRefusals()
         reset(setLight, holder);
         const NivaloOperation on = command(43U, "{\"on\":true}");
         V11_CHECK(bench->servicePass(&on), "service pass refused");
-        bench->platform.clock = c.clock;
+        bench->platform.setClock(c.clock);
         bench->clearLog();
         V11_CHECK(bench->sketchPass(), "the offer was not taken");
         V11_CHECK(gpio.writes == 0 && bench->platform.calls.size() == 1U && bench->platform.calls[0] == "clock",
@@ -391,17 +412,29 @@ int noEffectTwice()
     std::unique_ptr<Bench> holder;
     const NivaloOperation on = command(43U, "{\"on\":true}");
 
-    context() = "a duplicate while offered, while held, and after the result";
+    context() = "a duplicate while offered waits for the pickup, then gets the journal's result";
     reset(setLight, holder);
     V11_CHECK(bench->servicePass(&on), "service pass refused");
-    V11_CHECK(bench->servicePass(&on) && bench->acks() == "{43 accepted}{43 running}", bench->acks());
+    V11_CHECK(!bench->servicePass(&on) && bench->lastTurn == NivaloHandoff::OFFER_WAITING &&
+                  bench->acks() == "{43 accepted}",
+              "the service delivered while an offer waited: " << bench->acks());
     V11_CHECK(bench->sketchPass() && gpio.writes == 1, "the handler did not run");
     V11_CHECK(bench->servicePass(&on), "service pass refused");
-    V11_CHECK(bench->acks() == "{43 accepted}{43 running}{43 succeeded \"Light on\"}{43 succeeded \"Light on\"}", bench->acks());
+    V11_CHECK(bench->acks() == "{43 accepted}{43 succeeded \"Light on\"}{43 succeeded \"Light on\"}", bench->acks());
     V11_CHECK(!bench->sketchPass() && gpio.writes == 1 && bench->platform.terminalWrites == 1, "applied twice");
     checked++;
 
+    context() = "a duplicate while pending is running, and never runs the handler";
+    reset(blink, holder);
+    const NivaloOperation pending = command(43U, "{\"count\":2}");
+    V11_CHECK(bench->servicePass(&pending) && bench->sketchPass() && bench->servicePass(), "43 did not run");
+    V11_CHECK(bench->servicePass(&pending) && bench->acks() == "{43 accepted}{43 running}", bench->acks());
+    V11_CHECK(!bench->sketchPass() && gpio.writes == 1, "the duplicate ran the handler");
+    checked++;
+
     context() = "a replay of an older sequence";
+    reset(setLight, holder);
+    V11_CHECK(bench->servicePass(&on) && bench->sketchPass() && bench->servicePass(), "43 did not run");
     const NivaloOperation next = command(44U, "{\"on\":false}");
     V11_CHECK(bench->servicePass(&next) && bench->sketchPass() && bench->servicePass(), "44 did not run");
     bench->clearLog();
@@ -492,7 +525,7 @@ int withdrawal()
     context() = "the deadline passes and the service's pass comes first: withdrawn, never run";
     reset(setLight, holder);
     V11_CHECK(bench->servicePass(&on), "service pass refused");
-    bench->platform.clock = reading("2026-11-24T12:05:01Z", 331);
+    bench->platform.setClock(reading("2026-11-24T12:05:01Z", 331));
     V11_CHECK(bench->servicePass() && bench->acks() == "{43 accepted}{43 failed expired}", bench->acks());
     V11_CHECK(bench->executor->offeredToken() == 0U && !bench->sketchPass() && gpio.writes == 0, "the withdrawn offer ran");
     checked++;
@@ -506,7 +539,71 @@ int withdrawal()
               bench->acks());
     checked++;
 
-    context() = "two threads: every offer is either run once or withdrawn, never both";
+    context() = "an offer stays takeable while the service has blocking work to do";
+    reset(setLight, holder);
+    int blockingWork = 0;
+    const std::function<void()> work = [&blockingWork]() { blockingWork++; };
+    V11_CHECK(bench->servicePass(&on, work) && blockingWork == 1, "the offering pass did not run");
+    for (int tick = 0; tick < 5; tick++)
+        V11_CHECK(!bench->servicePass(NULL, work) && bench->lastTurn == NivaloHandoff::OFFER_WAITING,
+                  "the service took a full pass while an offer waited");
+    V11_CHECK(blockingWork == 1 && bench->executor->offeredToken() != 0U, "blocking work ran while an offer waited");
+    V11_CHECK(bench->sketchPass() && gpio.writes == 1, "the sketch could not take the waiting offer");
+    V11_CHECK(bench->servicePass(NULL, work) && blockingWork == 2, "blocking work did not resume after the pickup");
+    V11_CHECK(bench->acks() == "{43 accepted}{43 succeeded \"Light on\"}", bench->acks());
+    checked++;
+
+    context() = "two threads: a pickup and a withdrawal, forced";
+    {
+        reset(setLight, holder);
+        std::vector<int> handled(4U, 0);
+        handledCounts = &handled;
+        bench->platform.handler = NivaloSketchAccess::opaque(countCall);
+        // 1: the sketch tries until it takes an offer; 2: it tries 1000 times; 0: it waits.
+        std::atomic<int> mode{0};
+        std::atomic<bool> took{false}, tried{false}, stop{false};
+        std::thread sketch([&]() {
+            while (!stop.load())
+            {
+                if (mode.load() == 1 && bench->sketchPass())
+                {
+                    took.store(true);
+                    mode.store(0);
+                }
+                else if (mode.load() == 2)
+                {
+                    for (int attempt = 0; attempt < 1000; attempt++)
+                        if (bench->sketchPass()) took.store(true);
+                    tried.store(true);
+                    mode.store(0);
+                }
+                std::this_thread::yield();
+            }
+        });
+        // The pickup: the service offers, then keeps ticking while the sketch takes it.
+        const NivaloOperation first = command(1U, "{\"seq\":1}");
+        V11_CHECK(bench->servicePass(&first), "the offering pass did not run");
+        mode.store(1);
+        while (!took.load()) (void)bench->servicePass();
+        while (!bench->servicePass()) std::this_thread::yield();
+        V11_CHECK(handled[1] == 1 && bench->acks() == "{1 accepted}{1 succeeded}", bench->acks());
+        // The withdrawal: the sketch waits until the deadline has passed and the service withdrew the
+        // offer; then it tries, and takes nothing.
+        took.store(false);
+        bench->clearLog();
+        const NivaloOperation second = command(2U, "{\"seq\":2}");
+        V11_CHECK(bench->servicePass(&second), "the offering pass did not run");
+        bench->platform.setClock(reading("2026-11-24T12:05:00Z", 300));
+        V11_CHECK(bench->servicePass() && bench->acks() == "{2 accepted}{2 failed expired}", bench->acks());
+        mode.store(2);
+        while (!tried.load()) std::this_thread::yield();
+        stop.store(true);
+        sketch.join();
+        V11_CHECK(!took.load() && handled[2] == 0, "the withdrawn offer was taken");
+        checked++;
+    }
+
+    context() = "two threads, free-running: every command has one result, and ran exactly when it succeeded";
     reset(setLight, holder);
     static const uint32_t Invocations = 3000U;
     std::vector<int> handled(Invocations + 1U, 0);
@@ -517,67 +614,55 @@ int withdrawal()
         while (!done.load()) (void)bench->sketchPass();
     });
     uint32_t seq = 0U;
-    unsigned passes = 0U;
+    unsigned waits = 0U;
     for (;;)
     {
-        // A pass of the service, which owns the executor and the clock while it runs.
-        if (!bench->handoff->beginService())
+        if (!bench->servicePass())
         {
+            // Time passes while an offer waits: now and then its deadline passes before the sketch
+            // takes it, or while the sketch takes its reading.
+            if (bench->lastTurn == NivaloHandoff::OFFER_WAITING && ++waits % 3U == 0U)
+                bench->platform.setClock(reading("2026-11-24T12:05:00Z", 300));
             std::this_thread::yield();
             continue;
         }
-        const bool idle = !bench->executor->busy();
-        if (idle && seq == Invocations)
-        {
-            bench->handoff->endService();
-            break;
-        }
-        if (idle)
-        {
-            // The next command, on a fresh clock.
-            seq++;
-            bench->platform.clock = reading("2026-11-24T12:00:30Z", 30);
-            const NivaloOperation next = command(seq, "{\"seq\":" + std::to_string(seq) + "}");
-            bench->executor->deliver(next);
-        }
-        else if (bench->executor->offeredToken() != 0U && ++passes % 3U == 0U)
-        {
-            // Every third pass that finds an offer waiting, its deadline passes.
-            bench->platform.clock = reading("2026-11-24T12:05:00Z", 300);
-        }
-        bench->handoff->endService();
-        std::this_thread::yield();
-    }    done.store(true);
+        // A full pass, without an offer: the next command, on a fresh clock.
+        if (bench->executor->busy()) continue;
+        if (seq == Invocations) break;
+        seq++;
+        bench->platform.setClock(reading("2026-11-24T12:00:30Z", 30));
+        const NivaloOperation next = command(seq, "{\"seq\":" + std::to_string(seq) + "}");
+        while (!bench->servicePass(&next)) std::this_thread::yield();
+    }
+    done.store(true);
     sketch.join();
-    int ran = 0, withdrawn = 0;
+    int ran = 0, refused = 0;
     std::vector<int> terminal(Invocations + 1U, 0);
     for (const std::string &ack : bench->platform.acks)
     {
         unsigned long ackSeq = 0UL;
         char status[32] = {0};
         if (std::sscanf(ack.c_str(), "{%lu %31[a-z_]", &ackSeq, status) != 2 || ackSeq > Invocations) continue;
-        const std::string s(status);
-        if (s == "succeeded")
+        const std::string text(status);
+        if (text == "succeeded")
         {
             terminal[ackSeq]++;
             V11_CHECK(handled[ackSeq] == 1, "seq " << ackSeq << " succeeded but ran " << handled[ackSeq] << " times");
             ran++;
         }
-        else if (s == "failed")
+        else if (text == "failed")
         {
             terminal[ackSeq]++;
-            V11_CHECK(handled[ackSeq] == 0, "seq " << ackSeq << " expired but ran");
-            withdrawn++;
+            V11_CHECK(handled[ackSeq] == 0, "seq " << ackSeq << " failed but ran");
+            refused++;
         }
     }
     for (uint32_t i = 1U; i <= Invocations; i++)
         V11_CHECK(terminal[i] == 1 && handled[i] <= 1, "seq " << i << ": " << terminal[i] << " results, ran " << handled[i]);
-    V11_CHECK(ran > 0 && withdrawn > 0, "both paths should occur: ran " << ran << ", withdrawn " << withdrawn);
-    std::printf("two threads: %d run, %d withdrawn or refused\n", ran, withdrawn);
+    std::printf("two threads: %d run, %d withdrawn or refused\n", ran, refused);
     checked++;
     return checked;
 }
-
 // --- Arguments of the wrong type, missing or out of range never reach the output ----------------
 
 int argumentTyping()
@@ -671,7 +756,7 @@ int replyMessages()
         bool kept;
     };
     const Case cases[] = {{"Light on", true}, {longest, true}, {tooLong, false}, {" padded", false},
-                          {std::string("bad \xff utf-8"), false}, {"line\nbreak", false}};
+                          {std::string("bad \xff utf-8"), false}, {"line\nbreak", false}, {"", false}};
     int checked = 0;
     (void)nivaloTakeOmittedReplyMessage();
     for (const Case &c : cases)
@@ -687,13 +772,66 @@ int replyMessages()
         const NivaloFunctionOutcome outcome = nivaloCallSketchHandler(
             NivaloSketchAccess::opaque(Handler::call), document.as<JsonObjectConst>(), message);
         V11_CHECK(outcome == NIVALO_FUNCTION_FAILED, "the outcome changed with the message");
-        V11_CHECK((std::string(message) == c.text) == c.kept && (c.kept || message[0] == '\0'),
+        V11_CHECK(c.kept ? std::string(message) == c.text : message[0] == '\0',
                   "message " << c.text.size() << " bytes: kept " << message);
         V11_CHECK(nivaloTakeOmittedReplyMessage() == !c.kept, "the console was not told about an omitted message");
         checked++;
     }
     V11_CHECK(nivaloDangerLevel(static_cast<NivaloDanger>(7)) == NULL && std::strcmp(nivaloDangerLevel(NivaloDanger::Dangerous), "dangerous") == 0,
               "danger levels");
+    {
+        // No message at all is not an omission.
+        struct Handler
+        {
+            static NivaloReply call(NivaloArgs) { return NivaloReply::ok(); }
+        };
+        DynamicJsonDocument document(16);
+        deserializeJson(document, "{}");
+        (void)nivaloCallSketchHandler(NivaloSketchAccess::opaque(Handler::call), document.as<JsonObjectConst>(), message);
+        V11_CHECK(message[0] == '\0' && !nivaloTakeOmittedReplyMessage(), "a reply without a message was reported");
+        checked++;
+    }
+    return checked;
+}
+
+// --- A registration whose copy could not be allocated is refused, not half-registered ---------
+
+int registryCopies()
+{
+    context() = "registry copies";
+    int checked = 0;
+    NivaloFunctionMetadata metadata;
+    metadata.displayName = "Set light";
+    metadata.description = "Turns the light on or off";
+    metadata.argumentExample = "{\"on\":true}";
+    metadata.returnType = "void";
+    metadata.dangerLevel = "operational";
+    // Six copies: name, display name, description, example, return type, danger level.
+    for (int failing = 0; failing < 6; failing++)
+    {
+        NivaloSdkRegistry registry;
+        String::assignmentsBeforeFailure() = failing;
+        const bool added =
+            registry.addSketchFunction("setLight", nivaloCallSketchHandler, NivaloSketchAccess::opaque(setLight), metadata);
+        String::assignmentsBeforeFailure() = -1;
+        V11_CHECK(!added && registry.functionCount() == 0U, "copy " << failing << " failed and the function was added");
+        V11_CHECK(registry.addSketchFunction("setLight", nivaloCallSketchHandler, NivaloSketchAccess::opaque(setLight),
+                                             metadata) &&
+                      registry.functionCount() == 1U && registry.functionAt(0U).name == "setLight" &&
+                      registry.functionAt(0U).dangerLevel == "operational",
+                  "the slot was not clean after a failed copy");
+        checked++;
+    }
+    for (int failing = 0; failing < 2; failing++)
+    {
+        NivaloSdkRegistry registry;
+        int value = 0;
+        String::assignmentsBeforeFailure() = failing;
+        const bool added = registry.addVariable("level", &value, NIVALO_VARIABLE_INT, "C");
+        String::assignmentsBeforeFailure() = -1;
+        V11_CHECK(!added && registry.variableCount() == 0U, "variable copy " << failing << " failed and it was added");
+        checked++;
+    }
     return checked;
 }
 } // namespace
@@ -707,5 +845,6 @@ int main()
     checked += withdrawal();
     checked += argumentTyping();
     checked += replyMessages();
+    checked += registryCopies();
     return finish("handoff", checked);
 }

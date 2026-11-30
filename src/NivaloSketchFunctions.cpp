@@ -112,7 +112,8 @@ bool NivaloArgs::getString(const char *key, const char *&out, const char *ifMiss
 NivaloReply::NivaloReply(NivaloFunctionOutcome outcome, const char *message)
     : _outcome(outcome), _message(), _messageOmitted(false)
 {
-    if (message == nullptr || message[0] == '\0')
+    // nullptr: no message. Any text given, an empty one too, must be protocol text.
+    if (message == nullptr)
     {
         return;
     }

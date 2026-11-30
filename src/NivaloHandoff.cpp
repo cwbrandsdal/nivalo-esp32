@@ -8,25 +8,35 @@ void NivaloHandoff::attach(NivaloExecutor &executor)
     executor.handOffInvocations(true);
 }
 
-bool NivaloHandoff::beginService()
+NivaloHandoff::Turn NivaloHandoff::beginService()
 {
     uint8_t state = _state.load(std::memory_order_acquire);
     if (state == TAKEN)
     {
-        return false;
+        return SKETCH_HOLDS;
     }
-    if (state == OFFERED &&
-        !_state.compare_exchange_strong(state, (uint8_t)SERVICE, std::memory_order_acquire, std::memory_order_relaxed))
+    if (state == OFFERED)
     {
-        // The sketch took it in the meantime.
-        return false;
+        if (!_state.compare_exchange_strong(state, (uint8_t)SERVICE, std::memory_order_acquire,
+                                            std::memory_order_relaxed))
+        {
+            // The sketch took it in the meantime.
+            return SKETCH_HOLDS;
+        }
+        // One bounded step: a fresh reading against the deadline. Unless that passed, the offer is
+        // takeable again straight away.
+        if (_executor != NULL && _executor->offeredToken() != 0U && !_executor->withdrawOfferedIfRefused())
+        {
+            _state.store(OFFERED, std::memory_order_release);
+            return OFFER_WAITING;
+        }
     }
-    if (state == RETURNED && _executor != NULL)
+    else if (state == RETURNED && _executor != NULL)
     {
         _executor->resolveOffered(_returned.invoked, _returned.outcome, _returned.refusal, _returned.deferred);
     }
     _state.store(SERVICE, std::memory_order_relaxed);
-    return true;
+    return SERVICE_PASS;
 }
 
 void NivaloHandoff::endService()
@@ -60,14 +70,15 @@ bool NivaloHandoff::runOffered()
     if (_executor->checkOffered(&returned.refusal, &returned.deferred))
     {
         _callToken = token;
+        _completionAdmitted = false;
         _inCall = true;
         returned.outcome = _executor->invokeOffered();
         _inCall = false;
         returned.invoked = true;
-        // A result is final: a later completion is stale, and one made during the call is dropped.
+        // A result is final: a later completion is refused, and one made during the call is dropped.
         if (returned.outcome != NIVALO_FUNCTION_PENDING)
         {
-            _callToken = 0U;
+            _completionAdmitted = true;
         }
     }
     _returned = returned;
@@ -77,7 +88,7 @@ bool NivaloHandoff::runOffered()
 
 bool NivaloHandoff::complete(uint32_t token, NivaloFunctionOutcome outcome, const char *message)
 {
-    if (token == 0U || token != _callToken || outcome == NIVALO_FUNCTION_PENDING)
+    if (token == 0U || token != _callToken || _completionAdmitted || outcome == NIVALO_FUNCTION_PENDING)
     {
         return false;
     }
@@ -93,7 +104,7 @@ bool NivaloHandoff::complete(uint32_t token, NivaloFunctionOutcome outcome, cons
     {
         return false;
     }
-    // Once: the token is spent.
-    _callToken = 0U;
+    // Once. The token stays the running handler's functionToken() until it returns.
+    _completionAdmitted = true;
     return true;
 }

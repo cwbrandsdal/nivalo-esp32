@@ -37,6 +37,15 @@ bool validExample(const char *example)
            scan.rootIsObject;
 }
 
+// value = text ("" for NULL), checked: on Arduino-ESP32 a copy that cannot be allocated leaves the
+// String empty.
+bool copied(String &value, const char *text)
+{
+    const char *source = text == NULL ? "" : text;
+    value = source;
+    return value.length() == strlen(source);
+}
+
 bool validMetadata(const NivaloFunctionMetadata &metadata)
 {
     static const char *const ReturnTypes[] = {"integer", "number", "string", "boolean", "object", "void"};
@@ -93,13 +102,16 @@ bool NivaloSdkRegistry::add(const char *name, NivaloFunctionHandler handler, Niv
         return false;
     }
     NivaloRegisteredFunction &registered = _functions[_functionCount];
-    registered.name = name;
-    registered.displayName = metadata.displayName == NULL ? "" : metadata.displayName;
-    registered.description = metadata.description == NULL ? "" : metadata.description;
-    registered.argumentExample = metadata.argumentExample == NULL ? "" : metadata.argumentExample;
-    registered.returnType = metadata.returnType == NULL ? "" : metadata.returnType;
+    if (!copied(registered.name, name) || !copied(registered.displayName, metadata.displayName) ||
+        !copied(registered.description, metadata.description) ||
+        !copied(registered.argumentExample, metadata.argumentExample) ||
+        !copied(registered.returnType, metadata.returnType) || !copied(registered.dangerLevel, metadata.dangerLevel))
+    {
+        // Nothing half-copied is registered.
+        registered = NivaloRegisteredFunction();
+        return false;
+    }
     registered.timeoutSeconds = metadata.timeoutSeconds;
-    registered.dangerLevel = metadata.dangerLevel;
     registered.sortOrder = metadata.sortOrder < 0 ? (int)_functionCount : metadata.sortOrder;
     registered.handler = handler;
     registered.validateArguments = metadata.validateArguments;
@@ -116,8 +128,12 @@ bool NivaloSdkRegistry::addVariable(const char *name, void *reference, NivaloVar
     {
         return false;
     }
-    _variables[_variableCount].name = name;
-    _variables[_variableCount].unit = unit == NULL ? "" : unit;
+    NivaloRegisteredVariable &registered = _variables[_variableCount];
+    if (!copied(registered.name, name) || !copied(registered.unit, unit))
+    {
+        registered = NivaloRegisteredVariable();
+        return false;
+    }
     _variables[_variableCount].reference = reference;
     _variables[_variableCount].type = type;
     _variableCount++;
