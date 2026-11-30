@@ -7,7 +7,7 @@
 
 namespace
 {
-// Serial as the queue writes it: never more than it accepts at once.
+// Serial as the queue writes it: a whole line, only once it accepts all of it at once.
 struct SerialPort
 {
     int availableForWrite() { return Serial.availableForWrite(); }
@@ -47,7 +47,7 @@ void formatInto(char *output, size_t capacity, const char *format, ...)
 void drain(bool synchronous) { queue.drain(synchronous, serialPortWriter, serialPort()); }
 } // namespace
 
-void nivaloConsoleCliStarted(Print *port) { queue.cliStarted(port, serialPortWriter, serialPort()); }
+void nivaloConsoleCliStarted(Print *port) { queue.cliStarted(port); }
 void NivaloConsole::configure(const NivaloLogConfig &config)
 {
     _config = config;

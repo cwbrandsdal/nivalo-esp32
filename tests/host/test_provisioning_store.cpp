@@ -498,6 +498,10 @@ void consoleUrls()
     require(!nivaloIsPlainHost(NULL) && !nivaloIsPlainHost(std::string(254U, 'a').c_str()) &&
                 nivaloIsPlainHost(std::string(253U, 'a').c_str()),
             "host length bound");
+    // An absolute name: one root dot on top of the 253.
+    require(nivaloIsPlainHost((std::string(253U, 'a') + ".").c_str()) &&
+                !nivaloIsPlainHost((std::string(254U, 'a') + ".").c_str()) && !nivaloIsPlainHost("."),
+            "trailing root dot");
 }
 } // namespace
 

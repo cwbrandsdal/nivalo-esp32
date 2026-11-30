@@ -524,8 +524,9 @@ void NivaloProvisioning::handleCliSerial()
     {
         const int next = _cliSerial->read();
         if (next < 0) break;
-        // A CLI request (a JSON object) has started: the console hands this port over to the CLI
-        // until reboot, before any reply can be written (NivaloConsoleQueue.h).
+        // A CLI request (a JSON object) has started: from here until reboot the console writes
+        // nothing more to this port, so nothing of it can come before or into a reply
+        // (NivaloConsoleQueue.h).
         if (next == '{') nivaloConsoleCliStarted(_cliSerial);
         const NivaloCliFrameResult result = _cliFrame.push(static_cast<char>(next), millis(), _cliLine);
         if (result == NIVALO_CLI_FRAME_READY)

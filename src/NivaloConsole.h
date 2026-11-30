@@ -4,15 +4,16 @@
 // Human-readable status lines on the serial console: a boot banner, one line per phase change and
 // OTA progress. They share the port with the CLI's NDJSON frames and must never delay or break
 // one, so (NivaloConsoleQueue.h):
-// - a line is formatted whole, with its line ending, into a small queue, and that is all the
-//   reporting code does: it never writes to the port, waits or calls back;
-// - service() (from loop()) and pump() write to Serial only as many bytes as it accepts at once
-//   (availableForWrite()), so nothing waits for the port or a USB host. A full queue drops whole
-//   lines; once the queue drains the number dropped is printed, with the banner and the current
+// - a message is formatted whole into a small queue of whole lines (at most 128 bytes each with
+//   the line ending; a longer message becomes several), and that is all the reporting code does:
+//   it never writes to the port, waits or calls back;
+// - service() (from loop()) and pump() write a line to Serial in one write, and only once
+//   availableForWrite() can take all of it; until then it waits in the queue. So nothing waits
+//   for the port or a USB host, and no line is ever half written. A full queue drops its oldest
+//   line; once the queue drains the number dropped is printed, with the banner and the current
 //   phases again;
-// - once a provisioning CLI request starts on a port, the console hands that port over to the CLI
-//   until reboot: it finishes a line it had started there and then writes nothing more there;
-//   the CLI writes its replies as before;
+// - once a provisioning CLI request starts on a port, nothing more of the console's is written
+//   there until reboot; the CLI writes its replies as before;
 // - a sink or another output is called only from service(), never from inside an operation.
 // Lines start with "Nivalo ", never '{', and have control bytes replaced, so one can never be
 // taken for a frame. Secrets (Wi-Fi password, claim and setup codes, MQTT password, keys, signed
@@ -84,8 +85,8 @@ private:
     uint32_t _replayed = 0U;
 };
 
-// A provisioning CLI request started on port: the console hands the port over to the CLI until
-// reboot (NivaloLineQueue::cliStarted()).
+// A provisioning CLI request started on port: nothing more of the console's is written there
+// until reboot (NivaloLineQueue::cliStarted()).
 void nivaloConsoleCliStarted(Print *port);
 
 #endif

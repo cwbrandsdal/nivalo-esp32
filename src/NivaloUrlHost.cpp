@@ -65,12 +65,14 @@ bool nivaloIsPlainHost(const char *host)
         const bool allowed = (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z') ||
                              (value >= '0' && value <= '9') || value == '.' || value == '-' || value == '_' ||
                              value == ':' || value == '[' || value == ']';
-        if (!allowed || length >= 253U)
+        if (!allowed || length >= 254U)
         {
             return false;
         }
     }
-    return length > 0U;
+    // An absolute name may end in one root dot, which does not count toward the 253.
+    const size_t name = length > 0U && host[length - 1U] == '.' ? length - 1U : length;
+    return name > 0U && name <= 253U;
 }
 
 void nivaloDescribeEnvironment(const char *apiUrl, char *output, size_t capacity)

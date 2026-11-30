@@ -180,8 +180,8 @@ target_compile_definitions(nivalo_provisioning_store_tests PRIVATE ARDUINOJSON_E
 nivalo_warnings(nivalo_provisioning_store_tests)
 add_test(NAME nivalo_provisioning_store_tests COMMAND nivalo_provisioning_store_tests)
 
-# The serial console and CLI replies on one shared port: once a CLI request starts, a started line
-# is finished and nothing more of the console's reaches the port; random interleavings.
+# The serial console and CLI replies on one shared, backpressured port: whole console lines only,
+# nothing of the console's once a CLI request starts; random interleavings.
 add_executable(nivalo_console_cli_tests test_console_cli.cpp)
 target_include_directories(nivalo_console_cli_tests PRIVATE ../../src)
 target_compile_features(nivalo_console_cli_tests PRIVATE cxx_std_11)

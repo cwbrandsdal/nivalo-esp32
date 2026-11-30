@@ -364,24 +364,24 @@ actually happened.
   configured URL is reduced to its host (no user information, port, path or
   query), and `NivaloMqttConfig::host` must be a plain host name or address
   (a value with a scheme, `@`, `/`, `?` or whitespace is refused by `begin()`).
-- **Nothing waits for the console.** Reporting code only formats a whole line,
-  with its line ending, into an eight-line queue. `loop()` (and the OTA
-  download loop) hands `Serial` only as many bytes as it accepts at once
-  (`availableForWrite()`), so a full UART, an absent USB host or one that
-  stopped reading never holds anything up. A full queue drops whole lines;
-  once it drains, the board says how many were dropped and prints the banner
-  and the current phase again. A `sink` or another `output` is called only
-  from `loop()`, never inside an operation.
+- **Whole lines, and nothing waits for them.** Reporting code only formats a
+  message into a twelve-line queue. Each line is at most 128 bytes with its
+  line ending (what a UART's TX FIFO takes at once), so a longer message
+  becomes several lines, the rest indented after `Nivalo `. `loop()` (and the
+  OTA download loop) writes a line to `Serial` in one write, and only once
+  `availableForWrite()` can take all of it. Until then the line waits, so a
+  full UART, an absent USB host or one that stopped reading never holds
+  anything up, and no line is ever half written. A full queue drops its oldest
+  line; once it drains, the board says how many were dropped and prints the
+  banner and the current phase again. A `sink` or another `output` is called
+  only from `loop()`, never inside an operation, and gets each line whole.
 - **The CLI has its port to itself.** Once a provisioning CLI request starts
-  on a port (its first `{` is read), the console hands that port over to the
-  CLI until the board restarts. A line it had partly written there is finished
-  first, so the first response starts on a line of its own, and nothing more of
-  the console's is ever written to that port. Restart the board to see its
-  status there again (storing credentials over USB restarts it; a USB claim
-  does not). The CLI writes its
-  responses exactly as before. Before any CLI request, lines start with
-  `Nivalo ` and have control bytes replaced, and the CLI ignores every line
-  that is not its NDJSON response.
+  on a port (its first `{` is read), nothing more of the console's is written
+  to that port until the board restarts. Restart the board to see its status
+  there again (storing credentials over USB restarts it; a USB claim does
+  not). The CLI writes its responses exactly as before. Console lines start
+  with `Nivalo ` and have control bytes replaced, and the CLI ignores every
+  line that is not its NDJSON response.
 - **No flooding.** A line prints when something changes, not for every retry:
   a reconnect loop prints its reason once and once more when the back-off
   reaches its longest wait, and the same line is never queued twice in a row.
@@ -928,10 +928,11 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   unreadable, write failures): the same NVS calls in the same order, the same
   results, logged errors and bytes; also console URLs reduced to their host and
   MQTT hosts that are URLs refused;
-- `nivalo_console_cli_tests`: the console and CLI responses on one shared
-  port: before a CLI request lines go out as before; once one starts, a line
-  already started is finished, nothing more of the console's reaches that
-  port (on `Serial` or another output), and the responses are whole frames on
+- `nivalo_console_cli_tests`: the console and CLI responses on one shared,
+  backpressured port (128 and 256 bytes of room): every console write is one
+  whole line of at most 128 bytes, no console byte precedes a response on its
+  line, nothing of the console's reaches the port once a CLI request starts
+  (on `Serial` or another output), and the responses are whole frames on
   lines of their own; random interleavings of all of it;
 - `nivalo_v11_claim_tests`: claim exchange responses through
   `NivaloClaimResponse` (validation and credential extraction, with the
