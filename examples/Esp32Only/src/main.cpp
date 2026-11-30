@@ -124,6 +124,8 @@ void setup()
     Serial.begin(115200);
 #ifdef NIVALO_SET_LED_PIN
     pinMode(NIVALO_SET_LED_PIN, OUTPUT);
+    // Start off, matching ledState: an RGB LED keeps its last colour through a warm reset.
+    digitalWrite(NIVALO_SET_LED_PIN, LOW);
 #endif
     NivaloFunctionMetadata setLedMetadata;
     setLedMetadata.displayName = "Set LED";
