@@ -658,7 +658,19 @@ void pendingClaimService()
     require(NivaloCredentialRecords::normalizedClaimUrl("http://Example.COM/x") == "http://Example.COM/x" &&
                 NivaloCredentialRecords::normalizedClaimUrl(NULL) == "" &&
                 NivaloCredentialRecords::normalizedClaimUrl(ClaimUrl) == ClaimUrl,
-            "a claim URL changed that needs no normalizing");    NivaloPendingClaimAttempt parsed;
+            "a claim URL changed that needs no normalizing");
+    // A copy that cannot be allocated (either append) is empty, which every claim check refuses,
+    // never a shorter URL such as the origin alone.
+    for (int successful = 0; successful <= 1; ++successful)
+    {
+        String::concatsBeforeFailure() = successful;
+        const String failed = NivaloCredentialRecords::normalizedClaimUrl(configured.c_str());
+        String::concatsBeforeFailure() = -1;
+        String failedOrigin;
+        require(failed.length() == 0U && !NivaloBuild::claimUrlAllowed(failed.c_str()) &&
+                    !NivaloCredentialRecords::claimOrigin(failed.c_str(), failedOrigin),
+                "a claim URL whose copy failed is still usable");
+    }    NivaloPendingClaimAttempt parsed;
     require(NivaloCredentialRecords::parsePending(here.c_str(), parsed) && NivaloCredentialRecords::pendingMadeFor(parsed, ClaimUrl) &&
                 NivaloCredentialRecords::pendingMadeFor(parsed, "https://IOT-API.NIVALO.IO/v1/device-claims/exchange") &&
                 !NivaloCredentialRecords::pendingMadeFor(parsed, OtherClaimUrl) &&

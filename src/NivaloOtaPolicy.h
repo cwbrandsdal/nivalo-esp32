@@ -31,7 +31,8 @@ struct NivaloOtaDevice
     const char *apiOrigin = NULL;
     // A staging or production build's own API origin (nivaloBuildApiOrigin()), NULL in a developer
     // build. The download URL is not covered by the manifest signature, so a release image takes a
-    // download only from its environment (scheme and host in any letter case, the same port).
+    // download only from its environment (the same host and port; job URLs are lowercase already,
+    // the receiver refuses any other).
     const char *environmentOrigin = NULL;
 };
 

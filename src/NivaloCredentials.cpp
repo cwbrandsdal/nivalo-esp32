@@ -2,6 +2,7 @@
 
 #include <ArduinoJson.h>
 #include <ctype.h>
+#include <string.h>
 
 #include "NivaloUrlHost.h"
 
@@ -90,8 +91,10 @@ String normalizedClaimUrl(const char *claimUrl)
     char head[NivaloUrlOriginCapacity];
     for (size_t i = 0U; i < prefix; ++i) head[i] = (char)tolower((unsigned char)claimUrl[i]);
     head[prefix] = '\0';
-    String url = head;
-    url += claimUrl + prefix;
+    // A failed allocation must not leave a shorter URL (the origin alone would claim at "/"): an
+    // empty URL instead, which every check refuses.
+    String url;
+    if (!url.concat(head) || !url.concat(claimUrl + prefix) || url.length() != strlen(claimUrl)) return String();
     return url;
 }
 bool pendingMadeFor(const NivaloPendingClaimAttempt &attempt, const char *claimUrl)

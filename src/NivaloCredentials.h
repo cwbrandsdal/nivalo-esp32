@@ -44,7 +44,8 @@ bool claimOrigin(const char *claimUrl, String &origin);
 bool pendingMadeFor(const NivaloPendingClaimAttempt &attempt, const char *claimUrl);
 // claimUrl with its scheme and host lower-cased and the rest (port, path, query) exactly as given,
 // or unchanged when it is not an HTTPS URL nivaloUrlOrigin() accepts. NivaloProvisioning uses it
-// for its claim URL, so admission, attempts and the claim exchange all see the same URL.
+// for its claim URL, so admission, attempts and the claim exchange all see the same URL. Empty, which
+// every claim check refuses, when the copy cannot be allocated.
 String normalizedClaimUrl(const char *claimUrl);
 } // namespace NivaloCredentialRecords
 

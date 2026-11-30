@@ -91,7 +91,8 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
     _config = config;
     // Scheme and host lower-cased once here, so admission, attempts and the claim exchange agree.
     _claimUrl = NivaloCredentialRecords::normalizedClaimUrl(config.claimUrl);
-    if (config.claimUrl != NULL) _config.claimUrl = _claimUrl.c_str();
+    // Empty when normalizing failed (out of memory): every claim check then refuses it.
+    if (config.claimUrl != NULL) _config.claimUrl = _claimUrl.length() > 0U ? _claimUrl.c_str() : "";
     _log.configure(_config.log);
     _store.setConsole(&_log);
     _cliSerial = _config.enableCliSerial ? (_config.cliSerial == NULL ? &Serial : _config.cliSerial) : NULL;

@@ -338,10 +338,8 @@ admitted, recorded and sent alike.
 After a USB downgrade across this change (to an SDK before the build profile),
 claim the unit again. Older firmware never reads `pendingV2`, and the USB stage
 only supersedes the key the running firmware uses, so an attempt from before a
-downgrade-and-return could look pending again. It can't complete: a claim code
-is valid for 10 minutes and single-use, so the service refuses it once the code
-has expired or been used. A USB downgrade across SDK versions is a deliberate
-developer action, not a supported path.
+downgrade-and-return can look pending again. A USB downgrade across SDK versions
+is a deliberate developer action, not a supported path.
 
 A claim code typed again for a unit that was just reflashed is a new request
 from a person or the CLI and goes to the image's own claim service. A code is
@@ -1018,11 +1016,12 @@ P-256 signature over
 the product ID equals this image's, the security version is above
 `max(running image's security version, committed floor)`, the size fits the
 inactive slot, and the URL's origin equals `apiOrigin` (scheme, host, effective
-port). In a staging or production build the URL's origin must also be that
-environment's API origin (scheme and host in any letter case, the same port),
-whatever `apiOrigin` the sketch configured: the download URL is not covered by
-the signature. Otherwise the job is refused before any download
-(`ota_rejected`, and the console names the environment's host).
+port). A job's URL is lowercase `https://` with a lowercase host; any other is
+refused as `invalid_command` when the job is received. In a staging or
+production build that origin must also be the environment's API origin (the
+same host and port), whatever `apiOrigin` the sketch configured: the download
+URL is not covered by the signature. Otherwise the job is refused before any
+download (`ota_rejected`, and the console names the environment's host).
 
 The image then streams over certificate-validating HTTPS without redirects
 straight into the inactive slot; exactly `sizeBytes` bytes (an exact
@@ -1123,7 +1122,8 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
 - `nivalo_v11_ota_tests`: `vectors/ota.json` (canonical bytes, signatures and
   mutations, prechecks), the image descriptor and the record encodings, and the
   build environment's download origin (a release build refuses a download on
-  another environment or port, in any letter case; a developer build has none);
+  another environment or port; a developer build has none; a job URL with its
+  scheme and host in capitals is refused when received, before any precheck);
 - `nivalo_v11_catalog_tests`: a port of the reference merge proven against
   `vectors/capability-merge.json`, then fed the firmware's own refresh packets
   across releases (unchanged, changed, removed, renamed);

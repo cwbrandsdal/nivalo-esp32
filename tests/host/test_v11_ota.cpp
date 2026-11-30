@@ -280,8 +280,6 @@ int environmentCases(JsonObjectConst root)
     NivaloOrigin download;
     V11_CHECK(nivaloParseHttpsOrigin(operation.url, true, &download), "mock download origin");
     const std::string own = std::string("https://") + download.host + ":" + std::to_string(download.port);
-    std::string upper = own;
-    for (char &c : upper) c = (char)std::toupper((unsigned char)c);
     const std::string otherPort = std::string("https://") + download.host + ":" + std::to_string(download.port + 1U);
 
     struct Case
@@ -293,7 +291,7 @@ int environmentCases(JsonObjectConst root)
     const Case cases[] = {
         {"developer build: no environment origin", NULL, NIVALO_OTA_PRECHECK_OK},
         {"download on the build's environment", own.c_str(), NIVALO_OTA_PRECHECK_OK},
-        {"environment origin in capitals", upper.c_str(), NIVALO_OTA_PRECHECK_OK},
+
         // The sketch configured this other API as apiOrigin, and the job's URL is on it.
         {"download on another environment", "https://iot-api-staging.nivalo.io", NIVALO_OTA_PRECHECK_ENVIRONMENT},
         {"download on another port", otherPort.c_str(), NIVALO_OTA_PRECHECK_ENVIRONMENT},
@@ -307,6 +305,19 @@ int environmentCases(JsonObjectConst root)
         V11_CHECK(result == c.expect, precheckName(result) << " expected " << precheckName(c.expect));
         checked++;
     }
+
+    // Wire URLs are lowercase https:// with a lowercase host. The receiver refuses any other as
+    // invalid_command before a precheck runs, so the environment check only ever sees those.
+    context() = "OTA job URL with scheme and host in capitals";
+    DynamicJsonDocument job(8192);
+    job.set(mock["payload"]);
+    std::string url = str(mock["payload"]["url"]);
+    const size_t hostEnd = url.find('/', 8U);
+    for (size_t i = 0U; i < hostEnd; ++i) url[i] = (char)std::toupper((unsigned char)url[i]);
+    job["url"] = url;
+    NivaloOperation refused;
+    V11_CHECK(!parseOta(job.as<JsonVariantConst>(), &refused), "a mixed-case download URL was received");
+    checked++;
     return checked;
 }
 
