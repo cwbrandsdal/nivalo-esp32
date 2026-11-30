@@ -1,0 +1,515 @@
+// The provisioning store against the code it replaces. nivalo-esp32 main at 15a7fbd
+// (main_15a7fbd_provisioning.h: its store, credential records, begin() from the store on, USB
+// provisioning commit and setup-code read, copied unchanged) and the device's code
+// (NivaloCredentials.cpp, NivaloProvisioningStoreCore.h, NivaloProvisioningBoot.h) both run on the
+// same NVS stand-in, with the real ArduinoJson, the real NivaloDeviceStore for the protocol state
+// and a model of Arduino-ESP32 2.0.17 Preferences, over every boot state a board can reach and the
+// damaged and unreadable ones: begin() (with the USB stage finished end to end when there is one),
+// then a USB provisioning and a commit. Both must make exactly the same NVS calls in the same order
+// with the same results (so no read is repeated and no failure swallowed), log the same errors,
+// start the same way and leave the same bytes. Also: console URLs and MQTT hosts.
+
+#include <nvs.h>
+
+#include "NivaloProvisioningBoot.h"
+#include "NivaloProvisioningStoreCore.h"
+#include "NivaloUrlHost.h"
+#include "main_15a7fbd_provisioning.h"
+#include "preferences_model.h"
+
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace
+{
+const char Space[] = "nivalo-prov";
+const char Factory[] = "nivalo-fact";
+const char Tombstone[] = "superseded";
+const char OldId[] = "11111111-1111-4111-8111-111111111111";
+const char Id[] = "22222222-2222-4222-8222-222222222222";
+const char NewId[] = "33333333-3333-4333-8333-333333333333";
+
+typedef NivaloProvisioningStoreCore<PreferencesModel> Store;
+
+FakeNvs &nvs() { return FakeNvs::instance(); }
+
+void require(bool condition, const std::string &message)
+{
+    if (condition) return;
+    std::cerr << message << '\n';
+    std::exit(1);
+}
+
+// --- Fixtures: real records, for either side's types ------------------------------------------
+
+std::string pem(const char *label, char fill)
+{
+    return std::string("-----BEGIN ") + label + "-----\n" + std::string(100U, fill) + "\n-----END " + label + "-----\n";
+}
+
+// secret: the MQTT password and private key, which a claim attempt of the same secret carries.
+template <typename Credentials>
+Credentials credentials(const char *deviceId, const char *ssid, char secret, bool claimHash = false,
+                        uint16_t port = 8883U)
+{
+    Credentials c;
+    c.wifiSsid = ssid;
+    c.wifiPassword = "wifi-password";
+    c.deviceId = deviceId;
+    c.mqttHost = "mqtt.nivalo.io";
+    c.mqttPort = port;
+    c.mqttClientId = deviceId;
+    c.mqttUsername = deviceId;
+    c.mqttPassword = std::string(43U, secret).c_str();
+    c.mqttCaCertificate = pem("CERTIFICATE", 'C').c_str();
+    c.devicePrivateKeyPem = pem("PRIVATE KEY", secret).c_str();
+    if (claimHash) c.claimCodeSha256 = std::string(64U, 'a').c_str();
+    return c;
+}
+
+std::string text(const NivaloRuntimeCredentials &c) { return NivaloCredentialRecords::serializeCredentials(c).c_str(); }
+
+std::string pendingText(char secret, const char *claimCode = "ABCD2345")
+{
+    NivaloPendingClaimAttempt a;
+    a.wifiSsid = "claim-wifi";
+    a.wifiPassword = "claim-wifi-password";
+    a.claimCode = claimCode;
+    a.attemptId = "44444444-4444-4444-8444-444444444444";
+    a.nonce = std::string(32U, 'c').c_str();
+    a.publicKeyPem = pem("PUBLIC KEY", 'P').c_str();
+    a.privateKeyPem = pem("PRIVATE KEY", secret).c_str();
+    a.mqttCredential = std::string(43U, secret).c_str();
+    a.credentialSha256 = std::string(64U, 'f').c_str();
+    a.signatureBase64 = std::string(40U, 'S').c_str();
+    return NivaloCredentialRecords::serializePending(a).c_str();
+}
+
+// --- One run on either side -------------------------------------------------------------------
+
+enum Protocol
+{
+    NO_STATE,
+    STATE_OF_ID,
+    STATE_OF_OLD_ID,
+    // Initialized for Id, then its journal fails to read.
+    STATE_UNREADABLE,
+    // Initialized for Id, then its namespace fails to open.
+    STATE_UNAVAILABLE
+};
+
+struct State
+{
+    const char *name;
+    // NULL: absent.
+    const char *active;
+    const char *slotA;
+    const char *slotB;
+    const char *pending;
+    const char *stage;
+    Protocol protocol;
+    // "namespace/key": its lookup fails, its data read fails, its string write fails.
+    const char *lookupFails;
+    const char *readFails;
+    const char *writeFails;
+};
+
+struct Outcome
+{
+    int start = -1;
+    bool started = false;
+    std::string error;
+    std::string wifiSsid;
+    bool portal = false;
+    std::string credentials;
+    std::string attempt;
+    std::string claimCode;
+    std::string pendingWifi;
+    bool provisioned = false;
+    std::string provisionedCredentials;
+    bool committed = false;
+    std::map<std::string, std::string> storage;
+    std::vector<std::string> calls;
+    int errors = 0;
+};
+
+void prepare(const State &state)
+{
+    nvs().reset();
+    if (state.protocol != NO_STATE)
+    {
+        NivaloDeviceStore deviceState;
+        require(deviceState.initializeIdentity(state.protocol == STATE_OF_OLD_ID ? OldId : Id),
+                "test setup could not initialize the protocol state");
+        deviceState.end();
+    }
+    nvs_handle_t handle = 0;
+    require(nvs_open(Space, NVS_READWRITE, &handle) == ESP_OK, "test setup could not open the namespace");
+    const char *keys[] = {"active", "slotA", "slotB", "pending", "cliStage"};
+    const char *values[] = {state.active, state.slotA, state.slotB, state.pending, state.stage};
+    for (size_t index = 0U; index < 5U; ++index)
+        if (values[index] != NULL) require(nvs_set_str(handle, keys[index], values[index]) == ESP_OK, "test setup write");
+    nvs_close(handle);
+    if (state.protocol == STATE_UNREADABLE) nvs().unreadable.insert("nivalo-dev/journal");
+    if (state.protocol == STATE_UNAVAILABLE) nvs().openErrors["nivalo-dev"] = ESP_FAIL;
+    if (state.lookupFails != NULL) nvs().lookupErrors[state.lookupFails] = ESP_FAIL;
+    if (state.readFails != NULL) nvs().unreadable.insert(state.readFails);
+    if (state.writeFails != NULL) nvs().writeErrors[state.writeFails] = ESP_FAIL;
+    nvs().writes.clear();
+    nvs().calls.clear();
+    PreferencesModel::errors() = 0;
+}
+
+void finish(Outcome &outcome)
+{
+    for (std::map<std::string, FakeNvs::Entry>::const_iterator entry = nvs().entries.begin(); entry != nvs().entries.end();
+         ++entry)
+    {
+        std::string value = entry->second.isBlob ? "blob:" : entry->second.isText ? "text:" : "u32:";
+        value += std::to_string(entry->second.number) + ":";
+        value.append(entry->second.bytes.begin(), entry->second.bytes.end());
+        outcome.storage[entry->first] = value;
+    }
+    outcome.calls = nvs().calls;
+    outcome.errors = PreferencesModel::errors();
+}
+
+std::string errorOf(const std::string &mainError)
+{
+    if (mainError.empty()) return "";
+    if (mainError == "Interrupted CLI provisioning recovery failed") return "USB recovery failed";
+    if (mainError.compare(0U, 31U, "Pending claim record unreadable") == 0) return "pending claim unreadable";
+    if (mainError == "Committed claim cleanup recovery failed") return "claim cleanup failed";
+    return "unexpected: " + mainError;
+}
+
+// main 15a7fbd: begin() from the store on, then USB provisioning of a Wi-Fi change, then a commit
+// (a claim, a Wi-Fi change).
+Outcome runMain(const State &state)
+{
+    prepare(state);
+    Outcome outcome;
+    {
+        main_15a7fbd::NivaloProvisioning provisioning;
+        require(provisioning._store.begin(true), "main's store did not open");
+        outcome.started = provisioning.beginFromStore();
+        outcome.error = errorOf(provisioning.error);
+        outcome.wifiSsid = provisioning.wifiSsid;
+        outcome.portal = provisioning.portal;
+        outcome.credentials = main_15a7fbd::serializeCredentials(provisioning._credentials).c_str();
+        outcome.attempt = main_15a7fbd::serializePending(provisioning._claimAttempt).c_str();
+        outcome.claimCode = provisioning._pendingClaimCode.c_str();
+        outcome.pendingWifi = std::string(provisioning._pending.wifiSsid.c_str()) + "/" + provisioning._pending.wifiPassword.c_str();
+        outcome.provisioned = provisioning.finishCliProvisioning(
+            credentials<main_15a7fbd::NivaloRuntimeCredentials>(Id, "usb-wifi", 'p'), true);
+        outcome.provisionedCredentials = main_15a7fbd::serializeCredentials(provisioning._credentials).c_str();
+        outcome.committed = provisioning._store.commit(credentials<main_15a7fbd::NivaloRuntimeCredentials>(NewId, "later", 'n'));
+    }
+    finish(outcome);
+    return outcome;
+}
+
+// The device: the same, through the device's code; locals in the order of main's members.
+Outcome runDevice(const State &state)
+{
+    prepare(state);
+    Outcome outcome;
+    {
+        Store store;
+        NivaloDeviceStore deviceState;
+        NivaloRuntimeCredentials saved, pending;
+        NivaloPendingClaimAttempt attempt;
+        String pendingClaimCode;
+        require(store.begin(true), "the device's store did not open");
+        NivaloBootOperations<Store> operations = {store, deviceState, saved, attempt, NivaloRuntimeCredentials()};
+        const NivaloProvisioningBoot::Start start = NivaloProvisioningBoot::decide(operations);
+        outcome.start = start;
+        // What NivaloProvisioning::begin() does on each start.
+        outcome.started = true;
+        switch (start)
+        {
+        case NivaloProvisioningBoot::USB_RECOVERY_FAILED:
+            outcome.started = false;
+            outcome.error = "USB recovery failed";
+            break;
+        case NivaloProvisioningBoot::PENDING_UNREADABLE:
+            outcome.started = false;
+            outcome.error = "pending claim unreadable";
+            break;
+        case NivaloProvisioningBoot::CLAIM_CLEANUP_FAILED:
+            outcome.started = false;
+            outcome.error = "claim cleanup failed";
+            break;
+        case NivaloProvisioningBoot::CLAIM_FINISHED:
+            attempt = NivaloPendingClaimAttempt();
+            outcome.wifiSsid = saved.wifiSsid.c_str();
+            break;
+        case NivaloProvisioningBoot::RESUME_CLAIM:
+            pendingClaimCode = attempt.claimCode;
+            pending.wifiSsid = attempt.wifiSsid;
+            pending.wifiPassword = attempt.wifiPassword;
+            outcome.wifiSsid = attempt.wifiSsid.c_str();
+            break;
+        case NivaloProvisioningBoot::USB_RECOVERED:
+        case NivaloProvisioningBoot::SAVED_CREDENTIALS:
+            outcome.wifiSsid = saved.wifiSsid.c_str();
+            break;
+        case NivaloProvisioningBoot::UNCLAIMED:
+        default:
+            outcome.portal = true;
+            break;
+        }
+        outcome.credentials = NivaloCredentialRecords::serializeCredentials(saved).c_str();
+        outcome.attempt = NivaloCredentialRecords::serializePending(attempt).c_str();
+        outcome.claimCode = pendingClaimCode.c_str();
+        outcome.pendingWifi = std::string(pending.wifiSsid.c_str()) + "/" + pending.wifiPassword.c_str();
+        outcome.provisioned = nivaloFinishCliProvisioning(
+            store, deviceState, credentials<NivaloRuntimeCredentials>(Id, "usb-wifi", 'p'), true, saved);
+        outcome.provisionedCredentials = NivaloCredentialRecords::serializeCredentials(saved).c_str();
+        outcome.committed = store.commit(credentials<NivaloRuntimeCredentials>(NewId, "later", 'n'));
+    }
+    finish(outcome);
+    return outcome;
+}
+
+void sameAsMain()
+{
+    const std::string oldId = text(credentials<NivaloRuntimeCredentials>(OldId, "office", 'o'));
+    const std::string id = text(credentials<NivaloRuntimeCredentials>(Id, "office", 'p', true));
+    const std::string rotated = text(credentials<NivaloRuntimeCredentials>(Id, "new-wifi", 'p'));
+    const std::string newId = text(credentials<NivaloRuntimeCredentials>(NewId, "office", 'n', true));
+    // JSON, but not valid credentials.
+    const std::string badPort = text(credentials<NivaloRuntimeCredentials>(Id, "office", 'p', false, 1883U));
+    NivaloRuntimeCredentials upperHash = credentials<NivaloRuntimeCredentials>(Id, "office", 'p');
+    upperHash.claimCodeSha256 = std::string(64U, 'A').c_str();
+    const std::string badHash = text(upperHash);
+    const std::string pendingForId = pendingText('p');
+    const std::string pendingForNew = pendingText('n');
+    const std::string pendingBadCode = pendingText('p', "ABCD234");
+    const char *O = oldId.c_str(), *I = id.c_str(), *R = rotated.c_str(), *N = newId.c_str();
+    const char *PI = pendingForId.c_str(), *PN = pendingForNew.c_str();
+    const char *T = Tombstone;
+
+    const State states[] = {
+        // name, active, slotA, slotB, pending, stage, protocol state, lookup fails, read fails, write fails
+        {"fresh or factory reset", NULL, NULL, NULL, NULL, NULL, NO_STATE, NULL, NULL, NULL},
+        {"first claim interrupted before a slot was durable", NULL, NULL, NULL, PN, NULL, NO_STATE, NULL, NULL, NULL},
+        {"first commit interrupted after slot B", NULL, NULL, N, PN, NULL, NO_STATE, NULL, NULL, NULL},
+        {"first commit interrupted after the selector", "B", NULL, N, PN, NULL, NO_STATE, NULL, NULL, NULL},
+        {"claimed, slot B selected", "B", O, I, T, NULL, STATE_OF_ID, NULL, NULL, NULL},
+        {"claimed, committed claim not cleaned up", "B", O, I, PI, NULL, STATE_OF_ID, NULL, NULL, NULL},
+        {"committed claim, protocol state not yet initialized", "B", O, I, PI, NULL, NO_STATE, NULL, NULL, NULL},
+        {"committed claim, protocol state of the old identity", "B", O, I, PI, NULL, STATE_OF_OLD_ID, NULL, NULL, NULL},
+        {"committed claim, protocol state unavailable", "B", O, I, PI, NULL, STATE_UNAVAILABLE, NULL, NULL, NULL},
+        {"committed claim, cleanup write fails", "B", O, I, PI, NULL, STATE_OF_ID, NULL, NULL, "nivalo-prov/pending"},
+        {"claimed, another claim pending", "B", O, I, PN, NULL, STATE_OF_ID, NULL, NULL, NULL},
+        {"claimed, B selected, A empty", "B", NULL, I, T, NULL, STATE_OF_ID, NULL, NULL, NULL},
+        {"claimed, B selected, A empty, selector lookup fails", "B", NULL, I, T, NULL, STATE_OF_ID, "nivalo-prov/active",
+         NULL, NULL},
+        {"rotation interrupted before the selector switch", "B", R, I, T, NULL, STATE_OF_ID, NULL, NULL, NULL},
+        {"rotation finished", "A", R, I, T, NULL, STATE_OF_ID, NULL, NULL, NULL},
+        {"no selector, only slot A", NULL, O, NULL, NULL, NULL, STATE_OF_OLD_ID, NULL, NULL, NULL},
+        {"no selector, both slots", NULL, R, I, T, NULL, STATE_OF_ID, NULL, NULL, NULL},
+        {"no selector, slot A damaged", NULL, "not json", I, NULL, NULL, STATE_OF_ID, NULL, NULL, NULL},
+        {"no selector, slot A not valid credentials", NULL, badPort.c_str(), I, NULL, NULL, STATE_OF_ID, NULL, NULL, NULL},
+        {"no selector, slot A with a bad claim hash", NULL, badHash.c_str(), I, NULL, NULL, STATE_OF_ID, NULL, NULL, NULL},
+        {"no selector, slot A unreadable", NULL, O, I, NULL, NULL, STATE_OF_ID, NULL, "nivalo-prov/slotA", NULL},
+        {"no selector, slot A lookup fails", NULL, O, I, NULL, NULL, STATE_OF_ID, "nivalo-prov/slotA", NULL, NULL},
+        {"selector C", "C", O, I, NULL, NULL, STATE_OF_ID, NULL, NULL, NULL},
+        {"selector AB", "AB", O, I, NULL, NULL, STATE_OF_ID, NULL, NULL, NULL},
+        {"selector empty", "", O, I, NULL, NULL, STATE_OF_ID, NULL, NULL, NULL},
+        {"selector unreadable", "B", O, I, NULL, NULL, STATE_OF_ID, NULL, "nivalo-prov/active", NULL},
+        {"selector lookup fails", "B", O, I, NULL, NULL, STATE_OF_ID, "nivalo-prov/active", NULL, NULL},
+        {"selected slot missing", "B", O, NULL, NULL, NULL, STATE_OF_ID, NULL, NULL, NULL},
+        {"selected slot damaged", "B", O, "not json", NULL, NULL, STATE_OF_ID, NULL, NULL, NULL},
+        {"selected slot empty", "B", O, "", NULL, NULL, STATE_OF_ID, NULL, NULL, NULL},
+        {"selected slot not valid credentials", "B", O, badPort.c_str(), NULL, NULL, STATE_OF_ID, NULL, NULL, NULL},
+        {"selected slot unreadable", "B", O, I, NULL, NULL, STATE_OF_ID, NULL, "nivalo-prov/slotB", NULL},
+        {"selected slot lookup fails", "B", O, I, NULL, NULL, STATE_OF_ID, "nivalo-prov/slotB", NULL, NULL},
+        {"USB stage to finish", "B", O, I, T, R, STATE_OF_ID, NULL, NULL, NULL},
+        {"USB stage to finish, pending claim to supersede", "B", O, I, PI, R, STATE_OF_ID, NULL, NULL, NULL},
+        {"USB stage to finish, no protocol state", "B", O, I, T, R, NO_STATE, NULL, NULL, NULL},
+        {"USB stage to finish, protocol state of the old identity", "B", O, I, T, R, STATE_OF_OLD_ID, NULL, NULL, NULL},
+        {"USB stage to finish, protocol state unreadable", "B", O, I, T, R, STATE_UNREADABLE, NULL, NULL, NULL},
+        {"USB stage to finish, protocol state unavailable", "B", O, I, T, R, STATE_UNAVAILABLE, NULL, NULL, NULL},
+        {"USB stage to finish, slot write fails", "B", O, I, T, R, STATE_OF_ID, NULL, NULL, "nivalo-prov/slotA"},
+        {"USB stage to finish, selector write fails", "B", O, I, T, R, STATE_OF_ID, NULL, NULL, "nivalo-prov/active"},
+        {"USB stage to finish, supersede fails", "B", O, I, PI, R, STATE_OF_ID, NULL, NULL, "nivalo-prov/pending"},
+        {"USB stage to finish, stage clear fails", "B", O, I, T, R, STATE_OF_ID, NULL, NULL, "nivalo-prov/cliStage"},
+        {"USB stage to finish on a unit without credentials", NULL, NULL, NULL, NULL, R, STATE_OF_ID, NULL, NULL, NULL},
+        {"USB stage finished", "B", O, I, T, T, STATE_OF_ID, NULL, NULL, NULL},
+        {"USB stage damaged", "B", O, I, T, "not json", STATE_OF_ID, NULL, NULL, NULL},
+        {"USB stage not valid credentials", "B", O, I, T, badPort.c_str(), STATE_OF_ID, NULL, NULL, NULL},
+        {"USB stage unreadable", "B", O, I, T, R, STATE_OF_ID, NULL, "nivalo-prov/cliStage", NULL},
+        {"USB stage lookup fails", "B", O, I, T, R, STATE_OF_ID, "nivalo-prov/cliStage", NULL, NULL},
+        {"pending unreadable, protocol state ready", "B", O, I, PI, NULL, STATE_OF_ID, NULL, "nivalo-prov/pending", NULL},
+        {"pending unreadable, no protocol state", "B", O, I, PI, NULL, NO_STATE, NULL, "nivalo-prov/pending", NULL},
+        {"pending unreadable, protocol state of the old identity", "B", O, I, PI, NULL, STATE_OF_OLD_ID, NULL,
+         "nivalo-prov/pending", NULL},
+        {"pending unreadable, protocol state unreadable", "B", O, I, PI, NULL, STATE_UNREADABLE, NULL,
+         "nivalo-prov/pending", NULL},
+        {"pending unreadable, no credentials", NULL, NULL, NULL, PN, NULL, NO_STATE, NULL, "nivalo-prov/pending", NULL},
+        {"pending lookup fails", "B", O, I, PI, NULL, STATE_OF_ID, "nivalo-prov/pending", NULL, NULL},
+        {"pending damaged", "B", O, I, "garbage", NULL, STATE_OF_ID, NULL, NULL, NULL},
+        {"pending not a valid attempt", "B", O, I, pendingBadCode.c_str(), NULL, NO_STATE, NULL, NULL, NULL},
+        {"pending empty", NULL, NULL, NULL, "", NULL, NO_STATE, NULL, NULL, NULL},
+        {"commit: slot write fails", "B", O, I, T, NULL, STATE_OF_ID, NULL, NULL, "nivalo-prov/slotA"},
+        {"commit: selector write fails", "B", O, I, T, NULL, STATE_OF_ID, NULL, NULL, "nivalo-prov/active"},
+        {"first commit: slot B write fails", NULL, NULL, NULL, PN, NULL, NO_STATE, NULL, NULL, "nivalo-prov/slotB"},
+        {"first commit: selector write fails", NULL, NULL, NULL, PN, NULL, NO_STATE, NULL, NULL, "nivalo-prov/active"},
+    };
+    std::set<int> starts;
+    for (size_t index = 0U; index < sizeof(states) / sizeof(states[0]); ++index)
+    {
+        const State &state = states[index];
+        const std::string name = state.name;
+        const Outcome expected = runMain(state);
+        const Outcome actual = runDevice(state);
+        starts.insert(actual.start);
+        require(actual.started == expected.started && actual.error == expected.error,
+                name + ": start result differs (main: " + (expected.error.empty() ? "started" : expected.error) + ")");
+        require(actual.wifiSsid == expected.wifiSsid && actual.portal == expected.portal, name + ": next step differs");
+        require(actual.credentials == expected.credentials, name + ": credentials in memory differ");
+        require(actual.attempt == expected.attempt && actual.claimCode == expected.claimCode &&
+                    actual.pendingWifi == expected.pendingWifi,
+                name + ": pending claim in memory differs");
+        require(actual.provisioned == expected.provisioned && actual.provisionedCredentials == expected.provisionedCredentials,
+                name + ": USB provisioning differs");
+        require(actual.committed == expected.committed, name + ": commit result differs");
+        require(actual.calls == expected.calls, name + ": NVS calls differ (a read repeated, skipped or added)");
+        require(actual.errors == expected.errors, name + ": logged errors differ");
+        require(actual.storage == expected.storage, name + ": NVS differs afterwards");
+    }
+    // Every way begin() can go is among them.
+    require(starts.size() == 8U, "a boot path is never reached");
+}
+
+void setupCodeSameAsMain()
+{
+    struct Case
+    {
+        const char *name;
+        bool space;
+        const char *code;
+        bool openFails;
+        bool lookupFails;
+        bool readFails;
+    } cases[] = {
+        {"namespace absent", false, NULL, false, false, false},
+        {"namespace fails to open", true, "ABCDEFGHJKMNPQRS", true, false, false},
+        {"code absent", true, NULL, false, false, false},
+        {"code stored", true, "ABCDEFGHJKMNPQRS", false, false, false},
+        {"code with a letter outside the alphabet", true, "ABCDEFGHIKMNPQRS", false, false, false},
+        {"code in lower case", true, "abcdefghjkmnpqrs", false, false, false},
+        {"code too short", true, "ABCDEFGHJKMNPQR", false, false, false},
+        {"code too long", true, "ABCDEFGHJKMNPQRST", false, false, false},
+        {"code empty", true, "", false, false, false},
+        {"code lookup fails", true, "ABCDEFGHJKMNPQRS", false, true, false},
+        {"code read fails", true, "ABCDEFGHJKMNPQRS", false, false, true},
+    };
+    for (size_t index = 0U; index < sizeof(cases) / sizeof(cases[0]); ++index)
+    {
+        const Case &item = cases[index];
+        const std::string name = std::string("setup code, ") + item.name;
+        bool results[2] = {false, false};
+        int errors[2] = {0, 0};
+        std::string codes[2];
+        std::vector<std::string> calls[2];
+        for (int side = 0; side < 2; ++side)
+        {
+            nvs().reset();
+            if (item.space)
+            {
+                nvs_handle_t handle = 0;
+                require(nvs_open(Factory, NVS_READWRITE, &handle) == ESP_OK, "test setup could not open the namespace");
+                if (item.code != NULL) require(nvs_set_str(handle, "setupCode", item.code) == ESP_OK, "test setup write");
+                nvs_close(handle);
+            }
+            if (item.openFails) nvs().openErrors[Factory] = ESP_FAIL;
+            if (item.lookupFails) nvs().lookupErrors["nivalo-fact/setupCode"] = ESP_FAIL;
+            if (item.readFails) nvs().unreadable.insert("nivalo-fact/setupCode");
+            nvs().calls.clear();
+            PreferencesModel::errors() = 0;
+            char code[17];
+            memset(code, '#', sizeof(code));
+            if (side == 0)
+            {
+                main_15a7fbd::NivaloProvisioning provisioning;
+                results[side] = provisioning.loadSetupCode(code);
+            }
+            else
+                results[side] = nivaloLoadSetupCode<PreferencesModel>(code);
+            codes[side] = std::string(code, sizeof(code));
+            calls[side] = nvs().calls;
+            errors[side] = PreferencesModel::errors();
+        }
+        require(results[0] == results[1] && codes[0] == codes[1], name + ": differs from main");
+        require(calls[0] == calls[1] && errors[0] == errors[1], name + ": NVS calls or errors differ from main");
+    }
+}
+
+std::string host(const char *url)
+{
+    char output[64];
+    nivaloUrlHost(url, output, sizeof(output));
+    return output;
+}
+
+std::string environment(const char *url)
+{
+    char output[96];
+    nivaloDescribeEnvironment(url, output, sizeof(output));
+    return output;
+}
+
+void consoleUrls()
+{
+    require(host("https://iot-api.nivalo.io/v1/device-claims/exchange") == "iot-api.nivalo.io", "plain host");
+    require(host("https://user:secret@Evil.Example:8443/path?sig=abc#frag") == "evil.example", "userinfo kept");
+    require(host("https://token@iot-api.nivalo.io") == "iot-api.nivalo.io", "token kept");
+    require(host("https://a@b@iot-api.nivalo.io/x") == "iot-api.nivalo.io", "nested userinfo kept");
+    require(host("https://iot-api.nivalo.io/v1?next=user@other.example") == "iot-api.nivalo.io", "query taken for userinfo");
+    require(host("https://iot-api.nivalo.io?token=secret") == "iot-api.nivalo.io", "query kept");
+    require(host("https://[::1]:8443/x") == "[::1]", "IPv6 literal");
+    require(host("https://secret@") == "" && host(NULL) == "", "empty host");
+    char small[5];
+    nivaloUrlHost("https://token@abcdefgh.example", small, sizeof(small));
+    require(std::string(small) == "abcd", "host not cut to capacity");
+    require(environment("https://secret@iot-api-staging.nivalo.io/v1") == "staging", "staging");
+    require(environment("https://iot-api.nivalo.io") == "production", "production");
+    require(environment("https://tok:pw@local.test:1/x?sig=1") == "API local.test", "other API host");
+    require(environment(NULL) == "no API origin", "no origin");
+
+    // MQTT hosts: a name or an address, never a URL.
+    const char *plain[] = {"mqtt.nivalo.io", "MQTT.Nivalo.IO.", "192.168.1.10", "::1", "fd00::1", "[::1]", "broker_1",
+                           "localhost"};
+    for (size_t index = 0U; index < sizeof(plain) / sizeof(plain[0]); ++index)
+        require(nivaloIsPlainHost(plain[index]), std::string("plain host refused: ") + plain[index]);
+    const char *urls[] = {"", "mqtt://mqtt.nivalo.io", "user:pw@mqtt.nivalo.io", "mqtt.nivalo.io/x",
+                          "mqtt.nivalo.io?token=1", "mqtt.nivalo.io#f", "mqtt nivalo.io", "mqtt\tnivalo.io",
+                          "mqtt.nivalo.io\n", "mqtt%2enivalo.io"};
+    for (size_t index = 0U; index < sizeof(urls) / sizeof(urls[0]); ++index)
+        require(!nivaloIsPlainHost(urls[index]), "URL accepted as a host");
+    require(!nivaloIsPlainHost(NULL) && !nivaloIsPlainHost(std::string(254U, 'a').c_str()) &&
+                nivaloIsPlainHost(std::string(253U, 'a').c_str()),
+            "host length bound");
+    // An absolute name: one root dot on top of the 253.
+    require(nivaloIsPlainHost((std::string(253U, 'a') + ".").c_str()) &&
+                !nivaloIsPlainHost((std::string(254U, 'a') + ".").c_str()) && !nivaloIsPlainHost("."),
+            "trailing root dot");
+}
+} // namespace
+
+int main()
+{
+    sameAsMain();
+    setupCodeSameAsMain();
+    consoleUrls();
+    std::cout << "provisioning store: same as main on every state\n";
+    return 0;
+}

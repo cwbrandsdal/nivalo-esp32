@@ -10,6 +10,8 @@
 namespace
 {
 static constexpr size_t UartMessageJsonCapacity = 2048;
+// A connect attempt while the station is down; reported in place of the MQTT reason.
+static constexpr int WifiDownReason = -100;
 } // namespace
 
 int64_t NivaloDevice::monotonicUs() const
@@ -57,6 +59,7 @@ bool NivaloDevice::nextMessageId(char output[37])
 void NivaloDevice::loop()
 {
     feedWatchdog();
+    _log.service();
     _statusPixel.pulse();
     serviceConnection();
     serviceSession();
@@ -124,12 +127,67 @@ void NivaloDevice::serviceConnection()
     // Without a valid clock the device opens no TLS/MQTT connection (section 9).
     if (!_connection.connected() && !clockValid())
     {
+        reportConnection();
         return;
     }
     _connection.service(millis());
     if (_connection.takeJustConnected())
     {
         onConnected();
+    }
+    reportConnection();
+}
+
+void NivaloDevice::reportConnection()
+{
+    // Online is reported by onConnected(), once the birth is out. Everything else prints when it
+    // changes: a lost session, the first failure of each kind and reaching the longest back-off,
+    // never every attempt.
+    //
+    // Only reads: PubSubClient::connected() stops a transport it finds lost, so it is not called
+    // here; the state it and service() left (state() is a plain read) is enough. The path through
+    // serviceConnection() therefore does exactly what it does without the console.
+    if (!_log.enabled(NIVALO_LOG_WARNING) || _connection.client().state() == MQTT_CONNECTED)
+    {
+        return;
+    }
+    const bool wifiDown = WiFi.status() != WL_CONNECTED;
+    if (_mqttOnline)
+    {
+        _mqttOnline = false;
+        _mqttReportedFailure = 0;
+        _mqttReportedAtMaximum = false;
+        _mqttFailuresSeen = _connection.failures();
+        _log.state(NIVALO_LOG_WARNING, "MQTT: connection lost (%s); reconnecting",
+                   wifiDown ? "Wi-Fi is down" : NivaloConnection::describeState(_connection.client().state()));
+        return;
+    }
+    if (!clockValid())
+    {
+        _log.state(NIVALO_LOG_INFO, "MQTT: waiting for a valid clock before connecting");
+        return;
+    }
+    if (_connection.failures() == _mqttFailuresSeen)
+    {
+        return;
+    }
+    _mqttFailuresSeen = _connection.failures();
+    const int reason = wifiDown ? WifiDownReason : _connection.lastFailure();
+    const char *reasonText = wifiDown ? "Wi-Fi is down" : NivaloConnection::describeState(reason);
+    if (reason != _mqttReportedFailure)
+    {
+        _mqttReportedFailure = reason;
+        _mqttReportedAtMaximum = false;
+        const long waitMs = (long)(_connection.nextAttemptAt() - (unsigned long)(uint32_t)millis());
+        _log.state(NIVALO_LOG_WARNING, "MQTT: cannot connect to %s:%u (%s); retrying in %lu s", _mqttHost.c_str(),
+                   (unsigned)_mqttPort, reasonText, waitMs > 0L ? ((unsigned long)waitMs + 999UL) / 1000UL : 0UL);
+    }
+    else if (!_mqttReportedAtMaximum && _connection.currentBackoffMs() >= NivaloReconnectPolicy::MaximumBackoffMs)
+    {
+        _mqttReportedAtMaximum = true;
+        _log.state(NIVALO_LOG_WARNING, "MQTT: still cannot connect to %s:%u (%s); retrying about every %lu s",
+                   _mqttHost.c_str(), (unsigned)_mqttPort, reasonText,
+                   (unsigned long)(NivaloReconnectPolicy::MaximumBackoffMs / 1000U));
     }
 }
 
@@ -141,11 +199,18 @@ void NivaloDevice::onConnected()
     const size_t length = nivaloBirthPayload(_epoch, payload, sizeof(payload));
     if (length == 0U || !publishEnvelope(_topics.availability(), payload, length, NULL, &_firmware, true))
     {
-        Serial.println("Nivalo: birth publish failed; reconnecting");
+        _log.line(NIVALO_LOG_WARNING, "MQTT: the birth message could not be published; reconnecting");
         // No DISCONNECT: the broker publishes the registered Will.
         _connection.drop();
         return;
     }
+    _mqttOnline = true;
+    _mqttReportedFailure = 0;
+    _mqttReportedAtMaximum = false;
+    const unsigned functions = (unsigned)_sdkRegistry.functionCount();
+    const unsigned variables = (unsigned)_sdkRegistry.variableCount();
+    _log.state(NIVALO_LOG_INFO, "MQTT: online as device %s (%u function%s, %u variable%s)", _deviceId.c_str(),
+               functions, functions == 1U ? "" : "s", variables, variables == 1U ? "" : "s");
     (void)publishCatalog();
     _executor.republishResult();
     drainAcks();
@@ -232,8 +297,7 @@ void NivaloDevice::serviceUart()
         DeserializationError err = deserializeJson(doc, uartLine);
         if (err != DeserializationError::Ok)
         {
-            Serial.print("UART JSON parse failed: ");
-            Serial.println(err.c_str());
+            _log.line(NIVALO_LOG_WARNING, "UART: JSON parse failed: %s", err.c_str());
             continue;
         }
         const String commandName = doc["command"].as<String>();
@@ -258,7 +322,7 @@ void NivaloDevice::serviceUart()
             String value;
             if (strlen(name) == 0 || payloadValue.isNull())
             {
-                Serial.println("UART telemetry rejected: name or value missing");
+                _log.line(NIVALO_LOG_WARNING, "UART: telemetry rejected: name or value missing");
                 continue;
             }
             if (payloadValue.is<const char *>())
@@ -275,8 +339,7 @@ void NivaloDevice::serviceUart()
         {
             // Secondary MCU definitions are not reported in protocol v1.1 (source "mcu" is reserved
             // for the later bridge profile).
-            Serial.print("Unhandled UART command: ");
-            Serial.println(commandName.substring(0, 48));
+            _log.line(NIVALO_LOG_WARNING, "UART: unhandled command: %s", commandName.substring(0, 48).c_str());
         }
     }
 }

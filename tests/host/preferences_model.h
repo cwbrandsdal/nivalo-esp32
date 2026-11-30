@@ -1,0 +1,123 @@
+// A model of Arduino-ESP32 2.0.17 Preferences (libraries/Preferences/src/Preferences.cpp) on the
+// NVS stand-in, for the calls the provisioning store makes: begin, end, clear, getString (both
+// forms) and putString. Each log_e() of the original counts in errors().
+#ifndef NIVALO_HOST_PREFERENCES_MODEL_H
+#define NIVALO_HOST_PREFERENCES_MODEL_H
+
+#include <nvs.h>
+
+#include <Arduino.h>
+
+#include <cstring>
+#include <string>
+#include <vector>
+
+class PreferencesModel
+{
+public:
+    static int &errors()
+    {
+        static int count = 0;
+        return count;
+    }
+
+    ~PreferencesModel() { end(); }
+    bool begin(const char *name, bool readOnly = false, const char *partition = NULL)
+    {
+        (void)partition;
+        if (_started) return false;
+        _readOnly = readOnly;
+        if (nvs_open(name, readOnly ? NVS_READONLY : NVS_READWRITE, &_handle) != ESP_OK)
+        {
+            errors()++;
+            return false;
+        }
+        _space = name;
+        _started = true;
+        return true;
+    }
+    void end()
+    {
+        if (!_started) return;
+        nvs_close(_handle);
+        _started = false;
+    }
+    bool clear()
+    {
+        if (!_started || _readOnly) return false;
+        // nvs_erase_all() and nvs_commit().
+        FakeNvs &nvs = FakeNvs::instance();
+        const std::string prefix = _space + "/";
+        for (std::map<std::string, FakeNvs::Entry>::iterator entry = nvs.entries.begin(); entry != nvs.entries.end();)
+        {
+            if (entry->first.compare(0U, prefix.size(), prefix) == 0)
+                entry = nvs.entries.erase(entry);
+            else
+                ++entry;
+        }
+        nvs.calls.push_back("erase_all " + _space);
+        return nvs_commit(_handle) == ESP_OK;
+    }
+    String getString(const char *key, const String defaultValue)
+    {
+        size_t len = 0U;
+        if (!_started || !key) return String(defaultValue);
+        if (nvs_get_str(_handle, key, NULL, &len) != ESP_OK)
+        {
+            errors()++;
+            return String(defaultValue);
+        }
+        std::vector<char> buf(len > 0U ? len : 1U, '\0');
+        if (nvs_get_str(_handle, key, buf.data(), &len) != ESP_OK)
+        {
+            errors()++;
+            return String(defaultValue);
+        }
+        return String(buf.data());
+    }
+    size_t getString(const char *key, char *value, const size_t maxLen)
+    {
+        size_t len = 0U;
+        if (!_started || !key || !value) return 0U;
+        if (nvs_get_str(_handle, key, NULL, &len) != ESP_OK)
+        {
+            errors()++;
+            return 0U;
+        }
+        if (len > maxLen)
+        {
+            errors()++;
+            return 0U;
+        }
+        if (nvs_get_str(_handle, key, value, &len) != ESP_OK)
+        {
+            errors()++;
+            return 0U;
+        }
+        return len;
+    }
+    size_t putString(const char *key, const char *value)
+    {
+        if (!_started || !key || !value || _readOnly) return 0U;
+        if (nvs_set_str(_handle, key, value) != ESP_OK)
+        {
+            errors()++;
+            return 0U;
+        }
+        if (nvs_commit(_handle) != ESP_OK)
+        {
+            errors()++;
+            return 0U;
+        }
+        return strlen(value);
+    }
+    size_t putString(const char *key, const String value) { return putString(key, value.c_str()); }
+
+private:
+    nvs_handle_t _handle = 0;
+    std::string _space;
+    bool _started = false;
+    bool _readOnly = false;
+};
+
+#endif

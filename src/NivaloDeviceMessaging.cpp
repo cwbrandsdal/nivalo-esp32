@@ -315,8 +315,7 @@ size_t NivaloDevice::publishVariables()
         if (!(numeric ? addTelemetry(variable.name.c_str(), number, unit)
                       : addTelemetryRaw(variable.name.c_str(), raw.c_str(), unit)))
         {
-            Serial.print("Nivalo: variable not reportable: ");
-            Serial.println(variable.name);
+            _log.line(NIVALO_LOG_WARNING, "device: variable not reportable: %s", variable.name.c_str());
         }
     }
     return flushTelemetry();

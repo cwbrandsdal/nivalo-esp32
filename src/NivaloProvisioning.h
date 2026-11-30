@@ -10,23 +10,10 @@
 #include "NivaloCliProvisioningPolicy.h"
 #include "NivaloCliFrame.h"
 #include "NivaloCliTransaction.h"
+#include "NivaloConsole.h"
+#include "NivaloCredentials.h"
 #include "NivaloDeviceStore.h"
-
-struct NivaloRuntimeCredentials
-{
-    String wifiSsid, wifiPassword;
-    String deviceId, mqttHost, mqttClientId, mqttUsername, mqttPassword, mqttCaCertificate;
-    uint16_t mqttPort = 8883;
-    String devicePrivateKeyPem, claimCodeSha256;
-    bool valid() const;
-};
-
-struct NivaloPendingClaimAttempt
-{
-    String wifiSsid, wifiPassword, claimCode, attemptId, nonce;
-    String publicKeyPem, privateKeyPem, mqttCredential, credentialSha256, signatureBase64;
-    bool valid() const;
-};
+#include "NivaloProvisioningStoreCore.h"
 
 enum NivaloProvisioningState
 {
@@ -66,31 +53,38 @@ struct NivaloProvisioningConfig
     const NivaloRuntimeCredentials *localDeveloperFixture = NULL;
     bool enableCliSerial = true;
     Stream *cliSerial = NULL;
+    // Shown in the boot banner only (the device reports its own in every birth).
+    const char *firmwareVersion = NULL;
+    // The serial console: banner, setup phases and what to do next (README, "What the serial
+    // console shows"). On by default, on Serial.
+    NivaloLogConfig log;
 };
 
 class NivaloProvisioningStore
 {
 public:
-    bool begin(bool allowPlaintextNvs);
+    bool begin(bool allowPlaintextNvs) { return _core.begin(allowPlaintextNvs); }
+    // Where damaged records are reported; NULL reports nothing. Reporting changes no result.
+    void setConsole(NivaloConsole *console) { _console = console; }
+    // The NVS reads and writes are NivaloProvisioningStoreCore (main's code, unchanged).
     bool load(NivaloRuntimeCredentials &credentials);
-    bool commit(const NivaloRuntimeCredentials &credentials);
+    bool commit(const NivaloRuntimeCredentials &credentials) { return _core.commit(credentials); }
     // The pending claim attempt, which is also the recovery marker of a claim commit: OK, MISSING
     // (never written, or superseded), CORRUPT or UNREADABLE (a failed read is never absence).
-    NivaloStoreRead loadPending(NivaloPendingClaimAttempt &attempt);
-    bool savePending(const NivaloPendingClaimAttempt &attempt);
-    bool clearPending();
+    NivaloStoreRead loadPending(NivaloPendingClaimAttempt &attempt) { return _core.loadPending(attempt); }
+    bool savePending(const NivaloPendingClaimAttempt &attempt) { return _core.savePending(attempt); }
+    bool clearPending() { return _core.clearPending(); }
     // A staged CLI transaction (manual credentials for an identity whose protocol state exists).
     bool loadCliStaged(NivaloRuntimeCredentials &credentials);
-    bool stageCli(const NivaloRuntimeCredentials &credentials);
-    bool clearCliStaged();
-    bool clear();
+    bool stageCli(const NivaloRuntimeCredentials &credentials) { return _core.stageCli(credentials); }
+    bool clearCliStaged() { return _core.clearCliStaged(); }
+    bool clear() { return _core.clear(); }
     // True only when the credential namespace is actually encrypted (NVS encryption with its key
     // partition, under flash encryption), never because of the flash-encryption eFuse alone.
-    bool storageProtected() const;
+    bool storageProtected() const { return _core.storageProtected(); }
 private:
-    Preferences _preferences;
-    bool _opened = false;
-    bool _protected = false;
+    NivaloProvisioningStoreCore<Preferences> _core;
+    NivaloConsole *_console = NULL;
 };
 
 class NivaloProvisioning
@@ -117,8 +111,9 @@ private:
     bool handleCliProvision(JsonObject root, const String &requestId);
     bool handleCliClaim(JsonObject root, const String &requestId);
     bool handleCliSetupCode(JsonObject root);
-    // The per-unit setup code from the factory namespace, which no reset clears.
-    bool loadSetupCode(char code[17]);
+    // The per-unit setup code from the factory namespace, which no reset clears. When there is
+    // none, *problem says why (for the serial console only).
+    bool loadSetupCode(char code[17], const char **problem);
     // Protocol state (command journal, boot counter) after a claim of deviceId: initialized when
     // it belongs to another identity, kept when it is deviceId's (an interrupted commit).
     bool prepareClaimedState(const String &deviceId);
@@ -151,9 +146,19 @@ private:
     bool verifyExistingIdentity();
     bool createPendingAttempt(const String &claimCode, const String &ssid, const String &wifiPassword);
     String hardwareId() const;
+    String accessPointName() const;
     void setError(const char *message);
+    // Serial console lines for the phase just entered.
+    void reportReady();
+    void reportOutage();
+    void reportWifiFailure();
 
     NivaloProvisioningConfig _config;
+    NivaloConsole _log;
+    // The network of the current join attempt, and why the setup access point is not running.
+    String _joiningSsid;
+    const char *_portalProblem = "";
+    unsigned long _reportedWifiRetryMs = 0U;
     NivaloProvisioningStore _store;
     NivaloDeviceStore _deviceState;
     NivaloRuntimeCredentials _credentials, _pending;

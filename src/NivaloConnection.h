@@ -58,8 +58,23 @@ public:
     bool takeJustConnected();
     unsigned long nextAttemptAt() const;
     unsigned long currentBackoffMs() const;
+    // Failed connect attempts so far (it changes once per failure), and why the last one failed:
+    // a PubSubClient state, or one of the NivaloConnection* codes below.
+    uint32_t failures() const { return _failures; }
+    int lastFailure() const { return _lastFailure; }
+    // Plain words for a PubSubClient state or a NivaloConnection* code, for the serial console.
+    static const char *describeState(int state);
+    enum LocalFailure
+    {
+        // No Last Will could be built (no valid clock, or the boot counter could not advance).
+        NoSessionMessage = 100,
+        ConnectTooLarge = 101,
+        SubscribeFailed = 102
+    };
 
 private:
+    void fail(uint32_t now, int reason);
+
     WiFiClient _plainClient;
     WiFiClientSecure _secureClient;
     PubSubClient _mqtt;
@@ -73,6 +88,8 @@ private:
     uint16_t _port = 8883;
     bool _plaintext = false;
     bool _justConnected = false;
+    uint32_t _failures = 0U;
+    int _lastFailure = 0;
 };
 
 #endif

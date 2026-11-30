@@ -163,6 +163,31 @@ target_compile_definitions(nivalo_v11_store_tests PRIVATE NIVALO_PROTOCOL_DIR="$
 nivalo_warnings(nivalo_v11_store_tests)
 add_test(NAME nivalo_v11_store_tests COMMAND nivalo_v11_store_tests)
 
+# The provisioning store (credential records, USB stage, A/B slots, boot decision, commit, setup
+# code) against a copy of the code it replaces (main at 15a7fbd) on every boot state, call for call
+# on the same stand-in, with the real records, ArduinoJson and protocol state store; console URL
+# and MQTT hosts.
+add_executable(nivalo_provisioning_store_tests
+    test_provisioning_store.cpp
+    ../../src/NivaloCredentials.cpp
+    ../../src/NivaloDeviceStore.cpp
+    ../../src/NivaloUrlHost.cpp
+)
+target_include_directories(nivalo_provisioning_store_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
+target_link_libraries(nivalo_provisioning_store_tests PRIVATE nivalo_v11)
+# String, as Arduino-ESP32 builds ArduinoJson (fakes/WString.h stands in for it).
+target_compile_definitions(nivalo_provisioning_store_tests PRIVATE ARDUINOJSON_ENABLE_ARDUINO_STRING=1)
+nivalo_warnings(nivalo_provisioning_store_tests)
+add_test(NAME nivalo_provisioning_store_tests COMMAND nivalo_provisioning_store_tests)
+
+# The serial console and CLI replies on one shared, backpressured port: whole console lines only,
+# nothing of the console's once a CLI request starts; random interleavings.
+add_executable(nivalo_console_cli_tests test_console_cli.cpp)
+target_include_directories(nivalo_console_cli_tests PRIVATE ../../src)
+target_compile_features(nivalo_console_cli_tests PRIVATE cxx_std_11)
+nivalo_warnings(nivalo_console_cli_tests)
+add_test(NAME nivalo_console_cli_tests COMMAND nivalo_console_cli_tests)
+
 # Every uplink the firmware builds is checked against the protocol's reference model.
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)

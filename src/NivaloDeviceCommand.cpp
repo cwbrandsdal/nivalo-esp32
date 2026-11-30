@@ -47,6 +47,8 @@ void NivaloDevice::processInbox()
 void NivaloDevice::serviceWhileBusy()
 {
     feedWatchdog();
+    // Console lines go to Serial only as far as it takes them now; a sink waits for loop().
+    _log.pump();
     serviceConnection();
     serviceSession();
     processInbox();
@@ -92,6 +94,7 @@ NivaloClockReading NivaloDevice::Platform::readClock()
 
 void NivaloDevice::Platform::publishAck(const NivaloAck &ack)
 {
+    _device.reportOtaAck(ack);
     char bytes[AckEnvelopeCapacity];
     uint16_t length = 0U;
     // The handler's message is decided now, with the result, and travels with a queued ACK.

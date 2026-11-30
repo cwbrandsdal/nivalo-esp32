@@ -190,7 +190,8 @@ characters (80 bits), printed on the unit's private card. It is the **WPA2
 passphrase** of the setup access point and nothing else: it never appears in
 MQTT, claim requests, logs or any cloud API. The access point admits one
 station. There is no open access point: without a provisioned code the portal
-does not start (`lastError()` says so) and the unit can still be set up over USB.
+does not start (`lastError()` and the serial console say so) and the unit can
+still be set up over USB.
 
 The code is provisioned over USB into the factory namespace `nivalo-fact`, which
 no reset clears:
@@ -320,6 +321,114 @@ repository is private today; do not add an unauthenticated CI checkout or copy
 a credential into this repository. A future live cross-repository checkout
 must use a separate read-only deploy identity. The immutable pin remains the CI
 authority until such an identity is provisioned.
+
+## What the serial console shows
+
+At 115200 baud the board says what it is doing: a two-line banner once per
+boot, one line each time the phase changes, and the next step whenever a person
+has to act. A fresh board claimed over USB, then an OTA update:
+
+```text
+Nivalo library 0.2.0 | firmware 0.3.1 | hlg-esp-controller | ESP32-S3 | production
+Nivalo product 66f13a6e-6d3c-48ef-845c-86f18297e55b | security version 2 | credentials in plain NVS (readable with physical access)
+Nivalo setup: not claimed, and no setup code is stored, so the setup Wi-Fi is off. Next: nivalo device setup-code --port <port>, or claim over USB: nivalo device claim --port <port>
+Nivalo claim: claim request received over USB
+Nivalo Wi-Fi: connecting to "Workshop"
+Nivalo Wi-Fi: connected to "Workshop" (192.168.1.42); waiting for network time
+Nivalo claim: network time OK; exchanging the claim code with iot-api.nivalo.io
+Nivalo claim: claimed as device 3f2b6c1e-8d4a-4b7e-9c1f-2a5d6e7f8a9b
+Nivalo setup: ready as device 3f2b6c1e-8d4a-4b7e-9c1f-2a5d6e7f8a9b; Wi-Fi and network time are OK
+Nivalo MQTT: connecting to mqtt.nivalo.io:8883 as device 3f2b6c1e-8d4a-4b7e-9c1f-2a5d6e7f8a9b
+Nivalo MQTT: online as device 3f2b6c1e-8d4a-4b7e-9c1f-2a5d6e7f8a9b (1 function, 1 variable)
+Nivalo OTA: update accepted: security version 3, 1027 KB; downloading
+Nivalo OTA: downloaded 25%
+Nivalo OTA: downloaded 50%
+Nivalo OTA: downloaded 75%
+Nivalo OTA: image downloaded and verified
+Nivalo OTA: new image selected; restarting
+...
+Nivalo OTA: update installed and confirmed; now running security version 3
+```
+
+Other lines name the setup access point to join, why Wi-Fi failed (network not
+found, password refused) and when it is tried again, why the clock, the claim
+or the MQTT connection failed and the back-off, a refused OTA update and why
+(another product, a security version that is not higher, an untrusted key, a
+bad signature), and, after an update restarted the board, whether the new image
+runs or the board started its previous one. Messages are shown only for what
+actually happened.
+
+- **No secrets.** The Wi-Fi password, claim and setup codes, MQTT password,
+  keys, request and response bodies and signed download URLs are never
+  printed. SSIDs, the access point name, the device ID and host names are; a
+  configured URL is reduced to its host (no user information, port, path or
+  query), and `NivaloMqttConfig::host` must be a plain host name or address
+  (a value with a scheme, `@`, `/`, `?` or whitespace is refused by `begin()`).
+- **Whole lines, and nothing waits for them.** Reporting code only formats a
+  message into a twelve-line queue. Each line is at most 128 bytes with its
+  line ending (what a UART's TX FIFO takes at once), so a longer message
+  becomes several lines, the rest indented after `Nivalo `. `loop()` (and the
+  OTA download loop) writes a line to `Serial` in one write, and only once
+  `availableForWrite()` can take all of it. Until then the line waits, so a
+  full UART, an absent USB host or one that stopped reading never holds
+  anything up, and no line is ever half written. A full queue drops its oldest
+  line; once it drains, the board says how many were dropped and prints the
+  banner and the current phase again. A `sink` or another `output` is called
+  only from `loop()`, never inside an operation, and gets each line whole.
+- **The CLI has its port to itself.** Once a provisioning CLI request starts
+  on a port (its first `{` is read), nothing more of the console's is written
+  to that port until the board restarts. Restart the board to see its status
+  there again (storing credentials over USB restarts it; a USB claim does
+  not). The CLI writes its responses exactly as before. Console lines start
+  with `Nivalo ` and have control bytes replaced, and the CLI ignores every
+  line that is not its NDJSON response.
+- **A port that takes less than it offered gets nothing more.** If a port
+  takes less of a line than `availableForWrite()` said it had room for (or
+  another `output` takes less than the line), the console writes nothing more
+  to it until the board restarts. That cut line can spoil at most the next CLI
+  response on that port: the CLI times out and the operator runs the command
+  again. Nothing is stored wrongly. The console keeps track of four such
+  ports (the CLI's included); should a fifth need it, all console output
+  stops until restart.
+- **No flooding.** A line prints when something changes, not for every retry:
+  a reconnect loop prints its reason once and once more when the back-off
+  reaches its longest wait, and the same line is never queued twice in a row.
+
+`NivaloProvisioningConfig::log` and `NivaloDeviceConfig::log`
+(`NivaloLogConfig`) control it; the default is `NIVALO_LOG_INFO` on `Serial`.
+Set `level` to `NIVALO_LOG_WARNING`, `NIVALO_LOG_ERROR` or `NIVALO_LOG_OFF`,
+`output` to another `Print`, or `sink` to receive each line instead:
+
+```cpp
+void consoleLine(NivaloLogLevel level, const char *line, void *context) { Serial1.println(line); }
+// ...
+provision.log.sink = consoleLine;
+deviceConfig.log.sink = consoleLine;
+```
+
+`NivaloDevice::startResult()` says whether a failed `begin()` may succeed later
+(`NIVALO_START_RETRY`, for example out of memory) or not
+(`NIVALO_START_PERMANENT`: invalid configuration, or a device that must be
+claimed again); `Esp32Only` retries only the first. The console line says
+which.
+
+Storage is not touched by the console: the credential records
+(`NivaloCredentials.cpp`), the store, the USB provisioning commit and the
+setup-code read (`NivaloProvisioningStoreCore.h`) and how a boot continues
+(`NivaloProvisioningBoot.h`) are the previous code, moved out of
+`NivaloProvisioning.cpp` so a host test runs every boot state through them and
+through a copy of the previous version and compares every NVS call. The
+console only reports from values already read: a selected slot whose text is
+damaged ("this start has none") and a damaged USB provisioning stage (ignored
+and kept, as before).
+
+**Known limitations, unchanged:** an erased or ordinarily claimed board still
+prints Arduino `Preferences` errors such as `nvs_get_str len fail: cliStage
+NOT_FOUND` for optional keys that are not there (issue #45 tracks quieting them
+without changing any outcome). A slot selector that is lost (NVS erases an
+entry whose CRC check fails, which then reads as not found), unreadable or not
+`A`/`B` falls back to slot A, and a selected slot that cannot be read counts as
+no saved credentials (issue #44).
 
 ## MQTT session (protocol v1.1)
 
@@ -816,6 +925,25 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   stand-in for the native NVS API (`tests/host/fakes`) with injectable lookup
   and read errors: what a credential change may do to the journal and the boot
   counter, and unreadable floor, journal, pending and catalog records;
+- `nivalo_provisioning_store_tests`: the provisioning store (credential
+  records, USB stage recovery and USB provisioning, slot selection, boot
+  decision, commit, setup code) against a copy of the previous version
+  (`main` at 15a7fbd, `tests/host/main_15a7fbd_provisioning.h`), both with the
+  real ArduinoJson and `NivaloDeviceStore` on a model of Arduino-ESP32
+  Preferences over the same stand-in, for every boot state (fresh, interrupted
+  claim, rotations, lost, damaged, invalid or unreadable selectors, slots,
+  stages and pending claims, protocol state missing, of another identity or
+  unreadable, write failures): the same NVS calls in the same order, the same
+  results, logged errors and bytes; also console URLs reduced to their host and
+  MQTT hosts that are URLs refused;
+- `nivalo_console_cli_tests`: the console and CLI responses on one shared,
+  backpressured port (128 and 256 bytes of room): every console write is one
+  whole line of at most 128 bytes, no console byte precedes a response on its
+  line, nothing of the console's reaches the port once a CLI request starts
+  (on `Serial` or another output), and the responses are whole frames on
+  lines of their own; a port that takes less than it offered gets nothing
+  more after its first short write, so at most the next response is affected;
+  random interleavings of all of it;
 - `nivalo_v11_claim_tests`: claim exchange responses through
   `NivaloClaimResponse` (validation and credential extraction, with the
   response buffer wiped before any value is read).

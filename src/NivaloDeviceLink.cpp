@@ -183,7 +183,7 @@ void NivaloDevice::handleNivaloLinkFrame(const NivaloLinkReceivedFrame &frame)
     {
         // Protocol v1.1 does not advertise secondary-MCU capabilities or execution yet: the
         // "mcu" catalog source and an MCU execution journal belong to the later bridge profile.
-        Serial.printf("NivaloLink frame 0x%02x is not reported in protocol v1.1\n", frame.type);
+        _log.line(NIVALO_LOG_INFO, "NivaloLink: frame 0x%02x is not reported in protocol v1.1", (unsigned)frame.type);
         return;
     }
 
@@ -261,8 +261,7 @@ void NivaloDevice::drainNivaloLink()
         _link.lastPoll = now;
         if (!sent)
         {
-            Serial.print("NivaloLink poll failed: ");
-            Serial.println(_link.transport().lastError());
+            _log.line(NIVALO_LOG_WARNING, "NivaloLink: poll failed: %s", _link.transport().lastError());
             return;
         }
 

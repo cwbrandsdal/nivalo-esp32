@@ -281,8 +281,14 @@ NivaloAckCode NivaloExecutor::validate(const NivaloOperation &operation)
     }
     if (operation.operationClass == NIVALO_OPERATION_OTA)
     {
-        return _ota != NULL && nivaloOtaPrecheck(*_ota, operation) == NIVALO_OTA_PRECHECK_OK ? NIVALO_CODE_NONE
-                                                                                          : NIVALO_CODE_OTA_REJECTED;
+        // The result is kept only to be reported (lastOtaPrecheck()); the decision is the same.
+        _otaPrecheck = NIVALO_OTA_PRECHECK_OK;
+        if (_ota == NULL)
+        {
+            return NIVALO_CODE_OTA_REJECTED;
+        }
+        _otaPrecheck = nivaloOtaPrecheck(*_ota, operation);
+        return _otaPrecheck == NIVALO_OTA_PRECHECK_OK ? NIVALO_CODE_NONE : NIVALO_CODE_OTA_REJECTED;
     }
     if (strcmp(operation.command, "requestDefinitions") == 0)
     {
