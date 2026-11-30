@@ -396,8 +396,9 @@ void NivaloProvisioning::loop()
     {
         if ((long)(millis()-_claimRetryAt)<0) return;
         bool claimed = exchangeClaim();
-        // The claim exchange and the broker probe can each block for about 45 s, so a task watchdog
-        // on this task (the Nivalo service's) gets fed between them. Without one this does nothing.
+        // The claim exchange (at most 40 s) and the broker probe (about 35 s: DNS, connect, TLS,
+        // CONNACK) together outlast a task watchdog on this task (the Nivalo service's, 60 s), so it
+        // is fed between them. Without one this does nothing.
         (void)esp_task_wdt_reset();
         claimed = claimed && verifyExistingIdentity();
         if (claimed)
@@ -1198,6 +1199,38 @@ private:
     bool _overflow = false;
 };
 
+// The whole claim exchange, from connecting to the last byte of the answer: well inside the task
+// watchdog a Nivalo service feeds before and after it (60 s).
+const unsigned long ClaimExchangeLimitMs = 40000UL;
+
+// A TLS client whose connection counts as closed once its time limit has passed. Between all its
+// reads (status line, headers, body, chunks) HTTPClient asks whether the connection is open or
+// how much has arrived, and it waits for more without a limit of its own. So the limit ends the
+// whole exchange however slowly a server answers, and each read keeps its own timeout.
+class LimitedTlsClient : public WiFiClientSecure
+{
+public:
+    explicit LimitedTlsClient(unsigned long limitMs) : _startedAt(millis()), _limitMs(limitMs) {}
+    uint8_t connected() override { return overrun() ? 0U : WiFiClientSecure::connected(); }
+    int available() override { return overrun() ? 0 : WiFiClientSecure::available(); }
+    bool expired() const { return _expired; }
+
+private:
+    bool overrun()
+    {
+        if (!_expired && millis() - _startedAt >= _limitMs)
+        {
+            _expired = true;
+            stop();
+        }
+        return _expired;
+    }
+
+    unsigned long _startedAt;
+    unsigned long _limitMs;
+    bool _expired = false;
+};
+
 } // namespace
 
 bool NivaloProvisioning::exchangeClaim()
@@ -1212,7 +1245,10 @@ bool NivaloProvisioning::exchangeClaim()
     request["proof"]["nonce"]=_claimAttempt.nonce; request["proof"]["credentialSha256"]=_claimAttempt.credentialSha256;
     request["proof"]["publicKeyPem"]=_claimAttempt.publicKeyPem; request["proof"]["value"]=_claimAttempt.signatureBase64;
     String body; serializeJson(request, body);
-    WiFiClientSecure tls; tls.setCACert(_config.claimCaCertificate == NULL ? NivaloConnection::defaultCaCertificate() : _config.claimCaCertificate);
+    // Too slow is a network failure like any other: the claim is retried with the same attempt.
+    static const char TooSlow[] = "Claim service too slow: no complete answer within 40 s";
+    LimitedTlsClient tls(ClaimExchangeLimitMs);
+    tls.setCACert(_config.claimCaCertificate == NULL ? NivaloConnection::defaultCaCertificate() : _config.claimCaCertificate);
     tls.setHandshakeTimeout(NivaloTlsHandshakeTimeoutS);
     HTTPClient http; http.setConnectTimeout(5000); http.setTimeout(5000); http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
     if (!http.begin(tls, _config.claimUrl)) { _lastError="Claim HTTPS setup failed"; return false; }
@@ -1223,9 +1259,10 @@ bool NivaloProvisioning::exchangeClaim()
         http.end();
         // The service gives one generic refusal for every claim it does not accept; the body is
         // never read or shown.
-        _lastError = status < 0 ? String("Claim service unreachable: ") + HTTPClient::errorToString(status)
-                                : String("Claim refused (HTTP ") + status +
-                                      "); check that the code is current and from this environment's console";
+        _lastError = tls.expired() ? String(TooSlow)
+                     : status < 0  ? String("Claim service unreachable: ") + HTTPClient::errorToString(status)
+                                   : String("Claim refused (HTTP ") + status +
+                                        "); check that the code is current and from this environment's console";
         return false;
     }
     if (http.getSize() > (int)capacity) { http.end(); _lastError="Claim response too large"; return false; }
@@ -1238,10 +1275,11 @@ bool NivaloProvisioning::exchangeClaim()
     response[length] = '\0';
     // parse() copies every string out of the buffer, which is wiped and freed straight after.
     NivaloClaimResponse claim;
-    const bool parsed = read >= 0 && !sink.overflow() && claim.parse(response, length);
+    // An answer cut short by the time limit is never taken, even when what arrived parses.
+    const bool parsed = read >= 0 && !tls.expired() && !sink.overflow() && claim.parse(response, length);
     memset(response, 0, capacity + 1U);
     delete[] response;
-    if (!parsed) { _lastError="Claim response invalid"; return false; }
+    if (!parsed) { _lastError = tls.expired() ? TooSlow : "Claim response invalid"; return false; }
     _pending.deviceId=claim.deviceId(); _pending.mqttHost=claim.mqttHost(); _pending.mqttPort=claim.mqttPort();
     _pending.mqttClientId=claim.mqttClientId(); _pending.mqttUsername=claim.mqttUsername();
     _pending.mqttPassword=_claimAttempt.mqttCredential; _pending.mqttCaCertificate=claim.mqttCaCertificate();

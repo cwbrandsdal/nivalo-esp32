@@ -8,6 +8,8 @@
 
 #include "Nivalo.h"
 
+#include <WiFiClientSecure.h>
+#include <esp_heap_caps.h>
 #include <esp_task_wdt.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -40,6 +42,10 @@ const UBaseType_t ServicePriority = 1U;
 const uint16_t ServiceWatchdogSeconds = 60U;
 // The CLI's rate.
 const unsigned long SerialBaud = 115200UL;
+// Heap the service's members still take while it is built, after its own block:
+// WiFiClientSecure's TLS context (sslclient_context, a throwing new), DNSServer's two small buffers
+// and PubSubClient's packet buffer (mallocs), with room to spare.
+const size_t MemberHeapBytes = sizeof(sslclient_context) + 1024U;
 
 class Service
 {
@@ -48,6 +54,7 @@ public:
     bool connected() const { return _connected.load(std::memory_order_acquire); }
 
 private:
+    void keepWatched();
     void startDevice();
     void restartBoard();
     void publish();
@@ -72,18 +79,34 @@ void runService(void *argument)
     static_cast<Service *>(argument)->run();
 }
 
-// This task stays subscribed to the task watchdog. A device start that failed unsubscribes it
-// (NivaloDevice::begin()), so this runs after every start.
-void watchThisTask()
+// This task is subscribed to the task watchdog; false when the subscription fails (out of memory).
+bool watchThisTask()
 {
-    if (esp_task_wdt_status(NULL) != ESP_OK) (void)esp_task_wdt_add(NULL);
+    return esp_task_wdt_status(NULL) == ESP_OK || esp_task_wdt_add(NULL) == ESP_OK;
+}
+
+// Nothing that can block runs without the task watchdog: until this task is subscribed, it says so
+// once and tries again every second. A device start that failed unsubscribes it
+// (NivaloDevice::begin()), so this also runs after every start.
+void Service::keepWatched()
+{
+    bool reported = false;
+    while (!watchThisTask())
+    {
+        if (!reported)
+            _log.line(NIVALO_LOG_WARNING,
+                      "service: the task watchdog cannot watch this task (out of memory); trying again every second");
+        reported = true;
+        _log.service();
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
 }
 
 void Service::run()
 {
-    (void)esp_task_wdt_init(ServiceWatchdogSeconds, true);
-    watchThisTask();
     _log.configure(NivaloLogConfig());
+    (void)esp_task_wdt_init(ServiceWatchdogSeconds, true);
+    keepWatched();
     NivaloProvisioningConfig config;
     nivaloApplyBuildProfile(config);
     // A refusal (credentials need encrypted NVS, an unreadable record) is on the console. The loop
@@ -132,7 +155,7 @@ void Service::startDevice()
         ok = _device.begin(config);
         permanent = !ok && _device.startResult() == NIVALO_START_PERMANENT;
     }
-    watchThisTask();
+    keepWatched();
     _policy.started(ok, permanent, attemptedAt);
 }
 
@@ -168,13 +191,29 @@ void Service::publish()
     _wasConnected = connected;
 }
 
-// Serial runs. A UART's begin() does not say whether its driver installed; its bool does. USB CDC
-// has no such failure, and its bool means that a host is connected.
-bool serialRuns()
+// Starts Serial and says whether it runs, with or without a host attached. Neither begin() says
+// whether it worked.
+bool startSerial()
 {
 #if ARDUINO_USB_CDC_ON_BOOT
-    return true;
+    // USB CDC: its bool says whether a host is connected. begin() keeps buffers that exist, so they
+    // are made, and checked, first. Without its interrupt, begin() ends the driver again, which
+    // deletes the receive queue (available() < 0).
+#if ARDUINO_USB_MODE
+    // Hardware CDC (USB Serial/JTAG). Without its transmit lock, the empty transmit buffer offers
+    // no room to write.
+    if (Serial.setRxBufferSize(256U) == 0U || Serial.setTxBufferSize(256U) == 0U) return false;
+    Serial.begin(SerialBaud);
+    return Serial.available() >= 0 && Serial.availableForWrite() > 0;
 #else
+    // TinyUSB CDC: begin() makes only the receive queue.
+    if (Serial.setRxBufferSize(256U) == 0U) return false;
+    Serial.begin(SerialBaud);
+    return Serial.available() >= 0;
+#endif
+#else
+    // A UART: its bool says whether its driver installed.
+    Serial.begin(SerialBaud);
     return static_cast<bool>(Serial);
 #endif
 }
@@ -188,17 +227,27 @@ void reportStartFailure(const char *what)
     console.service();
 }
 
-// The service, or NULL without the memory for it. Its own block is checked; its members allocate
-// with a throwing new as well (WiFiClientSecure's TLS context), and the service and the members
-// already built are released before the exception arrives here.
+// The service, or NULL without the memory for it. Nothing here relies on an exception: with no
+// emergency exception pool, a throwing new that fails may terminate instead of unwinding. Its own
+// block comes from a non-throwing new. It is built only when the members' allocations fit as well;
+// WiFiClientSecure has no non-throwing constructor. The catch is a last resort for an allocation
+// another task makes between the check and the construction.
 Service *createService()
 {
+    void *storage = ::operator new(sizeof(Service), std::nothrow);
+    if (storage == NULL) return NULL;
+    if (heap_caps_get_largest_free_block(MALLOC_CAP_DEFAULT) < MemberHeapBytes)
+    {
+        ::operator delete(storage);
+        return NULL;
+    }
     try
     {
-        return new (std::nothrow) Service();
+        return new (storage) Service();
     }
     catch (const std::bad_alloc &)
     {
+        ::operator delete(storage);
         return NULL;
     }
 }
@@ -209,9 +258,8 @@ bool NivaloClass::begin()
     if (service != NULL) return true;
     if (!serialStarted)
     {
-        Serial.begin(SerialBaud);
         // Without the port nothing can be reported; a later begin() tries again.
-        if (!serialRuns()) return false;
+        if (!startSerial()) return false;
         serialStarted = true;
     }
     Service *created = createService();

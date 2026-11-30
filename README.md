@@ -213,11 +213,14 @@ and OTA hooks are not in `Nivalo.h` yet. A sketch that needs them uses
   with the build profile (`nivaloApplyBuildProfile()`), and the console reports
   what they do. `begin()` returns at once. `true` means the task runs, even
   while the board is unclaimed or offline. A second `begin()` returns `true`
-  and starts nothing. `false` means that something did not fit in the heap:
-  the UART driver, the service (about 31 KB, including the TLS contexts its
-  members allocate) or its task's stack. Nothing was started then, and
-  `begin()` can be called again. Until `begin()` the starter API takes no
-  memory and starts no task.
+  and starts nothing. `false` means that something did not fit in the heap.
+  That can be the serial driver (a UART's, or USB CDC's buffers and
+  interrupt), the service (about 31 KB) or its task's stack. It can also be
+  the TLS context and buffers the service's members allocate while it is built:
+  `begin()` checks that they fit before building it, instead of relying on a
+  `std::bad_alloc` that the SDK's zero-byte emergency exception pool may turn
+  into `terminate()`. Nothing was started then, and `begin()` can be called
+  again. Until `begin()` the starter API takes no memory and starts no task.
 - **`loop()`** returns at once. Call it on every pass of the sketch's
   `loop()`. The sketch's task never waits for the network, the USB host, flash
   or the service.
@@ -235,10 +238,14 @@ and OTA hooks are not in `Nivalo.h` yet. A sketch that needs them uses
 
 The service task is subscribed to the task watchdog (60 s, the device's
 default) from its first pass on, and stays subscribed through device starts
-that fail. It feeds the watchdog on every pass. A claim feeds it once more
-between its two network steps, the claim exchange and the broker probe, each of
-which can block for about 45 s. So a step that hangs restarts the board
-instead of leaving USB unanswered.
+that fail. If the subscription can't be made (out of memory), the service says
+so once and tries again every second before it runs anything that can block.
+It feeds the watchdog on every pass. A claim feeds it once more between its two
+network steps. The claim exchange is limited to 40 s in total, from connecting
+to the last byte of the answer; an answer that takes longer counts as a network
+failure, and the claim is retried with the same attempt. The broker probe
+follows, at about 35 s. A step that hangs restarts the board instead of leaving
+USB unanswered.
 
 On each pass the service does the following:
 
