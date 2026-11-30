@@ -1,0 +1,22 @@
+#ifndef NIVALO_BUILD_PROFILE_H
+#define NIVALO_BUILD_PROFILE_H
+
+#include "NivaloCredentials.h"
+#include "NivaloDevice.h"
+#include "NivaloProvisioning.h"
+
+// SDK settings from this build's profile (NivaloBuildConfig.h, README "Build profile"): the
+// environment, firmware trust, firmware identity and board come from the project-wide build flags,
+// resolved inside the SDK, so nothing in the sketch can disagree with the image descriptor.
+// Settings the profile does not cover keep their values.
+
+// Claim URL of the environment, hardware name, firmware version, plain-NVS policy and the board's
+// setup button. No local developer fixture.
+void nivaloApplyBuildProfile(NivaloProvisioningConfig &config);
+
+// The claimed identity's MQTT session over TLS, with the environment's API origin and firmware
+// signing keys, the firmware version and the hardware name. The settings point into credentials,
+// which must stay unchanged while the device runs.
+void nivaloApplyBuildProfile(NivaloMqttConfig &config, const NivaloRuntimeCredentials &credentials);
+
+#endif

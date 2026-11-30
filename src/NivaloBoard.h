@@ -1,0 +1,72 @@
+#ifndef NIVALO_BOARD_H
+#define NIVALO_BOARD_H
+
+// Board profiles of the starter template (templates/platformio/platformio.ini, README "Build
+// profile"). One project-wide build flag selects a reviewed reference kit; the profile names the
+// hardware and the pins the SDK itself may use. Without a flag the SDK assumes a generic board of
+// the ESP32 family and uses no pin of its own.
+//
+//   Flag                             PlatformIO board     Hardware name        Setup button
+//   NIVALO_BOARD_FEATHER_ESP32=1     featheresp32         featheresp32         none
+//   NIVALO_BOARD_S3_DEVKITC_1_N8=1   esp32-s3-devkitc-1   esp32-s3-devkitc-1   BOOT, GPIO0, active low
+//   NIVALO_BOARD_C3_DEVKITM_1=1      esp32-c3-devkitm-1   esp32-c3-devkitm-1   BOOT, GPIO9, active low
+//   (none)                           any ESP32, S3 or C3  esp32                none
+//
+// The setup button is read only after startup (hold it 3 s to open setup), so the BOOT pin's
+// reset-time strapping is left alone. No profile turns on the SDK's status pixel: the Feather has
+// none, the S3 kit's RGB LED moved between board revisions (GPIO48, GPIO38) and the C3 kit's
+// (GPIO8) is the application's. NivaloStatusPixel.h keeps it off under a profile.
+//
+// Arduino-free: the host tests compile it.
+
+#if defined(ESP_PLATFORM)
+#include <sdkconfig.h>
+#endif
+
+#if defined(NIVALO_BOARD_FEATHER_ESP32) && NIVALO_BOARD_FEATHER_ESP32 != 1
+#error "NIVALO_BOARD_FEATHER_ESP32 selects the Feather ESP32 board profile: set it to 1 or remove it"
+#endif
+#if defined(NIVALO_BOARD_S3_DEVKITC_1_N8) && NIVALO_BOARD_S3_DEVKITC_1_N8 != 1
+#error "NIVALO_BOARD_S3_DEVKITC_1_N8 selects the ESP32-S3-DevKitC-1 board profile: set it to 1 or remove it"
+#endif
+#if defined(NIVALO_BOARD_C3_DEVKITM_1) && NIVALO_BOARD_C3_DEVKITM_1 != 1
+#error "NIVALO_BOARD_C3_DEVKITM_1 selects the ESP32-C3-DevKitM-1 board profile: set it to 1 or remove it"
+#endif
+#if defined(NIVALO_BOARD_FEATHER_ESP32) + defined(NIVALO_BOARD_S3_DEVKITC_1_N8) + defined(NIVALO_BOARD_C3_DEVKITM_1) > 1
+#error "Select one board profile: NIVALO_BOARD_FEATHER_ESP32, NIVALO_BOARD_S3_DEVKITC_1_N8 or NIVALO_BOARD_C3_DEVKITM_1"
+#endif
+
+// A profile's pins are only right on its own chip (sdkconfig.h names the build's chip).
+#if defined(CONFIG_IDF_TARGET)
+#if defined(NIVALO_BOARD_FEATHER_ESP32) && !defined(CONFIG_IDF_TARGET_ESP32)
+#error "NIVALO_BOARD_FEATHER_ESP32 is for the original ESP32 Feather (board = featheresp32), but this build is for another chip"
+#endif
+#if defined(NIVALO_BOARD_S3_DEVKITC_1_N8) && !defined(CONFIG_IDF_TARGET_ESP32S3)
+#error "NIVALO_BOARD_S3_DEVKITC_1_N8 is for the ESP32-S3-DevKitC-1 (board = esp32-s3-devkitc-1), but this build is for another chip"
+#endif
+#if defined(NIVALO_BOARD_C3_DEVKITM_1) && !defined(CONFIG_IDF_TARGET_ESP32C3)
+#error "NIVALO_BOARD_C3_DEVKITM_1 is for the ESP32-C3-DevKitM-1 (board = esp32-c3-devkitm-1), but this build is for another chip"
+#endif
+#endif
+
+#if defined(NIVALO_BOARD_FEATHER_ESP32)
+#define NIVALO_BOARD_PROFILE_SELECTED 1
+#define NIVALO_BOARD_NAME "featheresp32"
+#define NIVALO_BOARD_SETUP_BUTTON_PIN (-1)
+#elif defined(NIVALO_BOARD_S3_DEVKITC_1_N8)
+#define NIVALO_BOARD_PROFILE_SELECTED 1
+#define NIVALO_BOARD_NAME "esp32-s3-devkitc-1"
+#define NIVALO_BOARD_SETUP_BUTTON_PIN 0
+#elif defined(NIVALO_BOARD_C3_DEVKITM_1)
+#define NIVALO_BOARD_PROFILE_SELECTED 1
+#define NIVALO_BOARD_NAME "esp32-c3-devkitm-1"
+#define NIVALO_BOARD_SETUP_BUTTON_PIN 9
+#else
+#define NIVALO_BOARD_PROFILE_SELECTED 0
+#define NIVALO_BOARD_NAME "esp32"
+#define NIVALO_BOARD_SETUP_BUTTON_PIN (-1)
+#endif
+// The BOOT buttons pull their pin to ground.
+#define NIVALO_BOARD_SETUP_BUTTON_ACTIVE_LOW 1
+
+#endif

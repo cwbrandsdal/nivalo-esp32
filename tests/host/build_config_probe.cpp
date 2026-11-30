@@ -1,0 +1,200 @@
+// Build profile probes (src/NivaloBuildConfig.h, NivaloBoard.h). CMakeLists.txt compiles this file
+// once per NIVALO_PROBE_<case>: each REJECT case must fail to compile with its own message, each
+// ACCEPT case must compile and run. The macros a case defines stand in for project-wide build flags
+// (the strings with control or non-UTF-8 bytes are easier to write here than on a command line).
+
+// --- Rejected: environment, origin and trust ----------------------------------------------------
+#if defined(NIVALO_PROBE_REJECT_BOTH_ENVIRONMENTS)
+#define NIVALO_ENVIRONMENT_STAGING 1
+#define NIVALO_ENVIRONMENT_PRODUCTION 1
+#elif defined(NIVALO_PROBE_REJECT_ENVIRONMENT_ZERO)
+#define NIVALO_ENVIRONMENT_PRODUCTION 0
+#elif defined(NIVALO_PROBE_REJECT_ORIGIN_OF_OTHER_ENVIRONMENT)
+#define NIVALO_API_ORIGIN "https://iot-api.nivalo.io"
+#elif defined(NIVALO_PROBE_REJECT_CUSTOM_ORIGIN)
+#define NIVALO_ENVIRONMENT_PRODUCTION 1
+#define NIVALO_API_ORIGIN "https://iot-api.nivalo.io/"
+#elif defined(NIVALO_PROBE_REJECT_CLAIM_URL_OF_OTHER_ENVIRONMENT)
+#define NIVALO_ENVIRONMENT_PRODUCTION 1
+#define NIVALO_DEVICE_CLAIM_URL "https://iot-api-staging.nivalo.io/v1/device-claims/exchange"
+#elif defined(NIVALO_PROBE_REJECT_LOCAL_KEY)
+#define NIVALO_FIRMWARE_PREVIOUS_KEY_ID "nivalo-prod-2026-11"
+#elif defined(NIVALO_PROBE_REJECT_PREVIOUS_KEY_WITHOUT_PEM)
+#define NIVALO_TRUST_STAGING_PREVIOUS_KEY_ID "staging-0000000000000000"
+#elif defined(NIVALO_PROBE_REJECT_PREVIOUS_KEY_DUPLICATE_ID)
+#define NIVALO_TRUST_PRODUCTION_PREVIOUS_KEY_ID "nivalo-prod-2026-11"
+#define NIVALO_TRUST_PRODUCTION_PREVIOUS_PUBLIC_KEY_PEM "-----BEGIN PUBLIC KEY-----\nAA==\n-----END PUBLIC KEY-----\n"
+#elif defined(NIVALO_PROBE_REJECT_PREVIOUS_KEY_TEST_ID)
+#define NIVALO_TRUST_STAGING_PREVIOUS_KEY_ID "test-staging"
+#define NIVALO_TRUST_STAGING_PREVIOUS_PUBLIC_KEY_PEM "-----BEGIN PUBLIC KEY-----\nAA==\n-----END PUBLIC KEY-----\n"
+#elif defined(NIVALO_PROBE_REJECT_PREVIOUS_KEY_NOT_PEM)
+#define NIVALO_TRUST_STAGING_PREVIOUS_KEY_ID "staging-0000000000000000"
+#define NIVALO_TRUST_STAGING_PREVIOUS_PUBLIC_KEY_PEM "AA=="
+
+// --- Rejected: firmware identity ---------------------------------------------------------------
+#elif defined(NIVALO_PROBE_REJECT_PRODUCT_UPPERCASE)
+#define NIVALO_PRODUCT_ID "0B6F3C1E-8F0A-4D2B-9C3E-5A7D1F2E4B6C"
+#define NIVALO_SECURITY_VERSION 1
+#elif defined(NIVALO_PROBE_REJECT_PRODUCT_ZERO)
+#define NIVALO_PRODUCT_ID "00000000-0000-0000-0000-000000000000"
+#define NIVALO_SECURITY_VERSION 1
+#elif defined(NIVALO_PROBE_REJECT_PRODUCT_NOT_UUID)
+#define NIVALO_PRODUCT_ID "0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6"
+#define NIVALO_SECURITY_VERSION 1
+#elif defined(NIVALO_PROBE_REJECT_PRODUCT_WITHOUT_VERSION)
+#define NIVALO_PRODUCT_ID "0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c"
+#elif defined(NIVALO_PROBE_REJECT_PRODUCT_VERSION_ZERO)
+#define NIVALO_PRODUCT_ID "0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c"
+#define NIVALO_SECURITY_VERSION 0
+#elif defined(NIVALO_PROBE_REJECT_VERSION_WITHOUT_PRODUCT)
+#define NIVALO_SECURITY_VERSION 3
+#elif defined(NIVALO_PROBE_REJECT_VERSION_TOO_LARGE)
+#define NIVALO_PRODUCT_ID "0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c"
+#define NIVALO_SECURITY_VERSION 2147483648
+#elif defined(NIVALO_PROBE_REJECT_VERSION_NEGATIVE)
+#define NIVALO_PRODUCT_ID "0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c"
+#define NIVALO_SECURITY_VERSION -1
+#elif defined(NIVALO_PROBE_REJECT_VERSION_FRACTION)
+#define NIVALO_PRODUCT_ID "0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c"
+#define NIVALO_SECURITY_VERSION 1.5
+
+// --- Rejected: firmware version, hardware name, storage ----------------------------------------
+#elif defined(NIVALO_PROBE_REJECT_FIRMWARE_VERSION_EMPTY)
+#define NIVALO_IOT_FIRMWARE_VERSION ""
+#elif defined(NIVALO_PROBE_REJECT_FIRMWARE_VERSION_TOO_LONG)
+// 65 bytes.
+#define NIVALO_IOT_FIRMWARE_VERSION "1234567890123456789012345678901234567890123456789012345678901234" "5"
+#elif defined(NIVALO_PROBE_REJECT_FIRMWARE_VERSION_LEADING_SPACE)
+#define NIVALO_IOT_FIRMWARE_VERSION " 1.0.0"
+#elif defined(NIVALO_PROBE_REJECT_FIRMWARE_VERSION_CONTROL)
+#define NIVALO_IOT_FIRMWARE_VERSION "1.0.0\t"
+#elif defined(NIVALO_PROBE_REJECT_FIRMWARE_VERSION_NOT_UTF8)
+#define NIVALO_IOT_FIRMWARE_VERSION "1.0.0-\xC3"
+#elif defined(NIVALO_PROBE_REJECT_HARDWARE_NAME_TRAILING_SPACE)
+#define NIVALO_IOT_HARDWARE_NAME "my-board "
+#elif defined(NIVALO_PROBE_REJECT_PLAINTEXT_NVS_TWO)
+#define NIVALO_ALLOW_PLAINTEXT_NVS 2
+
+// --- Rejected: board profile -------------------------------------------------------------------
+#elif defined(NIVALO_PROBE_REJECT_TWO_BOARDS)
+#define NIVALO_BOARD_S3_DEVKITC_1_N8 1
+#define NIVALO_BOARD_C3_DEVKITM_1 1
+#elif defined(NIVALO_PROBE_REJECT_BOARD_ZERO)
+#define NIVALO_BOARD_C3_DEVKITM_1 0
+#elif defined(NIVALO_PROBE_REJECT_BOARD_ON_OTHER_CHIP)
+#define CONFIG_IDF_TARGET "esp32c3"
+#define CONFIG_IDF_TARGET_ESP32C3 1
+#define NIVALO_BOARD_FEATHER_ESP32 1
+
+// --- Accepted ----------------------------------------------------------------------------------
+#elif defined(NIVALO_PROBE_ACCEPT_DEFAULTS)
+// A generic board, unbound staging, strict storage.
+#define EXPECT_PRODUCTION 0
+#define EXPECT_HARDWARE_NAME "esp32"
+#define EXPECT_FIRMWARE_VERSION "0.0.0-dev"
+#define EXPECT_PRODUCT_ID ""
+#define EXPECT_SECURITY_VERSION 0
+#define EXPECT_PLAINTEXT_NVS 0
+#define EXPECT_SETUP_BUTTON_PIN (-1)
+#elif defined(NIVALO_PROBE_ACCEPT_STAGING_FEATHER_USB_ONLY)
+#define CONFIG_IDF_TARGET "esp32"
+#define CONFIG_IDF_TARGET_ESP32 1
+#define NIVALO_ENVIRONMENT_STAGING 1
+#define NIVALO_API_ORIGIN "https://iot-api-staging.nivalo.io"
+#define NIVALO_ALLOW_PLAINTEXT_NVS 1
+#define NIVALO_BOARD_FEATHER_ESP32 1
+#define EXPECT_PRODUCTION 0
+#define EXPECT_HARDWARE_NAME "featheresp32"
+#define EXPECT_FIRMWARE_VERSION "0.0.0-dev"
+#define EXPECT_PRODUCT_ID ""
+#define EXPECT_SECURITY_VERSION 0
+#define EXPECT_PLAINTEXT_NVS 1
+#define EXPECT_SETUP_BUTTON_PIN (-1)
+#elif defined(NIVALO_PROBE_ACCEPT_PRODUCTION_S3_BOUND)
+#define CONFIG_IDF_TARGET "esp32s3"
+#define CONFIG_IDF_TARGET_ESP32S3 1
+#define NIVALO_ENVIRONMENT_PRODUCTION 1
+#define NIVALO_DEVICE_CLAIM_URL "https://iot-api.nivalo.io/v1/device-claims/exchange"
+#define NIVALO_PRODUCT_ID "0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c"
+#define NIVALO_SECURITY_VERSION 2147483647
+#define NIVALO_IOT_FIRMWARE_VERSION "1.2.0 \xC3\xA9t\xC3\xA9"
+#define NIVALO_ALLOW_PLAINTEXT_NVS 1
+#define NIVALO_BOARD_S3_DEVKITC_1_N8 1
+#define EXPECT_PRODUCTION 1
+#define EXPECT_HARDWARE_NAME "esp32-s3-devkitc-1"
+#define EXPECT_FIRMWARE_VERSION "1.2.0 \xC3\xA9t\xC3\xA9"
+#define EXPECT_PRODUCT_ID "0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c"
+#define EXPECT_SECURITY_VERSION 2147483647
+#define EXPECT_PLAINTEXT_NVS 1
+#define EXPECT_SETUP_BUTTON_PIN 0
+#elif defined(NIVALO_PROBE_ACCEPT_STAGING_C3_BOUND_ROTATION)
+// A staging rotation in progress: the previous key is trusted after the current one.
+#define CONFIG_IDF_TARGET "esp32c3"
+#define CONFIG_IDF_TARGET_ESP32C3 1
+#define NIVALO_TRUST_STAGING_PREVIOUS_KEY_ID "staging-0000000000000000"
+#define NIVALO_TRUST_STAGING_PREVIOUS_PUBLIC_KEY_PEM "-----BEGIN PUBLIC KEY-----\nAA==\n-----END PUBLIC KEY-----\n"
+#define NIVALO_PRODUCT_ID "0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c"
+#define NIVALO_SECURITY_VERSION 1
+#define NIVALO_IOT_HARDWARE_NAME "kitchen-c3"
+#define NIVALO_BOARD_C3_DEVKITM_1 1
+#define EXPECT_PRODUCTION 0
+#define EXPECT_PREVIOUS_KEY_ID "staging-0000000000000000"
+#define EXPECT_HARDWARE_NAME "kitchen-c3"
+#define EXPECT_FIRMWARE_VERSION "0.0.0-dev"
+#define EXPECT_PRODUCT_ID "0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c"
+#define EXPECT_SECURITY_VERSION 1
+#define EXPECT_PLAINTEXT_NVS 0
+#define EXPECT_SETUP_BUTTON_PIN 9
+#else
+#error "Select a probe: NIVALO_PROBE_REJECT_* or NIVALO_PROBE_ACCEPT_*"
+#endif
+
+#include "NivaloBuildConfig.h"
+
+#if defined(EXPECT_PRODUCTION)
+#include <cstdio>
+#include <cstring>
+
+int main()
+{
+    int failures = 0;
+    const auto expect = [&failures](bool condition, const char *what) {
+        if (!condition)
+        {
+            std::printf("FAIL %s\n", what);
+            failures++;
+        }
+    };
+#if EXPECT_PRODUCTION
+    expect(std::strcmp(NIVALO_BUILD_ENVIRONMENT, "production") == 0, "environment");
+    expect(std::strcmp(NIVALO_BUILD_API_ORIGIN, "https://iot-api.nivalo.io") == 0, "API origin");
+    expect(std::strcmp(NIVALO_BUILD_CLAIM_URL, "https://iot-api.nivalo.io/v1/device-claims/exchange") == 0, "claim URL");
+    const char *currentKeyId = NIVALO_TRUST_PRODUCTION_CURRENT_KEY_ID;
+    const char *currentPem = NIVALO_TRUST_PRODUCTION_CURRENT_PUBLIC_KEY_PEM;
+#else
+    expect(std::strcmp(NIVALO_BUILD_ENVIRONMENT, "staging") == 0, "environment");
+    expect(std::strcmp(NIVALO_BUILD_API_ORIGIN, "https://iot-api-staging.nivalo.io") == 0, "API origin");
+    expect(std::strcmp(NIVALO_BUILD_CLAIM_URL, "https://iot-api-staging.nivalo.io/v1/device-claims/exchange") == 0,
+           "claim URL");
+    const char *currentKeyId = NIVALO_TRUST_STAGING_CURRENT_KEY_ID;
+    const char *currentPem = NIVALO_TRUST_STAGING_CURRENT_PUBLIC_KEY_PEM;
+#endif
+    expect(std::strcmp(NIVALO_BUILD_CURRENT_KEY_ID, currentKeyId) == 0 &&
+               std::strcmp(NIVALO_BUILD_CURRENT_PUBLIC_KEY_PEM, currentPem) == 0,
+           "the environment's current key");
+#if defined(EXPECT_PREVIOUS_KEY_ID)
+    expect(NivaloBuild::FirmwareSigningKeyCount == 2U && std::strcmp(NIVALO_BUILD_PREVIOUS_KEY_ID, EXPECT_PREVIOUS_KEY_ID) == 0,
+           "the previous key during a rotation");
+#else
+    expect(NivaloBuild::FirmwareSigningKeyCount == 1U, "one key outside a rotation");
+#endif
+    expect(std::strcmp(NIVALO_BUILD_HARDWARE_NAME, EXPECT_HARDWARE_NAME) == 0, "hardware name");
+    expect(std::strcmp(NIVALO_BUILD_FIRMWARE_VERSION, EXPECT_FIRMWARE_VERSION) == 0, "firmware version");
+    expect(std::strcmp(NIVALO_BUILD_PRODUCT_ID, EXPECT_PRODUCT_ID) == 0, "product ID");
+    expect((long long)(NIVALO_BUILD_SECURITY_VERSION) == (long long)(EXPECT_SECURITY_VERSION), "security version");
+    expect(NIVALO_BUILD_ALLOW_PLAINTEXT_NVS == EXPECT_PLAINTEXT_NVS, "plain-NVS policy");
+    expect(NIVALO_BOARD_SETUP_BUTTON_PIN == EXPECT_SETUP_BUTTON_PIN && NIVALO_BOARD_SETUP_BUTTON_ACTIVE_LOW == 1,
+           "setup button");
+    return failures == 0 ? 0 : 1;
+}
+#endif

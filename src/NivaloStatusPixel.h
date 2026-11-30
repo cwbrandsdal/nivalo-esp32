@@ -3,8 +3,20 @@
 
 #include <Arduino.h>
 
+#include "NivaloBoard.h"
+
+// A board profile (NivaloBoard.h) has no status pixel unless the build turns one on with its pin.
+// Without a profile the pixel stays on GPIO27 by default, as before.
 #ifndef NIVALO_STATUS_NEOPIXEL_ENABLED
+#if NIVALO_BOARD_PROFILE_SELECTED
+#define NIVALO_STATUS_NEOPIXEL_ENABLED 0
+#else
 #define NIVALO_STATUS_NEOPIXEL_ENABLED 1
+#endif
+#endif
+
+#if NIVALO_STATUS_NEOPIXEL_ENABLED && NIVALO_BOARD_PROFILE_SELECTED && !defined(NIVALO_STATUS_NEOPIXEL_PIN)
+#error "The board profile has no status pixel: set NIVALO_STATUS_NEOPIXEL_PIN to the pixel's GPIO, or NIVALO_STATUS_NEOPIXEL_ENABLED=0"
 #endif
 
 #ifndef NIVALO_STATUS_NEOPIXEL_PIN

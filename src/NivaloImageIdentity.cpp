@@ -1,6 +1,6 @@
 // The image descriptor of this firmware build (specs/cloud-mqtt-v1.1.md sections 11.2-11.4).
 //
-// Set per environment at build time:
+// Set per environment at build time, both or neither (NivaloBuildConfig.h checks them):
 //   -DNIVALO_PRODUCT_ID=\"<product UUID>\"   staging and production use different product IDs
 //   -DNIVALO_SECURITY_VERSION=<1..2147483647> raise it with every release
 // Without a product ID every OTA job is rejected.
@@ -9,19 +9,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "NivaloBuildConfig.h"
 #include "NivaloOtaPolicy.h"
-
-#ifndef NIVALO_PRODUCT_ID
-#define NIVALO_PRODUCT_ID ""
-#endif
-#ifndef NIVALO_SECURITY_VERSION
-#define NIVALO_SECURITY_VERSION 0
-#endif
-
-static_assert(sizeof(NIVALO_PRODUCT_ID) == 1U || sizeof(NIVALO_PRODUCT_ID) == 37U,
-              "NIVALO_PRODUCT_ID must be empty or a canonical UUID");
-static_assert((unsigned long long)(NIVALO_SECURITY_VERSION) <= 2147483647ULL,
-              "NIVALO_SECURITY_VERSION must be at most 2147483647");
 
 struct NivaloImageDescriptorLayout
 {
@@ -36,13 +25,13 @@ namespace
 {
 #define NIVALO_IMAGE_MAGIC 0x4E, 0x56, 0x4C, 0x4F, 0xD3, 0x9A, 0x2B, 0xE1, 0x77, 0x05, 0xC6, 0x8F, 0x31, 0xB4, 0x6D, 0x10
 constexpr uint8_t Magic[16] = {NIVALO_IMAGE_MAGIC};
-constexpr uint32_t Version = (uint32_t)(NIVALO_SECURITY_VERSION);
+constexpr uint32_t Version = (uint32_t)(NIVALO_BUILD_SECURITY_VERSION);
 
 constexpr uint32_t step(uint32_t hash, uint8_t byte) { return (uint32_t)((hash ^ byte) * 16777619ULL); }
 
 constexpr uint8_t productByte(size_t index)
 {
-    return index < sizeof(NIVALO_PRODUCT_ID) - 1U ? (uint8_t)NIVALO_PRODUCT_ID[index] : (uint8_t)0U;
+    return index < sizeof(NIVALO_BUILD_PRODUCT_ID) - 1U ? (uint8_t)NIVALO_BUILD_PRODUCT_ID[index] : (uint8_t)0U;
 }
 
 constexpr uint8_t descriptorByte(size_t index)
@@ -63,7 +52,7 @@ constexpr uint32_t Check = checkOf(2166136261UL, 0U);
 extern const NivaloImageDescriptorLayout nivaloImageDescriptor;
 __attribute__((used)) const NivaloImageDescriptorLayout nivaloImageDescriptor = {
     {NIVALO_IMAGE_MAGIC},
-    NIVALO_PRODUCT_ID,
+    NIVALO_BUILD_PRODUCT_ID,
     {(uint8_t)(Version & 0xFFU), (uint8_t)((Version >> 8U) & 0xFFU), (uint8_t)((Version >> 16U) & 0xFFU),
      (uint8_t)((Version >> 24U) & 0xFFU)},
     {(uint8_t)(Check & 0xFFU), (uint8_t)((Check >> 8U) & 0xFFU), (uint8_t)((Check >> 16U) & 0xFFU),
