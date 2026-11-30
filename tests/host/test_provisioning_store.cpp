@@ -807,10 +807,12 @@ void manualProvisionFields()
                 accepted.mqttClientId == "device-client" && accepted.mqttUsername == "device-user" &&
                 accepted.mqttPassword == "0123456789abcdef",
             "a valid manual provision was refused or copied wrong");
-    // kitchen\u0000guest decodes to 13 bytes; its 7-byte prefix alone would be a valid SSID.
+    // kitchen\u0000guest decodes to 13 bytes. In each case the prefix before the NUL is itself a
+    // valid value (an SSID; an 8-byte Wi-Fi password; a 16-byte MQTT password), so only reading the
+    // whole decoded field refuses it.
     const char *withNul[][3] = {{"kitchen\\u0000guest", "12345678", "0123456789abcdef"},
-                                {"kitchen", "1234\\u00005678", "0123456789abcdef"},
-                                {"kitchen", "12345678", "01234567\\u000089abcdef"}};
+                                {"kitchen", "12345678\\u0000tail", "0123456789abcdef"},
+                                {"kitchen", "12345678", "0123456789abcdef\\u0000tail"}};
     for (size_t index = 0U; index < sizeof(withNul) / sizeof(withNul[0]); ++index)
     {
         NivaloRuntimeCredentials refused;
