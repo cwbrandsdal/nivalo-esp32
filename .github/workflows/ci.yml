@@ -78,8 +78,8 @@ jobs:
             platformio-6.1.19-${{ runner.os }}-
       - name: Share compiled objects between PlatformIO builds
         run: echo "PLATFORMIO_BUILD_CACHE_DIR=$HOME/.platformio/build-cache" >> "$GITHUB_ENV"
-      - name: Build standalone example (staging and production, production for the ESP32-S3 board)
-        run: pio run --project-dir examples/Esp32Only --environment featheresp32 --environment featheresp32-production --environment hlg-esp-controller-production
+      - name: Build standalone example (Feather staging and production, ESP32-S3 dev kit staging)
+        run: pio run --project-dir examples/Esp32Only --environment featheresp32 --environment featheresp32-production --environment esp32-s3-devkitc-1
       - name: Build ESP32-STM32 bridge example
         run: pio run --project-dir examples/Esp32Stm32Bridge --environment featheresp32
       - name: Build and inspect the starter template (Feather product-bound, ESP32-S3 and ESP32-C3 USB-only)

@@ -166,10 +166,21 @@ environment never installs on a device of the other. The `Esp32Only` example
 builds staging in `featheresp32` (product `064c6fb6-a7f6-4646-87e3-5df87e8634f1`,
 `https://iot-api-staging.nivalo.io`) and production in `featheresp32-production`
 (product `66f13a6e-6d3c-48ef-845c-86f18297e55b`, `https://iot-api.nivalo.io`).
-`hlg-esp-controller` and `hlg-esp-controller-production` build the same two
-images for the owner's hlg-esp-controller board (ESP32-S3-WROOM-1-N8R2, 8 MB
-flash, native USB-Serial/JTAG console): the status NeoPixel is off, `setLed`
-drives the board's LED on GPIO2 and the relay and dimming pins are not touched.
+`esp32-s3-devkitc-1` builds a staging image for an Espressif
+ESP32-S3-DevKitC-1 with 8 MB quad flash. It is a USB and CI build only, not for
+OTA releases: it shares `featheresp32`'s firmware product ID and security
+version, and the signer accepts one binary per product and version. Flash and
+monitor it on the port marked USB (the S3's native USB-Serial/JTAG port, which
+also carries `Serial`). `setLed` drives the kit's RGB LED through
+`LED_BUILTIN`, and the SDK's status NeoPixel is off so that LED has one
+driver. That is the LED on GPIO48 of the original board revision. Revision 1.1
+kits have the RGB LED on GPIO38, so on them this example's `setLed` lights
+nothing. On a v1.1 kit with the same 8 MB quad flash the rest of the firmware
+works; Espressif also sells v1.1 kits with octal flash, which this profile
+doesn't target. Using the onboard LED of a v1.1 kit takes a board variant with
+the LED on GPIO38 and that firmware's own product ID: an image signed for one
+product never installs on the other, so a build for one revision can't move
+`setLed` to the wrong pin on the other.
 These product IDs must be registered with the matching platform environment.
 Raise `security_version` in `platformio.ini` with every release.
 
@@ -306,8 +317,8 @@ encryption with an `nvs_keys` partition under flash encryption; the flash
 encryption eFuse alone does not count), unless `allowPlaintextNvs` is set.
 `storageProtected()` reports which one is in use.
 
-**The owner's boards use plain NVS.** They are stock original ESP32 Feathers
-and the ESP32-S3 hlg-esp-controller, all without flash encryption, and the
+**The example's boards use plain NVS.** Stock original ESP32 Feathers and the
+ESP32-S3-DevKitC-1 run without flash encryption, and the
 Arduino-ESP32 2.0.17 prebuilt SDK cannot encrypt NVS at all, so the `Esp32Only` staging and production environments
 and the starter template build with `NIVALO_ALLOW_PLAINTEXT_NVS=1`. Anyone with physical access to a unit
 can read the Wi-Fi password, the MQTT credentials and the claim proof key from
@@ -429,7 +440,7 @@ boot, one line each time the phase changes, and the next step whenever a person
 has to act. A fresh board claimed over USB, then an OTA update:
 
 ```text
-Nivalo library 0.2.0 | firmware 0.3.1 | hlg-esp-controller | ESP32-S3 | production
+Nivalo library 0.2.0 | firmware 0.3.1 | esp32-standalone | ESP32-D0WDQ6 | production
 Nivalo product 66f13a6e-6d3c-48ef-845c-86f18297e55b | security version 2 | credentials in plain NVS (readable with physical access)
 Nivalo setup: not claimed, and no setup code is stored, so the setup Wi-Fi is off. Next: nivalo device setup-code --port <port>, or claim over USB: nivalo device claim --port <port>
 Nivalo claim: claim request received over USB
@@ -1114,7 +1125,7 @@ suite against the pinned protocol commit (`NIVALO_PROTOCOL_REF`), the claim and
 DAP provenance checks, the Python tooling tests, Arduino Lint (specification),
 and cached PlatformIO builds of the standalone example (`featheresp32` staging
 and `featheresp32-production`, each with its trust anchor, and the ESP32-S3
-`hlg-esp-controller-production`), of the bridge
+staging build `esp32-s3-devkitc-1`), of the bridge
 (`featheresp32`) and of the starter template (the Feather product-bound, the
 S3 and C3 kits USB-only, each image inspected with
 `scripts/inspect_firmware_image.py`). The PlatformIO cache also keeps
