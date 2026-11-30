@@ -14,6 +14,7 @@ independent partition fingerprint procedure are documented in
 
 ```text
 src/
+  Nivalo.h / Nivalo.cpp                starter API: the Nivalo object and its service task
   NivaloDevice.h / NivaloDevice*.cpp   Arduino facade: session, uplinks, downlink inbox, OTA install
   NivaloDeviceStore.*                  durable protocol state (NVS namespace nivalo-dev)
   NivaloProvisioning.*                 setup access point, claim, CLI serial provisioning
@@ -31,6 +32,8 @@ src/
   NivaloUplink.*      envelope, availability, ACK, telemetry batch, event, state builders
   NivaloBuildConfig.h, NivaloBoard.h  the build profile: environment, identity, board (checked while building)
   NivaloFirmwareTrust.*  release firmware-signing public keys per environment
+  NivaloServicePolicy.h  when the starter API's service starts its device or restarts the board
+  NivaloMailbox.h     bounded mailbox between the sketch's task and the service
   -- Arduino --
   NivaloBuildProfile.*  the build profile as provisioning and MQTT settings
   NivaloLink*, NivaloOta.*, NivaloStatusPixel.*  bridge transport, pins, status LED
@@ -134,8 +137,8 @@ pixel) from the profile.
 ### Starter template
 
 `templates/platformio/` is the PlatformIO project for the three reference kits:
-`platformio.ini` with one environment per kit, `src/main.cpp` (for now a sketch
-on `NivaloDevice` that claims the board and keeps it online), and `nivalo.json`
+`platformio.ini` with one environment per kit, `src/main.cpp` (Hello, the
+two-line sketch of "Starter API"), and `nivalo.json`
 (`{"board":"featheresp32","libraries":[]}`), the board and libraries an
 exported project names. It is rendered before it builds: the console's product
 snippet, Nivalo Build and `scripts/render_template.py` replace the three
@@ -183,6 +186,113 @@ checks a build before anyone flashes it: an application image for that chip,
 exactly one image descriptor with the expected identity, and two OTA slots that
 each fit the image.
 
+## Starter API (`Nivalo.h`)
+
+A standalone sketch on a build profile needs only the global `Nivalo` object.
+The starter template's `src/main.cpp` is this sketch, Hello:
+
+```cpp
+#include <Nivalo.h>
+
+void setup() { Nivalo.begin(); }
+void loop() { Nivalo.loop(); }
+```
+
+It claims the board (over USB with `nivalo device claim`, or on the setup
+access point), comes online, reconnects and reports its health in the free
+availability heartbeat. It sends no billed messages. The console banner says
+where the credentials are: in encrypted NVS, in plain NVS, or not stored
+because the build requires encrypted NVS. In that last case a claim is refused,
+and USB identification still answers. Functions, variables, readings, events
+and OTA hooks are not in `Nivalo.h` yet. A sketch that needs them uses
+`NivaloDevice` directly.
+
+- **`begin()`** starts `Serial` at 115200 (the CLI's rate) and one FreeRTOS
+  task, `nivalo`, with 24 KB of stack, at priority 1 like the Arduino loop
+  task, on either core. The task runs `NivaloProvisioning` and `NivaloDevice`
+  with the build profile (`nivaloApplyBuildProfile()`), and the console reports
+  what they do. `begin()` returns at once. `true` means the task runs, even
+  while the board is unclaimed or offline. A second `begin()` returns `true`
+  and starts nothing. `false` means that the service (about 31 KB) or its
+  task's stack did not fit in the heap. Nothing was started then, and
+  `begin()` can be called again. Until `begin()` the starter API takes no
+  memory and starts no task.
+- **Resource failures at boot restart the board.** That's an acceptable
+  recovery for an IoT device, so the SDK doesn't second-guess Arduino-ESP32's
+  drivers. `Serial.begin()` runs once, the ordinary way. An allocation that
+  fails while the service is built restarts the board: `WiFiClientSecure`'s
+  TLS context uses a throwing `new`. So does a task watchdog that can't watch
+  the service task, about a second after a console line says so. The SDK
+  avoids hangs with a generous watchdog, and it never corrupts or crosses a
+  device identity.
+- **`loop()`** returns at once. Call it on every pass of the sketch's
+  `loop()`. The sketch's task never waits for the network, the USB host, flash
+  or the service.
+- **`connected()`** is what the service saw on its last pass: a confirmed MQTT
+  session with a valid clock. Use it for display or sampling, never as
+  permission to switch an output, because the session can end the moment
+  after. While the service is blocked, it keeps its last value. A connection
+  attempt can block for about 45 s, an OTA update for its whole download.
+- **`Serial` belongs to the service.** The service reads it for the CLI and
+  writes the console and CLI replies there. The sketch must not read `Serial`,
+  and text it writes there can land inside a console line or a CLI reply.
+- **One owner per SDK object.** Don't combine `Nivalo` with a
+  `NivaloProvisioning` or `NivaloDevice` of the sketch's own. Call `Nivalo`'s
+  methods from the sketch's task (`setup()` and `loop()`).
+
+The service task is subscribed to the task watchdog from its first pass on,
+with a generous 120 s, which its device uses as well. Arduino-ESP32 2.0.17 has
+one timeout for every watched task. The subscription survives device starts
+that fail. It's fed on every pass, so only a hang resets the board, and USB
+doesn't go unanswered forever. A claim feeds it once more between its two
+network steps, so a sketch that watches its own provisioning task at 60 s
+isn't reset either. The steps are:
+
+- the claim exchange, limited to 40 s from connecting to the last byte of the
+  answer;
+- the broker probe after it, which takes about 35 s at most.
+
+An answer that takes longer than 40 s counts as a network failure, and the
+claim is retried with the same attempt. Connecting and the TLS handshake have
+their own timeouts. A DNS lookup that never ends is left to the watchdog.
+
+On each pass the service does the following:
+
+1. It runs provisioning's loop. That loop keeps answering USB identification
+   even when provisioning refused to start (encrypted NVS required, an
+   unreadable record).
+2. Once provisioning is ready, it starts the device with its own copy of the
+   MQTT identity, because the device keeps pointers into the CA text. A start
+   that failed for a temporary reason is tried again after 30 s. A permanent
+   failure is tried again only once provisioning holds other credentials than
+   the failed start used, or after a restart; a Wi-Fi outage alone doesn't
+   retry it. A running device is never started again.
+3. It restarts the board when the stored credentials may no longer be the ones
+   in RAM, or when provisioning's credentials stop being the running device's.
+   Both happen when USB provisioning writes new credentials, whether its
+   transaction finishes or fails after switching them. The device is not looped
+   again, its session ends, and the board restarts within about 100 ms, so no
+   pass runs on credentials that are no longer stored. The restart reads the
+   stored credentials back and finishes or retries an unfinished transaction.
+   A Wi-Fi change keeps the identity and the session.
+4. It loops the device and publishes `connected()`.
+
+Then it sleeps until the next tick (1 ms), so the idle task runs. On the
+single-core C3 the sketch's task also runs in between. While both tasks have
+work there, they take turns of one tick.
+
+Each time the session comes online, the console prints the task's stack and
+heap low-water marks. By then the claim's and the broker's TLS handshakes have
+both run:
+
+```text
+Nivalo service: <n> of 24576 stack bytes never used; lowest free heap since boot <n> bytes, largest block now <n>
+```
+
+A request from the CLI silences the console on that port until the board
+restarts, and a USB claim does not restart it. After a claim over USB, reset
+the board to see the line on the next boot's first connection. That figure
+doesn't include the claim's own HTTPS exchange.
 ## Configuration
 
 Copy the example config in an example project:
@@ -193,8 +303,8 @@ Copy-Item .\include\nivalo_config.example.h .\include\nivalo_config.h
 
 `include/nivalo_config.h` is ignored by git because it contains device credentials.
 
-New sketches should construct `NivaloDeviceConfig` and call `device.begin(config)`.
-It combines MQTT, pin-map, optional secondary UART, watchdog, NTP, and buffering
+A sketch that needs more than the starter API constructs `NivaloDeviceConfig`
+and calls `device.begin(config)`. It combines MQTT, pin-map, optional secondary UART, watchdog, NTP, and buffering
 settings. `begin` returns `false` when the device cannot run a session, for
 example when its boot counter is missing (re-claim the device).
 
@@ -1157,7 +1267,10 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   capitals, once normalized, passes every check the claim exchange makes, and
   that a claim URL whose copy can't be allocated stops the start before NVS
   (the restart resumes the pending claim, which boot recovery on an empty URL
-  would discard);
+  would discard); and that USB provisioning reports writing the stored
+  credentials whenever it reached the commit, also when the selector write or
+  a later step failed and the credentials in RAM stayed the old ones, and not
+  when only the stage write failed;
 - `nivalo_console_cli_tests`: the console and CLI responses on one shared,
   backpressured port (128 and 256 bytes of room): every console write is one
   whole line of at most 128 bytes, no console byte precedes a response on its
@@ -1193,7 +1306,19 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   (`compile_must_fail.cmake`);
 - `nivalo_firmware_trust_tests`: every key in `src/NivaloFirmwareTrust.cpp`,
   current and previous, is an ECDSA P-256 public key the device's mbedtls
-  parses, with a unique key ID.
+  parses, with a unique key ID;
+- `nivalo_service_tests`: when the starter API's service starts its device (not
+  before provisioning is ready, never twice, temporary failures again after
+  30 s across the `millis()` wrap, permanent ones only with other credentials,
+  never after a Wi-Fi outage alone). It restarts the board when another
+  identity replaces the running one, ready or not, and whenever USB
+  provisioning wrote the stored credentials, before or after a start. Every
+  MQTT credential and the port are part of that identity and a Wi-Fi change is
+  not, and the service's copy holds no Wi-Fi credentials, proof key or claim
+  receipt. The bounded mailbox refuses
+  when full without overwriting, gives each record whole, once and in order
+  across the counter wrap, `discard()` drops only what was posted before it,
+  and between two threads 200,000 records arrive whole and in order.
 
 The execution tests also cover asynchronous completion tokens, correctly
 rounded argument numbers, the order of arming, the final clock reading and the
