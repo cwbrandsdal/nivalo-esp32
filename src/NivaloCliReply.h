@@ -2,18 +2,19 @@
 #define NIVALO_CLI_REPLY_H
 
 // The provisioning CLI's replies on its port, without Arduino so the host tests run them on a port
-// that cuts writes short (NivaloProvisioning.cpp is the device's use).
+// that loses bytes (NivaloProvisioning.cpp is the device's use).
 //
-// - A reply is one line, its JSON and "\n", in one write. Arduino-ESP32's ports take a prefix of
-//   what a write gives them, so the host gets a reply whole or cut off, never with a piece missing
-//   from its middle. (serializeJson() straight to the port writes it a piece at a time, and USB
-//   Serial/JTAG drops any piece it has no room for within 100 ms.)
-// - A port that takes less than all of a reply (USB Serial/JTAG while the host is not reading)
-//   leaves that reply's line open, so the next reply starts with "\n". The cut reply is then a line
-//   of its own, which the CLI skips (it is not JSON, or it answers a request no longer waited for),
-//   and the next reply is a whole line again: a cut reply costs only itself.
-// - Nothing else is written to the port while its line is open: the console writes nothing there
-//   once a CLI request has started on it (NivaloConsoleQueue.h), and every reply answers one.
+// - A reply is "\n", its JSON and "\n", in one write. The leading "\n" ends whatever the port left
+//   of anything before it, so every reply is a line of its own; the CLI skips the empty line.
+// - USB Serial/JTAG (HWCDC, Arduino-ESP32 2.0.17) loses bytes while the host is not reading: a
+//   write keeps what fits in its 256-byte buffer, a write while it thinks the host is gone drops the
+//   oldest queued bytes for the new ones, and a flush() that gets no progress drops everything
+//   queued. What a write returns says nothing about the bytes it reported written and later lost,
+//   so no reply can rely on how the one before it ended. A reply that lost bytes is a line the CLI
+//   skips (it does not parse, or it carries another request's ID) or, mostly, refuses by its field
+//   checks; a line has no checksum.
+// - Nothing else is written to the port between replies: the console writes nothing there once a
+//   CLI request has started on it (NivaloConsoleQueue.h), and every reply answers one.
 
 #include <ArduinoJson.h>
 #include <stddef.h>
@@ -26,32 +27,21 @@ public:
     static const size_t Capacity = 256U;
 
     // Writes reply as one line to port (anything with size_t write(const uint8_t *, size_t)). False
-    // when the port took less than all of it, or (never for the CLI's replies) it does not fit, in
-    // which case nothing is written.
+    // when the port reported taking less than all of it, or (never for the CLI's replies) it does
+    // not fit, in which case nothing is written.
     template <typename Port>
-    bool write(Port &port, JsonVariantConst reply)
+    static bool write(Port &port, JsonVariantConst reply)
     {
         char frame[Capacity];
-        size_t length = 0U;
-        if (_open) frame[length++] = '\n';
+        frame[0] = '\n';
         // The JSON, then its "\n".
-        const size_t room = Capacity - length - 1U;
+        const size_t room = Capacity - 2U;
         const size_t json = measureJson(reply);
-        if (json == 0U || json > room || serializeJson(reply, frame + length, room) != json) return false;
-        length += json;
-        frame[length++] = '\n';
-        const size_t taken = port.write(reinterpret_cast<const uint8_t *>(frame), length);
-        // Nothing taken leaves the line as it was.
-        if (taken >= length)
-            _open = false;
-        else if (taken > 0U)
-            _open = true;
-        return taken >= length;
+        if (json == 0U || json > room || serializeJson(reply, frame + 1U, room) != json) return false;
+        frame[json + 1U] = '\n';
+        const size_t length = json + 2U;
+        return port.write(reinterpret_cast<const uint8_t *>(frame), length) >= length;
     }
-
-private:
-    // The last reply was cut short: its line has no end yet.
-    bool _open = false;
 };
 
 #endif

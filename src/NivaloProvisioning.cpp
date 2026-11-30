@@ -864,10 +864,10 @@ void NivaloProvisioning::sendCliClaimResponse(const String &requestId, bool ok)
 void NivaloProvisioning::writeCliReply(JsonVariantConst response)
 {
     // Every reply answers a request, so the console already writes nothing to this port
-    // (NivaloConsoleQueue.h); said once more here, as a cut reply leaves the line open for the next.
+    // (NivaloConsoleQueue.h); said once more here, so that holds whatever calls this.
     nivaloConsoleCliStarted(_cliSerial);
-    if (!_cliReplies.write(*_cliSerial, response))
-        _log.line(NIVALO_LOG_WARNING, "USB: a reply to the CLI was cut short; the next one starts on a new line");
+    if (!NivaloCliReplyWriter::write(*_cliSerial, response))
+        _log.line(NIVALO_LOG_WARNING, "USB: a reply to the CLI was cut short (the host is not reading)");
 }
 
 void NivaloProvisioning::failCliClaim()

@@ -124,7 +124,7 @@ private:
     bool protocolStateReady(const String &deviceId);
     void sendCliResponse(const char *schema, const String &requestId, bool ok, bool includeIdentity = false);
     void sendCliClaimResponse(const String &requestId, bool ok);
-    // One reply line to the CLI's port; a cut one costs only itself (NivaloCliReply.h).
+    // One reply to the CLI's port, on a line of its own whatever the port lost before (NivaloCliReply.h).
     void writeCliReply(JsonVariantConst response);
     void failCliClaim();
     void resetCliFrame();
@@ -189,7 +189,6 @@ private:
     String _lastError;
     String _cliClaimRequestId;
     Stream *_cliSerial = NULL;
-    NivaloCliReplyWriter _cliReplies;
     char *_cliLine = NULL;
     NivaloCliFrame _cliFrame = NivaloCliFrame(
         NivaloCliProvisioningPolicy::MaximumLineLength,
