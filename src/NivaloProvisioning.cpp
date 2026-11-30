@@ -74,6 +74,14 @@ void wipeCredentials(NivaloRuntimeCredentials &credentials)
     credentials = NivaloRuntimeCredentials();
 }
 
+// to = from, checked by length and content (Arduino leaves a String it could not allocate empty).
+bool copyChecked(String &to, const char *from)
+{
+    const size_t length = strlen(from);
+    to = from;
+    return to.length() == length && memcmp(to.c_str(), from, length) == 0;
+}
+
 // What a manual provision sets, compared after a copy (Arduino leaves a String it could not
 // allocate empty).
 bool sameManualCredentials(const NivaloRuntimeCredentials &a, const NivaloRuntimeCredentials &b)
@@ -792,32 +800,32 @@ bool NivaloProvisioning::parseCliProvision(JsonObject root, NivaloRuntimeCredent
         !mqtt["clientId"].is<const char *>() || !mqtt["username"].is<const char *>() ||
         !mqtt["password"].is<const char *>()) return false;
 
-    const String wifiSsid = wifi["ssid"].as<String>();
-    const String wifiPassword = wifi["password"].as<String>();
-    const String deviceId = mqtt["deviceId"].as<String>();
-    const String mqttHost = mqtt["host"].as<String>();
+    // Read in place from the parsed frame, which is wiped with it: no temporary copies.
+    const char *wifiSsid = wifi["ssid"].as<const char *>();
+    const char *wifiPassword = wifi["password"].as<const char *>();
+    const char *deviceId = mqtt["deviceId"].as<const char *>();
+    const char *mqttHost = mqtt["host"].as<const char *>();
     const unsigned int mqttPort = mqtt["port"].as<unsigned int>();
-    const String mqttClientId = mqtt["clientId"].as<String>();
-    const String mqttUsername = mqtt["username"].as<String>();
-    const String mqttPassword = mqtt["password"].as<String>();
-    if (!NivaloCliProvisioningPolicy::isWifiSsid(wifiSsid.c_str(), wifiSsid.length()) ||
-        !NivaloCliProvisioningPolicy::isWifiPassword(wifiPassword.c_str(), wifiPassword.length()) ||
-        !NivaloCliProvisioningPolicy::isCanonicalUuid(deviceId.c_str(), deviceId.length()) ||
-        !NivaloCliProvisioningPolicy::isMqttHost(mqttHost.c_str(), mqttHost.length()) ||
+    const char *mqttClientId = mqtt["clientId"].as<const char *>();
+    const char *mqttUsername = mqtt["username"].as<const char *>();
+    const char *mqttPassword = mqtt["password"].as<const char *>();
+    if (!NivaloCliProvisioningPolicy::isWifiSsid(wifiSsid, strlen(wifiSsid)) ||
+        !NivaloCliProvisioningPolicy::isWifiPassword(wifiPassword, strlen(wifiPassword)) ||
+        !NivaloCliProvisioningPolicy::isCanonicalUuid(deviceId, strlen(deviceId)) ||
+        !NivaloCliProvisioningPolicy::isMqttHost(mqttHost, strlen(mqttHost)) ||
         mqttPort > 65535U || !NivaloCliProvisioningPolicy::isTlsPort(static_cast<uint16_t>(mqttPort)) ||
         mqtt["useTls"].as<bool>() != true ||
-        !NivaloCliProvisioningPolicy::isMqttIdentity(mqttClientId.c_str(), mqttClientId.length()) ||
-        !NivaloCliProvisioningPolicy::isMqttIdentity(mqttUsername.c_str(), mqttUsername.length()) ||
-        !NivaloCliProvisioningPolicy::isMqttPassword(mqttPassword.c_str(), mqttPassword.length())) return false;
+        !NivaloCliProvisioningPolicy::isMqttIdentity(mqttClientId, strlen(mqttClientId)) ||
+        !NivaloCliProvisioningPolicy::isMqttIdentity(mqttUsername, strlen(mqttUsername)) ||
+        !NivaloCliProvisioningPolicy::isMqttPassword(mqttPassword, strlen(mqttPassword))) return false;
 
-    replacement.wifiSsid = wifiSsid;
-    replacement.wifiPassword = wifiPassword;
-    replacement.deviceId = deviceId;
-    replacement.mqttHost = mqttHost;
+    // Straight into replacement, each copy checked against the frame (length and content): Arduino
+    // leaves a String it could not allocate empty, which valid() alone might accept.
+    if (!copyChecked(replacement.wifiSsid, wifiSsid) || !copyChecked(replacement.wifiPassword, wifiPassword) ||
+        !copyChecked(replacement.deviceId, deviceId) || !copyChecked(replacement.mqttHost, mqttHost) ||
+        !copyChecked(replacement.mqttClientId, mqttClientId) || !copyChecked(replacement.mqttUsername, mqttUsername) ||
+        !copyChecked(replacement.mqttPassword, mqttPassword)) return false;
     replacement.mqttPort = static_cast<uint16_t>(mqttPort);
-    replacement.mqttClientId = mqttClientId;
-    replacement.mqttUsername = mqttUsername;
-    replacement.mqttPassword = mqttPassword;
     return replacement.valid() && admitCliProvision(replacement);
 }
 

@@ -40,7 +40,8 @@ bool NivaloDevice::clockValid() const
 
 bool NivaloDevice::needsReclaim() const
 {
-    return !_sessionReady || _executor.blocked();
+    // After shutdown() the session is off until a start, which is not a reclaim.
+    return (!_sessionReady && !_shutDown) || _executor.blocked();
 }
 
 bool NivaloDevice::nextMessageId(char output[37])
@@ -256,8 +257,11 @@ void NivaloDevice::serviceHeartbeat()
 
 void NivaloDevice::shutdown()
 {
-    // No SNTP sample reaches this device's executor from here on.
+    // No SNTP sample reaches this device's executor from here on, so its deadline checks refuse,
+    // and no command is taken: the session stays off until a full start registers it again.
     nivaloForgetClockSampleObserver(this);
+    _sessionReady = false;
+    _shutDown = true;
     bool ended = false;
     if (_connection.connected() && clockValid())
     {

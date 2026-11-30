@@ -32,7 +32,8 @@ void nivaloForgetClockSampleObserver(void *context);
 // for the reading below and arithmetic on the deadline.
 void nivaloLockSystemClock();
 void nivaloUnlockSystemClock();
-// With the lock held: the reading a deadline is checked against.
-NivaloClockReading nivaloReadSystemClockLocked();
+// With the lock held: the reading owner's deadline is checked against. Not valid unless owner holds
+// the observer (NivaloSampledClock::readFor()).
+NivaloClockReading nivaloReadSystemClockLocked(const void *owner);
 
 #endif

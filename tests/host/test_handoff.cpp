@@ -13,6 +13,7 @@
 // - an argument of the wrong type, missing or out of range never reaches the output.
 
 #include "Nivalo.h"
+#include "NivaloAckQueue.h"
 #include "NivaloArguments.h"
 #include "NivaloDownlink.h"
 #include "NivaloExecutor.h"
@@ -137,13 +138,28 @@ public:
     }
     // As the SNTP callback exactly: stamped with the clock's time once it holds the lock.
     void deliverSync(int64_t utcMs) { queueSyncAtNow(utcMs); }
-    // A reset: RAM is gone, so the clock is unsynced; the new executor observes its samples.
+    // A reset: RAM is gone. The new executor observes the samples (NivaloDevice, once started), and
+    // the clock is synced at 12:00:00 at elapsed 0, the timeline of at().
     void resetClock()
     {
         acquire();
         sampled = NivaloSampledClock();
         sampled.observe(&Platform::sample, this);
+        sampled.arrive(utc("2026-11-24T12:00:00Z") * 1000LL, MonotonicBaseUs);
         arrivals.clear();
+        release();
+    }
+    // NivaloDevice::shutdown(): the device no longer observes the samples; a full start again.
+    void detachClock()
+    {
+        acquire();
+        sampled.forget(this);
+        release();
+    }
+    void attachClock()
+    {
+        acquire();
+        sampled.observe(&Platform::sample, this);
         release();
     }
     // The monotonic stamps of the samples so far.
@@ -173,7 +189,8 @@ public:
         }
     }
     // As nivaloReadSystemClockLocked(), with the lock held: the reading the test set, not valid
-    // while the samples so far leave the clock untrusted.
+    // unless this platform's executor observes the samples and they leave the clock trusted
+    // (NivaloSampledClock::readFor()).
     NivaloClockReading readClock() override
     {
         log("clock");
@@ -185,7 +202,7 @@ public:
             step.swap(duringTimeRead);
             step();
         }
-        if (sampled.clock().synced() && !sampled.clock().valid(now.monotonicUs)) now.valid = false;
+        if (!sampled.readFor(this, now.monotonicUs).valid) now.valid = false;
         return now;
     }
     // From duringTimeRead, with the lock held: time moves on by us.
@@ -1239,6 +1256,65 @@ int resultsAndObservers()
               bench->acks());
     checked++;
 
+    context() = "after shutdown, a command is refused until a full start (a sample past expiry and a 1.2 s step "
+                "back meanwhile; the reviewer's sequence)";
+    reset(setLight, holder);
+    {
+        const NivaloOperation first = command(43U, "{\"on\":true}");
+        V11_CHECK(bench->servicePass(&first), "service pass refused");
+        // NivaloDevice::shutdown(): the device stops observing the samples, so these never reach
+        // its deadline; the reading alone would find the clock trusted and the deadline 300 s away.
+        bench->platform.detachClock();
+        bench->platform.queueSync(utc("2026-11-24T12:05:10Z"), MonotonicBaseUs + 31000000LL);
+        bench->platform.queueSync(utc("2026-11-24T12:05:10Z") - 1200, MonotonicBaseUs + 31000000LL);
+        bench->platform.setClock(at(32));
+        V11_CHECK(bench->sketchPass() && gpio.writes == 0, "the handler ran with the samples unobserved");
+        V11_CHECK(bench->servicePass() && bench->acks() == "{43 accepted}{43 failed clock_unsynced deferred}",
+                  bench->acks());
+        bench->clearLog();
+        const NivaloOperation second = command(44U, "{\"on\":true}");
+        V11_CHECK(bench->servicePass(&second) && bench->acks() == "{44 failed clock_unsynced deferred}",
+                  "a command was claimed after shutdown: " << bench->acks());
+        // A full start observes the samples again.
+        bench->platform.attachClock();
+        bench->clearLog();
+        bench->platform.setClock(reading("2026-11-24T12:05:12Z", 33));
+        const NivaloOperation third = command(45U, "{\"on\":true}", "2026-11-24T12:10:00Z");
+        V11_CHECK(bench->servicePass(&third) && bench->sketchPass() && gpio.writes == 1 && bench->servicePass() &&
+                      bench->acks() == "{45 accepted}{45 succeeded \"Light on\"}",
+                  bench->acks());
+        checked++;
+    }
+
+    context() = "the last free ACK slot is kept for the active command's result (four queued, then accepted, a "
+                "redelivery's running and the result)";
+    {
+        NivaloAckQueue queue;
+        NivaloAck ack;
+        std::snprintf(ack.id, sizeof(ack.id), "%s", commandId(40U).c_str());
+        for (uint32_t seq = 40U; seq < 44U; seq++)
+        {
+            ack.seq = seq;
+            std::snprintf(ack.id, sizeof(ack.id), "%s", commandId(seq).c_str());
+            ack.result = nivaloResult(NIVALO_ACK_FAILED, NIVALO_CODE_CLOCK_UNSYNCED);
+            V11_CHECK(queue.keep(ack, NULL, NULL, 0U, false), "result " << seq << " was not queued");
+        }
+        V11_CHECK(queue.roomForOperation(), "no room for one more operation with four queued");
+        ack.seq = 44U;
+        std::snprintf(ack.id, sizeof(ack.id), "%s", commandId(44U).c_str());
+        ack.result = nivaloResult(NIVALO_ACK_ACCEPTED);
+        V11_CHECK(queue.keep(ack, NULL, NULL, 0U, true) && queue.count() == 5U, "accepted was not queued");
+        ack.result = nivaloResult(NIVALO_ACK_RUNNING);
+        V11_CHECK(!queue.keep(ack, NULL, NULL, 0U, true) && queue.count() == 5U,
+                  "a redelivery's running took the slot kept for the result");
+        ack.result = nivaloResult(NIVALO_ACK_SUCCEEDED);
+        V11_CHECK(queue.keep(ack, "Light on", NULL, 0U, false) && queue.count() == 6U, "the result was dropped");
+        V11_CHECK(queue.keep(ack, "Light on", NULL, 0U, false) && queue.count() == 6U, "the result was queued twice");
+        ack.seq = 45U;
+        V11_CHECK(!queue.keep(ack, NULL, NULL, 0U, false) && queue.count() == 6U && queue.front().ack.seq == 40U,
+                  "a full queue pushed one out");
+        checked++;
+    }
     context() = "a device whose start failed and that was destroyed is never reached by a later sample";
     {
         NivaloSampledClock clock;

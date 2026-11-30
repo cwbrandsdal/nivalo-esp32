@@ -80,66 +80,26 @@ bool NivaloDevice::publishAck(const NivaloAck &ack, const char *message, char *b
     return _connection.publish(topic, bytes, false);
 }
 
-bool NivaloDevice::ackQueued(const NivaloAck &ack) const
-{
-    for (size_t i = 0U; i < _ackQueueCount; i++)
-    {
-        const NivaloAck &queued = _ackQueue[i].ack;
-        if (queued.seq == ack.seq && queued.operationClass == ack.operationClass &&
-            queued.result.status == ack.result.status && queued.result.code == ack.result.code &&
-            strcmp(queued.id, ack.id) == 0)
-        {
-            return true;
-        }
-    }
-    return false;
-}
-
 void NivaloDevice::queueAck(const NivaloAck &ack, const char *message, const char *bytes, uint16_t length)
 {
-    if (ackQueued(ack))
-    {
-        return;
-    }
-    if (_ackQueueCount == AckQueueCapacity)
-    {
-        // Nothing queued is ever pushed out. Each operation reserved room for its own ACKs before it
-        // was consumed (Platform::roomForResults()), and only repeats (running, answers from the
-        // journal) take more; so a result that finds the queue full is the journal's latest, which
-        // the next birth or heartbeat republishes.
-        return;
-    }
-    QueuedAck &entry = _ackQueue[_ackQueueCount++];
-    entry.ack = ack;
-    entry.message[0] = '\0';
-    if (message != NULL && strlen(message) < sizeof(entry.message))
-    {
-        memcpy(entry.message, message, strlen(message) + 1U);
-    }
-    entry.length = length < sizeof(entry.bytes) ? length : 0U;
-    if (entry.length > 0U)
-    {
-        memcpy(entry.bytes, bytes, entry.length);
-        entry.bytes[entry.length] = '\0';
-    }
+    // Nothing queued is ever pushed out (NivaloAckQueue). While an operation is active, its result
+    // is owed: the executor clears busy() before it ACKs that result, so the last free slot is kept
+    // for it and anything else that does not fit is dropped (a repeat is answered again).
+    (void)_acks.keep(ack, message, bytes, length, _executor.busy());
 }
 
 void NivaloDevice::drainAcks()
 {
     // publishAck() decides on the clock.
-    while (_ackQueueCount > 0U && _connection.connected())
+    while (_acks.count() > 0U && _connection.connected())
     {
-        QueuedAck &head = _ackQueue[0];
+        NivaloAckQueue::Entry &head = _acks.front();
         if (!publishAck(head.ack, head.message[0] != '\0' ? head.message : NULL, head.bytes, sizeof(head.bytes),
                         &head.length))
         {
             return;
         }
-        for (size_t i = 1U; i < _ackQueueCount; i++)
-        {
-            _ackQueue[i - 1U] = _ackQueue[i];
-        }
-        _ackQueueCount--;
+        _acks.popFront();
     }
 }
 

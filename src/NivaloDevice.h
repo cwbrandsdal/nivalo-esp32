@@ -27,6 +27,7 @@
 #include "NivaloSdkRegistry.h"
 #include "NivaloSession.h"
 #include "NivaloStatusPixel.h"
+#include "NivaloAckQueue.h"
 #include "NivaloSystemClock.h"
 #include "NivaloUplink.h"
 #include "NivaloWire.h"
@@ -295,8 +296,7 @@ private:
     // stays in bytes for a retry.
     bool publishAck(const NivaloAck &ack, const char *message, char *bytes, size_t capacity, uint16_t *length);
     void queueAck(const NivaloAck &ack, const char *message, const char *bytes, uint16_t length);
-    // The same ACK (operation, sequence, status and code) is queued.
-    bool ackQueued(const NivaloAck &ack) const;
+
     void drainAcks();
     bool publishBatch();
     void bufferTelemetry(const char *envelope, size_t length);
@@ -378,6 +378,8 @@ private:
 
     // Session epoch (section 8.1).
     bool _sessionReady = false;
+    // shutdown() ended the session; cleared by a start.
+    bool _shutDown = false;
     NivaloEpoch _epoch;
     uint32_t _heartbeatSeq = 0U;
     int64_t _nextHeartbeatUs = 0;
@@ -402,22 +404,12 @@ private:
     bool _inboxFull = false;
     bool _executorBusyLoop = false;
 
-    // ACKs waiting for a connection and a valid clock. An ACK whose publish was attempted keeps its
-    // envelope, so a retry sends identical bytes (section 3); a deferred one is built when the
-    // clock is valid.
-    static constexpr size_t AckQueueCapacity = 6U;
+    // ACKs waiting for a connection and a valid clock (NivaloAckQueue.h). An ACK whose publish was
+    // attempted keeps its envelope, so a retry sends identical bytes (section 3); a deferred one is
+    // built when the clock is valid.
     // Room for an optional message (spec 10.5, up to 95 bytes before JSON escaping).
     static constexpr size_t AckEnvelopeCapacity = NivaloAckEnvelopeCapacity;
-    struct QueuedAck
-    {
-        NivaloAck ack;
-        // The message chosen when the ACK was queued, for an envelope built later.
-        char message[NivaloV11::MaxAckMessageBytes + 1U] = {0};
-        uint16_t length = 0U;
-        char bytes[AckEnvelopeCapacity] = {0};
-    };
-    QueuedAck _ackQueue[AckQueueCapacity];
-    size_t _ackQueueCount = 0U;
+    NivaloAckQueue _acks;
 
     NivaloTelemetryBatch _batch;
     bool _newSample = true;

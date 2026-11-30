@@ -35,6 +35,7 @@ src/
   NivaloServicePolicy.h  when the starter API's service starts its device or restarts the board
   NivaloMailbox.h     bounded mailbox between the sketch's task and the service
   NivaloHandoff.*     one-slot handoff of a claimed invocation to the sketch's task
+  NivaloAckQueue.*    ACKs waiting to be sent, none ever pushed out
   NivaloSketchFunctions.*  the starter API's arguments, replies and handler adapter
   -- Arduino --
   NivaloBuildProfile.*  the build profile as provisioning and MQTT settings
@@ -898,6 +899,8 @@ a non-retained `heartbeat` every 600 ± 30 s with uptime, heap, RSSI and dropped
 telemetry batches. `device.shutdown()` publishes the retained `end`/`shutdown`
 and then sends DISCONNECT; if that end message could not be published it closes
 the connection without DISCONNECT, so the broker publishes the Will instead.
+After `shutdown()` the device stops observing the clock and takes no command
+until it is started again: any deadline check refuses.
 Heartbeats are free; a device needs no runtime telemetry for health. The Will
 is built in the device's own buffer, and the MQTT packet buffer (4 KiB) and
 every copied setting are checked before the boot counter advances, so a start
@@ -1053,10 +1056,11 @@ expiry is checked on a fresh reading right before the effect. A `claimed`
 generic record found at boot becomes `indeterminate` / `execution_unknown`. The
 last terminal ACK is repeated after every birth and with every heartbeat from
 RAM (no NVS write per heartbeat). ACKs that can't be sent yet wait in a queue of
-six, in order. A full queue never pushes one out: a new command is consumed only
-while there is room for its two ACKs, and a repeat of a queued ACK is sent once,
-by the queue. If
-the journal is missing, corrupt or cannot be written, the device accepts no
+six, in order (`NivaloAckQueue.h`). A full queue never pushes one out: a new
+command is consumed only while there is room for its two ACKs, the last free
+slot is kept for the active command's result, and a repeat of a queued ACK is
+sent once, by the queue. If the journal is missing, corrupt or cannot be
+written, the device accepts no
 downlinks until it is re-claimed (`device.needsReclaim()`). Envelope `firmware`
 metadata on an operation route is `invalid_command` (firmware placement).
 
@@ -1469,9 +1473,10 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   - an identity change withdraws an offer (never taken, `handler_failed`) and
     waits while a handler runs;
   - a command isn't consumed while there is no room for its ACKs (a repeat is
-    still answered); a device that failed to start and was destroyed is never
-    reached by a later sample, and an old owner's removal keeps a newer one's
-    observer;
+    still answered), and the last free ACK slot is kept for the active
+    command's result; after shutdown a command is refused until a full start;
+    a device that failed to start and was destroyed is never reached by a
+    later sample, and an old owner's removal keeps a newer one's observer;
   - a registration whose string copy can't be allocated is refused;
   - arguments of the wrong type, missing, out of range or with a wrong key
     case never reach the output;

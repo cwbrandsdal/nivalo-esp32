@@ -460,6 +460,7 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     _connection.client().setCallback([this](char *topic, byte *payload, unsigned int length)
                                      { this->mqttCallback(topic, payload, length); });
     _sessionReady = true;
+    _shutDown = false;
     _mqttOnline = false;
     _mqttFailuresSeen = _connection.failures();
     _mqttReportedFailure = 0;

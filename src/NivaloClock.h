@@ -77,17 +77,26 @@ public:
     // The SNTP callback's step, stamped under the lock.
     void arrive(int64_t utcUs, int64_t monotonicUs);
     NivaloClockReading read(int64_t monotonicUs) const { return _clock.read(monotonicUs); }
+    // The reading a deadline is checked against: not valid unless owner holds the observer, since
+    // only then has every sample reached owner's deadline.
+    NivaloClockReading readFor(const void *owner, int64_t monotonicUs) const
+    {
+        NivaloClockReading reading = _clock.read(monotonicUs);
+        if (!observedBy(owner)) reading.valid = false;
+        return reading;
+    }
     const NivaloClock &clock() const { return _clock; }
     // The one observer. Its owner sets it once it is fully started.
     void observe(NivaloClockSampleObserver observer, void *context);
     // Removes the observer if context set it (a later owner's is kept). Its owner calls it before
     // anything the observer reaches can go away: a failed start, shutdown, destruction.
     void forget(void *context);
-    bool observedBy(void *context) const { return _observer != NULL && _context == context; }
+    bool observedBy(const void *context) const { return _observer != NULL && _context == context; }
 
 private:
     NivaloClock _clock;
     NivaloClockSampleObserver _observer = NULL;
     void *_context = NULL;
 };
+
 #endif

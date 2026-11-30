@@ -196,6 +196,7 @@ add_test(NAME nivalo_service_tests COMMAND nivalo_service_tests)
 # before the handler, no effect twice, atomic withdrawal (also on two real threads), argument typing.
 add_executable(nivalo_handoff_tests
     test_handoff.cpp
+    ../../src/NivaloAckQueue.cpp
     ../../src/NivaloHandoff.cpp
     ../../src/NivaloSdkRegistry.cpp
     ../../src/NivaloSketchFunctions.cpp

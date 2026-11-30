@@ -74,7 +74,7 @@ void nivaloUnlockSystemClock()
     portEXIT_CRITICAL(&clockLock);
 }
 
-NivaloClockReading nivaloReadSystemClockLocked()
+NivaloClockReading nivaloReadSystemClockLocked(const void *owner)
 {
-    return systemClock.read(esp_timer_get_time());
+    return systemClock.readFor(owner, esp_timer_get_time());
 }
