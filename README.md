@@ -382,6 +382,12 @@ actually happened.
   not). The CLI writes its responses exactly as before. Console lines start
   with `Nivalo ` and have control bytes replaced, and the CLI ignores every
   line that is not its NDJSON response.
+- **A port that takes less than it offered gets nothing more.** If a port
+  takes less of a line than `availableForWrite()` said it had room for (or
+  another `output` takes less than the line), the console writes nothing more
+  to it until the board restarts. That cut line can spoil at most the next CLI
+  response on that port: the CLI times out and the operator runs the command
+  again. Nothing is stored wrongly.
 - **No flooding.** A line prints when something changes, not for every retry:
   a reconnect loop prints its reason once and once more when the back-off
   reaches its longest wait, and the same line is never queued twice in a row.
@@ -933,7 +939,9 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   whole line of at most 128 bytes, no console byte precedes a response on its
   line, nothing of the console's reaches the port once a CLI request starts
   (on `Serial` or another output), and the responses are whole frames on
-  lines of their own; random interleavings of all of it;
+  lines of their own; a port that takes less than it offered gets nothing
+  more after its first short write, so at most the next response is affected;
+  random interleavings of all of it;
 - `nivalo_v11_claim_tests`: claim exchange responses through
   `NivaloClaimResponse` (validation and credential extraction, with the
   response buffer wiped before any value is read).

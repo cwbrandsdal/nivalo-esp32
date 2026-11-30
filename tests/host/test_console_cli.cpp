@@ -23,13 +23,15 @@ void require(bool condition, const std::string &message)
 }
 
 // availableForWrite() is room: what the port takes now. A console write takes at most that much
-// (more is lost, as on a full buffer); room comes back as the host reads. A reply, written as main
-// writes it, takes everything: the CLI is reading.
+// (more is lost, as on a full buffer), and at most accepts: a port that takes less than it
+// advertises. Room comes back as the host reads. A reply, written as main writes it, takes
+// everything: the CLI is reading.
 class SharedPort
 {
 public:
     std::string bytes;
     size_t room = 128U;
+    size_t accepts = SIZE_MAX;
     bool replying = false;
     std::vector<std::string> consoleWrites;
     bool shortConsoleWrite = false;
@@ -37,7 +39,7 @@ public:
     int availableForWrite() const { return (int)room; }
     size_t write(const uint8_t *data, size_t length)
     {
-        const size_t taken = replying ? length : std::min(length, room);
+        const size_t taken = replying ? length : std::min(std::min(length, room), accepts);
         if (!replying)
         {
             room -= taken;
@@ -179,10 +181,41 @@ void otherOutputAndOtherPorts()
     require(serial.bytes == "Nivalo on Serial\r\n" && sinkLines == 1, "another port or the sink was held up");
 }
 
+// A port that takes less of a line than it advertised: the console writes nothing more there, so
+// its cut line reaches at most the next reply, and every reply after that is a whole frame on a
+// line of its own. On Serial and as another output.
+void shortWriteSilencesThePort()
+{
+    for (int asSerial = 0; asSerial < 2; ++asSerial)
+    {
+        Queue queue;
+        SharedPort port, other;
+        SharedPort &serial = asSerial != 0 ? port : other;
+        const std::string context = asSerial != 0 ? "short write on Serial" : "short write on another output";
+        port.accepts = 11U;
+        queue.push(&port, NULL, NULL, NIVALO_LOG_INFO, "Nivalo boot");
+        queue.drain(true, serial, &serial);
+        require(port.bytes == "Nivalo boot" && port.consoleWrites.size() == 1U, context + ": test setup");
+        port.accepts = SIZE_MAX;
+        for (int pass = 0; pass < 40; ++pass)
+        {
+            queue.push(&port, NULL, NULL, NIVALO_LOG_INFO, "Nivalo after the short write");
+            queue.drain(pass % 2 == 0, serial, &serial);
+        }
+        require(port.consoleWrites.size() == 1U, context + ": the console wrote again after a short write");
+        const std::string first = reply(port, 1U);
+        const std::string second = reply(port, 2U);
+        const std::string third = reply(port, 3U);
+        require(port.bytes == "Nivalo boot" + first + "\n" + second + "\n" + third + "\n",
+                context + ": more than the next reply was affected");
+    }
+}
+
 // A port that drains slowly (a UART FIFO, or a USB host reading in bursts), random console
 // traffic of any length, a CLI request at a random point, then more of both.
 void randomInterleavings()
 {
+    unsigned shortRuns = 0U;
     for (uint32_t run = 0U; run < 1000U; ++run)
     {
         uint32_t seed = run * 2654435761U + 1U;
@@ -199,6 +232,9 @@ void randomInterleavings()
         SharedPort port;
         std::vector<std::string> frames;
         const size_t capacity = run % 2U == 0U ? 128U : 256U;
+        // Every third run, from a random step on, a port that takes less than it advertises.
+        const uint32_t liesAt = run % 3U == 2U ? random(400U) : 400U;
+        size_t shortAt = std::string::npos, writesAtShort = 0U;
         const std::string filler = "abcdefghijklmnopqrstuvwxyz0123456789  -_.:|";
         const uint32_t startAt = random(300U);
         size_t writes = 0U;
@@ -219,13 +255,37 @@ void randomInterleavings()
                 queue.push(&port, NULL, NULL, NIVALO_LOG_INFO, text.c_str());
             }
             port.room = std::min(capacity, port.room + random(40U));
+            port.accepts = step >= liesAt ? random(130U) : SIZE_MAX;
             queue.drain(random(2U) == 0U, port, &port);
             require(step < startAt || port.consoleWrites.size() == writes, "the console wrote to the CLI's port");
+            if (shortAt == std::string::npos && port.shortConsoleWrite)
+            {
+                shortAt = port.bytes.size();
+                writesAtShort = port.consoleWrites.size();
+            }
+            require(shortAt == std::string::npos || port.consoleWrites.size() == writesAtShort,
+                    "the console wrote again after a short write");
         }
         const std::string context = "random run " + std::to_string(run);
-        checkConsoleWrites(port, context);
-        checkStream(port.bytes, frames, context);
+        if (shortAt == std::string::npos)
+        {
+            checkConsoleWrites(port, context);
+            checkStream(port.bytes, frames, context);
+        }
+        else
+        {
+            ++shortRuns;
+            // Up to the cut line, whole console lines; from the line end after it, whole frames.
+            const size_t end = port.bytes.find('\n', shortAt);
+            const std::string after = end == std::string::npos ? std::string() : port.bytes.substr(end + 1U);
+            std::string expected;
+            for (size_t index = 0U; index < frames.size(); ++index)
+                if (port.bytes.find(frames[index]) > end || end == std::string::npos) expected += frames[index] + "\n";
+            require(end == std::string::npos ? frames.empty() || port.bytes.find(frames[0]) < shortAt : after == expected,
+                    context + ": more than the next reply was affected by a short write");
+        }
     }
+    require(shortRuns >= 100U, "test setup: too few runs with a short write");
 }
 } // namespace
 
@@ -234,6 +294,7 @@ int main()
     wholeLinesOnly();
     cliKeepsThePort();
     otherOutputAndOtherPorts();
+    shortWriteSilencesThePort();
     randomInterleavings();
     std::cout << "console and CLI on one port: whole lines, frames whole and alone\n";
     return 0;
