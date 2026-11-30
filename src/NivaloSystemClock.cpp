@@ -20,7 +20,13 @@ uint8_t syncCount = 0U;
 NivaloClock systemClock;
 NivaloTrustedSyncObserver observer = NULL;
 void *observerContext = NULL;
-bool held = false;
+
+// The handoff's snapshot (nivaloBeginClockSnapshot()), under syncLock with the queue.
+bool snapshotActive = false;
+bool snapshotLost = false;
+NivaloClock snapshotClock;
+TimeSync snapshotFolded[8];
+uint8_t snapshotFoldedCount = 0U;
 
 void onTimeSync(struct timeval *tv)
 {
@@ -36,6 +42,8 @@ void onTimeSync(struct timeval *tv)
     {
         memmove(&syncQueue[0], &syncQueue[1], sizeof(TimeSync) * (syncCount - 1U));
         syncCount--;
+        // The dropped one may have shortened a handed-off invocation's deadline.
+        if (snapshotActive) snapshotLost = true;
     }
     syncQueue[syncCount++] = sync;
     portEXIT_CRITICAL(&syncLock);
@@ -51,6 +59,14 @@ bool takeTimeSync(TimeSync *sync)
         memmove(&syncQueue[0], &syncQueue[1], sizeof(TimeSync) * (syncCount - 1U));
         syncCount--;
         taken = true;
+        // In the same step, so a snapshot's reader finds every synchronisation in one of the two.
+        if (snapshotActive)
+        {
+            if (snapshotFoldedCount < sizeof(snapshotFolded) / sizeof(snapshotFolded[0]))
+                snapshotFolded[snapshotFoldedCount++] = *sync;
+            else
+                snapshotLost = true;
+        }
     }
     portEXIT_CRITICAL(&syncLock);
     return taken;
@@ -74,12 +90,8 @@ int64_t nivaloMonotonicUs()
 
 void nivaloPumpSystemClock()
 {
-    // Runs on the task that runs provisioning and the device. While held, another task may copy
-    // the clock: nothing changes it then. The queue is shared with the SNTP callback, under its lock.
-    if (held)
-    {
-        return;
-    }
+    // Runs on the task that runs provisioning and the device. The queue and a handoff's snapshot
+    // are shared with the SNTP callback and the handoff's task, under the queue's lock.
     TimeSync sync;
     while (takeTimeSync(&sync))
     {
@@ -96,19 +108,43 @@ bool nivaloSystemClockValid()
     return systemClock.valid(esp_timer_get_time());
 }
 
-void nivaloHoldSystemClock(bool hold) { held = hold; }
-
-size_t nivaloPeekSystemClockSyncs(int64_t *utcMs, int64_t *monotonicUs, size_t capacity)
+void nivaloBeginClockSnapshot()
 {
-    size_t count = 0U;
     portENTER_CRITICAL(&syncLock);
-    for (; count < syncCount && count < capacity; ++count)
-    {
-        utcMs[count] = syncQueue[count].utcMs;
-        monotonicUs[count] = syncQueue[count].monotonicUs;
-    }
+    snapshotClock = systemClock;
+    snapshotFoldedCount = 0U;
+    snapshotLost = false;
+    snapshotActive = true;
     portEXIT_CRITICAL(&syncLock);
-    return count;
+}
+
+void nivaloEndClockSnapshot()
+{
+    portENTER_CRITICAL(&syncLock);
+    snapshotActive = false;
+    portEXIT_CRITICAL(&syncLock);
+    nivaloPumpSystemClock();
+}
+
+bool nivaloReadClockSnapshot(NivaloClock *clock, int64_t *utcMs, int64_t *monotonicUs, size_t *count)
+{
+    size_t taken = 0U;
+    portENTER_CRITICAL(&syncLock);
+    *clock = snapshotClock;
+    for (uint8_t i = 0U; i < snapshotFoldedCount && taken < NivaloClockSnapshotSyncs; ++i, ++taken)
+    {
+        utcMs[taken] = snapshotFolded[i].utcMs;
+        monotonicUs[taken] = snapshotFolded[i].monotonicUs;
+    }
+    for (uint8_t i = 0U; i < syncCount && taken < NivaloClockSnapshotSyncs; ++i, ++taken)
+    {
+        utcMs[taken] = syncQueue[i].utcMs;
+        monotonicUs[taken] = syncQueue[i].monotonicUs;
+    }
+    const bool complete = snapshotActive && !snapshotLost;
+    portEXIT_CRITICAL(&syncLock);
+    *count = taken;
+    return complete;
 }
 
 void nivaloSetTrustedSyncObserver(NivaloTrustedSyncObserver trustedObserver, void *context)

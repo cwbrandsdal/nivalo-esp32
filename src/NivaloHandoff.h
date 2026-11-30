@@ -8,10 +8,14 @@
 // The service never holds the slot: it goes on with its normal work (the MQTT loop and keepalive,
 // USB identification and CLI replies) while an invocation is offered, and it only starts no new
 // one, because the executor is busy. What the sketch's step reads stays as it was when the
-// invocation was offered, until it is resolved: the claim, the deadline, the held clock, the
-// prepared arguments and the armed handler (NivaloExecutor::handOffInvocations()). The sketch keeps
-// what the handler returns for the service, which alone records it in the invocation and the
-// journal.
+// invocation was offered, until it is resolved: the claim, the deadline as offered, the clock's
+// snapshot with the synchronisations since, the prepared arguments and the armed handler
+// (NivaloExecutor::handOffInvocations()). The sketch keeps what the handler returns for the
+// service, which alone records it in the invocation and the journal.
+//
+// A handler must return quickly; work that takes longer returns PENDING and completes later. One
+// still running HandlerBudgetMs after the service saw it taken is overdue (handlerOverdue()), and
+// the service restarts the board.
 //
 // The slot's state:
 // - IDLE: nothing is offered;
@@ -58,14 +62,17 @@ public:
     void attach(NivaloExecutor &executor);
 
     // --- The service's task ---------------------------------------------------------------------
+    static const uint32_t HandlerBudgetMs = 30000U;
     // Once per pass; never waits and never blocks. Records the result of an invocation the sketch
     // returned, or withdraws an offered one whose deadline has passed (a fresh reading), unless the
     // sketch takes it first.
     void service();
-    // The sketch is running an invocation's final check and handler. The service stops feeding the
-    // watchdog meanwhile, so a handler that never returns restarts the board.
-    bool sketchHolds() const { return _state.load(std::memory_order_relaxed) == TAKEN; }
-    // The next completion the sketch queued. Apply it only when completionApplies().
+    // Once per pass: true once the sketch has held one invocation (its final check and handler) for
+    // HandlerBudgetMs, counted from the first pass that saw it held (wrap-safe).
+    bool handlerOverdue(uint32_t nowMs);
+    // The next completion the sketch queued; none while an invocation is offered or held, so an
+    // early one waits until the handler's PENDING is recorded. Apply it only when
+    // completionApplies().
     bool takeCompletion(NivaloHandoffCompletion *completion);
     // The completion belongs to the executor's active invocation, whose handler has returned
     // PENDING. Anything else (a stale token, a handler that returned a result) is dropped.
@@ -114,6 +121,9 @@ private:
     bool _inCall = false;
     bool _completionAdmitted = false;
     NivaloMailbox<NivaloHandoffCompletion, 2U> _completions;
+    // The service's own: since when it has seen the current invocation held.
+    bool _watchingHeld = false;
+    uint32_t _heldSinceMs = 0U;
 };
 
 #endif

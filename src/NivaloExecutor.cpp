@@ -58,7 +58,7 @@ void NivaloExecutor::begin(const char *deviceId, const NivaloJournal *journal, N
     _runningImage = runningImage;
     _busy = false;
     _offered = false;
-    _platform.holdClock(false);
+    _platform.snapshotClock(false);
     _token = 0U;
     _deadline.stop();
     _reconcile = RECONCILE_NONE;
@@ -407,7 +407,8 @@ void NivaloExecutor::execute(const NivaloOperation &operation)
         // (checkOffered(), invokeOffered()); resolveOffered() then takes the steps that follow
         // them below.
         _offered = true;
-        _platform.holdClock(true);
+        _offeredDeadline = _deadline;
+        _platform.snapshotClock(true);
         _offeredCallback(_offeredContext);
         return;
     }
@@ -494,8 +495,8 @@ bool NivaloExecutor::checkOffered(NivaloResult *refusal, bool *deferred)
     {
         return false;
     }
-    // On copies: the deadline as offered, with what was queued since folded in.
-    NivaloDeadline deadline = _deadline;
+    // On copies: the deadline as offered, with every synchronisation since folded in.
+    NivaloDeadline deadline = _offeredDeadline;
     const NivaloClockReading reading = _platform.peekClock(&deadline);
     bool clockInvalid = false;
     if (deadline.permits(reading, &clockInvalid))
@@ -521,7 +522,7 @@ void NivaloExecutor::resolveOffered(bool invoked, NivaloFunctionOutcome outcome,
         return;
     }
     _offered = false;
-    _platform.holdClock(false);
+    _platform.snapshotClock(false);
     // The same steps as the inline path in execute(), after the reading and the handler call.
     if (!invoked)
     {

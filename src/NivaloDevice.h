@@ -262,7 +262,7 @@ private:
         bool hashRunningSlot(uint32_t sizeBytes, char sha256Hex[65]) override;
         void restart() override;
         void otaPhase(NivaloOtaPhase phase) override;
-        void holdClock(bool held) override;
+        void snapshotClock(bool on) override;
         NivaloClockReading peekClock(NivaloDeadline *deadline) override;
         void recordInvocation(NivaloFunctionOutcome outcome) override;
 

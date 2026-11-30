@@ -22,12 +22,17 @@ bool nivaloSystemClockValid();
 int64_t nivaloMonotonicUs();
 // One observer (the device's executor, for its deadline). NULL removes it.
 void nivaloSetTrustedSyncObserver(NivaloTrustedSyncObserver observer, void *context);
-// While held, nivaloPumpSystemClock() folds nothing: the clock stays as it is, so another task can
-// copy it (a handed-off invocation's final check, NivaloHandoff.h); synchronisations stay queued.
-// Set and cleared by the task that pumps.
-void nivaloHoldSystemClock(bool held);
-// Copies of the queued synchronisations (UTC ms, monotonic us), oldest first, without taking them:
-// at most capacity; returns how many. Any task may call it.
-size_t nivaloPeekSystemClockSyncs(int64_t *utcMs, int64_t *monotonicUs, size_t capacity);
+// A handed-off invocation's view of the clock (NivaloHandoff.h), for another task's final check.
+// From nivaloBeginClockSnapshot() (on the task that pumps) until nivaloEndClockSnapshot(), the clock
+// as it was then is kept, with every synchronisation since: those the pump folds as well as those
+// still queued. The clock itself carries on for everything else (TLS, the MQTT session).
+static const size_t NivaloClockSnapshotSyncs = 12U;
+void nivaloBeginClockSnapshot();
+// Ends it, then folds what is queued, so the clock is current before anything is published.
+void nivaloEndClockSnapshot();
+// Any task: the clock as the snapshot began, and the synchronisations since (UTC ms, monotonic us,
+// oldest first, at most NivaloClockSnapshotSyncs; *count of them). False when that history is
+// incomplete: more arrived than the queue or the snapshot keeps, so a check on it must refuse.
+bool nivaloReadClockSnapshot(NivaloClock *clock, int64_t *utcMs, int64_t *monotonicUs, size_t *count);
 
 #endif

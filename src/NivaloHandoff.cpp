@@ -48,9 +48,29 @@ void NivaloHandoff::service()
     _state.store(IDLE, std::memory_order_release);
 }
 
+bool NivaloHandoff::handlerOverdue(uint32_t nowMs)
+{
+    if (_state.load(std::memory_order_relaxed) != TAKEN)
+    {
+        _watchingHeld = false;
+        return false;
+    }
+    if (!_watchingHeld)
+    {
+        _watchingHeld = true;
+        _heldSinceMs = nowMs;
+        return false;
+    }
+    return static_cast<uint32_t>(nowMs - _heldSinceMs) >= HandlerBudgetMs;
+}
+
 bool NivaloHandoff::takeCompletion(NivaloHandoffCompletion *completion)
 {
-    return completion != NULL && _completions.take(*completion);
+    // An accepted completion is never dropped for arriving early: it stays queued until the
+    // offered invocation is resolved, and then applies, or is dropped as the handler's result had
+    // already ended the invocation.
+    return completion != NULL && _executor != NULL && _executor->offeredToken() == 0U &&
+           _completions.take(*completion);
 }
 
 bool NivaloHandoff::completionApplies(const NivaloHandoffCompletion &completion) const

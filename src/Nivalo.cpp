@@ -140,8 +140,18 @@ void Service::run()
         if (nivaloTakeOmittedReplyMessage())
             _log.line(NIVALO_LOG_WARNING,
                       "function: a reply's message was left out (it must be 1-95 bytes of text); the outcome stands");
-        // Not while the sketch runs a handler: one that never returns restarts the board.
-        if (!_handoff.sketchHolds()) (void)esp_task_wdt_reset();
+        // A handler that does not return keeps its output as it set it: past the budget the board
+        // restarts, and setup() brings the outputs up safe. The claimed command then reads "may
+        // have run".
+        if (_handoff.handlerOverdue(millis()))
+        {
+            _log.line(NIVALO_LOG_ERROR,
+                      "function: a handler has not returned within %lu s (handlers must return quickly; longer work "
+                      "returns pending()); restarting",
+                      (unsigned long)(NivaloHandoff::HandlerBudgetMs / 1000U));
+            restartAfter(100U);
+        }
+        (void)esp_task_wdt_reset();
         _provisioning.loop();
         switch (_policy.next(_provisioning.ready(),
                              NivaloServicePolicy::sameIdentity(_provisioning.credentials(), _identity),
