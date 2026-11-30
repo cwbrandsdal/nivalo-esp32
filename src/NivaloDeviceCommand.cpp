@@ -14,6 +14,7 @@ void NivaloDevice::mqttCallback(char *topic, byte *message, unsigned int length)
     {
         _inboxFull = true;
         _inboxEpoch = _epoch;
+        _inboxReceivedMs = monotonicUs() / 1000LL;
     }
 }
 
@@ -35,6 +36,7 @@ void NivaloDevice::processInbox()
     // The executing operation must outlive the inbox slot, which refills during a download.
     _working = _inbox;
     _workingEpoch = _inboxEpoch;
+    _workingReceivedMs = _inboxReceivedMs;
     _inboxFull = false;
     _executorBusyLoop = true;
     _executor.deliver(_working);

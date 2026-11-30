@@ -2,20 +2,14 @@
 
 #include <string.h>
 
+#include "NivaloInvocation.h"
+
 namespace
 {
+// One mapping for the executor and the handler's ACK message (NivaloInvocation).
 NivaloResult functionResult(NivaloFunctionOutcome outcome)
 {
-    switch (outcome)
-    {
-    case NIVALO_FUNCTION_SUCCEEDED:
-        return nivaloResult(NIVALO_ACK_SUCCEEDED);
-    case NIVALO_FUNCTION_FAILED:
-        return nivaloResult(NIVALO_ACK_FAILED, NIVALO_CODE_HANDLER_FAILED);
-    default:
-        // Anything the handler cannot vouch for may have had an effect.
-        return nivaloResult(NIVALO_ACK_INDETERMINATE, NIVALO_CODE_EXECUTION_UNKNOWN);
-    }
+    return nivaloFunctionResult(outcome);
 }
 
 NivaloResult refreshResult(NivaloRefreshOutcome outcome)

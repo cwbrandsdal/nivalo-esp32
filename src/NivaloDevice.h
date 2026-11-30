@@ -184,8 +184,9 @@ public:
     bool functionContext(NivaloFunctionContext *context) const;
     // Text for the caller (1-95 bytes, spec 10.5 message), sent with this invocation's terminal
     // ACK, for example why a call failed and when it can work. Call it from the handler, or before
-    // completeFunction() on the task that runs loop(). False outside an invocation or for invalid
-    // text. Kept in RAM: an ACK repeated after a restart carries no message.
+    // completeFunction() on the task that runs loop(). False outside an invocation, once its result
+    // is final (returned, or a completion queued) or for invalid text. Kept in RAM: an ACK
+    // repeated after a restart carries no message.
     bool setFunctionMessage(const char *message);
     // The MQTT session as the broker confirmed it (NivaloSession.h). A disconnect the transport
     // already knows of ends it here, before the next loop() pass.
@@ -338,10 +339,12 @@ private:
     NivaloInvocation _invocation;
     NivaloOtaHook _otaHook = NULL;
     void *_otaHookContext = NULL;
-    // The session epoch the downlink in the inbox arrived in, and that of the one the executor
-    // works on.
+    // The session epoch the downlink in the inbox arrived in and when (monotonic ms), and the same
+    // for the one the executor works on.
     NivaloEpoch _inboxEpoch;
     NivaloEpoch _workingEpoch;
+    int64_t _inboxReceivedMs = 0;
+    int64_t _workingReceivedMs = 0;
 
     // One downlink copied out of PubSubClient's buffer, handled on the next loop pass, and the
     // copy the executor works on while the inbox refills.

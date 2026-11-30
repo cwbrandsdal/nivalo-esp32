@@ -16,7 +16,7 @@ uint32_t NivaloSessionMonitor::confirmWindowMs() const
 }
 
 void NivaloSessionMonitor::update(bool connected, uint32_t boot, uint32_t connection, bool utcValid, int64_t utcMs,
-                                  int64_t monotonicMs, int64_t lastInboundMs)
+                                  int64_t monotonicMs, int64_t lastInboundMs, int64_t subscribedAtMs)
 {
     if (!connected)
     {
@@ -35,12 +35,15 @@ void NivaloSessionMonitor::update(bool connected, uint32_t boot, uint32_t connec
         _session.establishedAtMonotonicMs = monotonicMs;
         // The evidence is this connection's own last packet (its CONNACK), never the time of this
         // pass: without one the session is not confirmed.
-        _lastInboundMs = lastInboundMs;
+        _lastInboundMs = lastInboundMs > 0 ? lastInboundMs : 0;
+        _confirmedSinceMs = _lastInboundMs;
+        _session.subscribedAtMonotonicMs = subscribedAtMs > 0 ? subscribedAtMs : 0;
         _lastProbeMs = monotonicMs;
         return;
     }
     // A connection once lost never comes back under the same epoch; a reconnect has a new one.
     noteInbound(lastInboundMs);
+    noteSubscribed(subscribedAtMs);
 }
 
 bool NivaloSessionMonitor::probeDue(int64_t monotonicMs) const
@@ -64,5 +67,8 @@ NivaloSession NivaloSessionMonitor::snapshot(int64_t monotonicMs) const
         session.brokerSilentMs = silent > (int64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)silent;
         session.confirmed = heard && silent < (int64_t)session.confirmWindowMs;
     }
+    session.confirmedSinceMonotonicMs = session.confirmed ? _confirmedSinceMs : 0;
+    const int64_t confirmedFor = session.confirmed && monotonicMs > _confirmedSinceMs ? monotonicMs - _confirmedSinceMs : 0;
+    session.confirmedForMs = confirmedFor > (int64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)confirmedFor;
     return session;
 }

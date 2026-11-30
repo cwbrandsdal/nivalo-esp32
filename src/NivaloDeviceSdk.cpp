@@ -92,6 +92,17 @@ bool NivaloDevice::completeFunction(uint32_t token, NivaloFunctionOutcome outcom
     return queued;
 }
 
+bool NivaloDevice::setFunctionMessage(const char *message)
+{
+    // Once a completion is queued the result is final, and so is its message (setFunctionMessage()
+    // runs on the loop task; completeFunction() may run on any).
+    const uint32_t token = _executor.activeToken();
+    portENTER_CRITICAL(&completionLock);
+    const bool queued = _completionQueued && _completionToken == token;
+    portEXIT_CRITICAL(&completionLock);
+    return !queued && _invocation.setMessage(token, message);
+}
+
 void NivaloDevice::serviceCompletion()
 {
     uint32_t token = 0U;
@@ -109,7 +120,9 @@ void NivaloDevice::serviceCompletion()
         return;
     }
     // The executor matches the token and ends busy only once the result is durable. A failed
-    // write blocks the executor; either way this invocation takes no further completion.
+    // write blocks the executor; either way this invocation takes no further completion. The
+    // handler's message is fixed with this result first.
+    _invocation.complete(token, outcome);
     (void)_executor.completeFunction(token, outcome);
     portENTER_CRITICAL(&completionLock);
     if (_completionToken == token)
@@ -235,7 +248,8 @@ bool NivaloDevice::Platform::prepareFunction(const NivaloOperation &operation)
 {
     // What the handler may read about this command (functionContext()); usable once armed.
     _device._invocation.prepare(operation.id, operation.seq, operation.issuedAtMs, operation.expiresAtMs,
-                                operation.sentAtMs, _device._workingEpoch.boot, _device._workingEpoch.connection);
+                                operation.sentAtMs, _device._workingEpoch.boot, _device._workingEpoch.connection,
+                                _device._workingReceivedMs);
     // Parsed once from the bytes received; the validator and later the handler see this object.
     _device._preparedFunction = _device._sdkRegistry.findFunction(operation.command);
     if (_device._preparedFunction == NULL || !_device._prepared.prepare(operation.arguments, operation.argumentsLength))
@@ -290,6 +304,8 @@ NivaloFunctionOutcome NivaloDevice::Platform::invokePrepared()
     _device._armedHandler = NULL;
     if (outcome != NIVALO_FUNCTION_PENDING)
     {
+        // Final: the handler's message is fixed with this result.
+        _device._invocation.complete(_device._executor.activeToken(), outcome);
         // A synchronous result is final; anything queued for this token is dropped.
         portENTER_CRITICAL(&completionLock);
         _device._completionToken = 0U;

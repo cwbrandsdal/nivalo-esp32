@@ -20,22 +20,26 @@ public:
         _broken = false;
     }
 
-    // One inbound byte. True when it completed a packet. After a malformed Remaining Length the
-    // stream is no longer followed and nothing counts until reset().
-    bool feed(uint8_t byte)
+    static constexpr uint8_t Suback = 9U;
+
+    // One inbound byte. Returns the MQTT packet type (1-15, the fixed header's upper four bits)
+    // when it completed a packet, else 0. After a malformed Remaining Length the stream is no
+    // longer followed and nothing counts until reset().
+    uint8_t feed(uint8_t byte)
     {
         if (_broken)
         {
-            return false;
+            return 0U;
         }
         switch (_state)
         {
         case Header:
+            _type = (uint8_t)(byte >> 4);
             _state = Length;
             _remaining = 0U;
             _multiplier = 1U;
             _lengthBytes = 0U;
-            return false;
+            return 0U;
         case Length:
             _remaining += (uint32_t)(byte & 0x7FU) * _multiplier;
             _multiplier *= 128U;
@@ -44,26 +48,29 @@ public:
             {
                 // At most four Remaining Length bytes (MQTT 3.1.1 section 2.2.3).
                 _broken = _lengthBytes >= 4U;
-                return false;
+                return 0U;
             }
             if (_remaining == 0U)
             {
                 _state = Header;
-                return true;
+                return complete();
             }
             _state = Body;
-            return false;
+            return 0U;
         default:
             if (--_remaining == 0U)
             {
                 _state = Header;
-                return true;
+                return complete();
             }
-            return false;
+            return 0U;
         }
     }
 
 private:
+    // Type 0 is reserved in MQTT 3.1.1: such a packet still ends, but reports nothing.
+    uint8_t complete() const { return _type; }
+
     enum State
     {
         Header,
@@ -74,6 +81,7 @@ private:
     uint32_t _remaining = 0U;
     uint32_t _multiplier = 1U;
     uint8_t _lengthBytes = 0U;
+    uint8_t _type = 0U;
     bool _broken = false;
 };
 

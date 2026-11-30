@@ -3,14 +3,15 @@
 #include <string.h>
 
 void NivaloInvocation::prepare(const char *commandId, uint32_t commandSeq, int64_t issuedAtMs, int64_t expiresAtMs,
-                               int64_t sentAtMs, uint32_t sessionBoot, uint32_t sessionConnection)
+                               int64_t sentAtMs, uint32_t sessionBoot, uint32_t sessionConnection,
+                               int64_t receivedAtMs)
 {
     _context = NivaloFunctionContext();
     if (commandId != NULL)
     {
         const size_t length = strnlen(commandId, sizeof(_context.commandId) - 1U);
         memcpy(_context.commandId, commandId, length);
-        _context.commandId[length] = '\0';
+        _context.commandId[length] = 0;
     }
     _context.commandSeq = commandSeq;
     _context.issuedAtMs = issuedAtMs;
@@ -18,9 +19,12 @@ void NivaloInvocation::prepare(const char *commandId, uint32_t commandSeq, int64
     _context.sentAtMs = sentAtMs;
     _context.sessionBoot = sessionBoot;
     _context.sessionConnection = sessionConnection;
+    _context.receivedAtMs = receivedAtMs;
     _token = 0U;
     _prepared = true;
-    _message[0] = '\0';
+    _completed = false;
+    _result = NivaloResult();
+    _message[0] = 0;
 }
 
 bool NivaloInvocation::context(uint32_t activeToken, NivaloFunctionContext *out) const
@@ -35,7 +39,7 @@ bool NivaloInvocation::context(uint32_t activeToken, NivaloFunctionContext *out)
 
 bool NivaloInvocation::setMessage(uint32_t activeToken, const char *message)
 {
-    if (!_prepared || _token == 0U || activeToken != _token ||
+    if (!_prepared || _completed || _token == 0U || activeToken != _token ||
         !nivaloIsText(message, NivaloV11::MaxAckMessageBytes))
     {
         return false;
@@ -44,25 +48,59 @@ bool NivaloInvocation::setMessage(uint32_t activeToken, const char *message)
     return true;
 }
 
+void NivaloInvocation::complete(uint32_t token, NivaloFunctionOutcome outcome)
+{
+    if (!_prepared || _completed || _token == 0U || token != _token || outcome == NIVALO_FUNCTION_PENDING)
+    {
+        return;
+    }
+    _completed = true;
+    _result = nivaloFunctionResult(outcome);
+}
+
 const char *NivaloInvocation::messageFor(const NivaloAck &ack) const
 {
-    // An id_conflict answers a different delivery that reuses this sequence (or even this ID): never
-    // this invocation's result.
-    const bool terminal = (ack.result.status == NIVALO_ACK_SUCCEEDED || ack.result.status == NIVALO_ACK_FAILED ||
-                           ack.result.status == NIVALO_ACK_INDETERMINATE) &&
-                          ack.result.code != NIVALO_CODE_ID_CONFLICT;
-    if (!_prepared || _message[0] == '\0' || !terminal || ack.operationClass != NIVALO_OPERATION_COMMAND ||
-        ack.seq != _context.commandSeq || strcmp(ack.id, _context.commandId) != 0)
+    if (!_prepared || !_completed || _message[0] == 0 || ack.operationClass != NIVALO_OPERATION_COMMAND ||
+        ack.seq != _context.commandSeq || strcmp(ack.id, _context.commandId) != 0 ||
+        ack.result.status != _result.status || ack.result.code != _result.code)
     {
         return NULL;
     }
     return _message;
 }
 
-bool nivaloCommandIsFresh(const NivaloFunctionContext &context, const NivaloSession &session, uint32_t maxQueuedMs)
+NivaloResult nivaloFunctionResult(NivaloFunctionOutcome outcome)
 {
-    return session.established && session.confirmed && context.sessionBoot == session.boot &&
-           context.sessionConnection == session.connection && context.sentAtMs > 0 &&
-           context.issuedAtMs > 0 && context.sentAtMs >= context.issuedAtMs &&
+    switch (outcome)
+    {
+    case NIVALO_FUNCTION_SUCCEEDED:
+        return nivaloResult(NIVALO_ACK_SUCCEEDED);
+    case NIVALO_FUNCTION_FAILED:
+        return nivaloResult(NIVALO_ACK_FAILED, NIVALO_CODE_HANDLER_FAILED);
+    default:
+        // Anything the handler cannot vouch for may have had an effect.
+        return nivaloResult(NIVALO_ACK_INDETERMINATE, NIVALO_CODE_EXECUTION_UNKNOWN);
+    }
+}
+
+bool nivaloPublishAgeWithin(const NivaloFunctionContext &context, uint32_t maxQueuedMs)
+{
+    return context.sentAtMs > 0 && context.issuedAtMs > 0 && context.sentAtMs >= context.issuedAtMs &&
            context.sentAtMs - context.issuedAtMs <= (int64_t)maxQueuedMs;
+}
+
+bool nivaloArrivedAfterRearm(const NivaloFunctionContext &context, const NivaloSession &session, uint32_t rearmDelayMs)
+{
+    if (!session.established || !session.confirmed || context.sessionBoot != session.boot ||
+        context.sessionConnection != session.connection || context.receivedAtMs <= 0 ||
+        session.confirmedSinceMonotonicMs <= 0 || session.subscribedAtMonotonicMs <= 0)
+    {
+        return false;
+    }
+    // From the later of: the broker acknowledged both subscriptions (nothing published before can
+    // arrive here), and the broker has been heard without a gap since.
+    const int64_t from = session.confirmedSinceMonotonicMs > session.subscribedAtMonotonicMs
+                             ? session.confirmedSinceMonotonicMs
+                             : session.subscribedAtMonotonicMs;
+    return context.receivedAtMs - from >= (int64_t)rearmDelayMs;
 }

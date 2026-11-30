@@ -9,11 +9,6 @@ bool NivaloDevice::functionContext(NivaloFunctionContext *context) const
     return _invocation.context(_executor.activeToken(), context);
 }
 
-bool NivaloDevice::setFunctionMessage(const char *message)
-{
-    return _invocation.setMessage(_executor.activeToken(), message);
-}
-
 NivaloSession NivaloDevice::session()
 {
     if (!(_sessionReady && _connection.connected()))
@@ -21,6 +16,7 @@ NivaloSession NivaloDevice::session()
         _sessionMonitor.markLost();
     }
     _sessionMonitor.noteInbound(_connection.lastInboundMs());
+    _sessionMonitor.noteSubscribed(_connection.subscribedAtMs());
     return _sessionMonitor.snapshot(monotonicUs() / 1000LL);
 }
 
@@ -54,7 +50,7 @@ void NivaloDevice::serviceSession()
     const NivaloClockReading reading = _clock.read(now);
     const int64_t nowMs = now / 1000LL;
     _sessionMonitor.update(_sessionReady && _connection.connected(), _epoch.boot, _epoch.connection, reading.valid,
-                           reading.utcMs, nowMs, _connection.lastInboundMs());
+                           reading.utcMs, nowMs, _connection.lastInboundMs(), _connection.subscribedAtMs());
     if (_sessionMonitor.probeDue(nowMs))
     {
         // Counted as sent either way, so a failing write is not retried on every pass.

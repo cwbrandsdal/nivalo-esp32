@@ -22,18 +22,20 @@ struct NivaloFunctionContext
     // The envelope sentAt of the delivery being run: when the platform published it, on the same
     // server clock as issuedAtMs. 0 when unknown.
     int64_t sentAtMs = 0;
-    // The session epoch (NivaloSession boot and connection) the command arrived in.
+    // The session epoch (NivaloSession boot and connection) the delivery arrived in, and when it
+    // arrived (monotonic ms since boot, the device's own timer).
     uint32_t sessionBoot = 0U;
     uint32_t sessionConnection = 0U;
+    int64_t receivedAtMs = 0;
 };
 
 class NivaloInvocation
 {
 public:
-    // Before the claim, when a generic command's handler is prepared. Clears the context and the
-    // message of the previous invocation.
+    // Before the claim, when a generic command's handler is prepared. Clears the context, the
+    // message and the result of the previous invocation.
     void prepare(const char *commandId, uint32_t commandSeq, int64_t issuedAtMs, int64_t expiresAtMs,
-                 int64_t sentAtMs, uint32_t sessionBoot, uint32_t sessionConnection);
+                 int64_t sentAtMs, uint32_t sessionBoot, uint32_t sessionConnection, int64_t receivedAtMs);
     // The executor's token for this invocation (armPrepared), or 0 when the final clock reading
     // refused it (disarmPrepared).
     void arm(uint32_t token) { _token = token; }
@@ -42,33 +44,42 @@ public:
     // The context while activeToken (the executor's NivaloExecutor::activeToken()) is this
     // invocation's: during the handler call and until a PENDING handler's result is recorded.
     bool context(uint32_t activeToken, NivaloFunctionContext *out) const;
-    // 1-95 bytes of text (spec 10.5), copied; while activeToken is this invocation's. Replaces an
-    // earlier message of the same invocation.
+    // 1-95 bytes of text (spec 10.5), copied; while activeToken is this invocation's and its
+    // result is not final yet. Replaces an earlier message of the same invocation.
     bool setMessage(uint32_t activeToken, const char *message);
-    // The message to send with ack, or NULL: only on a terminal ACK (succeeded, failed or
-    // indeterminate) of this invocation's command.
+    // The handler's result is final (it returned one, or its PENDING completion is being
+    // recorded): the message is fixed from here on and belongs to exactly this result.
+    void complete(uint32_t token, NivaloFunctionOutcome outcome);
+    // The message to send with ack, or NULL: only on this invocation's own final result for its
+    // command, never on another answer to the same sequence (replay_suppressed, id_conflict) or to
+    // another operation.
     const char *messageFor(const NivaloAck &ack) const;
 
 private:
     NivaloFunctionContext _context;
     uint32_t _token = 0U;
     bool _prepared = false;
+    bool _completed = false;
+    NivaloResult _result;
     char _message[NivaloV11::MaxAckMessageBytes + 1U] = {0};
 };
 
-// Whether a command may switch an output on: it arrived in the current session, that session is
-// established and confirmed, and the platform published this delivery at most maxQueuedMs after
-// issuing the command.
-//
-// Why that proves it is not stale, without comparing the device's clock with the server's: the
-// device connects with a clean session and commands are never retained (spec sections 1 and 2),
-// so the broker delivers a command on this connection only if it was published after this
-// connection subscribed. sentAt and issuedAt are both the platform's clock, so their difference is
-// the command's true age when it was published. A command delivered now was therefore issued at
-// most maxQueuedMs before this session subscribed. A command queued during an outage, or sent
-// before a restart, is republished after the next birth with its old issuedAt: its age is the
-// outage, and it is refused. A fresh command that waited in the platform's queue longer (for
-// example while the device was busy) is refused too; sending it again works.
-bool nivaloCommandIsFresh(const NivaloFunctionContext &context, const NivaloSession &session, uint32_t maxQueuedMs);
+// The ACK result the executor records for a handler outcome.
+NivaloResult nivaloFunctionResult(NivaloFunctionOutcome outcome);
+
+// A filter, not a proof: the platform published this delivery at most maxQueuedMs after it issued
+// the command (sentAt - issuedAt, both the platform's clock). It drops commands that sat in the
+// platform's queue (an outage, a restart, a busy device), but a publish that left the gateway in
+// time and was delayed on its way to the broker passes, so it cannot show that a command was
+// issued after this session started. Use it together with nivaloArrivedAfterRearm() and an output
+// lease of the application's own (README, "Safe actuators").
+bool nivaloPublishAgeWithin(const NivaloFunctionContext &context, uint32_t maxQueuedMs);
+
+// The delivery arrived in the current session, while it was confirmed, and at least rearmDelayMs
+// after the later of: the broker acknowledged both subscriptions, and its confirmation began
+// (the broker heard without a gap since). A publish delayed on its way from the platform arrives
+// within the delay when the delay is longer than that delay; a longer one is the residual case
+// (README, "Safe actuators").
+bool nivaloArrivedAfterRearm(const NivaloFunctionContext &context, const NivaloSession &session, uint32_t rearmDelayMs);
 
 #endif

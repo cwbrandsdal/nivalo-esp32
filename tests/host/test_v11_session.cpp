@@ -1,7 +1,7 @@
 // Safe-actuator state (README, "Safe actuators"): the confirmed MQTT session an application checks
-// before it switches an output on, the freshness rule for commands, and the command context and ACK
-// message a handler sees. A mistake here lets a stale command energize an output or hides a silent
-// broker.
+// before it switches an output on, the publish-age and re-arm filters for commands, and the command
+// context and ACK message a handler sees. A mistake here lets a stale command energize an output,
+// hides a silent broker or tells the caller the wrong reason.
 
 #include "NivaloDownlink.h"
 #include "NivaloInvocation.h"
@@ -41,37 +41,56 @@ int sessionCases()
         NivaloSessionMonitor monitor;
         NivaloSession s = monitor.snapshot(1000);
         V11_CHECK(!s.established && !s.confirmed && s.establishedAtUtcMs == 0, "established before any connection");
-        monitor.update(false, 7U, 1U, true, Utc, 1000, 0);
+        monitor.update(false, 7U, 1U, true, Utc, 1000, 0, 0);
         V11_CHECK(!monitor.snapshot(1000).established, "established while disconnected");
         // CONNACK at 1990; this pass runs at 2000, after the birth and the catalog.
-        monitor.update(true, 7U, 1U, true, Utc, 2000, 1990);
+        monitor.update(true, 7U, 1U, true, Utc, 2000, 1990, 0);
         s = monitor.snapshot(2000);
         V11_CHECK(s.established && s.confirmed && s.boot == 7U && s.connection == 1U && s.establishedAtUtcMs == Utc &&
-                      s.establishedAtMonotonicMs == 2000 && s.brokerSilentMs == 10U,
+                      s.establishedAtMonotonicMs == 2000 && s.brokerSilentMs == 10U &&
+                      s.confirmedSinceMonotonicMs == 1990 && s.confirmedForMs == 10U && s.subscribedAtMonotonicMs == 0,
                   "session not established from its CONNACK: silent " << s.brokerSilentMs);
-        monitor.update(true, 7U, 1U, true, Utc + 5000, 7000, 6000);
+        // Both SUBACKs at 2050, more packets later.
+        monitor.update(true, 7U, 1U, true, Utc + 5000, 7000, 6000, 2050);
         s = monitor.snapshot(7000);
-        V11_CHECK(s.establishedAtUtcMs == Utc && s.establishedAtMonotonicMs == 2000 && s.brokerSilentMs == 1000U,
-                  "the establishment time moved");
+        V11_CHECK(s.establishedAtUtcMs == Utc && s.establishedAtMonotonicMs == 2000 && s.brokerSilentMs == 1000U &&
+                      s.subscribedAtMonotonicMs == 2050 && s.confirmedSinceMonotonicMs == 1990 && s.confirmedForMs == 5010U,
+                  "the session's times moved");
         checked++;
     }
 
     context() = "session: without a packet of its own the session is not confirmed";
     {
         NivaloSessionMonitor monitor;
-        monitor.update(true, 7U, 1U, true, Utc, 2000, 0);
+        monitor.update(true, 7U, 1U, true, Utc, 2000, 0, 0);
         const NivaloSession s = monitor.snapshot(2000);
-        V11_CHECK(s.established && !s.confirmed, "confirmed without any packet from the broker");
+        V11_CHECK(s.established && !s.confirmed && s.confirmedForMs == 0U && s.confirmedSinceMonotonicMs == 0,
+                  "confirmed without any packet from the broker");
+        checked++;
+    }
+
+    context() = "session: a gap in the broker's packets starts the confirmation again";
+    {
+        NivaloSessionMonitor monitor;
+        monitor.update(true, 7U, 1U, true, Utc, 2000, 2000, 2010);
+        monitor.update(true, 7U, 1U, true, Utc, 40000, 39000, 2010);
+        V11_CHECK(monitor.snapshot(40000).confirmedSinceMonotonicMs == 2000, "a short gap restarted it");
+        // 70 s or more without a packet: confirmation lapsed and restarts from the next packet.
+        monitor.update(true, 7U, 1U, true, Utc, 110000, 109000, 2010);
+        const NivaloSession s = monitor.snapshot(110000);
+        V11_CHECK(s.confirmed && s.confirmedSinceMonotonicMs == 109000 && s.confirmedForMs == 1000U,
+                  "a lapse did not restart the confirmation: since " << s.confirmedSinceMonotonicMs);
         checked++;
     }
 
     context() = "session: a reconnect within one pass is a new session";
     {
         NivaloSessionMonitor monitor;
-        monitor.update(true, 7U, 1U, true, Utc, 2000, 2000);
-        monitor.update(true, 7U, 2U, true, Utc + 60000, 62000, 61990);
+        monitor.update(true, 7U, 1U, true, Utc, 2000, 2000, 2010);
+        monitor.update(true, 7U, 2U, true, Utc + 60000, 62000, 61990, 0);
         const NivaloSession s = monitor.snapshot(62000);
-        V11_CHECK(s.established && s.connection == 2U && s.establishedAtUtcMs == Utc + 60000 && s.brokerSilentMs == 10U,
+        V11_CHECK(s.established && s.connection == 2U && s.establishedAtUtcMs == Utc + 60000 && s.brokerSilentMs == 10U &&
+                      s.subscribedAtMonotonicMs == 0 && s.confirmedSinceMonotonicMs == 61990,
                   "a new connection kept the old session");
         checked++;
     }
@@ -79,16 +98,17 @@ int sessionCases()
     context() = "session: a known loss ends it at once, and a lost epoch never comes back";
     {
         NivaloSessionMonitor monitor;
-        monitor.update(true, 7U, 1U, true, Utc, 2000, 2000);
+        monitor.update(true, 7U, 1U, true, Utc, 2000, 2000, 2010);
         monitor.markLost();
         NivaloSession s = monitor.snapshot(2001);
-        V11_CHECK(!s.established && !s.confirmed && s.brokerSilentMs == 0U, "a lost session still counts");
+        V11_CHECK(!s.established && !s.confirmed && s.brokerSilentMs == 0U && s.confirmedForMs == 0U,
+                  "a lost session still counts");
         monitor.noteInbound(2001);
         V11_CHECK(!monitor.snapshot(2002).established, "a packet revived a lost session");
-        monitor.update(true, 7U, 1U, true, Utc + 1000, 3000, 3000);
+        monitor.update(true, 7U, 1U, true, Utc + 1000, 3000, 3000, 2010);
         V11_CHECK(!monitor.snapshot(3000).established, "the lost epoch was established again");
-        monitor.update(false, 7U, 1U, true, Utc + 2000, 4000, 0);
-        monitor.update(true, 7U, 2U, true, Utc + 9000, 11000, 10990);
+        monitor.update(false, 7U, 1U, true, Utc + 2000, 4000, 0, 0);
+        monitor.update(true, 7U, 2U, true, Utc + 9000, 11000, 10990, 0);
         s = monitor.snapshot(11000);
         V11_CHECK(s.established && s.confirmed && s.connection == 2U && s.establishedAtUtcMs == Utc + 9000,
                   "the next session was not established");
@@ -99,13 +119,13 @@ int sessionCases()
     {
         NivaloSessionMonitor monitor;
         V11_CHECK(monitor.confirmWindowMs() == 70000U, "default window " << monitor.confirmWindowMs());
-        monitor.update(true, 7U, 1U, true, Utc, 2000, 2000);
+        monitor.update(true, 7U, 1U, true, Utc, 2000, 2000, 2010);
         V11_CHECK(monitor.snapshot(2000 + 69999).confirmed, "confirmed ended early");
         V11_CHECK(!monitor.snapshot(2000 + 70000).confirmed, "a silent broker stays confirmed");
         V11_CHECK(monitor.snapshot(2000 + 70000).established, "silence is not a lost connection");
-        monitor.update(true, 7U, 1U, true, Utc + 80000, 82000, 81000);
+        monitor.update(true, 7U, 1U, true, Utc + 80000, 82000, 81000, 2010);
         V11_CHECK(monitor.snapshot(82000).confirmed, "an answer did not confirm the session");
-        monitor.update(true, 7U, 1U, true, Utc + 81000, 83000, 50000);
+        monitor.update(true, 7U, 1U, true, Utc + 81000, 83000, 50000, 2010);
         V11_CHECK(monitor.snapshot(83000).brokerSilentMs == 2000U, "the inbound time moved back");
         checked++;
     }
@@ -117,7 +137,7 @@ int sessionCases()
                   "an out-of-range interval was accepted");
         V11_CHECK(monitor.setProbeInterval(10U) && monitor.confirmWindowMs() == 20000U, "probe window");
         V11_CHECK(!monitor.probeDue(100000), "a probe without a session");
-        monitor.update(true, 7U, 1U, true, Utc, 2000, 2000);
+        monitor.update(true, 7U, 1U, true, Utc, 2000, 2000, 2010);
         V11_CHECK(!monitor.probeDue(11999), "probe before the interval");
         V11_CHECK(monitor.probeDue(12000), "no probe after the interval");
         monitor.probeSent(12000);
@@ -125,8 +145,10 @@ int sessionCases()
         V11_CHECK(monitor.probeDue(22000), "no second probe");
         V11_CHECK(monitor.snapshot(21999).confirmed && !monitor.snapshot(22000).confirmed, "probe window not enforced");
         monitor.probeSent(22000);
-        monitor.update(true, 7U, 1U, true, Utc + 20100, 22100, 22100);
+        monitor.update(true, 7U, 1U, true, Utc + 20100, 22100, 22100, 2010);
         V11_CHECK(monitor.snapshot(22100).confirmed && !monitor.probeDue(30000), "an answer did not end probing");
+        // The 20.1 s gap was beyond the probe window: the confirmation restarted.
+        V11_CHECK(monitor.snapshot(22100).confirmedSinceMonotonicMs == 22100, "the lapse did not restart it");
         V11_CHECK(monitor.setProbeInterval(0U) && !monitor.probeDue(1000000), "probing did not stop");
         checked++;
     }
@@ -134,22 +156,28 @@ int sessionCases()
     context() = "session: established without a valid clock";
     {
         NivaloSessionMonitor monitor;
-        monitor.update(true, 7U, 1U, false, 0, 2000, 2000);
+        monitor.update(true, 7U, 1U, false, 0, 2000, 2000, 0);
         V11_CHECK(monitor.snapshot(2000).establishedAtUtcMs == INT64_MAX, "an unknown establishment time");
         checked++;
     }
     return checked;
 }
 
-int feedAll(NivaloMqttFramer &framer, const std::vector<uint8_t> &bytes, std::vector<size_t> *completedAt)
+int feedAll(NivaloMqttFramer &framer, const std::vector<uint8_t> &bytes, std::vector<size_t> *completedAt,
+            std::vector<uint8_t> *types = NULL)
 {
     int packets = 0;
     for (size_t i = 0; i < bytes.size(); i++)
     {
-        if (framer.feed(bytes[i]))
+        const uint8_t type = framer.feed(bytes[i]);
+        if (type != 0U)
         {
             packets++;
             completedAt->push_back(i);
+            if (types != NULL)
+            {
+                types->push_back(type);
+            }
         }
     }
     return packets;
@@ -159,17 +187,22 @@ int framerCases()
 {
     int checked = 0;
 
-    context() = "framer: only complete packets count";
+    context() = "framer: only complete packets count, with their type";
     {
         NivaloMqttFramer framer;
-        // CONNACK, PINGRESP, then a PUBLISH whose 200-byte body needs two length bytes.
-        std::vector<uint8_t> stream = {0x20, 0x02, 0x00, 0x00, 0xD0, 0x00, 0x30, 0xC8, 0x01};
+        // CONNACK, two SUBACKs, PINGRESP, then a PUBLISH whose 200-byte body needs two length bytes.
+        std::vector<uint8_t> stream = {0x20, 0x02, 0x00, 0x00, 0x90, 0x03, 0x00, 0x01, 0x01,
+                                       0x90, 0x03, 0x00, 0x02, 0x01, 0xD0, 0x00, 0x32, 0xC8, 0x01};
         stream.insert(stream.end(), 200U, 0x41);
         std::vector<size_t> completedAt;
-        V11_CHECK(feedAll(framer, stream, &completedAt) == 3, "packets " << completedAt.size());
-        V11_CHECK(completedAt.size() == 3U && completedAt[0] == 3U && completedAt[1] == 5U &&
-                      completedAt[2] == stream.size() - 1U,
+        std::vector<uint8_t> types;
+        V11_CHECK(feedAll(framer, stream, &completedAt, &types) == 5, "packets " << completedAt.size());
+        V11_CHECK(completedAt.size() == 5U && completedAt[0] == 3U && completedAt[1] == 8U && completedAt[2] == 13U &&
+                      completedAt[3] == 15U && completedAt[4] == stream.size() - 1U,
                   "a packet counted before its last byte");
+        V11_CHECK(types.size() == 5U && types[0] == 2U && types[1] == NivaloMqttFramer::Suback &&
+                      types[2] == NivaloMqttFramer::Suback && types[3] == 13U && types[4] == 3U,
+                  "packet types");
         checked++;
     }
 
@@ -179,7 +212,6 @@ int framerCases()
         const std::vector<uint8_t> partial = {0x30, 0x10, 0x00, 0x05, 0x61};
         std::vector<size_t> completedAt;
         V11_CHECK(feedAll(framer, partial, &completedAt) == 0, "a partial packet counted");
-        // A new connection starts the framing again.
         framer.reset();
         V11_CHECK(feedAll(framer, {0xD0, 0x00}, &completedAt) == 1, "the next connection's packet was missed");
         checked++;
@@ -198,16 +230,18 @@ int framerCases()
     return checked;
 }
 
-NivaloFunctionContext deliveredContext(int64_t issuedAtMs, int64_t sentAtMs, uint32_t connection)
+NivaloFunctionContext deliveredContext(int64_t issuedAtMs, int64_t sentAtMs, uint32_t connection, int64_t receivedAtMs)
 {
     NivaloInvocation invocation;
-    invocation.prepare(CommandId, 42U, issuedAtMs, issuedAtMs + 300000, sentAtMs, 7U, connection);
+    invocation.prepare(CommandId, 42U, issuedAtMs, issuedAtMs + 300000, sentAtMs, 7U, connection, receivedAtMs);
     invocation.arm(9U);
     NivaloFunctionContext context;
     V11_CHECK(invocation.context(9U, &context), "no context");
     return context;
 }
 
+// A session established at 10 s (device monotonic), subscriptions acknowledged at 10.2 s, heard
+// without a gap since.
 NivaloSession currentSession(uint32_t connection, bool confirmed = true)
 {
     NivaloSession session;
@@ -215,54 +249,80 @@ NivaloSession currentSession(uint32_t connection, bool confirmed = true)
     session.confirmed = confirmed;
     session.boot = 7U;
     session.connection = connection;
+    session.confirmedSinceMonotonicMs = confirmed ? 10000 : 0;
+    session.subscribedAtMonotonicMs = 10200;
     return session;
 }
 
-int freshnessCases()
+int filterCases()
 {
     int checked = 0;
     const uint32_t MaxQueued = 5000U;
+    const uint32_t Rearm = 60000U;
 
-    context() = "freshness: a command published soon after it was issued, in this session";
-    V11_CHECK(nivaloCommandIsFresh(deliveredContext(Utc, Utc + 800, 3U), currentSession(3U), MaxQueued),
-              "a fresh command was refused");
-    V11_CHECK(nivaloCommandIsFresh(deliveredContext(Utc, Utc + 5000, 3U), currentSession(3U), MaxQueued),
-              "the limit itself was refused");
+    context() = "publish age: what the platform's own times show";
+    V11_CHECK(nivaloPublishAgeWithin(deliveredContext(Utc, Utc + 800, 3U, 80000), MaxQueued), "a prompt publish");
+    V11_CHECK(nivaloPublishAgeWithin(deliveredContext(Utc, Utc + 5000, 3U, 80000), MaxQueued), "the limit itself");
+    V11_CHECK(!nivaloPublishAgeWithin(deliveredContext(Utc, Utc + 20 * 60000, 3U, 80000), MaxQueued),
+              "a command queued through a 20-minute outage");
+    V11_CHECK(!nivaloPublishAgeWithin(deliveredContext(Utc, Utc - 1, 3U, 80000), MaxQueued), "published before issued");
+    V11_CHECK(!nivaloPublishAgeWithin(deliveredContext(Utc, 0, 3U, 80000), MaxQueued), "no sentAt");
+    V11_CHECK(!nivaloPublishAgeWithin(deliveredContext(0, 0, 3U, 80000), MaxQueued), "no times at all");
     checked++;
 
-    context() = "freshness: the review's case, a command issued before the birth and redelivered after it";
+    context() = "re-arm: the review's stalled publish, issued before the session";
     {
-        // Server clock: birth seen at 100 s; device clock 10 s behind. The command was issued at
-        // 92 s, before the session existed, and published again after the birth at 100.5 s.
-        const int64_t issued = Utc + 92000;
-        const int64_t republished = Utc + 100500;
-        V11_CHECK(!nivaloCommandIsFresh(deliveredContext(issued, republished, 3U), currentSession(3U), MaxQueued),
-                  "a command issued before the session was accepted");
+        // Issued at 92 s, stamped 92.5 s, held up on its way, routed to the new subscription right
+        // after it was acknowledged: its age is only 500 ms, but it arrives inside the re-arm delay.
+        const NivaloFunctionContext stalled = deliveredContext(Utc + 92000, Utc + 92500, 3U, 11000);
+        V11_CHECK(nivaloPublishAgeWithin(stalled, MaxQueued), "the age filter alone cannot see it");
+        V11_CHECK(!nivaloArrivedAfterRearm(stalled, currentSession(3U), Rearm), "a stalled publish passed re-arm");
         checked++;
     }
 
-    context() = "freshness: a command queued through a 20-minute outage";
-    V11_CHECK(!nivaloCommandIsFresh(deliveredContext(Utc, Utc + 20 * 60000, 3U), currentSession(3U), MaxQueued),
-              "a stale command was accepted");
+    context() = "re-arm: a command after the delay, in this session";
+    V11_CHECK(nivaloArrivedAfterRearm(deliveredContext(Utc, Utc + 800, 3U, 10200 + 60000), currentSession(3U), Rearm),
+              "a command exactly one delay after the subscription was refused");
+    V11_CHECK(!nivaloArrivedAfterRearm(deliveredContext(Utc, Utc + 800, 3U, 10200 + 59999), currentSession(3U), Rearm),
+              "a command 1 ms early passed");
     checked++;
 
-    context() = "freshness: anything unproven is refused";
-    V11_CHECK(!nivaloCommandIsFresh(deliveredContext(Utc, Utc + 800, 2U), currentSession(3U), MaxQueued),
-              "a command from another session");
-    V11_CHECK(!nivaloCommandIsFresh(deliveredContext(Utc, Utc + 800, 3U), currentSession(3U, false), MaxQueued),
-              "an unconfirmed session");
+    context() = "re-arm: counted from the later of subscription and confirmation";
     {
+        // The broker went silent and came back at 50 s: the delay counts from there.
+        NivaloSession lapsed = currentSession(3U);
+        lapsed.confirmedSinceMonotonicMs = 50000;
+        V11_CHECK(!nivaloArrivedAfterRearm(deliveredContext(Utc, Utc + 800, 3U, 100000), lapsed, Rearm),
+                  "re-arm ignored a lapse");
+        V11_CHECK(nivaloArrivedAfterRearm(deliveredContext(Utc, Utc + 800, 3U, 110000), lapsed, Rearm),
+                  "re-arm never ended after a lapse");
+        // A lapse after the delivery arrived (handler late) is still counted from the lapse.
+        lapsed.confirmedSinceMonotonicMs = 120000;
+        V11_CHECK(!nivaloArrivedAfterRearm(deliveredContext(Utc, Utc + 800, 3U, 110000), lapsed, Rearm),
+                  "a delivery before the restarted confirmation passed");
+        checked++;
+    }
+
+    context() = "re-arm: anything unproven is refused";
+    {
+        V11_CHECK(!nivaloArrivedAfterRearm(deliveredContext(Utc, Utc + 800, 2U, 100000), currentSession(3U), Rearm),
+                  "a delivery from another session");
+        V11_CHECK(!nivaloArrivedAfterRearm(deliveredContext(Utc, Utc + 800, 3U, 100000), currentSession(3U, false),
+                                           Rearm),
+                  "an unconfirmed session");
+        NivaloSession unsubscribed = currentSession(3U);
+        unsubscribed.subscribedAtMonotonicMs = 0;
+        V11_CHECK(!nivaloArrivedAfterRearm(deliveredContext(Utc, Utc + 800, 3U, 100000), unsubscribed, Rearm),
+                  "subscriptions not acknowledged yet");
         NivaloSession lost = currentSession(3U);
         lost.established = false;
-        V11_CHECK(!nivaloCommandIsFresh(deliveredContext(Utc, Utc + 800, 3U), lost, MaxQueued), "a lost session");
+        V11_CHECK(!nivaloArrivedAfterRearm(deliveredContext(Utc, Utc + 800, 3U, 100000), lost, Rearm), "a lost session");
+        V11_CHECK(!nivaloArrivedAfterRearm(deliveredContext(Utc, Utc + 800, 3U, 0), currentSession(3U), Rearm),
+                  "no receipt time");
+        checked++;
     }
-    V11_CHECK(!nivaloCommandIsFresh(deliveredContext(Utc, Utc - 1, 3U), currentSession(3U), MaxQueued),
-              "published before it was issued");
-    V11_CHECK(!nivaloCommandIsFresh(deliveredContext(Utc, 0, 3U), currentSession(3U), MaxQueued), "no sentAt");
-    V11_CHECK(!nivaloCommandIsFresh(deliveredContext(0, 0, 3U), currentSession(3U), MaxQueued), "no times at all");
-    checked++;
 
-    context() = "freshness: the delivery's sentAt comes from the envelope";
+    context() = "the delivery's sentAt comes from the envelope";
     {
         const std::string payload = std::string("{\"commandSeq\":42,\"issuedAt\":\"2026-11-24T12:00:00Z\",") +
                                     "\"expiresAt\":\"2026-11-24T12:05:00Z\",\"command\":\"configure\",\"arguments\":{}}";
@@ -296,13 +356,13 @@ int invocationCases()
         NivaloInvocation invocation;
         NivaloFunctionContext context;
         V11_CHECK(!invocation.context(5U, &context), "context before any invocation");
-        invocation.prepare(CommandId, 42U, Issued, Expires, Utc, 7U, 3U);
+        invocation.prepare(CommandId, 42U, Issued, Expires, Utc, 7U, 3U, 12345);
         V11_CHECK(!invocation.context(0U, &context) && !invocation.context(5U, &context), "context before arming");
         invocation.arm(5U);
         V11_CHECK(invocation.context(5U, &context), "no context while running");
         V11_CHECK(std::strcmp(context.commandId, CommandId) == 0 && context.commandSeq == 42U &&
                       context.issuedAtMs == Issued && context.expiresAtMs == Expires && context.sentAtMs == Utc &&
-                      context.sessionBoot == 7U && context.sessionConnection == 3U,
+                      context.sessionBoot == 7U && context.sessionConnection == 3U && context.receivedAtMs == 12345,
                   "context fields");
         V11_CHECK(!invocation.context(6U, &context) && !invocation.context(0U, &context), "context of another token");
         invocation.disarm();
@@ -310,10 +370,10 @@ int invocationCases()
         checked++;
     }
 
-    context() = "invocation: the message goes only with this command's own terminal ACK";
+    context() = "invocation: the message is fixed with the handler's final result";
     {
         NivaloInvocation invocation;
-        invocation.prepare(CommandId, 42U, Issued, Expires, Utc, 7U, 3U);
+        invocation.prepare(CommandId, 42U, Issued, Expires, Utc, 7U, 3U, 12345);
         V11_CHECK(!invocation.setMessage(5U, "early"), "message before arming");
         invocation.arm(5U);
         V11_CHECK(!invocation.setMessage(6U, "wrong token"), "message for another token");
@@ -321,41 +381,57 @@ int invocationCases()
                       !invocation.setMessage(5U, "line\nbreak") && !invocation.setMessage(5U, std::string(96, 'm').c_str()) &&
                       !invocation.setMessage(5U, NULL),
                   "invalid message text accepted");
-        V11_CHECK(invocation.messageFor(ackFor(42U, CommandId, NIVALO_ACK_FAILED, NIVALO_CODE_HANDLER_FAILED)) == NULL,
-                  "a message nobody set");
         V11_CHECK(invocation.setMessage(5U, std::string(95, 'm').c_str()) &&
                       invocation.setMessage(5U, "rearming: switch on again in 12 s"),
                   "valid message refused");
+        // Not final yet: no ACK carries it.
+        V11_CHECK(invocation.messageFor(ackFor(42U, CommandId, NIVALO_ACK_FAILED, NIVALO_CODE_HANDLER_FAILED)) == NULL,
+                  "a message before the result was final");
+        invocation.complete(6U, NIVALO_FUNCTION_FAILED);
+        V11_CHECK(invocation.messageFor(ackFor(42U, CommandId, NIVALO_ACK_FAILED, NIVALO_CODE_HANDLER_FAILED)) == NULL,
+                  "another token completed it");
+        invocation.complete(5U, NIVALO_FUNCTION_FAILED);
+        V11_CHECK(!invocation.setMessage(5U, "changed after completion"), "the message changed after completion");
         const char *message =
             invocation.messageFor(ackFor(42U, CommandId, NIVALO_ACK_FAILED, NIVALO_CODE_HANDLER_FAILED));
         V11_CHECK(message != NULL && std::strcmp(message, "rearming: switch on again in 12 s") == 0, "terminal message");
-        V11_CHECK(invocation.messageFor(ackFor(42U, CommandId, NIVALO_ACK_SUCCEEDED)) != NULL &&
-                      invocation.messageFor(ackFor(42U, CommandId, NIVALO_ACK_INDETERMINATE,
-                                                   NIVALO_CODE_EXECUTION_UNKNOWN)) != NULL,
-                  "message missing on another terminal status");
+        // A second completion does not move it to another result.
+        invocation.complete(5U, NIVALO_FUNCTION_SUCCEEDED);
+        V11_CHECK(invocation.messageFor(ackFor(42U, CommandId, NIVALO_ACK_SUCCEEDED)) == NULL, "the result moved");
+        // Every other answer to the same sequence, even with this ID, gets none.
         V11_CHECK(invocation.messageFor(ackFor(42U, CommandId, NIVALO_ACK_ACCEPTED)) == NULL &&
-                      invocation.messageFor(ackFor(42U, CommandId, NIVALO_ACK_RUNNING)) == NULL,
-                  "message on a non-terminal ACK");
-        // A different delivery reusing this sequence, even with this ID, gets its own answer.
-        V11_CHECK(invocation.messageFor(ackFor(42U, CommandId, NIVALO_ACK_FAILED, NIVALO_CODE_ID_CONFLICT)) == NULL &&
-                      invocation.messageFor(ackFor(42U, "55555555-5555-4555-8555-55550000002a", NIVALO_ACK_FAILED,
-                                                   NIVALO_CODE_ID_CONFLICT)) == NULL,
-                  "an id_conflict answer carried the message");
+                      invocation.messageFor(ackFor(42U, CommandId, NIVALO_ACK_RUNNING)) == NULL &&
+                      invocation.messageFor(ackFor(42U, CommandId, NIVALO_ACK_FAILED, NIVALO_CODE_ID_CONFLICT)) == NULL &&
+                      invocation.messageFor(ackFor(42U, CommandId, NIVALO_ACK_INDETERMINATE,
+                                                   NIVALO_CODE_REPLAY_SUPPRESSED)) == NULL &&
+                      invocation.messageFor(ackFor(42U, CommandId, NIVALO_ACK_FAILED, NIVALO_CODE_EXPIRED)) == NULL,
+                  "another answer to this sequence carried the message");
         V11_CHECK(invocation.messageFor(ackFor(43U, CommandId, NIVALO_ACK_FAILED, NIVALO_CODE_HANDLER_FAILED)) == NULL &&
-                      invocation.messageFor(ackFor(42U, CommandId, NIVALO_ACK_FAILED, NIVALO_CODE_OTA_REJECTED,
+                      invocation.messageFor(ackFor(42U, CommandId, NIVALO_ACK_FAILED, NIVALO_CODE_HANDLER_FAILED,
                                                    NIVALO_OPERATION_OTA)) == NULL,
                   "message on another operation's ACK");
-        // Repeated from RAM after the invocation ended (heartbeat, birth): the same message.
+        // Repeated from RAM (duplicate delivery, heartbeat, birth): the same message.
         V11_CHECK(invocation.messageFor(ackFor(42U, CommandId, NIVALO_ACK_FAILED, NIVALO_CODE_HANDLER_FAILED)) != NULL,
                   "the repeated terminal ACK lost its message");
-        invocation.prepare("44444444-4444-4444-8444-44440000002b", 43U, Issued, Expires, Utc, 7U, 3U);
+        // A built-in requestDefinitions (seq 43) prepares nothing: it never gets the message.
+        V11_CHECK(invocation.messageFor(ackFor(43U, "44444444-4444-4444-8444-44440000002b", NIVALO_ACK_SUCCEEDED)) == NULL,
+                  "a built-in command inherited the message");
+        // The next handler starts without one.
+        invocation.prepare("44444444-4444-4444-8444-44440000002c", 44U, Issued, Expires, Utc, 7U, 3U, 12345);
         invocation.arm(6U);
-        V11_CHECK(!invocation.setMessage(5U, "late"), "message for the earlier invocation");
-        V11_CHECK(invocation.messageFor(ackFor(43U, "44444444-4444-4444-8444-44440000002b", NIVALO_ACK_SUCCEEDED)) == NULL &&
+        invocation.complete(6U, NIVALO_FUNCTION_SUCCEEDED);
+        V11_CHECK(invocation.messageFor(ackFor(44U, "44444444-4444-4444-8444-44440000002c", NIVALO_ACK_SUCCEEDED)) == NULL &&
                       invocation.messageFor(ackFor(42U, CommandId, NIVALO_ACK_FAILED, NIVALO_CODE_HANDLER_FAILED)) == NULL,
                   "a message carried over to the next command");
         checked++;
     }
+
+    context() = "invocation: the outcome maps to the executor's result";
+    V11_CHECK(nivaloFunctionResult(NIVALO_FUNCTION_SUCCEEDED).status == NIVALO_ACK_SUCCEEDED &&
+                  nivaloFunctionResult(NIVALO_FUNCTION_FAILED).code == NIVALO_CODE_HANDLER_FAILED &&
+                  nivaloFunctionResult(NIVALO_FUNCTION_UNKNOWN).code == NIVALO_CODE_EXECUTION_UNKNOWN,
+              "outcome mapping");
+    checked++;
     return checked;
 }
 } // namespace
@@ -364,7 +440,7 @@ int main()
 {
     int checked = sessionCases();
     checked += framerCases();
-    checked += freshnessCases();
+    checked += filterCases();
     checked += invocationCases();
     return finish("safe-actuator state", checked);
 }

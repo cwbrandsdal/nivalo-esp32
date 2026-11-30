@@ -28,6 +28,14 @@ struct NivaloSession
     // Silence beyond this ends confirmed: the broker probe interval plus the answer allowance, or
     // without probing PubSubClient's own keepalive ping (60 s) plus the allowance.
     uint32_t confirmWindowMs = 0U;
+    // While confirmed: since when (monotonic ms) the broker has been heard without a gap of
+    // confirmWindowMs or more (the CONNACK, or the first packet after such a gap), and for how
+    // long. 0 while not confirmed. A re-arm delay counts from here (README, "Safe actuators").
+    int64_t confirmedSinceMonotonicMs = 0;
+    uint32_t confirmedForMs = 0U;
+    // When the broker acknowledged both subscriptions of this session (its second SUBACK,
+    // monotonic ms); 0 before. No command published before this can reach this session.
+    int64_t subscribedAtMonotonicMs = 0;
 };
 
 class NivaloSessionMonitor
@@ -50,16 +58,31 @@ public:
     // (the birth is published before this runs). utcMs is the trusted clock (section 9) when
     // utcValid; lastInboundMs is the monotonic time of the last complete packet from the broker
     // on this connection (its CONNACK at first), 0 before any.
+    // subscribedAtMs is when both SUBACKs of this connection arrived, 0 before.
     void update(bool connected, uint32_t boot, uint32_t connection, bool utcValid, int64_t utcMs, int64_t monotonicMs,
-                int64_t lastInboundMs);
+                int64_t lastInboundMs, int64_t subscribedAtMs);
     // A disconnect or shutdown known before the next update(): not established from now on.
     void markLost() { _session.established = false; }
-    // A later complete packet of the established session.
+    // A later complete packet of the established session. A gap of confirmWindowMs or more since
+    // the previous one ended the confirmation, so it starts again from this packet.
     void noteInbound(int64_t lastInboundMs)
     {
-        if (_session.established && lastInboundMs > _lastInboundMs)
+        if (!_session.established || lastInboundMs <= _lastInboundMs)
         {
-            _lastInboundMs = lastInboundMs;
+            return;
+        }
+        if (_lastInboundMs <= 0 || lastInboundMs - _lastInboundMs >= (int64_t)confirmWindowMs())
+        {
+            _confirmedSinceMs = lastInboundMs;
+        }
+        _lastInboundMs = lastInboundMs;
+    }
+    // Both SUBACKs of the established session arrived.
+    void noteSubscribed(int64_t subscribedAtMs)
+    {
+        if (_session.established && _session.subscribedAtMonotonicMs == 0 && subscribedAtMs > 0)
+        {
+            _session.subscribedAtMonotonicMs = subscribedAtMs;
         }
     }
     // A PINGREQ is due: probing is on, the session is established, the broker has been silent for
@@ -72,6 +95,7 @@ public:
 private:
     NivaloSession _session;
     int64_t _lastInboundMs = 0;
+    int64_t _confirmedSinceMs = 0;
     int64_t _lastProbeMs = 0;
     bool _hasEstablished = false;
     uint32_t _probeIntervalMs = 0U;

@@ -47,6 +47,8 @@ public:
     // Monotonic ms since boot of the last complete packet from the broker on this connection
     // (CONNACK, downlinks, PINGRESP); 0 before its first.
     int64_t lastInboundMs() const { return _activity.lastPacketMs(); }
+    // When the broker acknowledged both subscriptions of this connection (monotonic ms); 0 before.
+    int64_t subscribedAtMs() const { return _activity.subscribedAtMs(); }
     // Writes an MQTT PINGREQ while connected (MQTT 3.1.1 lets a client ping at any time); the
     // broker's PINGRESP shows it is still there. False when nothing was written. A write that
     // sent only part of the packet would break the framing, so it closes the connection.
