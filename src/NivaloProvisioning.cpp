@@ -4,6 +4,7 @@
 #include "NivaloCliClaimRecoveryPolicy.h"
 #include "NivaloConnection.h"
 #include "NivaloJsonStrict.h"
+#include "NivaloManualProvision.h"
 #include "NivaloProvisioningBoot.h"
 #include "NivaloProvisioningTimePolicy.h"
 #include "NivaloSystemClock.h"
@@ -74,13 +75,6 @@ void wipeCredentials(NivaloRuntimeCredentials &credentials)
     credentials = NivaloRuntimeCredentials();
 }
 
-// to = from, checked by length and content (Arduino leaves a String it could not allocate empty).
-bool copyChecked(String &to, const char *from)
-{
-    const size_t length = strlen(from);
-    to = from;
-    return to.length() == length && memcmp(to.c_str(), from, length) == 0;
-}
 
 // What a manual provision sets, compared after a copy (Arduino leaves a String it could not
 // allocate empty).
@@ -789,46 +783,10 @@ bool NivaloProvisioning::handleCliClaim(JsonObject root, const String &requestId
 
 bool NivaloProvisioning::parseCliProvision(JsonObject root, NivaloRuntimeCredentials &replacement)
 {
-    if (!_cliProvisioningAllowed || _cliClaimRequestId.length() > 0U || root.size() != 4U ||
-        !root["wifi"].is<JsonObject>() || !root["mqtt"].is<JsonObject>()) return false;
-    JsonObject wifi = root["wifi"].as<JsonObject>();
-    JsonObject mqtt = root["mqtt"].as<JsonObject>();
-    if (wifi.size() != 2U || mqtt.size() != 7U ||
-        !wifi["ssid"].is<const char *>() || !wifi["password"].is<const char *>() ||
-        !mqtt["deviceId"].is<const char *>() || !mqtt["host"].is<const char *>() ||
-        !mqtt["port"].is<unsigned int>() || !mqtt["useTls"].is<bool>() ||
-        !mqtt["clientId"].is<const char *>() || !mqtt["username"].is<const char *>() ||
-        !mqtt["password"].is<const char *>()) return false;
-
-    // Read in place from the parsed frame, which is wiped with it: no temporary copies.
-    const char *wifiSsid = wifi["ssid"].as<const char *>();
-    const char *wifiPassword = wifi["password"].as<const char *>();
-    const char *deviceId = mqtt["deviceId"].as<const char *>();
-    const char *mqttHost = mqtt["host"].as<const char *>();
-    const unsigned int mqttPort = mqtt["port"].as<unsigned int>();
-    const char *mqttClientId = mqtt["clientId"].as<const char *>();
-    const char *mqttUsername = mqtt["username"].as<const char *>();
-    const char *mqttPassword = mqtt["password"].as<const char *>();
-    if (!NivaloCliProvisioningPolicy::isWifiSsid(wifiSsid, strlen(wifiSsid)) ||
-        !NivaloCliProvisioningPolicy::isWifiPassword(wifiPassword, strlen(wifiPassword)) ||
-        !NivaloCliProvisioningPolicy::isCanonicalUuid(deviceId, strlen(deviceId)) ||
-        !NivaloCliProvisioningPolicy::isMqttHost(mqttHost, strlen(mqttHost)) ||
-        mqttPort > 65535U || !NivaloCliProvisioningPolicy::isTlsPort(static_cast<uint16_t>(mqttPort)) ||
-        mqtt["useTls"].as<bool>() != true ||
-        !NivaloCliProvisioningPolicy::isMqttIdentity(mqttClientId, strlen(mqttClientId)) ||
-        !NivaloCliProvisioningPolicy::isMqttIdentity(mqttUsername, strlen(mqttUsername)) ||
-        !NivaloCliProvisioningPolicy::isMqttPassword(mqttPassword, strlen(mqttPassword))) return false;
-
-    // Straight into replacement, each copy checked against the frame (length and content): Arduino
-    // leaves a String it could not allocate empty, which valid() alone might accept.
-    if (!copyChecked(replacement.wifiSsid, wifiSsid) || !copyChecked(replacement.wifiPassword, wifiPassword) ||
-        !copyChecked(replacement.deviceId, deviceId) || !copyChecked(replacement.mqttHost, mqttHost) ||
-        !copyChecked(replacement.mqttClientId, mqttClientId) || !copyChecked(replacement.mqttUsername, mqttUsername) ||
-        !copyChecked(replacement.mqttPassword, mqttPassword)) return false;
-    replacement.mqttPort = static_cast<uint16_t>(mqttPort);
-    return replacement.valid() && admitCliProvision(replacement);
+    // The fields are read and checked at their decoded length (NivaloCredentials.cpp), then admitted.
+    return _cliProvisioningAllowed && _cliClaimRequestId.length() == 0U &&
+           NivaloCredentialRecords::parseManualProvision(root, replacement) && admitCliProvision(replacement);
 }
-
 bool NivaloProvisioning::admitCliProvision(const NivaloRuntimeCredentials &replacement)
 {
     // Manual credentials never create protocol state: they only update a device ID whose journal
