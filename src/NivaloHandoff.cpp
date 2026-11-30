@@ -119,6 +119,63 @@ bool NivaloHandoff::readyForIdentityChange()
     return _state.load(std::memory_order_acquire) == IDLE;
 }
 
+bool NivaloHandoff::handOffPhase(NivaloOtaPhase phase, NivaloHandoffWait &wait)
+{
+    _phasesNumbered++;
+    if (_phasesNumbered == 0U)
+    {
+        _phasesNumbered = 1U;
+    }
+    const Phase record = {phase, _phasesNumbered};
+    bool posted = _phases.post(record);
+    if (phase == NIVALO_OTA_PHASE_FAILED)
+    {
+        // A full mailbox drops it: only a sketch that runs no phase at all lets one fill up.
+        return posted;
+    }
+    const uint32_t startedMs = wait.nowMs();
+    for (;;)
+    {
+        if (!posted)
+        {
+            posted = _phases.post(record);
+        }
+        if (posted && static_cast<int32_t>(_phaseDone.load(std::memory_order_acquire) - record.number) >= 0)
+        {
+            return true;
+        }
+        if (phase == NIVALO_OTA_PHASE_STARTING && !wait.permitted())
+        {
+            return false;
+        }
+        if (phase == NIVALO_OTA_PHASE_RESTARTING &&
+            static_cast<uint32_t>(wait.nowMs() - startedMs) >= RestartingWaitMs)
+        {
+            return false;
+        }
+        wait.service();
+    }
+}
+
+bool NivaloHandoff::runPhase(void (*callback)(NivaloOtaPhase phase))
+{
+    Phase record;
+    if (!_phases.take(record))
+    {
+        return false;
+    }
+    // Bounded like a handler; its own token, so it never matches an invocation's.
+    const uint32_t budgetToken = 0x80000000U | (record.number & 0x7FFFFFFFU);
+    armBudget(budgetToken);
+    if (callback != NULL)
+    {
+        callback(record.phase);
+    }
+    disarmBudget(budgetToken);
+    _phaseDone.store(record.number, std::memory_order_release);
+    return true;
+}
+
 bool NivaloHandoff::completionApplies(const NivaloHandoffCompletion &completion) const
 {
     return _executor != NULL && completion.token != 0U && completion.token == _executor->activeToken() &&
@@ -127,8 +184,10 @@ bool NivaloHandoff::completionApplies(const NivaloHandoffCompletion &completion)
 
 bool NivaloHandoff::runOffered()
 {
+    // Seen offered (acquire), every phase posted before the offer is visible: one that waits runs
+    // first, on a later pass.
     uint8_t expected = OFFERED;
-    if (_executor == NULL ||
+    if (_executor == NULL || _state.load(std::memory_order_acquire) != OFFERED || !_phases.empty() ||
         !_state.compare_exchange_strong(expected, (uint8_t)TAKEN, std::memory_order_acquire, std::memory_order_relaxed))
     {
         return false;

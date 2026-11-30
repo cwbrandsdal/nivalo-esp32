@@ -55,6 +55,7 @@ bool NivaloDevice::function(const char *name, NivaloSketchAdapter adapter, Nival
 void NivaloDevice::handOffInvocations(NivaloHandoff &handoff)
 {
     _handsOff = true;
+    _handoff = &handoff;
     handoff.attach(_executor);
 }
 

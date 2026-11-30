@@ -59,10 +59,56 @@ void NivaloDevice::serviceSession()
     }
 }
 
-void NivaloDevice::Platform::otaPhase(NivaloOtaPhase phase)
+namespace
 {
+// The service while it waits for the sketch to hear an OTA phase (NivaloHandoff::handOffPhase()):
+// inside the executor's OTA step, as during a download.
+class OtaPhaseWait : public NivaloHandoffWait
+{
+public:
+    OtaPhaseWait(NivaloExecutor &executor, void (*serve)(void *context), void *context)
+        : _executor(executor), _serve(serve), _context(context)
+    {
+    }
+    bool permitted() override { return _executor.deadlinePermits(); }
+    void service() override
+    {
+        // The session, presence and duplicate answers, as a download keeps them; then the sketch's
+        // task gets the CPU (the C3 has one core).
+        if (millis() - _lastServiceMs >= ServiceIntervalMs)
+        {
+            _serve(_context);
+            _lastServiceMs = millis();
+        }
+        delay(5);
+    }
+    uint32_t nowMs() override { return millis(); }
+
+private:
+    static constexpr unsigned long ServiceIntervalMs = 250UL;
+    NivaloExecutor &_executor;
+    void (*_serve)(void *context);
+    void *_context;
+    unsigned long _lastServiceMs = 0UL;
+};
+} // namespace
+
+bool NivaloDevice::Platform::otaPhase(NivaloOtaPhase phase)
+{
+    if (_device._handoff != NULL)
+    {
+        // The starter API: the sketch's OTA callback runs on its own task, in order
+        // (NivaloHandoff::handOffPhase()). The executor is busy with the job for STARTING and
+        // RESTARTING, so the wait's service answers duplicates without starting anything; FAILED
+        // comes after the job has ended and is not waited for.
+        OtaPhaseWait wait(
+            _device._executor, [](void *context) { static_cast<NivaloDevice *>(context)->serviceWhileBusy(); },
+            &_device);
+        return _device._handoff->handOffPhase(phase, wait);
+    }
     if (_device._otaHook != NULL)
     {
         _device._otaHook(_device._otaHookContext, phase);
     }
+    return true;
 }

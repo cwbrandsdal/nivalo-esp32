@@ -122,6 +122,8 @@ bool serialStarted = false;
 NivaloSdkRegistry *staged = NULL;
 // The first registration refused: begin() says which and starts nothing.
 bool registrationRefused = false;
+// Nivalo.onOta(): read and written on the sketch's task only (Nivalo.loop() runs it).
+NivaloOtaCallback otaCallback = nullptr;
 char refusedName[48] = {0};
 
 bool Service::adopt(const NivaloSdkRegistry *functions)
@@ -404,8 +406,15 @@ bool NivaloClass::begin()
 
 void NivaloClass::loop()
 {
-    // At most one handler call per pass; nothing here waits for the service.
-    if (service != NULL) (void)service->handoff().runOffered();
+    // At most one callback per pass, nothing here waits for the service: an OTA phase first (they
+    // come in order, and the download waits for STARTING), else a function handler.
+    if (service != NULL && !service->handoff().runPhase(otaCallback)) (void)service->handoff().runOffered();
+}
+
+bool NivaloClass::onOta(NivaloOtaCallback callback)
+{
+    otaCallback = callback;
+    return true;
 }
 
 uint32_t NivaloClass::functionToken() const

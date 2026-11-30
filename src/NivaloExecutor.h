@@ -134,8 +134,15 @@ public:
     virtual bool hashRunningSlot(uint32_t sizeBytes, char sha256Hex[65]) = 0;
     // Restarts the device; does not return on hardware.
     virtual void restart() = 0;
-    // OTA progress (NivaloOtaPhase), reported synchronously on the executor's task.
-    virtual void otaPhase(NivaloOtaPhase phase) { (void)phase; }
+    // OTA progress (NivaloOtaPhase), on the executor's task, in order. For STARTING, true once the
+    // application has been told (its outputs latched safe); false when it could not be told while
+    // the job could still be activated, and then nothing is downloaded. The other phases' results
+    // are not used.
+    virtual bool otaPhase(NivaloOtaPhase phase)
+    {
+        (void)phase;
+        return true;
+    }
 
     // Handoff only (NivaloExecutor::handOffInvocations()): the outcome the handler returned (and
     // the message invokePrepared() kept with it) becomes the invocation's, on the executor's task,

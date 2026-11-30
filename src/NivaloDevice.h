@@ -265,7 +265,7 @@ private:
         NivaloActivationOutcome activateImage() override;
         bool hashRunningSlot(uint32_t sizeBytes, char sha256Hex[65]) override;
         void restart() override;
-        void otaPhase(NivaloOtaPhase phase) override;
+        bool otaPhase(NivaloOtaPhase phase) override;
         void lockClock() override;
         void unlockClock() override;
         void recordInvocation(NivaloFunctionOutcome outcome) override;
@@ -363,6 +363,8 @@ private:
     // handOffInvocations(): the handler runs on the handoff's task, which keeps its reply message
     // here; the executor's task records it in the invocation (recordInvocation()).
     bool _handsOff = false;
+    // The handoff of handOffInvocations(): OTA phases go to the sketch through it too.
+    NivaloHandoff *_handoff = NULL;
     char _handedOffMessage[NivaloV11::MaxAckMessageBytes + 1U] = {0};
     // Next retry of a boot reconciliation that could not read its evidence.
     int64_t _reconcileRetryAtUs = 0;

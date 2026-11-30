@@ -378,8 +378,10 @@ public:
     NivaloDownloadOutcome downloadImage(const NivaloOperation &, uint32_t token) override
     {
         lastToken = token;
+        downloads++;
         return download(handler);
     }
+    int downloads = 0;
 
     NivaloDownloadOutcome download(const std::string &name)
     {
@@ -426,7 +428,7 @@ public:
 
     void restart() override { throw PowerCut(); }
 
-    void otaPhase(NivaloOtaPhase phase) override
+    bool otaPhase(NivaloOtaPhase phase) override
     {
         otaPhases.push_back(phase == NIVALO_OTA_PHASE_STARTING   ? "starting"
                             : phase == NIVALO_OTA_PHASE_FAILED   ? "failed"
@@ -435,8 +437,12 @@ public:
         if (phase == NIVALO_OTA_PHASE_STARTING)
         {
             V11_CHECK(stage != STAGE_DOWNLOADED && activations == 0, "starting reported after the download");
+            return startingTold;
         }
+        return true;
     }
+    // The application was told STARTING in time (the starter API's handoff waits for the sketch).
+    bool startingTold = true;
 };
 
 std::string ackText(const NivaloAck &ack)
@@ -1442,6 +1448,20 @@ int otaPhaseCases(JsonObjectConst root)
         V11_CHECK(focus.executor().completeDownload(token, NIVALO_DOWNLOAD_REJECTED) &&
                       phasesText(focus.device().otaPhases) == "starting failed",
                   phasesText(focus.device().otaPhases));
+        checked++;
+    }
+
+    context() = "OTA hook: the application is not told STARTING in time: nothing is downloaded, and the job fails";
+    {
+        Focus focus(root);
+        focus.step((std::string("{\"handler\":\"installed\",") + Now + "}").c_str());
+        focus.device().startingTold = false;
+        focus.executor().deliver(parsed("ota", id, payload));
+        V11_CHECK(focus.device().downloads == 0 && focus.device().activations == 0 && !focus.device().pendingStored &&
+                      phasesText(focus.device().otaPhases) == "starting failed" &&
+                      focus.acks() == "{43 accepted}{43 failed ota_rejected}" && !focus.executor().busy(),
+                  phasesText(focus.device().otaPhases) << " " << focus.acks() << ", " << focus.device().downloads
+                                                       << " downloads");
         checked++;
     }
 

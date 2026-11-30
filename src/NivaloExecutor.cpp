@@ -395,7 +395,13 @@ void NivaloExecutor::execute(const NivaloOperation &operation)
 
     if (operation.operationClass == NIVALO_OPERATION_OTA)
     {
-        _platform.otaPhase(NIVALO_OTA_PHASE_STARTING);
+        if (!_platform.otaPhase(NIVALO_OTA_PHASE_STARTING))
+        {
+            // The application was not told in time, so its outputs may not be safe: nothing is
+            // downloaded, and the job ends as an aborted download does (from a fresh reading).
+            afterDownload(NIVALO_DOWNLOAD_ABORTED);
+            return;
+        }
         const NivaloDownloadOutcome outcome = _platform.downloadImage(operation, _token);
         if (outcome != NIVALO_DOWNLOAD_PENDING)
         {

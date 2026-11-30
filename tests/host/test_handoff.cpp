@@ -1348,6 +1348,144 @@ int resultsAndObservers()
     }
     return checked;
 }
+// --- OTA phases reach the sketch in order, and nothing is downloaded before STARTING has run -----
+
+// The sketch's OTA callback (Nivalo.onOta()) and what the service does next, in one record.
+std::mutex otaEventsLock;
+std::vector<std::string> otaEvents;
+void otaEvent(const std::string &event)
+{
+    std::lock_guard<std::mutex> guard(otaEventsLock);
+    otaEvents.push_back(event);
+}
+std::string otaEventsText()
+{
+    std::lock_guard<std::mutex> guard(otaEventsLock);
+    std::string text;
+    for (const std::string &event : otaEvents) text += (text.empty() ? "" : " ") + event;
+    return text;
+}
+void otaCallback(NivaloOtaPhase phase)
+{
+    otaEvent(phase == NIVALO_OTA_PHASE_STARTING ? "starting" : phase == NIVALO_OTA_PHASE_FAILED ? "failed" : "restarting");
+}
+// One pass of the sketch's Nivalo.loop().
+bool sketchLoop() { return bench->handoff->runPhase(otaCallback) || bench->handoff->runOffered(); }
+
+// The service while it waits (NivaloDevice's OtaPhaseWait): the job's deadline holds for
+// permittedFor looks, each service() is 100 ms, and atService runs at one given service().
+struct OtaWait : NivaloHandoffWait
+{
+    std::atomic<int> services{0};
+    std::atomic<int> permittedFor{1 << 30};
+    std::atomic<uint32_t> now{0U};
+    int atServiceIndex = -1;
+    std::function<void()> atService;
+    bool permitted() override { return services.load() < permittedFor.load(); }
+    void service() override
+    {
+        const int index = services.fetch_add(1);
+        now.fetch_add(100U);
+        if (index == atServiceIndex && atService) atService();
+        std::this_thread::yield();
+    }
+    uint32_t nowMs() override { return now.load(); }
+};
+
+int otaPhases()
+{
+    int checked = 0;
+    std::unique_ptr<Bench> holder;
+
+    context() = "the download waits for the sketch's STARTING callback while the sketch stalls";
+    {
+        reset(setLight, holder);
+        otaEvents.clear();
+        OtaWait wait;
+        std::thread service([&]() {
+            otaEvent(bench->handoff->handOffPhase(NIVALO_OTA_PHASE_STARTING, wait) ? "download" : "no download");
+        });
+        // The sketch stalls: the service keeps servicing the session meanwhile, and downloads nothing.
+        while (wait.services.load() < 200 && otaEventsText().empty()) std::this_thread::yield();
+        V11_CHECK(otaEventsText().empty(), "the service went on before the starting callback: " << otaEventsText());
+        V11_CHECK(sketchLoop(), "the sketch's pass did not run the phase");
+        service.join();
+        V11_CHECK(otaEventsText() == "starting download", otaEventsText());
+        checked++;
+    }
+
+    context() = "a job that can no longer be activated while the sketch stalls is never downloaded; its phases "
+                "still reach the sketch, in order";
+    {
+        reset(setLight, holder);
+        otaEvents.clear();
+        OtaWait wait;
+        wait.permittedFor.store(50);
+        V11_CHECK(!bench->handoff->handOffPhase(NIVALO_OTA_PHASE_STARTING, wait) && wait.services.load() == 50,
+                  "the wait did not end when the job could no longer be activated");
+        // The executor then ends the job (NivaloExecutor: an aborted download) and reports it.
+        V11_CHECK(bench->handoff->handOffPhase(NIVALO_OTA_PHASE_FAILED, wait) && wait.services.load() == 50,
+                  "FAILED was waited for");
+        V11_CHECK(sketchLoop() && sketchLoop() && !sketchLoop() && otaEventsText() == "starting failed",
+                  otaEventsText());
+        checked++;
+    }
+
+    context() = "FAILED is not waited for, and a function offered after it runs after it";
+    {
+        reset(setLight, holder);
+        otaEvents.clear();
+        OtaWait wait;
+        V11_CHECK(bench->handoff->handOffPhase(NIVALO_OTA_PHASE_FAILED, wait) && wait.services.load() == 0,
+                  "FAILED was waited for");
+        const NivaloOperation on = command(43U, "{\"on\":true}");
+        V11_CHECK(bench->servicePass(&on) && bench->executor->offeredToken() != 0U, "not offered");
+        V11_CHECK(!bench->handoff->runOffered() && gpio.writes == 0, "the offer was taken while a phase waited");
+        V11_CHECK(sketchLoop() && otaEventsText() == "failed" && gpio.writes == 0, "the first pass: " << otaEventsText());
+        V11_CHECK(sketchLoop() && gpio.writes == 1 && bench->servicePass() &&
+                      bench->acks() == "{43 accepted}{43 succeeded \"Light on\"}",
+                  bench->acks());
+        checked++;
+    }
+
+    context() = "RESTARTING is waited for, but only a short while";
+    {
+        reset(setLight, holder);
+        otaEvents.clear();
+        OtaWait wait;
+        wait.atServiceIndex = 3;
+        wait.atService = []() { (void)sketchLoop(); };
+        V11_CHECK(bench->handoff->handOffPhase(NIVALO_OTA_PHASE_RESTARTING, wait) && otaEventsText() == "restarting",
+                  "the sketch ran it at the fourth look: " << otaEventsText());
+        OtaWait stalled;
+        V11_CHECK(!bench->handoff->handOffPhase(NIVALO_OTA_PHASE_RESTARTING, stalled) &&
+                      stalled.now.load() == NivaloHandoff::RestartingWaitMs,
+                  "a stalled sketch held the restart " << stalled.now.load() << " ms");
+        checked++;
+    }
+
+    context() = "an OTA callback that does not return is bounded like a handler";
+    {
+        reset(setLight, holder);
+        overdueSeen.clear();
+        OtaWait wait;
+        wait.permittedFor.store(1);
+        (void)bench->handoff->handOffPhase(NIVALO_OTA_PHASE_STARTING, wait);
+        bench->timer.now.store(1000U);
+        V11_CHECK(bench->handoff->runPhase([](NivaloOtaPhase) {
+            const uint32_t at[] = {30999U, 31000U};
+            for (uint32_t now : at)
+            {
+                bench->timer.now.store(now);
+                overdueSeen.push_back(bench->handoff->handlerOverdue());
+            }
+        }),
+                  "the phase did not run");
+        V11_CHECK(overdueSeen == std::vector<bool>({false, true}), "not overdue exactly 30 s after the callback began");
+        checked++;
+    }
+    return checked;
+}
 // --- Arguments of the wrong type, missing or out of range never reach the output ----------------
 
 int argumentTyping()
@@ -1532,6 +1670,7 @@ int main()
     checked += clockUnderOneLock();
     checked += identityChange();
     checked += resultsAndObservers();
+    checked += otaPhases();
     checked += argumentTyping();
     checked += replyMessages();
     checked += registryCopies();

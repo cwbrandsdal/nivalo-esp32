@@ -57,6 +57,9 @@ public:
     // The taking task only: drops every record posted before this call.
     void discard() { _taken.store(_posted.load(std::memory_order_acquire), std::memory_order_release); }
 
+    // The taking task only: nothing posted waits to be taken.
+    bool empty() const { return _posted.load(std::memory_order_acquire) == _taken.load(std::memory_order_relaxed); }
+
 private:
     Record _slots[Capacity];
     std::atomic<uint32_t> _posted;
