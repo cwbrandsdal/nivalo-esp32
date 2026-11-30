@@ -522,6 +522,190 @@ the journal is missing, corrupt or cannot be written, the device accepts no
 downlinks until it is re-claimed (`device.needsReclaim()`). Envelope `firmware`
 metadata on an operation route is `invalid_command` (firmware placement).
 
+### Safe actuators
+
+An application that switches physical outputs (relays, heaters, valves) needs
+to know more than a handler's arguments. These calls change nothing the device
+sends, stores or decides, except the opt-in broker probe and the handler's own
+ACK message:
+
+- `device.functionContext(&context)` (`NivaloInvocation.h`): while a handler
+  runs, and until a `PENDING` handler's result is recorded:
+  - the command's ID and `commandSeq`;
+  - `issuedAtMs` and `expiresAtMs` (the payload's times);
+  - this delivery's envelope `sentAtMs` (when the platform published it);
+  - the session epoch the delivery arrived in and `receivedAtMs` (the
+    device's monotonic timer).
+
+  The first three are on the platform's clock. Returns false otherwise. Call
+  it on the task that runs `loop()`.
+- `device.session()` (`NivaloSession.h`):
+  - `established`: this connection's CONNACK arrived, both subscriptions were
+    written and the birth was published. It ends at once on any disconnect the
+    transport knows of, `shutdown()` included, and a lost epoch is never
+    established again.
+  - `subscribedAtMonotonicMs`: when the broker granted both subscriptions (the
+    second SUBACK with a success return code, 0x00-0x02; a refusal or a
+    reserved code never counts).
+  - `confirmed`: a complete packet from the broker (its CONNACK, a downlink, a
+    PINGRESP; partial reads do not count) arrived within `confirmWindowMs`.
+    `confirmedSinceMonotonicMs` and `confirmedForMs` say since when that has
+    held without a gap of `confirmWindowMs`. Each packet confirms until its
+    time plus the window in force then. Changing the probe interval never
+    extends or restores a confirmation; only a new packet does.
+  - The window is 70 s without probing, because PubSubClient pings after 60 s
+    of inbound silence. `device.probeBroker(seconds)` (5-55, 0 = off, the
+    default) sends an MQTT PINGREQ after that much silence, which makes it
+    `seconds` + 10 s. That is the only wire addition here (MQTT lets a client
+    ping at any time). A PINGREQ that could be written only in part closes the
+    connection.
+  - The session's epoch and `establishedAtUtcMs`, the device's clock, for
+    display only.
+- `nivaloPublishAgeWithin(context, maxQueuedMs)` and
+  `nivaloArrivedAfterRearm(context, session, rearmDelayMs)`: the filters for
+  switching an output on (below).
+- `device.utcNowMs(&utcMs)`: the device's trusted UTC clock, false while it is
+  not valid.
+- `device.onOta(hook, context)`: called with `NIVALO_OTA_PHASE_STARTING` after
+  an OTA job passed its prechecks and was claimed, before anything is
+  downloaded; with `NIVALO_OTA_PHASE_FAILED` when the job ends without a
+  restart (download refused or aborted, image or activation rejected, storage
+  error); and with `NIVALO_OTA_PHASE_RESTARTING` right before the restart that
+  activates the new image. A job refused before its claim reports nothing.
+  - The hook runs synchronously inside `loop()` while the job is claimed and
+    its deadline runs. It must only latch outputs and return within
+    milliseconds: no blocking, publishing or network waits, and no call to
+    `loop()`.
+  - Its time delays the download, uses up the job's lifetime and counts
+    against the task watchdog of that loop pass.
+  - It returns nothing and cannot change any OTA decision. The download
+    itself then blocks `loop()` until it ends.
+- `device.setFunctionMessage(text)`: 1-95 bytes of text sent as the `message`
+  of the invocation's terminal ACK (spec 10.5), for example why a call failed
+  and when it can work. The code stays `handler_failed`; the platform stores
+  the message as the command's status message.
+  - It is fixed when the result is final: when the handler returns one, or
+    when a `PENDING` completion is queued. After that it can no longer change.
+  - It travels with that one result, also in an ACK sent later (no valid
+    clock yet, offline) or repeated with a heartbeat. It is never sent on
+    another answer to the same sequence (`replay_suppressed`, `id_conflict`),
+    nor on any other or built-in command.
+  - Set it in the handler, or before `completeFunction()`, on the loop task.
+    It is kept in RAM, so an ACK repeated after a restart carries none.
+
+**Switching an output on after a reconnect.** Today a device cannot prove that a
+command was issued after its current session started. The platform sends no
+session marker yet (session-scoped commands, cwbrandsdal/nivalo-protocol#7).
+Nothing bounds how long one publication can take from the gateway to the
+device either (cwbrandsdal/nivalo-platform#455). Device and server clocks are
+not compared, because SNTP gives no bound on their offset. What an application
+can do today is reduce the risk, and limit what a stale command can do:
+
+1. **Order.** `commandSeq` is allocated per device, increases with every
+   command or OTA job, and is never reused (spec 10.1). The device keeps the
+   highest one it consumed in NVS across restarts and sessions, and refuses
+   anything lower before any handler runs (`replay_suppressed`). So a handler
+   never sees a command older than one already executed, and a stale on cannot
+   override a newer off command. Record `commandSeq` per output anyway and
+   refuse a lower one: that stays true however else the output changes.
+2. **`nivaloPublishAgeWithin(context, maxQueuedMs)`**: the platform published
+   this delivery at most `maxQueuedMs` after issuing the command (`sentAt` minus
+   `issuedAt`, both the platform's clock). It drops commands that waited in the
+   platform's queue: an outage, a restart, a busy device. The gateway polls
+   every second, so 5000 ms leaves room.
+3. **`nivaloArrivedAfterRearm(context, session, rearmDelayMs)`**: the delivery
+   arrived in the current session at least `rearmDelayMs` after the later of
+   two moments:
+   - the broker granted both subscriptions;
+   - the broker started being heard without a gap (a gap of `confirmWindowMs`
+     restarts it from the next packet; nothing else restores it).
+
+   Clean sessions and non-retained commands (spec sections 1 and 2) mean
+   nothing published before the subscription arrives. **This is a heuristic.**
+   It assumes a publication that left the gateway in time reaches the device
+   within the delay, and nothing in the gateway enforces that. The gateway
+   stamps `sentAt` before sending. MQTTnet's QoS 1 publish has no PUBACK
+   deadline. A 30 s republish gets a fresh stamp while an earlier attempt may
+   still be in flight. 60 s, with `probeBroker(10)` and a 5000 ms queue age,
+   covers ordinary reconnects. It does not cover a publication held up longer
+   than that anywhere between the gateway and the device.
+4. **A lease of the output's own time.** Switch the output off after a fixed
+   time unless a new command renews it. Use the device's monotonic timer,
+   from a task or timer that runs even while `loop()` blocks, and do not tie
+   it to the session, which only covers lost contact. This bounds what a stale
+   on that slipped through can do. Whether an output may turn itself off is a
+   product decision: a pump or a heater usually should, a light schedule
+   perhaps not.
+
+Turn the broker probe on in `setup()` so contact is judged within 20 s:
+
+```cpp
+device.probeBroker(10);
+```
+
+and in the handler (`now()` is the device's monotonic ms, `esp_timer_get_time() / 1000`). The
+heater's state and its deadline change together, in one critical section, and the deadline is set
+before the output is energized. That way the lease timer, which runs on another task, never sees
+the heater on with an old deadline:
+
+```cpp
+static const uint32_t RearmDelayMs = 60000U;      // a heuristic, see above
+static const int64_t OnLeaseMs = 15 * 60000;      // the output's own lease
+uint32_t lastSeq = 0U;                            // the command that last set the output (loop task only)
+
+// Guarded by heaterLock: the output, its pin and its deadline change only together.
+portMUX_TYPE heaterLock = portMUX_INITIALIZER_UNLOCKED;
+bool heaterOn = false;
+int64_t heaterOffAtMs = 0;                        // off at this time unless renewed
+
+static void driveHeater(bool on, int64_t offAtMs)
+{
+    portENTER_CRITICAL(&heaterLock);
+    heaterOffAtMs = offAtMs;                      // the deadline first, then the pin
+    heaterOn = on;
+    digitalWrite(HEATER_PIN, on ? HIGH : LOW);
+    portEXIT_CRITICAL(&heaterLock);
+}
+
+NivaloFunctionOutcome setHeater(JsonObjectConst arguments)
+{
+    NivaloFunctionContext context;
+    if (!device.functionContext(&context))
+    {
+        return NIVALO_FUNCTION_FAILED;
+    }
+    // Never let an older command undo a newer one.
+    if (context.commandSeq < lastSeq)
+    {
+        device.setFunctionMessage("refused: a newer command already set this output");
+        return NIVALO_FUNCTION_FAILED;
+    }
+    if (!arguments["on"].as<bool>())
+    {
+        driveHeater(false, 0);  // off is never refused
+        lastSeq = context.commandSeq;
+        return NIVALO_FUNCTION_SUCCEEDED;
+    }
+    if (!nivaloPublishAgeWithin(context, 5000U) || !nivaloArrivedAfterRearm(context, device.session(), RearmDelayMs))
+    {
+        device.setFunctionMessage("refused: the device reconnected less than 60 s ago; send it again");
+        return NIVALO_FUNCTION_FAILED;
+    }
+    driveHeater(true, now() + OnLeaseMs);  // renewed only by another command
+    lastSeq = context.commandSeq;
+    return NIVALO_FUNCTION_SUCCEEDED;
+}
+
+// In a timer or task that runs even while loop() blocks:
+portENTER_CRITICAL(&heaterLock);
+if (heaterOn && now() >= heaterOffAtMs)
+{
+    heaterOn = false;
+    digitalWrite(HEATER_PIN, LOW);
+}
+portEXIT_CRITICAL(&heaterLock);
+```
+
 ## Firmware updates (OTA)
 
 OTA jobs arrive on `ota/{id}` with a format-2 manifest. Before any download the
@@ -641,6 +825,24 @@ rounded argument numbers, the order of arming, the final clock reading and the
 handler call, pending-record cleanup after a failed or interrupted terminal
 write, and boot reconciliation while the pending record or the floor cannot be
 read.
+
+`nivalo_v11_session_tests` cover the safe-actuator state:
+- when a session counts as established and confirmed: only on its own CONNACK
+  and later complete packets, never on partial reads, never again after a
+  known loss, through reconnects, silence, probing and an unknown clock;
+- the inbound MQTT framing;
+- the publish-age and re-arm filters: commands queued through an outage, or
+  arriving before the subscriptions were granted or within the re-arm delay
+  (counted again after a gap, never restored by a probe change), are refused;
+  SUBACKs with a refusal or a reserved return code (anything but 0x00-0x02)
+  never count;
+- the delivery's `sentAt` read from the envelope;
+- that a handler's context and ACK message belong only to its own invocation
+  and its final result (never a `replay_suppressed` or `id_conflict` answer,
+  never changed after completion).
+
+The execution tests also check the OTA hook's phases on every install, failure
+and early-refusal path.
 
 The presence, command-dispatch and ingest-metering vectors describe the server
 and are not replayed here.

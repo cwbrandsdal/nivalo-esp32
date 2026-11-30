@@ -13,6 +13,8 @@ void NivaloDevice::mqttCallback(char *topic, byte *message, unsigned int length)
     if (nivaloParseDownlink(_topics, topic, message, length, &_inbox) == NIVALO_DOWNLINK_IDENTIFIED)
     {
         _inboxFull = true;
+        _inboxEpoch = _epoch;
+        _inboxReceivedMs = monotonicUs() / 1000LL;
     }
 }
 
@@ -33,6 +35,8 @@ void NivaloDevice::processInbox()
     }
     // The executing operation must outlive the inbox slot, which refills during a download.
     _working = _inbox;
+    _workingEpoch = _inboxEpoch;
+    _workingReceivedMs = _inboxReceivedMs;
     _inboxFull = false;
     _executorBusyLoop = true;
     _executor.deliver(_working);
@@ -44,6 +48,7 @@ void NivaloDevice::serviceWhileBusy()
 {
     feedWatchdog();
     serviceConnection();
+    serviceSession();
     processInbox();
     drainAcks();
     serviceHeartbeat();
@@ -89,9 +94,11 @@ void NivaloDevice::Platform::publishAck(const NivaloAck &ack)
 {
     char bytes[AckEnvelopeCapacity];
     uint16_t length = 0U;
-    if (!_device.publishAck(ack, bytes, sizeof(bytes), &length))
+    // The handler's message is decided now, with the result, and travels with a queued ACK.
+    const char *message = _device._invocation.messageFor(ack);
+    if (!_device.publishAck(ack, message, bytes, sizeof(bytes), &length))
     {
         // Built but not sent: the retry sends the same bytes. Not built (no clock): built later.
-        _device.queueAck(ack, bytes, length);
+        _device.queueAck(ack, message, bytes, length);
     }
 }

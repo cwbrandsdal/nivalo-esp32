@@ -140,6 +140,8 @@ public:
     NivaloStoreRead floorReadResult = NIVALO_STORE_OK;
     // The token armed for the next handler call.
     uint32_t armedToken = 0U;
+    // OTA phases reported to the application, in order ("starting", "failed", "restarting").
+    std::vector<std::string> otaPhases;
 
     // Behaviour of the current step.
     std::string handler;
@@ -422,6 +424,18 @@ public:
     }
 
     void restart() override { throw PowerCut(); }
+
+    void otaPhase(NivaloOtaPhase phase) override
+    {
+        otaPhases.push_back(phase == NIVALO_OTA_PHASE_STARTING   ? "starting"
+                            : phase == NIVALO_OTA_PHASE_FAILED   ? "failed"
+                                                                 : "restarting");
+        // An application holds its outputs safe before anything is downloaded or activated.
+        if (phase == NIVALO_OTA_PHASE_STARTING)
+        {
+            V11_CHECK(stage != STAGE_DOWNLOADED && activations == 0, "starting reported after the download");
+        }
+    }
 };
 
 std::string ackText(const NivaloAck &ack)
@@ -1355,6 +1369,93 @@ int reconciliationCases(JsonObjectConst root)
     return checked;
 }
 
+std::string phasesText(const std::vector<std::string> &phases)
+{
+    std::string text;
+    for (const std::string &phase : phases) text += (text.empty() ? "" : " ") + phase;
+    return text;
+}
+
+// The application's OTA hook (NivaloDevice::onOta): told before the download, and told the update
+// ended (failed) or is about to restart, on every path; never for a job refused before its claim.
+int otaPhaseCases(JsonObjectConst root)
+{
+    int checked = 0;
+    std::string id;
+    const std::string payload = otaPayload(root, &id);
+    const char Now[] = "\"clock\":{\"valid\":true,\"now\":\"2026-11-24T12:00:30Z\"}";
+    struct Path
+    {
+        const char *handler;
+        const char *phases;
+        bool restarts;
+    };
+    const Path paths[] = {
+        {"installed", "starting restarting", true},
+        {"activationUncertain", "starting restarting", true},
+        {"imageRejected", "starting failed", false},
+        {"activationRejected", "starting failed", false},
+    };
+    for (const Path &path : paths)
+    {
+        context() = std::string("OTA hook: ") + path.handler;
+        Focus focus(root);
+        // The activation reading after the pending write is a fresh one, ten minutes later.
+        const std::string step = std::string("{\"handler\":\"") + path.handler +
+                                 "\",\"clock\":{\"valid\":true,\"now\":\"2026-11-24T12:00:30Z\","
+                                 "\"start\":{\"valid\":true,\"now\":\"2026-11-24T12:10:00Z\",\"elapsed\":570}}}";
+        focus.step(step.c_str());
+        bool restarted = false;
+        try
+        {
+            focus.executor().deliver(parsed("ota", id, payload));
+        }
+        catch (const PowerCut &)
+        {
+            restarted = true;
+        }
+        V11_CHECK(restarted == path.restarts && phasesText(focus.device().otaPhases) == path.phases,
+                  phasesText(focus.device().otaPhases));
+        checked++;
+    }
+
+    context() = "OTA hook: the activation reading is past expiresAt";
+    {
+        Focus focus(root);
+        focus.step("{\"handler\":\"installed\",\"clock\":{\"valid\":true,\"now\":\"2026-11-24T12:00:30Z\","
+                   "\"start\":{\"valid\":true,\"now\":\"2026-11-24T14:00:01Z\",\"elapsed\":7171}}}");
+        focus.executor().deliver(parsed("ota", id, payload));
+        V11_CHECK(phasesText(focus.device().otaPhases) == "starting failed" && focus.device().activations == 0,
+                  phasesText(focus.device().otaPhases));
+        checked++;
+    }
+
+    context() = "OTA hook: an asynchronous download that is refused";
+    {
+        Focus focus(root);
+        focus.step((std::string("{\"handler\":\"downloading\",") + Now + "}").c_str());
+        focus.executor().deliver(parsed("ota", id, payload));
+        V11_CHECK(phasesText(focus.device().otaPhases) == "starting", phasesText(focus.device().otaPhases));
+        const uint32_t token = focus.device().lastToken;
+        focus.step((std::string("{") + Now + "}").c_str());
+        V11_CHECK(focus.executor().completeDownload(token, NIVALO_DOWNLOAD_REJECTED) &&
+                      phasesText(focus.device().otaPhases) == "starting failed",
+                  phasesText(focus.device().otaPhases));
+        checked++;
+    }
+
+    context() = "OTA hook: a job refused before its claim reports nothing";
+    {
+        Focus focus(root);
+        focus.step("{\"handler\":\"installed\",\"clock\":{\"valid\":true,\"now\":\"2026-11-24T14:00:01Z\"}}");
+        focus.executor().deliver(parsed("ota", id, payload));
+        V11_CHECK(focus.device().otaPhases.empty() && focus.acks() == "{43 failed expired}",
+                  phasesText(focus.device().otaPhases) << " " << focus.acks());
+        checked++;
+    }
+    return checked;
+}
+
 int firmwarePlacementCases(JsonObjectConst root)
 {
     int checked = 0;
@@ -1399,5 +1500,6 @@ int main()
     checked += pendingCleanupCases(root);
     checked += reconciliationCases(root);
     checked += firmwarePlacementCases(root);
+    checked += otaPhaseCases(root);
     return finish("command-execution vectors", checked);
 }

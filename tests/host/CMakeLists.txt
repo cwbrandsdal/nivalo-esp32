@@ -131,6 +131,8 @@ add_library(nivalo_v11 STATIC
     ../../src/NivaloUplink.cpp
     ../../src/NivaloCliProvisioningPolicy.cpp
     ../../src/NivaloClaimResponse.cpp
+    ../../src/NivaloSession.cpp
+    ../../src/NivaloInvocation.cpp
 )
 target_include_directories(nivalo_v11 PUBLIC ../../src "${NIVALO_HOST_INCLUDE}")
 target_compile_features(nivalo_v11 PUBLIC cxx_std_11)
@@ -144,7 +146,7 @@ target_compile_definitions(nivalo_v11 PUBLIC
 target_link_libraries(nivalo_v11 PUBLIC nivalo_host_mbedtls)
 nivalo_warnings(nivalo_v11)
 
-foreach(name wire execution ota catalog uplink claim)
+foreach(name wire execution ota catalog uplink claim session)
     add_executable(nivalo_v11_${name}_tests test_v11_${name}.cpp)
     target_link_libraries(nivalo_v11_${name}_tests PRIVATE nivalo_v11)
     target_compile_definitions(nivalo_v11_${name}_tests PRIVATE NIVALO_PROTOCOL_DIR="${NIVALO_PROTOCOL_DIR}")

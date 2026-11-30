@@ -1,0 +1,86 @@
+#ifndef NIVALO_INVOCATION_H
+#define NIVALO_INVOCATION_H
+
+// What a function handler may know about the command that invoked it, and the message it may
+// attach to that command's terminal ACK (NivaloDevice::functionContext() and
+// setFunctionMessage()). Arduino-free; the host tests drive it directly.
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "NivaloExecutor.h"
+#include "NivaloSession.h"
+#include "NivaloWire.h"
+
+struct NivaloFunctionContext
+{
+    char commandId[37] = {0};
+    uint32_t commandSeq = 0U;
+    // The command payload's issuedAt and expiresAt: server UTC, Unix milliseconds.
+    int64_t issuedAtMs = 0;
+    int64_t expiresAtMs = 0;
+    // The envelope sentAt of the delivery being run: when the platform published it, on the same
+    // server clock as issuedAtMs. 0 when unknown.
+    int64_t sentAtMs = 0;
+    // The session epoch (NivaloSession boot and connection) the delivery arrived in, and when it
+    // arrived (monotonic ms since boot, the device's own timer).
+    uint32_t sessionBoot = 0U;
+    uint32_t sessionConnection = 0U;
+    int64_t receivedAtMs = 0;
+};
+
+class NivaloInvocation
+{
+public:
+    // Before the claim, when a generic command's handler is prepared. Clears the context, the
+    // message and the result of the previous invocation.
+    void prepare(const char *commandId, uint32_t commandSeq, int64_t issuedAtMs, int64_t expiresAtMs,
+                 int64_t sentAtMs, uint32_t sessionBoot, uint32_t sessionConnection, int64_t receivedAtMs);
+    // The executor's token for this invocation (armPrepared), or 0 when the final clock reading
+    // refused it (disarmPrepared).
+    void arm(uint32_t token) { _token = token; }
+    void disarm() { _token = 0U; }
+
+    // The context while activeToken (the executor's NivaloExecutor::activeToken()) is this
+    // invocation's: during the handler call and until a PENDING handler's result is recorded.
+    bool context(uint32_t activeToken, NivaloFunctionContext *out) const;
+    // 1-95 bytes of text (spec 10.5), copied; while activeToken is this invocation's and its
+    // result is not final yet. Replaces an earlier message of the same invocation.
+    bool setMessage(uint32_t activeToken, const char *message);
+    // The handler's result is final (it returned one, or its PENDING completion is being
+    // recorded): the message is fixed from here on and belongs to exactly this result.
+    void complete(uint32_t token, NivaloFunctionOutcome outcome);
+    // The message to send with ack, or NULL: only on this invocation's own final result for its
+    // command, never on another answer to the same sequence (replay_suppressed, id_conflict) or to
+    // another operation.
+    const char *messageFor(const NivaloAck &ack) const;
+
+private:
+    NivaloFunctionContext _context;
+    uint32_t _token = 0U;
+    bool _prepared = false;
+    bool _completed = false;
+    NivaloResult _result;
+    char _message[NivaloV11::MaxAckMessageBytes + 1U] = {0};
+};
+
+// The ACK result the executor records for a handler outcome.
+NivaloResult nivaloFunctionResult(NivaloFunctionOutcome outcome);
+
+// A filter, not a proof: the platform published this delivery at most maxQueuedMs after it issued
+// the command (sentAt - issuedAt, both the platform's clock). It drops commands that sat in the
+// platform's queue (an outage, a restart, a busy device), but a publish that left the gateway in
+// time and was delayed on its way to the broker passes, so it cannot show that a command was
+// issued after this session started. Use it together with nivaloArrivedAfterRearm() and an output
+// lease of the application's own (README, "Safe actuators").
+bool nivaloPublishAgeWithin(const NivaloFunctionContext &context, uint32_t maxQueuedMs);
+
+// A heuristic, not a proof: the delivery arrived in the current session, while it was confirmed,
+// and at least rearmDelayMs after the later of: the broker granted both subscriptions, and the
+// broker started being heard without a gap. Nothing published before the subscription arrives
+// (clean session, no retained commands), and the delay is meant to outlast an ordinary delay on
+// the way from the platform. Nothing bounds a single publication's delay today, so one held up
+// longer passes (README, "Safe actuators"; nivalo-platform#455, nivalo-protocol#7).
+bool nivaloArrivedAfterRearm(const NivaloFunctionContext &context, const NivaloSession &session, uint32_t rearmDelayMs);
+
+#endif

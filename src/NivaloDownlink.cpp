@@ -393,6 +393,11 @@ NivaloDownlinkOutcome nivaloParseDownlink(const NivaloTopics &topics, const char
     operation->operationClass = operationClass;
     memcpy(operation->id, routeId, sizeof(routeId));
     operation->seq = seq;
+    // Read only for the application's freshness check (NivaloInvocation); it decides nothing here.
+    if (!nivaloParseUtc(text(envelope["sentAt"]), &operation->sentAtMs))
+    {
+        operation->sentAtMs = 0;
+    }
 
     // firmware-placement (section 4.3): envelope firmware belongs on availability birth only.
     if (has(envelope.as<JsonObjectConst>(), "firmware"))
