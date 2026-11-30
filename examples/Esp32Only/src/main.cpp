@@ -95,9 +95,11 @@ bool deviceStartAbandoned = false;
 bool ledState = false;
 
 // The LED that setLed drives: NIVALO_LED_PIN when the board's environment sets it, else LED_BUILTIN.
+// Where LED_BUILTIN is the board's RGB LED (RGB_BUILTIN, as on the ESP32-S3 dev kit) and the status
+// NeoPixel is on, that LED belongs to the status NeoPixel and setLed leaves it alone.
 #if defined(NIVALO_LED_PIN)
 #define NIVALO_SET_LED_PIN NIVALO_LED_PIN
-#elif defined(LED_BUILTIN)
+#elif defined(LED_BUILTIN) && !(defined(RGB_BUILTIN) && NIVALO_STATUS_NEOPIXEL_ENABLED)
 #define NIVALO_SET_LED_PIN LED_BUILTIN
 #endif
 
