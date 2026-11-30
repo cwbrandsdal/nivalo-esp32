@@ -19,6 +19,7 @@
 #include <esp_partition.h>
 #endif
 
+#include "NivaloBuildConfig.h"
 #include "NivaloCliProvisioningPolicy.h"
 #include "NivaloCliTransaction.h"
 #include "NivaloCredentials.h"
@@ -27,6 +28,10 @@
 
 static const char NivaloCliStageTombstone[] = "superseded";
 static const char NivaloPendingClaimTombstone[] = "superseded";
+// The device's pending claim key. Firmware before it used "pending" and never reads this one, so it
+// cannot resend an attempt made for another environment after a downgrade.
+static const char NivaloPendingClaimKey[] = "pendingV2";
+static const char NivaloOlderPendingClaimKey[] = "pending";
 
 // A string of the namespace, read with the native API: Preferences reports a failed read as an
 // absent key. Only ESP_ERR_NVS_NOT_FOUND is MISSING.
@@ -123,12 +128,36 @@ public:
     }
     bool clear() { return _opened && _preferences.clear(); }
 
+    // The key of the pending claim: main's "pending" unless usePendingClaimKeys() set the
+    // versioned one, with the older key read only when the versioned one holds nothing. The key a
+    // record came from is the one clearPending() supersedes.
+    const char *_pendingKey = "pending";
+    const char *_olderPendingKey = NULL;
+    const char *_pendingFrom = "pending";
+    void usePendingClaimKeys(const char *key, const char *olderKey)
+    {
+        _pendingKey = key;
+        _olderPendingKey = olderKey;
+        _pendingFrom = key;
+    }
+
     NivaloStoreRead loadPending(NivaloPendingClaimAttempt &a)
+    {
+        _pendingFrom = _pendingKey;
+        NivaloStoreRead read = loadPendingFrom(_pendingKey, a);
+        if (read == NIVALO_STORE_MISSING && _olderPendingKey != NULL)
+        {
+            _pendingFrom = _olderPendingKey;
+            read = loadPendingFrom(_olderPendingKey, a);
+        }
+        return read;
+    }
+    NivaloStoreRead loadPendingFrom(const char *key, NivaloPendingClaimAttempt &a)
     {
         a = NivaloPendingClaimAttempt();
         if (!_opened) return NIVALO_STORE_UNREADABLE;
         String encoded;
-        const NivaloStoreRead read = nivaloReadNvsString("nivalo-prov", "pending", encoded);
+        const NivaloStoreRead read = nivaloReadNvsString("nivalo-prov", key, encoded);
         if (read != NIVALO_STORE_OK) return read;
         // Superseded (cleared) is absent; anything else that does not parse is not.
         if (encoded == NivaloPendingClaimTombstone) return NIVALO_STORE_MISSING;
@@ -139,16 +168,17 @@ public:
     bool savePending(const NivaloPendingClaimAttempt &a)
     {
         if (!_opened || !a.valid()) return false;
+        _pendingFrom = _pendingKey;
         String encoded = NivaloCredentialRecords::serializePending(a);
-        return _preferences.putString("pending", encoded) == encoded.length() &&
-               _preferences.getString("pending", "") == encoded;
+        return _preferences.putString(_pendingKey, encoded) == encoded.length() &&
+               _preferences.getString(_pendingKey, "") == encoded;
     }
     bool clearPending()
     {
         if (!_opened) return false;
         const size_t length = sizeof(NivaloPendingClaimTombstone) - 1U;
-        return _preferences.putString("pending", NivaloPendingClaimTombstone) == length &&
-               _preferences.getString("pending", "") == NivaloPendingClaimTombstone;
+        return _preferences.putString(_pendingFrom, NivaloPendingClaimTombstone) == length &&
+               _preferences.getString(_pendingFrom, "") == NivaloPendingClaimTombstone;
     }
     bool loadCliStaged(NivaloRuntimeCredentials &credentials)
     {
@@ -256,7 +286,11 @@ struct NivaloBootOperations
         credentialsLoaded = store.load(credentials);
         return credentialsLoaded;
     }
-    bool pendingMadeForThisImage() { return NivaloCredentialRecords::pendingMadeFor(attempt, claimUrl); }
+    // Made for this image's claim service, which this build may use.
+    bool pendingMadeForThisImage()
+    {
+        return NivaloCredentialRecords::pendingMadeFor(attempt, claimUrl) && NivaloBuild::claimUrlAllowed(claimUrl);
+    }
     void forgetPending() { attempt = NivaloPendingClaimAttempt(); }
     NivaloStoreRead loadPending() { return store.loadPending(attempt); }
     bool protocolStateReady()

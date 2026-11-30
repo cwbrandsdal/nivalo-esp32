@@ -14,13 +14,14 @@
 //   NIVALO_ALLOW_PLAINTEXT_NVS=0 or 1                                 default: 0
 //   NIVALO_BOARD_<profile>=1                                          NivaloBoard.h
 //
-// The environment fixes the API origin, the claim URL and the firmware trust (NivaloFirmwareTrust.h).
-// A NIVALO_API_ORIGIN or NIVALO_DEVICE_CLAIM_URL flag must name the same, and firmware keys defined
-// anywhere but the SDK are refused, as is any NIVALO_BUILD_* value set from outside. An invalid or
-// conflicting value fails the build here, never later on a device. A build that names its
-// environment is a release profile: NivaloDevice then refuses any firmware key that is not one of
-// that environment's. A developer build without an environment flag may still pass its own origin,
-// claim URL and keys in NivaloMqttConfig and NivaloProvisioningConfig.
+// The environment fixes the API origin, the claim URL and the firmware trust (NivaloFirmwareTrust.cpp).
+// A NIVALO_API_ORIGIN or NIVALO_DEVICE_CLAIM_URL flag must name the same; any NIVALO_BUILD_* value set
+// from outside is refused. An invalid or conflicting value fails the build here, never later on a
+// device. These checks catch misconfiguration (the wrong environment, test keys in a release, partial
+// or stale values); the sketch itself is trusted code. A build that names its environment is a
+// release profile: its keys come from the SDK only, NivaloDevice refuses any other firmware key and
+// NivaloProvisioning claims only through that environment. A developer build without an environment
+// flag may pass its own origin, claim URL and keys in NivaloMqttConfig and NivaloProvisioningConfig.
 //
 // Arduino-free: the host tests compile it.
 
@@ -32,8 +33,7 @@
 // values instead of the flags above fails the build.
 #if defined(NIVALO_BUILD_ENVIRONMENT) || defined(NIVALO_BUILD_RELEASE_PROFILE) || defined(NIVALO_BUILD_API_ORIGIN) ||     \
     defined(NIVALO_BUILD_STAGING_API_ORIGIN) || defined(NIVALO_BUILD_PRODUCTION_API_ORIGIN) ||                             \
-    defined(NIVALO_BUILD_CLAIM_URL) || defined(NIVALO_BUILD_CURRENT_KEY_ID) || defined(NIVALO_BUILD_CURRENT_PUBLIC_KEY_PEM) || \
-    defined(NIVALO_BUILD_PREVIOUS_KEY_ID) || defined(NIVALO_BUILD_PREVIOUS_PUBLIC_KEY_PEM) ||                              \
+    defined(NIVALO_BUILD_CLAIM_URL) ||                                                                                     \
     defined(NIVALO_BUILD_PRODUCT_ID) || defined(NIVALO_BUILD_SECURITY_VERSION) ||                                          \
     defined(NIVALO_BUILD_FIRMWARE_VERSION) || defined(NIVALO_BUILD_HARDWARE_NAME) ||                                       \
     defined(NIVALO_BUILD_ALLOW_PLAINTEXT_NVS) || defined(NIVALO_BUILD_STATUS_PIXEL) || defined(NIVALO_BUILD_LENGTH)
@@ -41,7 +41,7 @@
 #endif
 
 #include "NivaloBoard.h"
-#include "NivaloFirmwareTrust.h"
+#include "NivaloUrlHost.h"
 
 // Compile-time checks, written for C++11 (Arduino-ESP32 2.0.17 builds with -std=gnu++11). The
 // text and UUID rules are the runtime ones of NivaloWire (nivaloIsText, nivaloIsUuid).
@@ -179,21 +179,9 @@ constexpr bool publicKeyPem(const char *pem, size_t length)
 #if defined(NIVALO_ENVIRONMENT_PRODUCTION)
 #define NIVALO_BUILD_ENVIRONMENT "production"
 #define NIVALO_BUILD_API_ORIGIN NIVALO_BUILD_PRODUCTION_API_ORIGIN
-#define NIVALO_BUILD_CURRENT_KEY_ID NIVALO_TRUST_PRODUCTION_CURRENT_KEY_ID
-#define NIVALO_BUILD_CURRENT_PUBLIC_KEY_PEM NIVALO_TRUST_PRODUCTION_CURRENT_PUBLIC_KEY_PEM
-#if defined(NIVALO_TRUST_PRODUCTION_PREVIOUS_KEY_ID)
-#define NIVALO_BUILD_PREVIOUS_KEY_ID NIVALO_TRUST_PRODUCTION_PREVIOUS_KEY_ID
-#define NIVALO_BUILD_PREVIOUS_PUBLIC_KEY_PEM NIVALO_TRUST_PRODUCTION_PREVIOUS_PUBLIC_KEY_PEM
-#endif
 #else
 #define NIVALO_BUILD_ENVIRONMENT "staging"
 #define NIVALO_BUILD_API_ORIGIN NIVALO_BUILD_STAGING_API_ORIGIN
-#define NIVALO_BUILD_CURRENT_KEY_ID NIVALO_TRUST_STAGING_CURRENT_KEY_ID
-#define NIVALO_BUILD_CURRENT_PUBLIC_KEY_PEM NIVALO_TRUST_STAGING_CURRENT_PUBLIC_KEY_PEM
-#if defined(NIVALO_TRUST_STAGING_PREVIOUS_KEY_ID)
-#define NIVALO_BUILD_PREVIOUS_KEY_ID NIVALO_TRUST_STAGING_PREVIOUS_KEY_ID
-#define NIVALO_BUILD_PREVIOUS_PUBLIC_KEY_PEM NIVALO_TRUST_STAGING_PREVIOUS_PUBLIC_KEY_PEM
-#endif
 #endif
 #define NIVALO_BUILD_CLAIM_URL NIVALO_BUILD_API_ORIGIN "/v1/device-claims/exchange"
 
@@ -209,86 +197,33 @@ static_assert(NivaloBuild::sameText(NIVALO_DEVICE_CLAIM_URL, NIVALO_BUILD_CLAIM_
               "origin followed by /v1/device-claims/exchange. Remove NIVALO_DEVICE_CLAIM_URL.");
 #endif
 
-// --- Firmware trust ------------------------------------------------------------------------------
-
-#if defined(NIVALO_FIRMWARE_CURRENT_KEY_ID) || defined(NIVALO_FIRMWARE_CURRENT_PUBLIC_KEY_PEM) || \
-    defined(NIVALO_FIRMWARE_PREVIOUS_KEY_ID) || defined(NIVALO_FIRMWARE_PREVIOUS_PUBLIC_KEY_PEM)
-#error "Firmware signing keys come from the SDK (NivaloFirmwareTrust.h), selected by the environment: remove the NIVALO_FIRMWARE_* key definitions"
-#endif
-#if !defined(NIVALO_TRUST_PRODUCTION_CURRENT_KEY_ID) || !defined(NIVALO_TRUST_PRODUCTION_CURRENT_PUBLIC_KEY_PEM) || \
-    !defined(NIVALO_TRUST_STAGING_CURRENT_KEY_ID) || !defined(NIVALO_TRUST_STAGING_CURRENT_PUBLIC_KEY_PEM)
-#error "NivaloFirmwareTrust.h: every environment needs its current key ID and public key"
-#endif
-#if defined(NIVALO_TRUST_PRODUCTION_PREVIOUS_KEY_ID) != defined(NIVALO_TRUST_PRODUCTION_PREVIOUS_PUBLIC_KEY_PEM) || \
-    defined(NIVALO_TRUST_STAGING_PREVIOUS_KEY_ID) != defined(NIVALO_TRUST_STAGING_PREVIOUS_PUBLIC_KEY_PEM)
-#error "NivaloFirmwareTrust.h: a previous key needs both its key ID and its public key"
-#endif
-
-// Every bundled key, in every environment, whichever one this build selects.
-static_assert(NivaloBuild::releaseKeyId(NIVALO_TRUST_PRODUCTION_CURRENT_KEY_ID,
-                                        NIVALO_BUILD_LENGTH(NIVALO_TRUST_PRODUCTION_CURRENT_KEY_ID)) &&
-                  NivaloBuild::releaseKeyId(NIVALO_TRUST_STAGING_CURRENT_KEY_ID,
-                                            NIVALO_BUILD_LENGTH(NIVALO_TRUST_STAGING_CURRENT_KEY_ID)),
-              "NivaloFirmwareTrust.h: release key IDs are 1-64 bytes of text and never start with test-");
-static_assert(NivaloBuild::publicKeyPem(NIVALO_TRUST_PRODUCTION_CURRENT_PUBLIC_KEY_PEM,
-                                        NIVALO_BUILD_LENGTH(NIVALO_TRUST_PRODUCTION_CURRENT_PUBLIC_KEY_PEM)) &&
-                  NivaloBuild::publicKeyPem(NIVALO_TRUST_STAGING_CURRENT_PUBLIC_KEY_PEM,
-                                            NIVALO_BUILD_LENGTH(NIVALO_TRUST_STAGING_CURRENT_PUBLIC_KEY_PEM)),
-              "NivaloFirmwareTrust.h: a public key is one PEM PUBLIC KEY block ending in a newline");
-#if defined(NIVALO_TRUST_PRODUCTION_PREVIOUS_KEY_ID)
-static_assert(NivaloBuild::releaseKeyId(NIVALO_TRUST_PRODUCTION_PREVIOUS_KEY_ID,
-                                        NIVALO_BUILD_LENGTH(NIVALO_TRUST_PRODUCTION_PREVIOUS_KEY_ID)) &&
-                  NivaloBuild::publicKeyPem(NIVALO_TRUST_PRODUCTION_PREVIOUS_PUBLIC_KEY_PEM,
-                                            NIVALO_BUILD_LENGTH(NIVALO_TRUST_PRODUCTION_PREVIOUS_PUBLIC_KEY_PEM)),
-              "NivaloFirmwareTrust.h: the production previous key needs a release key ID and a PEM public key");
-static_assert(!NivaloBuild::sameText(NIVALO_TRUST_PRODUCTION_PREVIOUS_KEY_ID, NIVALO_TRUST_PRODUCTION_CURRENT_KEY_ID),
-              "NivaloFirmwareTrust.h: the production current and previous keys need different key IDs");
-#endif
-#if defined(NIVALO_TRUST_STAGING_PREVIOUS_KEY_ID)
-static_assert(NivaloBuild::releaseKeyId(NIVALO_TRUST_STAGING_PREVIOUS_KEY_ID,
-                                        NIVALO_BUILD_LENGTH(NIVALO_TRUST_STAGING_PREVIOUS_KEY_ID)) &&
-                  NivaloBuild::publicKeyPem(NIVALO_TRUST_STAGING_PREVIOUS_PUBLIC_KEY_PEM,
-                                            NIVALO_BUILD_LENGTH(NIVALO_TRUST_STAGING_PREVIOUS_PUBLIC_KEY_PEM)),
-              "NivaloFirmwareTrust.h: the staging previous key needs a release key ID and a PEM public key");
-static_assert(!NivaloBuild::sameText(NIVALO_TRUST_STAGING_PREVIOUS_KEY_ID, NIVALO_TRUST_STAGING_CURRENT_KEY_ID),
-              "NivaloFirmwareTrust.h: the staging current and previous keys need different key IDs");
-#endif
-
-// The selected environment's keys: NIVALO_BUILD_CURRENT_* and, during a rotation,
-// NIVALO_BUILD_PREVIOUS_*. Checked again as selected, since these are what the device trusts.
-static_assert(NivaloBuild::releaseKeyId(NIVALO_BUILD_CURRENT_KEY_ID, NIVALO_BUILD_LENGTH(NIVALO_BUILD_CURRENT_KEY_ID)) &&
-                  NivaloBuild::publicKeyPem(NIVALO_BUILD_CURRENT_PUBLIC_KEY_PEM,
-                                            NIVALO_BUILD_LENGTH(NIVALO_BUILD_CURRENT_PUBLIC_KEY_PEM)),
-              "the selected current firmware key needs a release key ID and a PEM public key");
-#if defined(NIVALO_BUILD_PREVIOUS_KEY_ID)
-static_assert(NivaloBuild::releaseKeyId(NIVALO_BUILD_PREVIOUS_KEY_ID, NIVALO_BUILD_LENGTH(NIVALO_BUILD_PREVIOUS_KEY_ID)) &&
-                  NivaloBuild::publicKeyPem(NIVALO_BUILD_PREVIOUS_PUBLIC_KEY_PEM,
-                                            NIVALO_BUILD_LENGTH(NIVALO_BUILD_PREVIOUS_PUBLIC_KEY_PEM)) &&
-                  !NivaloBuild::sameText(NIVALO_BUILD_PREVIOUS_KEY_ID, NIVALO_BUILD_CURRENT_KEY_ID),
-              "the selected previous firmware key needs its own release key ID and a PEM public key");
-#endif
-
 namespace NivaloBuild
 {
-#if defined(NIVALO_BUILD_PREVIOUS_KEY_ID)
-constexpr size_t FirmwareSigningKeyCount = 2U;
-#else
-constexpr size_t FirmwareSigningKeyCount = 1U;
-#endif
-
-// One of the selected environment's keys, key ID and PEM byte for byte.
-inline bool environmentFirmwareKey(const char *keyId, const char *publicKeyPem)
+// Claims go only to the service the image was built for. In a release profile a claim URL must
+// have its environment's origin (scheme and host in any letter case, same port); a developer build
+// may use any HTTPS claim service. NivaloProvisioning checks this before it accepts a claim.
+inline bool claimUrlAllowed(const char *claimUrl)
 {
-    return keyId != NULL && publicKeyPem != NULL &&
-           ((strcmp(keyId, NIVALO_BUILD_CURRENT_KEY_ID) == 0 &&
-             strcmp(publicKeyPem, NIVALO_BUILD_CURRENT_PUBLIC_KEY_PEM) == 0)
-#if defined(NIVALO_BUILD_PREVIOUS_KEY_ID)
-            || (strcmp(keyId, NIVALO_BUILD_PREVIOUS_KEY_ID) == 0 &&
-                strcmp(publicKeyPem, NIVALO_BUILD_PREVIOUS_PUBLIC_KEY_PEM) == 0)
+    char origin[NivaloUrlOriginCapacity];
+    char expected[NivaloUrlOriginCapacity];
+    if (!nivaloUrlOrigin(claimUrl, origin, sizeof(origin))) return false;
+#if NIVALO_BUILD_RELEASE_PROFILE
+    return nivaloUrlOrigin(NIVALO_BUILD_API_ORIGIN, expected, sizeof(expected)) && strcmp(origin, expected) == 0;
+#else
+    (void)expected;
+    return true;
 #endif
-           );
 }
 } // namespace NivaloBuild
+
+// --- Firmware trust (NivaloFirmwareTrust.cpp) ----------------------------------------------------
+
+// A release profile's keys come from the SDK only. A developer build without an environment flag
+// may define its own (the Esp32Only example reads NIVALO_FIRMWARE_* from its nivalo_config.h).
+#if NIVALO_BUILD_RELEASE_PROFILE && (defined(NIVALO_FIRMWARE_CURRENT_KEY_ID) || defined(NIVALO_FIRMWARE_CURRENT_PUBLIC_KEY_PEM) || \
+                                     defined(NIVALO_FIRMWARE_PREVIOUS_KEY_ID) || defined(NIVALO_FIRMWARE_PREVIOUS_PUBLIC_KEY_PEM))
+#error "A staging or production build's firmware signing keys come from the SDK (NivaloFirmwareTrust.cpp): remove the NIVALO_FIRMWARE_* key definitions"
+#endif
 
 // --- Firmware identity (the image descriptor, NivaloImageIdentity.cpp) ---------------------------
 

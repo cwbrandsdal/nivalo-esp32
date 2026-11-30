@@ -321,6 +321,8 @@ private:
     Platform _platform;
     NivaloExecutor _executor;
     NivaloOtaDevice _ota;
+    // A release profile's trusted keys: the SDK's own entries (NivaloFirmwareTrust.cpp).
+    NivaloFirmwareSigningKey _releaseKeys[NivaloFirmwareTrustMaxKeys] = {};
     NivaloSdkRegistry _sdkRegistry;
     NivaloCatalogState _catalog;
     // How the stored catalog read: MISSING is a first enrollment; CORRUPT (unreadable) is never

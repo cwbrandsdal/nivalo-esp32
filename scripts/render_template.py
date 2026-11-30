@@ -88,6 +88,9 @@ def render(arguments: argparse.Namespace) -> str:
     if (arguments.product_id is None) != (arguments.security_version is None):
         raise RenderError("give --product-id and --security-version together, or neither for a USB-only image")
     if arguments.product_id is not None:
+        # A product's firmware identity belongs to one board and its wiring: never several at once.
+        if arguments.board is None:
+            raise RenderError("a product-bound render needs --board: one firmware identity per board and wiring")
         if not UUID.match(arguments.product_id):
             raise RenderError("--product-id must be the product's lowercase firmware product UUID")
         if not 1 <= arguments.security_version <= 2147483647:

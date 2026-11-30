@@ -204,7 +204,7 @@ nivalo_warnings(nivalo_build_config_tests)
 add_test(NAME nivalo_build_config_tests COMMAND nivalo_build_config_tests)
 
 # Every firmware trust anchor the SDK ships is an ECDSA P-256 public key the device's mbedtls parses.
-add_executable(nivalo_firmware_trust_tests test_firmware_trust.cpp)
+add_executable(nivalo_firmware_trust_tests test_firmware_trust.cpp ../../src/NivaloFirmwareTrust.cpp)
 target_include_directories(nivalo_firmware_trust_tests PRIVATE ../../src)
 target_compile_features(nivalo_firmware_trust_tests PRIVATE cxx_std_11)
 target_link_libraries(nivalo_firmware_trust_tests PRIVATE nivalo_host_mbedtls)
@@ -213,9 +213,10 @@ add_test(NAME nivalo_firmware_trust_tests COMMAND nivalo_firmware_trust_tests)
 
 # Build profile probes (build_config_probe.cpp), compiled as C++11 like Arduino-ESP32 2.0.17: each
 # valid profile resolves its environment, trust, identity and board as documented...
-foreach(probe DEFAULTS GENERIC_AFTER_PIXEL_DEFAULTS STAGING_FEATHER_USB_ONLY PRODUCTION_S3_BOUND STAGING_C3_BOUND)
+foreach(probe DEFAULTS DEVELOPER_OWN_KEYS GENERIC_AFTER_PIXEL_DEFAULTS STAGING_FEATHER_USB_ONLY PRODUCTION_S3_BOUND STAGING_C3_BOUND)
     string(TOLOWER "nivalo_build_config_accepts_${probe}" target)
-    add_executable(${target} build_config_probe.cpp)
+    # The probe compiles NivaloFirmwareTrust.cpp into itself, with its own flags.
+    add_executable(${target} build_config_probe.cpp ../../src/NivaloUrlHost.cpp)
     target_include_directories(${target} PRIVATE ../../src)
     target_compile_definitions(${target} PRIVATE NIVALO_PROBE_ACCEPT_${probe})
     set_target_properties(${target} PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON)
@@ -231,10 +232,7 @@ if(NOT MSVC)
         "ORIGIN_OF_OTHER_ENVIRONMENT=NIVALO_API_ORIGIN is not this build's environment"
         "CUSTOM_ORIGIN=NIVALO_API_ORIGIN is not this build's environment"
         "CLAIM_URL_OF_OTHER_ENVIRONMENT=NIVALO_DEVICE_CLAIM_URL is not this build's environment"
-        "LOCAL_KEY=Firmware signing keys come from the SDK"
-        "PROJECT_ROTATION_KEY=Firmware trust anchors are the SDK's"
-        "PROJECT_CURRENT_KEY=Firmware trust anchors are the SDK's"
-        "RESOLVED_PREVIOUS_KEY=NIVALO_BUILD_* values come from the build profile"
+        "LOCAL_KEY=A staging or production build's firmware signing keys come from the SDK"
         "RESOLVED_ORIGIN=NIVALO_BUILD_* values come from the build profile"
         "RESOLVED_BOARD_PIN=come from the board profile"
         "PRODUCT_UPPERCASE=NIVALO_PRODUCT_ID must be the product's firmware product ID"

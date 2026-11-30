@@ -30,7 +30,7 @@ src/
   NivaloCatalog.*     capability revision, tombstones and refresh packets
   NivaloUplink.*      envelope, availability, ACK, telemetry batch, event, state builders
   NivaloBuildConfig.h, NivaloBoard.h  the build profile: environment, identity, board (checked while building)
-  NivaloFirmwareTrust.h  release firmware-signing public keys per environment
+  NivaloFirmwareTrust.*  release firmware-signing public keys per environment
   -- Arduino --
   NivaloBuildProfile.*  the build profile as provisioning and MQTT settings
   NivaloLink*, NivaloOta.*, NivaloStatusPixel.*  bridge transport, pins, status LED
@@ -96,16 +96,34 @@ application's. The S3 kit's RGB LED moved between board revisions (GPIO48,
 GPIO38), so no profile assumes it. A sketch that uses `NivaloDevice` directly
 keeps the old default (`statusPixel = true`, GPIO27 without a profile).
 
-The firmware trust is the SDK's: `src/NivaloFirmwareTrust.h` holds each
+These checks catch **misconfiguration**: the wrong environment, test keys in a
+release, mismatched or partial values, a template copied with stale settings.
+The sketch is trusted code (it is the firmware and can do anything on the
+board); the checks don't defend the device against it. The environment boundary
+that matters is that the image's own logic never sends a claim code or
+credential to an API origin other than the one it was built for.
+
+The firmware trust is the SDK's: `src/NivaloFirmwareTrust.cpp` holds each
 environment's release public key and, during a rotation, the previous one
-(Firmware updates). A project header or build flag that defines a key slot
-(`NIVALO_FIRMWARE_*`, `NIVALO_TRUST_*`) or any value the profile resolves
-(`NIVALO_BUILD_*`, `NIVALO_BOARD_NAME`, `NIVALO_BOARD_SETUP_BUTTON_*`) fails the
-build. A build that names its environment is a **release profile**: its
-`NivaloDevice` also refuses, at `begin()`, any firmware key in
-`NivaloMqttConfig::firmwareSigningKeys` that is not one of that environment's.
-Only a developer build without an environment flag may pass its own origin,
-claim URL, CA and keys in `NivaloMqttConfig` and `NivaloProvisioningConfig`.
+(Firmware updates), as private constants checked while the SDK builds, behind
+`nivaloBuildFirmwareTrust()` and `nivaloFirmwareTrust()`. A build that names its
+environment is a **release profile**:
+
+- `NIVALO_FIRMWARE_*` key definitions fail its build, as does any value the
+  profile resolves (`NIVALO_BUILD_*`, `NIVALO_BOARD_NAME`,
+  `NIVALO_BOARD_SETUP_BUTTON_*`) set from outside, in any build;
+- its `NivaloDevice` refuses, at `begin()`, any firmware key in
+  `NivaloMqttConfig::firmwareSigningKeys` that is not one of that environment's,
+  and then trusts the SDK's own entries rather than the caller's array;
+- its `NivaloProvisioning` accepts a claim (over USB or the setup portal) only
+  when `claimUrl` has that environment's origin (scheme and host in any letter
+  case, same port), and otherwise refuses it and says why on the console. A
+  sketch that leaves `claimUrl` at its production default in a staging build
+  can therefore not claim at all, instead of claiming in production.
+
+A developer build without an environment flag may define `NIVALO_FIRMWARE_*` and
+pass its own origin, claim URL, CA and keys in `NivaloMqttConfig` and
+`NivaloProvisioningConfig`.
 
 `nivaloApplyBuildProfile()` (`src/NivaloBuildProfile.h`) fills a
 `NivaloProvisioningConfig` (claim URL, hardware name, firmware version, storage
@@ -151,7 +169,9 @@ packaging, the console's snippet and Nivalo Build each pin it with the SDK
 release they use. Nothing in this repository needs updating for a new commit.
 CI renders the template with `--sdk-path` (this checkout) instead.
 
-Left empty, `identity_flags` builds an image that installs over USB only. Every
+A product-bound render needs `--board`: a firmware identity belongs to one board
+and its wiring. Left empty, `identity_flags` builds an image that installs over
+USB only. Every
 template environment pins Espressif32 7.0.1 (Arduino-ESP32 2.0.17), uses a
 partition table with two OTA slots, stores credentials in plain NVS (the stock
 kits have no flash encryption) and turns the status pixel off. The S3 and C3
@@ -298,13 +318,24 @@ command journal (`highWater` 0) for the new device ID and, if missing, the boot
 counter. The pending claim is kept until both the credentials and that state
 are durable and read back, and an interrupted commit is finished at boot.
 
-A pending claim records the claim service it was made for (`claimOrigin`, the
-scheme, host and port of `claimUrl`). At boot it is continued only with that
-service: after a USB flash of another environment's image, or when the record
-comes from older firmware that did not store it, the attempt is discarded
-unsent, the console says so, and the unit starts as if it had no pending claim
-(claim it again). The claim exchange checks the same before it sends anything,
-so a claim code and proposed credential never reach another environment.
+A pending claim records the claim service it was made for (`claimOrigin`: the
+scheme and host of `claimUrl`, lower-cased, and its port). It is stored under the
+NVS key `pendingV2`, which older firmware never reads, so a downgrade cannot
+resend it; the `pending` key older firmware wrote is still read when
+`pendingV2` holds nothing. At boot a pending claim is continued only with its own
+service, and only one this build may use: after a USB flash of another
+environment's image, or when the record comes from older firmware that did not
+store its service, the attempt is discarded unsent, the console says so, and
+the unit starts as if it had no pending claim (claim it again). A committed
+claim is still finished. The claim exchange checks the same before it sends
+anything, so the image's own logic never sends a claim code or proposed
+credential to another environment.
+
+A claim code typed again for a unit that was just reflashed is a new request
+from a person or the CLI and goes to the image's own claim service. A code is
+single-use and valid only in its own environment's database, so the other
+environment simply refuses it. This is by design.
+
 Wi-Fi changes, credential resets and `factoryReset()` keep the setup code, the
 OTA floor, the journal and the boot counter (section 15 of the spec).
 
@@ -1007,22 +1038,23 @@ means absent; any other read error is "unreadable".
 Populate `firmwareSigningKeys` with ECDSA P-256 SubjectPublicKeyInfo PEM values
 selected by exact `keyId`; an empty trust set rejects every OTA job. The SDK
 carries the release public key of each environment in
-`src/NivaloFirmwareTrust.h` (production `nivalo-prod-2026-11`, staging
+`src/NivaloFirmwareTrust.cpp` (production `nivalo-prod-2026-11`, staging
 `staging-d364850176bd64cd`), with a slot for the previous key during a rotation.
 The build profile and the starter template trust the selected environment's
-keys (Build profile). The `Esp32Only` example selects the same keys in its
-`include/nivalo_firmware_trust.h`, by `NIVALO_ENVIRONMENT_STAGING` or
-`NIVALO_ENVIRONMENT_PRODUCTION` in `platformio.ini`. Both slots, current and
-previous, come from the SDK: a staging or production build without its key,
-with either slot defined anywhere else (`nivalo_config.h`, a build flag), or
-with a `test-` key ID fails to compile, and so does a bundled key without its
-PEM or with the other slot's key ID. The public key is the SubjectPublicKeyInfo of
+keys (Build profile), and so does the `Esp32Only` example in its staging and
+production builds (`nivaloBuildFirmwareTrust()`, environment chosen by
+`NIVALO_ENVIRONMENT_STAGING` or `NIVALO_ENVIRONMENT_PRODUCTION` in
+`platformio.ini`). Such a build with a key slot defined anywhere else
+(`nivalo_config.h`, a build flag) fails to compile; a developer build without an
+environment may define its own `NIVALO_FIRMWARE_*` keys, never with a `test-` key
+ID. A bundled key without its PEM, with the other slot's key ID or with a
+`test-` key ID fails the SDK's build. The public key is the SubjectPublicKeyInfo of
 `Nivalo.<IoT|Staging>.Firmware.ArtifactSigning.CurrentPrivateKeyPkcs8Base64`,
 derived in memory (as `nivalo-platform/infrastructure/nivalo-vm/Write-NivaloEnvFiles.ps1`
 does for the console). Provision
 only public keys on devices. For rotation, first deploy firmware that trusts
 both the new current key and the immediately previous key (in
-`src/NivaloFirmwareTrust.h`, the new key as current and the old one as
+`src/NivaloFirmwareTrust.cpp`, the new key as current and the old one as
 previous; sign that firmware with the still-trusted old key), begin signing
 artifacts with the new key after that firmware is established, and remove the
 previous key only after the fleet migration window closes. A new SDK release
@@ -1094,10 +1126,13 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   stages and pending claims, protocol state missing, of another identity or
   unreadable, write failures): the same NVS calls in the same order, the same
   results, logged errors and bytes; also console URLs reduced to their host and
-  MQTT hosts that are URLs refused; and that a pending claim made for another
-  claim service (another environment, another port) or recorded without one is
+  MQTT hosts that are URLs refused; and, on the device's versioned pending key,
+  that a pending claim made for another claim service (another environment,
+  another port) or recorded without one (older firmware's `pending` key) is
   discarded at boot, in memory and in NVS, while one made for this image's
-  service is continued and a committed one is still finished;
+  service is continued and a committed one is still finished, that a new
+  attempt is never written where older firmware reads, and that claim origins
+  compare scheme and host in any letter case;
 - `nivalo_console_cli_tests`: the console and CLI responses on one shared,
   backpressured port (128 and 256 bytes of room): every console write is one
   whole line of at most 128 bytes, no console byte precedes a response on its
@@ -1123,12 +1158,15 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
 - `nivalo_build_config_accepts_*` and `nivalo_build_config_rejects_*`
   (`build_config_probe.cpp`, compiled as C++11): valid profiles resolve their
   environment, trust (and which keys a release profile's `NivaloDevice`
-  accepts), identity, board and status pixel; each invalid or conflicting input
-  (both environments, another environment's origin or claim URL, key slots or
-  resolved values set from outside the SDK, a malformed or half product
-  identity, bad text, two boards, a board on another chip) fails to compile
-  with its own message as an error (`compile_must_fail.cmake`);
-- `nivalo_firmware_trust_tests`: every key in `src/NivaloFirmwareTrust.h`,
+  accepts, answered with the SDK's own entries), claim services (a release
+  profile's own only, in any letter case; any HTTPS service in a developer
+  build, which may also bring its own keys), identity, board and status pixel;
+  each invalid or conflicting input (both environments, another environment's
+  origin or claim URL, a release build's own keys, resolved values set from
+  outside the SDK, a malformed or half product identity, bad text, two boards, a
+  board on another chip) fails to compile with its own message as an error
+  (`compile_must_fail.cmake`);
+- `nivalo_firmware_trust_tests`: every key in `src/NivaloFirmwareTrust.cpp`,
   current and previous, is an ECDSA P-256 public key the device's mbedtls
   parses, with a unique key ID.
 

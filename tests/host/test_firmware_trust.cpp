@@ -1,7 +1,7 @@
-// Every firmware trust anchor the SDK ships (src/NivaloFirmwareTrust.h), current and previous, in
-// every environment, is an ECDSA P-256 SubjectPublicKeyInfo the device's mbedtls accepts. A key it
-// cannot parse would make a released image refuse every OTA update signed with it, so a malformed
-// rotation key fails here instead of on the fleet.
+// Every firmware trust anchor the SDK ships (src/NivaloFirmwareTrust.cpp), current and previous,
+// in every environment, is an ECDSA P-256 SubjectPublicKeyInfo the device's mbedtls accepts. A key
+// it cannot parse would make a released image refuse every OTA update signed with it, so a
+// malformed rotation key fails here instead of on the fleet.
 
 #include "NivaloFirmwareTrust.h"
 
@@ -12,26 +12,32 @@
 #include <cstring>
 #include <set>
 #include <string>
+#include <vector>
 
 namespace
 {
 struct Anchor
 {
-    const char *name;
+    std::string name;
     const char *keyId;
     const char *pem;
 };
 
-const Anchor Anchors[] = {
-    {"production current", NIVALO_TRUST_PRODUCTION_CURRENT_KEY_ID, NIVALO_TRUST_PRODUCTION_CURRENT_PUBLIC_KEY_PEM},
-#if defined(NIVALO_TRUST_PRODUCTION_PREVIOUS_KEY_ID)
-    {"production previous", NIVALO_TRUST_PRODUCTION_PREVIOUS_KEY_ID, NIVALO_TRUST_PRODUCTION_PREVIOUS_PUBLIC_KEY_PEM},
-#endif
-    {"staging current", NIVALO_TRUST_STAGING_CURRENT_KEY_ID, NIVALO_TRUST_STAGING_CURRENT_PUBLIC_KEY_PEM},
-#if defined(NIVALO_TRUST_STAGING_PREVIOUS_KEY_ID)
-    {"staging previous", NIVALO_TRUST_STAGING_PREVIOUS_KEY_ID, NIVALO_TRUST_STAGING_PREVIOUS_PUBLIC_KEY_PEM},
-#endif
-};
+std::vector<Anchor> anchors()
+{
+    std::vector<Anchor> all;
+    for (int production = 0; production < 2; ++production)
+    {
+        size_t count = 0U;
+        const NivaloFirmwareSigningKey *keys = nivaloFirmwareTrust(production != 0, &count);
+        for (size_t index = 0U; index < count; ++index)
+        {
+            all.push_back(Anchor{std::string(production ? "production " : "staging ") + (index == 0U ? "current" : "previous"),
+                                 keys[index].keyId, keys[index].publicKeyPem});
+        }
+    }
+    return all;
+}
 
 bool p256PublicKey(const char *pem)
 {
@@ -54,11 +60,12 @@ int main()
 {
     int failures = 0;
     std::set<std::string> keyIds;
-    for (const Anchor &anchor : Anchors)
+    const std::vector<Anchor> all = anchors();
+    for (const Anchor &anchor : all)
     {
         if (!p256PublicKey(anchor.pem))
         {
-            std::printf("FAIL %s key %s is not an ECDSA P-256 public key the device can parse\n", anchor.name, anchor.keyId);
+            std::printf("FAIL %s key %s is not an ECDSA P-256 public key the device can parse\n", anchor.name.c_str(), anchor.keyId);
             failures++;
         }
         if (!keyIds.insert(anchor.keyId).second)
@@ -68,7 +75,7 @@ int main()
         }
     }
     // The check itself: a damaged key is refused.
-    std::string damaged = NIVALO_TRUST_STAGING_CURRENT_PUBLIC_KEY_PEM;
+    std::string damaged = all.front().pem;
     damaged[60] = damaged[60] == 'A' ? 'B' : 'A';
     if (p256PublicKey(damaged.c_str()) || p256PublicKey("-----BEGIN PUBLIC KEY-----\nAA==\n-----END PUBLIC KEY-----\n"))
     {
@@ -76,6 +83,7 @@ int main()
         failures++;
     }
     if (failures != 0) return 1;
-    std::printf("%u firmware trust anchors are P-256 public keys\n", static_cast<unsigned>(sizeof(Anchors) / sizeof(Anchors[0])));
+    if (all.size() < 2U) return 1;
+    std::printf("%u firmware trust anchors are P-256 public keys\n", static_cast<unsigned>(all.size()));
     return 0;
 }

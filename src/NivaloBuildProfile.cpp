@@ -2,17 +2,6 @@
 
 #include "NivaloBuildConfig.h"
 
-namespace
-{
-// The environment's firmware signing keys, current first.
-const NivaloFirmwareSigningKey FirmwareSigningKeys[NivaloBuild::FirmwareSigningKeyCount] = {
-    {NIVALO_BUILD_CURRENT_KEY_ID, NIVALO_BUILD_CURRENT_PUBLIC_KEY_PEM},
-#if defined(NIVALO_BUILD_PREVIOUS_KEY_ID)
-    {NIVALO_BUILD_PREVIOUS_KEY_ID, NIVALO_BUILD_PREVIOUS_PUBLIC_KEY_PEM},
-#endif
-};
-} // namespace
-
 void nivaloApplyBuildProfile(NivaloProvisioningConfig &config)
 {
     config.claimUrl = NIVALO_BUILD_CLAIM_URL;
@@ -39,7 +28,7 @@ void nivaloApplyBuildProfile(NivaloDeviceConfig &config, const NivaloRuntimeCred
     mqtt.firmwareVersion = NIVALO_BUILD_FIRMWARE_VERSION;
     mqtt.hardwareName = NIVALO_BUILD_HARDWARE_NAME;
     mqtt.apiOrigin = NIVALO_BUILD_API_ORIGIN;
-    mqtt.firmwareSigningKeys = FirmwareSigningKeys;
-    mqtt.firmwareSigningKeyCount = NivaloBuild::FirmwareSigningKeyCount;
+    // The environment's release keys, current first (NivaloFirmwareTrust.cpp).
+    mqtt.firmwareSigningKeys = nivaloBuildFirmwareTrust(&mqtt.firmwareSigningKeyCount);
     config.statusPixel = NIVALO_BUILD_STATUS_PIXEL != 0;
 }

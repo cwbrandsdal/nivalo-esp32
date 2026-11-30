@@ -10,13 +10,8 @@
 
 #include "NivaloDownlink.h"
 
-struct NivaloFirmwareSigningKey
-{
-    const char *keyId;
-    // PEM SubjectPublicKeyInfo of an ECDSA P-256 key. Public material only; the caller keeps
-    // the storage valid for the device lifetime.
-    const char *publicKeyPem;
-};
+// NivaloFirmwareSigningKey, and the SDK's own keys.
+#include "NivaloFirmwareTrust.h"
 
 // The device side of the precheck (section 11.3).
 struct NivaloOtaDevice

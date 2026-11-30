@@ -64,7 +64,13 @@ struct NivaloProvisioningConfig
 class NivaloProvisioningStore
 {
 public:
-    bool begin(bool allowPlaintextNvs) { return _core.begin(allowPlaintextNvs); }
+    // Pending claims live under the versioned key; one older firmware left is read, then discarded
+    // or finished at boot (NivaloProvisioningBoot::admitPendingClaim()).
+    bool begin(bool allowPlaintextNvs)
+    {
+        _core.usePendingClaimKeys(NivaloPendingClaimKey, NivaloOlderPendingClaimKey);
+        return _core.begin(allowPlaintextNvs);
+    }
     // Where damaged records are reported; NULL reports nothing. Reporting changes no result.
     void setConsole(NivaloConsole *console) { _console = console; }
     // The NVS reads and writes are NivaloProvisioningStoreCore (main's code, unchanged).
@@ -148,6 +154,8 @@ private:
     bool exchangeClaim();
     bool verifyExistingIdentity();
     bool createPendingAttempt(const String &claimCode, const String &ssid, const String &wifiPassword);
+    // claimUrl is a claim service this build may use (NivaloBuild::claimUrlAllowed()); says why not.
+    bool claimServiceAllowed();
     String hardwareId() const;
     String accessPointName() const;
     void setError(const char *message);

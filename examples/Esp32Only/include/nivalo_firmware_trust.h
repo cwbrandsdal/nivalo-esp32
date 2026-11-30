@@ -1,10 +1,11 @@
 #pragma once
 
-// Firmware signing trust anchors of this example: the SDK's release public keys
-// (src/NivaloFirmwareTrust.h) of the environment platformio.ini selects (NIVALO_ENVIRONMENT_STAGING
-// or NIVALO_ENVIRONMENT_PRODUCTION), as NIVALO_FIRMWARE_CURRENT_* and, during a rotation,
-// NIVALO_FIRMWARE_PREVIOUS_*. main.cpp refuses to build a staging or production image without its
-// anchor or with a reserved test- key ID. Keys are rotated in the SDK (README, "Firmware updates").
+// Firmware signing trust of this example. A staging or production build (NIVALO_ENVIRONMENT_STAGING
+// or NIVALO_ENVIRONMENT_PRODUCTION in platformio.ini) trusts the SDK's release keys of that
+// environment (nivaloBuildFirmwareTrust(), src/NivaloFirmwareTrust.cpp) and no key of its own. A
+// developer build without an environment may define NIVALO_FIRMWARE_CURRENT_* and, during a
+// rotation, NIVALO_FIRMWARE_PREVIOUS_* in nivalo_config.h; main.cpp refuses a reserved test- key ID.
+// Keys are rotated in the SDK (README, "Firmware updates").
 
 #include <NivaloFirmwareTrust.h>
 
@@ -17,21 +18,5 @@
 #if (defined(NIVALO_ENVIRONMENT_PRODUCTION) || defined(NIVALO_ENVIRONMENT_STAGING)) &&             \
     (defined(NIVALO_FIRMWARE_CURRENT_KEY_ID) || defined(NIVALO_FIRMWARE_CURRENT_PUBLIC_KEY_PEM) || \
      defined(NIVALO_FIRMWARE_PREVIOUS_KEY_ID) || defined(NIVALO_FIRMWARE_PREVIOUS_PUBLIC_KEY_PEM))
-#error "Staging and production trust anchors (current and previous) come from the SDK's NivaloFirmwareTrust.h only; remove the local key definitions"
-#endif
-
-#if defined(NIVALO_ENVIRONMENT_PRODUCTION)
-#define NIVALO_FIRMWARE_CURRENT_KEY_ID NIVALO_TRUST_PRODUCTION_CURRENT_KEY_ID
-#define NIVALO_FIRMWARE_CURRENT_PUBLIC_KEY_PEM NIVALO_TRUST_PRODUCTION_CURRENT_PUBLIC_KEY_PEM
-#if defined(NIVALO_TRUST_PRODUCTION_PREVIOUS_KEY_ID)
-#define NIVALO_FIRMWARE_PREVIOUS_KEY_ID NIVALO_TRUST_PRODUCTION_PREVIOUS_KEY_ID
-#define NIVALO_FIRMWARE_PREVIOUS_PUBLIC_KEY_PEM NIVALO_TRUST_PRODUCTION_PREVIOUS_PUBLIC_KEY_PEM
-#endif
-#elif defined(NIVALO_ENVIRONMENT_STAGING)
-#define NIVALO_FIRMWARE_CURRENT_KEY_ID NIVALO_TRUST_STAGING_CURRENT_KEY_ID
-#define NIVALO_FIRMWARE_CURRENT_PUBLIC_KEY_PEM NIVALO_TRUST_STAGING_CURRENT_PUBLIC_KEY_PEM
-#if defined(NIVALO_TRUST_STAGING_PREVIOUS_KEY_ID)
-#define NIVALO_FIRMWARE_PREVIOUS_KEY_ID NIVALO_TRUST_STAGING_PREVIOUS_KEY_ID
-#define NIVALO_FIRMWARE_PREVIOUS_PUBLIC_KEY_PEM NIVALO_TRUST_STAGING_PREVIOUS_PUBLIC_KEY_PEM
-#endif
+#error "Staging and production trust anchors (current and previous) come from the SDK (NivaloFirmwareTrust.cpp) only; remove the local key definitions"
 #endif

@@ -2,9 +2,8 @@
 
 #include <ArduinoJson.h>
 #include <ctype.h>
-#include <stdio.h>
 
-#include "NivaloOtaPolicy.h"
+#include "NivaloUrlHost.h"
 
 // Moved unchanged from NivaloProvisioning.cpp (nivalo-esp32 main at 15a7fbd).
 namespace NivaloCredentialRecords
@@ -78,10 +77,8 @@ bool parsePending(const String &json, NivaloPendingClaimAttempt &a)
 
 bool claimOrigin(const char *claimUrl, String &origin)
 {
-    NivaloOrigin parsed;
-    if (!nivaloParseHttpsOrigin(claimUrl, true, &parsed)) return false;
-    char text[sizeof("https://") + sizeof(parsed.host) + sizeof(":65535")];
-    snprintf(text, sizeof(text), "https://%s:%u", parsed.host, (unsigned)parsed.port);
+    char text[NivaloUrlOriginCapacity];
+    if (!nivaloUrlOrigin(claimUrl, text, sizeof(text))) return false;
     origin = text;
     return true;
 }

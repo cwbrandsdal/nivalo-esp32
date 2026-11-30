@@ -17,4 +17,12 @@ void nivaloDescribeEnvironment(const char *apiUrl, char *output, size_t capacity
 // any other byte fails, so such a value can be neither used as a host nor printed.
 bool nivaloIsPlainHost(const char *host);
 
+// Room for nivaloUrlOrigin(): "https://", a 253-byte host, ":65535" and the terminator.
+static const size_t NivaloUrlOriginCapacity = 8U + 253U + 6U + 1U;
+// The origin of an HTTPS URL as "https://<host>:<port>": scheme and host in any letter case,
+// written lower-cased, the port written out (443 when absent). The host is a name or IPv4 address
+// (no user information); a path, if any, starts with '/' and is not part of the origin. False, with
+// "" written, for anything else.
+bool nivaloUrlOrigin(const char *url, char *output, size_t capacity);
+
 #endif

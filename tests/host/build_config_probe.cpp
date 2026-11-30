@@ -18,20 +18,11 @@
 #elif defined(NIVALO_PROBE_REJECT_CLAIM_URL_OF_OTHER_ENVIRONMENT)
 #define NIVALO_ENVIRONMENT_PRODUCTION 1
 #define NIVALO_DEVICE_CLAIM_URL "https://iot-api-staging.nivalo.io/v1/device-claims/exchange"
+// A release build's keys are the SDK's (a developer build's may be its own: ACCEPT_DEVELOPER_OWN_KEYS).
 #elif defined(NIVALO_PROBE_REJECT_LOCAL_KEY)
-#define NIVALO_FIRMWARE_PREVIOUS_KEY_ID "nivalo-prod-2026-11"
-// The SDK's own trust slots, filled from outside: a rotation key, and the current one replaced.
-#elif defined(NIVALO_PROBE_REJECT_PROJECT_ROTATION_KEY)
 #define NIVALO_ENVIRONMENT_PRODUCTION 1
-#define NIVALO_TRUST_PRODUCTION_PREVIOUS_KEY_ID "nivalo-prod-attacker"
-#define NIVALO_TRUST_PRODUCTION_PREVIOUS_PUBLIC_KEY_PEM "-----BEGIN PUBLIC KEY-----\nAA==\n-----END PUBLIC KEY-----\n"
-#elif defined(NIVALO_PROBE_REJECT_PROJECT_CURRENT_KEY)
-#define NIVALO_TRUST_STAGING_CURRENT_KEY_ID "staging-attacker"
+#define NIVALO_FIRMWARE_PREVIOUS_KEY_ID "nivalo-prod-2026-11"
 // The resolved values, set from outside.
-#elif defined(NIVALO_PROBE_REJECT_RESOLVED_PREVIOUS_KEY)
-#define NIVALO_ENVIRONMENT_STAGING 1
-#define NIVALO_BUILD_PREVIOUS_KEY_ID "test-key"
-#define NIVALO_BUILD_PREVIOUS_PUBLIC_KEY_PEM "-----BEGIN PUBLIC KEY-----\nAA==\n-----END PUBLIC KEY-----\n"
 #elif defined(NIVALO_PROBE_REJECT_RESOLVED_ORIGIN)
 #define NIVALO_BUILD_API_ORIGIN "https://attacker.example"
 #elif defined(NIVALO_PROBE_REJECT_RESOLVED_BOARD_PIN)
@@ -160,6 +151,19 @@
 #define EXPECT_PLAINTEXT_NVS 1
 #define EXPECT_SETUP_BUTTON_PIN 0
 #define EXPECT_STATUS_PIXEL 1
+#elif defined(NIVALO_PROBE_ACCEPT_DEVELOPER_OWN_KEYS)
+// A developer build without an environment keeps its own keys and any HTTPS claim service.
+#define NIVALO_FIRMWARE_CURRENT_KEY_ID "local-dev"
+#define NIVALO_FIRMWARE_CURRENT_PUBLIC_KEY_PEM "-----BEGIN PUBLIC KEY-----\nAA==\n-----END PUBLIC KEY-----\n"
+#define EXPECT_PRODUCTION 0
+#define EXPECT_RELEASE_PROFILE 0
+#define EXPECT_HARDWARE_NAME "esp32"
+#define EXPECT_FIRMWARE_VERSION "0.0.0-dev"
+#define EXPECT_PRODUCT_ID ""
+#define EXPECT_SECURITY_VERSION 0
+#define EXPECT_PLAINTEXT_NVS 0
+#define EXPECT_SETUP_BUTTON_PIN (-1)
+#define EXPECT_STATUS_PIXEL 0
 #elif defined(NIVALO_PROBE_ACCEPT_STAGING_C3_BOUND)
 #define CONFIG_IDF_TARGET "esp32c3"
 #define CONFIG_IDF_TARGET_ESP32C3 1
@@ -184,8 +188,12 @@
 #include "NivaloBuildConfig.h"
 
 #if defined(EXPECT_PRODUCTION)
+// The SDK's trust, compiled with this probe's flags.
+#include "NivaloFirmwareTrust.cpp"
+
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 int main()
 {
@@ -201,32 +209,46 @@ int main()
     expect(std::strcmp(NIVALO_BUILD_ENVIRONMENT, "production") == 0, "environment");
     expect(std::strcmp(NIVALO_BUILD_API_ORIGIN, "https://iot-api.nivalo.io") == 0, "API origin");
     expect(std::strcmp(NIVALO_BUILD_CLAIM_URL, "https://iot-api.nivalo.io/v1/device-claims/exchange") == 0, "claim URL");
-    const char *currentKeyId = NIVALO_TRUST_PRODUCTION_CURRENT_KEY_ID;
-    const char *currentPem = NIVALO_TRUST_PRODUCTION_CURRENT_PUBLIC_KEY_PEM;
-    const char *otherKeyId = NIVALO_TRUST_STAGING_CURRENT_KEY_ID;
-    const char *otherPem = NIVALO_TRUST_STAGING_CURRENT_PUBLIC_KEY_PEM;
+    const char *otherClaimUrl = "https://iot-api-staging.nivalo.io/v1/device-claims/exchange";
+    const char *upperClaimUrl = "HTTPS://IoT-API.Nivalo.IO/v1/device-claims/exchange";
 #else
     expect(std::strcmp(NIVALO_BUILD_ENVIRONMENT, "staging") == 0, "environment");
     expect(std::strcmp(NIVALO_BUILD_API_ORIGIN, "https://iot-api-staging.nivalo.io") == 0, "API origin");
     expect(std::strcmp(NIVALO_BUILD_CLAIM_URL, "https://iot-api-staging.nivalo.io/v1/device-claims/exchange") == 0,
            "claim URL");
-    const char *currentKeyId = NIVALO_TRUST_STAGING_CURRENT_KEY_ID;
-    const char *currentPem = NIVALO_TRUST_STAGING_CURRENT_PUBLIC_KEY_PEM;
-    const char *otherKeyId = NIVALO_TRUST_PRODUCTION_CURRENT_KEY_ID;
-    const char *otherPem = NIVALO_TRUST_PRODUCTION_CURRENT_PUBLIC_KEY_PEM;
+    const char *otherClaimUrl = "https://iot-api.nivalo.io/v1/device-claims/exchange";
+    const char *upperClaimUrl = "Https://IOT-API-STAGING.nivalo.io/v1/device-claims/exchange";
 #endif
-    expect(NIVALO_BUILD_RELEASE_PROFILE == EXPECT_RELEASE_PROFILE, "release profile");
-    expect(std::strcmp(NIVALO_BUILD_CURRENT_KEY_ID, currentKeyId) == 0 &&
-               std::strcmp(NIVALO_BUILD_CURRENT_PUBLIC_KEY_PEM, currentPem) == 0,
-           "the environment's current key");
-    expect(NivaloBuild::FirmwareSigningKeyCount == 1U, "one key outside a rotation");
-    // What a release profile's NivaloDevice accepts: this environment's key, exactly.
-    expect(NivaloBuild::environmentFirmwareKey(currentKeyId, currentPem), "own key refused");
-    expect(!NivaloBuild::environmentFirmwareKey(otherKeyId, otherPem), "the other environment's key accepted");
-    expect(!NivaloBuild::environmentFirmwareKey(currentKeyId, otherPem), "own key ID with another key accepted");
-    expect(!NivaloBuild::environmentFirmwareKey("test-key", currentPem), "a test- key ID accepted");
-    expect(!NivaloBuild::environmentFirmwareKey(NULL, currentPem) && !NivaloBuild::environmentFirmwareKey(currentKeyId, NULL),
+    expect(nivaloBuildIsProduction() == (EXPECT_PRODUCTION != 0), "environment of the trust");
+    expect(nivaloBuildIsReleaseProfile() == (EXPECT_RELEASE_PROFILE != 0), "release profile");
+
+    // The environment's keys, and what a release profile's NivaloDevice accepts: exactly those,
+    // answered with the SDK's own entries even for a copy of the same bytes.
+    size_t count = 0U, otherCount = 0U;
+    const NivaloFirmwareSigningKey *keys = nivaloBuildFirmwareTrust(&count);
+    const NivaloFirmwareSigningKey *other = nivaloFirmwareTrust(EXPECT_PRODUCTION == 0, &otherCount);
+    expect(keys == nivaloFirmwareTrust(EXPECT_PRODUCTION != 0, NULL) && count == 1U && otherCount == 1U,
+           "the environment's keys, one outside a rotation");
+    const std::string keyId = keys[0].keyId, pem = keys[0].publicKeyPem;
+    expect(nivaloBuildFirmwareAnchor(keyId.c_str(), pem.c_str()) == &keys[0], "own key not answered with the SDK's entry");
+    expect(nivaloBuildFirmwareAnchor(other[0].keyId, other[0].publicKeyPem) == NULL, "the other environment's key accepted");
+    expect(nivaloBuildFirmwareAnchor(keys[0].keyId, other[0].publicKeyPem) == NULL, "own key ID with another key accepted");
+    expect(nivaloBuildFirmwareAnchor("test-key", keys[0].publicKeyPem) == NULL, "a test- key ID accepted");
+    expect(nivaloBuildFirmwareAnchor(NULL, keys[0].publicKeyPem) == NULL && nivaloBuildFirmwareAnchor(keys[0].keyId, NULL) == NULL,
            "a missing key accepted");
+
+    // Claims go to this environment's service only, in a release profile; scheme and host in any case.
+    expect(NivaloBuild::claimUrlAllowed(NIVALO_BUILD_CLAIM_URL) && NivaloBuild::claimUrlAllowed(upperClaimUrl),
+           "own claim service refused");
+    expect(NivaloBuild::claimUrlAllowed(otherClaimUrl) == (EXPECT_RELEASE_PROFILE == 0),
+           "another environment's claim service: release refuses, developer allows");
+    expect(NivaloBuild::claimUrlAllowed("https://claims.example.test:8443/x") == (EXPECT_RELEASE_PROFILE == 0),
+           "a custom claim service: release refuses, developer allows");
+    expect(!NivaloBuild::claimUrlAllowed("http://iot-api.nivalo.io/v1/device-claims/exchange") &&
+               !NivaloBuild::claimUrlAllowed("https://user@iot-api.nivalo.io/v1/device-claims/exchange") &&
+               !NivaloBuild::claimUrlAllowed(NULL),
+           "a claim URL that is not plain HTTPS allowed");
+
     expect(std::strcmp(NIVALO_BUILD_HARDWARE_NAME, EXPECT_HARDWARE_NAME) == 0, "hardware name");
     expect(std::strcmp(NIVALO_BUILD_FIRMWARE_VERSION, EXPECT_FIRMWARE_VERSION) == 0, "firmware version");
     expect(std::strcmp(NIVALO_BUILD_PRODUCT_ID, EXPECT_PRODUCT_ID) == 0, "product ID");

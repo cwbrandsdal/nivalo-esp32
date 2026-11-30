@@ -29,11 +29,11 @@
 #define NIVALO_ALLOW_PLAINTEXT_NVS 0
 #endif
 
-// A staging or production image always carries its release trust anchor; a reserved test key
-// (specs/cloud-mqtt-v1.1.md section 11.2) never builds into one.
-#if (defined(NIVALO_ENVIRONMENT_STAGING) || defined(NIVALO_ENVIRONMENT_PRODUCTION)) && \
-    (!defined(NIVALO_FIRMWARE_CURRENT_KEY_ID) || !defined(NIVALO_FIRMWARE_CURRENT_PUBLIC_KEY_PEM))
-#error "This staging/production environment has no firmware trust anchor in nivalo_firmware_trust.h"
+// A staging or production image trusts the SDK's release keys of its environment
+// (nivalo_firmware_trust.h). A developer build's own keys never use a reserved test key ID
+// (specs/cloud-mqtt-v1.1.md section 11.2).
+#if defined(NIVALO_ENVIRONMENT_STAGING) || defined(NIVALO_ENVIRONMENT_PRODUCTION)
+#define NIVALO_SDK_FIRMWARE_TRUST 1
 #endif
 #if defined(NIVALO_FIRMWARE_CURRENT_KEY_ID) || defined(NIVALO_FIRMWARE_PREVIOUS_KEY_ID)
 static constexpr bool nivaloTestKeyId(const char *keyId)
@@ -176,7 +176,9 @@ void loop()
         c.mqtt.transport = NIVALO_MQTT_TRANSPORT_TLS;
         c.mqtt.caCertificate = r.mqttCaCertificate.length() ? r.mqttCaCertificate.c_str() : NULL;
         c.mqtt.apiOrigin = NIVALO_API_ORIGIN;
-#if defined(NIVALO_FIRMWARE_CURRENT_KEY_ID) && defined(NIVALO_FIRMWARE_CURRENT_PUBLIC_KEY_PEM)
+#if defined(NIVALO_SDK_FIRMWARE_TRUST)
+        c.mqtt.firmwareSigningKeys = nivaloBuildFirmwareTrust(&c.mqtt.firmwareSigningKeyCount);
+#elif defined(NIVALO_FIRMWARE_CURRENT_KEY_ID) && defined(NIVALO_FIRMWARE_CURRENT_PUBLIC_KEY_PEM)
         c.mqtt.firmwareSigningKeys = firmwareSigningKeys;
         c.mqtt.firmwareSigningKeyCount = sizeof(firmwareSigningKeys) / sizeof(firmwareSigningKeys[0]);
 #endif
