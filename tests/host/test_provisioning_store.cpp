@@ -13,6 +13,7 @@
 
 #include <nvs.h>
 
+#include "NivaloManualProvision.h"
 #include "NivaloProvisioningBoot.h"
 #include "NivaloProvisioningStoreCore.h"
 #include "NivaloUrlHost.h"
@@ -779,6 +780,59 @@ void usbProvisioningActiveWritten()
 }
 } // namespace
 
+// USB manual provisioning (NivaloCredentialRecords::parseManualProvision()) reads each credential
+// field at its decoded length: one with an escaped NUL is refused, never cut at the NUL, and a copy
+// that could not be made refuses the request.
+std::string provisionRequest(const std::string &ssid, const std::string &wifiPassword, const std::string &mqttPassword)
+{
+    return std::string("{\"schema\":\"nivalo.cli.provision.v1\",\"requestId\":\"r1\",\"wifi\":{\"ssid\":\"") + ssid +
+           "\",\"password\":\"" + wifiPassword + "\"},\"mqtt\":{\"deviceId\":\"" + Id +
+           "\",\"host\":\"mqtt.nivalo.io\",\"port\":8883,\"useTls\":true,\"clientId\":\"device-client\","
+           "\"username\":\"device-user\",\"password\":\"" + mqttPassword + "\"}}";
+}
+
+bool parseProvision(const std::string &json, NivaloRuntimeCredentials &replacement)
+{
+    DynamicJsonDocument document(2048);
+    require(deserializeJson(document, json) == DeserializationError::Ok, "provision request JSON");
+    return NivaloCredentialRecords::parseManualProvision(document.as<JsonObjectConst>(), replacement);
+}
+
+void manualProvisionFields()
+{
+    NivaloRuntimeCredentials accepted;
+    require(parseProvision(provisionRequest("kitchen", "12345678", "0123456789abcdef"), accepted) &&
+                accepted.wifiSsid == "kitchen" && accepted.wifiPassword == "12345678" && accepted.deviceId == Id &&
+                accepted.mqttHost == "mqtt.nivalo.io" && accepted.mqttPort == 8883U &&
+                accepted.mqttClientId == "device-client" && accepted.mqttUsername == "device-user" &&
+                accepted.mqttPassword == "0123456789abcdef",
+            "a valid manual provision was refused or copied wrong");
+    // kitchen\u0000guest decodes to 13 bytes. In each case the prefix before the NUL is itself a
+    // valid value (an SSID; an 8-byte Wi-Fi password; a 16-byte MQTT password), so only reading the
+    // whole decoded field refuses it.
+    const char *withNul[][3] = {{"kitchen\\u0000guest", "12345678", "0123456789abcdef"},
+                                {"kitchen", "12345678\\u0000tail", "0123456789abcdef"},
+                                {"kitchen", "12345678", "0123456789abcdef\\u0000tail"}};
+    for (size_t index = 0U; index < sizeof(withNul) / sizeof(withNul[0]); ++index)
+    {
+        NivaloRuntimeCredentials refused;
+        require(!parseProvision(provisionRequest(withNul[index][0], withNul[index][1], withNul[index][2]), refused),
+                "a field with an escaped NUL was accepted (case " + std::to_string(index) + ")");
+    }
+    // Each of the seven copies failing in turn (the Wi-Fi password second).
+    for (int failing = 0; failing < 7; failing++)
+    {
+        NivaloRuntimeCredentials partial;
+        DynamicJsonDocument document(2048);
+        require(deserializeJson(document, provisionRequest("kitchen", "12345678", "0123456789abcdef")) ==
+                    DeserializationError::Ok,
+                "provision request JSON");
+        String::assignmentsBeforeFailure() = failing;
+        const bool parsed = NivaloCredentialRecords::parseManualProvision(document.as<JsonObjectConst>(), partial);
+        String::assignmentsBeforeFailure() = -1;
+        require(!parsed, "copy " + std::to_string(failing) + " failed and the request was accepted");
+    }
+}
 int main()
 {
     sameAsMain();
@@ -787,6 +841,7 @@ int main()
     pendingClaimService();
     claimUrlOutOfMemory();
     usbProvisioningActiveWritten();
+    manualProvisionFields();
     std::cout << "provisioning store: same as main on every state\n";
     return 0;
 }

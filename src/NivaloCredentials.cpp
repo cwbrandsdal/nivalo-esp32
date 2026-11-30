@@ -4,6 +4,8 @@
 #include <ctype.h>
 #include <string.h>
 
+#include "NivaloCliProvisioningPolicy.h"
+#include "NivaloManualProvision.h"
 #include "NivaloUrlHost.h"
 
 // Moved unchanged from NivaloProvisioning.cpp (nivalo-esp32 main at 15a7fbd).
@@ -130,4 +132,55 @@ bool NivaloPendingClaimAttempt::valid() const
     return wifiSsid.length()>0U && claimCode.length()==8U && isCanonicalUuid(attemptId) && nonce.length()==32U &&
            publicKeyPem.length()>100U && privateKeyPem.length()>100U && mqttCredential.length()>=43U &&
            credentialSha256.length()==64U && signatureBase64.length()>20U;
+}
+
+namespace
+{
+// A text field as decoded, its length included: valid() sees every byte, an escaped NUL too.
+bool copyField(JsonVariantConst value, bool (*valid)(const char *, size_t), String &to)
+{
+    if (!value.is<const char *>())
+    {
+        return false;
+    }
+    const JsonString text = value.as<JsonString>();
+    if (text.c_str() == NULL || !valid(text.c_str(), text.size()))
+    {
+        return false;
+    }
+    to = text.c_str();
+    return to.length() == text.size() && memcmp(to.c_str(), text.c_str(), text.size()) == 0;
+}
+} // namespace
+
+bool NivaloCredentialRecords::parseManualProvision(JsonObjectConst root, NivaloRuntimeCredentials &replacement)
+{
+    if (root.size() != 4U || !root["wifi"].is<JsonObjectConst>() || !root["mqtt"].is<JsonObjectConst>())
+    {
+        return false;
+    }
+    JsonObjectConst wifi = root["wifi"].as<JsonObjectConst>();
+    JsonObjectConst mqtt = root["mqtt"].as<JsonObjectConst>();
+    if (wifi.size() != 2U || mqtt.size() != 7U || !mqtt["port"].is<unsigned int>() || !mqtt["useTls"].is<bool>())
+    {
+        return false;
+    }
+    const unsigned int port = mqtt["port"].as<unsigned int>();
+    if (port > 65535U || !NivaloCliProvisioningPolicy::isTlsPort(static_cast<uint16_t>(port)) ||
+        mqtt["useTls"].as<bool>() != true)
+    {
+        return false;
+    }
+    if (!copyField(wifi["ssid"], NivaloCliProvisioningPolicy::isWifiSsid, replacement.wifiSsid) ||
+        !copyField(wifi["password"], NivaloCliProvisioningPolicy::isWifiPassword, replacement.wifiPassword) ||
+        !copyField(mqtt["deviceId"], NivaloCliProvisioningPolicy::isCanonicalUuid, replacement.deviceId) ||
+        !copyField(mqtt["host"], NivaloCliProvisioningPolicy::isMqttHost, replacement.mqttHost) ||
+        !copyField(mqtt["clientId"], NivaloCliProvisioningPolicy::isMqttIdentity, replacement.mqttClientId) ||
+        !copyField(mqtt["username"], NivaloCliProvisioningPolicy::isMqttIdentity, replacement.mqttUsername) ||
+        !copyField(mqtt["password"], NivaloCliProvisioningPolicy::isMqttPassword, replacement.mqttPassword))
+    {
+        return false;
+    }
+    replacement.mqttPort = static_cast<uint16_t>(port);
+    return replacement.valid();
 }
