@@ -213,6 +213,8 @@ void NivaloDevice::shutdown()
         // Without the end, closing the transport lets the broker publish the prebuilt Will.
         _connection.drop();
     }
+    // No session from here on, even before the next loop() pass.
+    _sessionMonitor.markLost();
 }
 
 void NivaloDevice::serviceUart()

@@ -12,8 +12,8 @@ struct NivaloSession
     // This connection's CONNACK arrived, both downlink subscriptions were written and the birth
     // was published.
     bool established = false;
-    // Established, and a packet from the broker (a downlink, a PINGRESP or any other) arrived
-    // within confirmWindowMs.
+    // Established, and a complete packet from the broker (the CONNACK, a downlink, a PINGRESP)
+    // arrived within confirmWindowMs.
     bool confirmed = false;
     // Session epoch (section 8.1) of the current session, or of the last one once it is lost.
     uint32_t boot = 0U;
@@ -23,7 +23,7 @@ struct NivaloSession
     // first session.
     int64_t establishedAtUtcMs = 0;
     int64_t establishedAtMonotonicMs = 0;
-    // Since the last packet from the broker; 0 while not established.
+    // Since the last complete packet from the broker; 0 while not established.
     uint32_t brokerSilentMs = 0U;
     // Silence beyond this ends confirmed: the broker probe interval plus the answer allowance, or
     // without probing PubSubClient's own keepalive ping (60 s) plus the allowance.
@@ -48,9 +48,20 @@ public:
     // Every pass, after the connection was serviced. connected is the transport's MQTT state; a
     // session is established once connected is seen with an epoch it has not established yet
     // (the birth is published before this runs). utcMs is the trusted clock (section 9) when
-    // utcValid; lastInboundMs is the monotonic time of the last byte read from the broker.
+    // utcValid; lastInboundMs is the monotonic time of the last complete packet from the broker
+    // on this connection (its CONNACK at first), 0 before any.
     void update(bool connected, uint32_t boot, uint32_t connection, bool utcValid, int64_t utcMs, int64_t monotonicMs,
                 int64_t lastInboundMs);
+    // A disconnect or shutdown known before the next update(): not established from now on.
+    void markLost() { _session.established = false; }
+    // A later complete packet of the established session.
+    void noteInbound(int64_t lastInboundMs)
+    {
+        if (_session.established && lastInboundMs > _lastInboundMs)
+        {
+            _lastInboundMs = lastInboundMs;
+        }
+    }
     // A PINGREQ is due: probing is on, the session is established, the broker has been silent for
     // the probe interval and no probe was sent within it.
     bool probeDue(int64_t monotonicMs) const;
@@ -62,7 +73,7 @@ private:
     NivaloSession _session;
     int64_t _lastInboundMs = 0;
     int64_t _lastProbeMs = 0;
-    bool _probed = false;
+    bool _hasEstablished = false;
     uint32_t _probeIntervalMs = 0U;
 };
 

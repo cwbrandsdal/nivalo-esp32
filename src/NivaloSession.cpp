@@ -23,8 +23,9 @@ void NivaloSessionMonitor::update(bool connected, uint32_t boot, uint32_t connec
         _session.established = false;
         return;
     }
-    if (!_session.established || boot != _session.boot || connection != _session.connection)
+    if (!_hasEstablished || boot != _session.boot || connection != _session.connection)
     {
+        _hasEstablished = true;
         _session.established = true;
         _session.boot = boot;
         _session.connection = connection;
@@ -32,14 +33,14 @@ void NivaloSessionMonitor::update(bool connected, uint32_t boot, uint32_t connec
         // opened without one) is never later than a command: nothing counts as issued after it.
         _session.establishedAtUtcMs = utcValid ? utcMs : INT64_MAX;
         _session.establishedAtMonotonicMs = monotonicMs;
-        // The CONNACK that established it came from the broker.
-        _lastInboundMs = monotonicMs;
-        _lastProbeMs = monotonicMs;
-    }
-    if (lastInboundMs > _lastInboundMs)
-    {
+        // The evidence is this connection's own last packet (its CONNACK), never the time of this
+        // pass: without one the session is not confirmed.
         _lastInboundMs = lastInboundMs;
+        _lastProbeMs = monotonicMs;
+        return;
     }
+    // A connection once lost never comes back under the same epoch; a reconnect has a new one.
+    noteInbound(lastInboundMs);
 }
 
 bool NivaloSessionMonitor::probeDue(int64_t monotonicMs) const
@@ -56,9 +57,12 @@ NivaloSession NivaloSessionMonitor::snapshot(int64_t monotonicMs) const
     session.confirmed = false;
     if (session.established)
     {
-        const int64_t silent = monotonicMs > _lastInboundMs ? monotonicMs - _lastInboundMs : 0;
+        // No packet of this connection yet: silent since it was established, and not confirmed.
+        const bool heard = _lastInboundMs > 0;
+        const int64_t since = heard ? _lastInboundMs : _session.establishedAtMonotonicMs;
+        const int64_t silent = monotonicMs > since ? monotonicMs - since : 0;
         session.brokerSilentMs = silent > (int64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)silent;
-        session.confirmed = silent < (int64_t)session.confirmWindowMs;
+        session.confirmed = heard && silent < (int64_t)session.confirmWindowMs;
     }
     return session;
 }

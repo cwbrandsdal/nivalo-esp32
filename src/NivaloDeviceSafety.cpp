@@ -14,8 +14,13 @@ bool NivaloDevice::setFunctionMessage(const char *message)
     return _invocation.setMessage(_executor.activeToken(), message);
 }
 
-NivaloSession NivaloDevice::session() const
+NivaloSession NivaloDevice::session()
 {
+    if (!(_sessionReady && _connection.connected()))
+    {
+        _sessionMonitor.markLost();
+    }
+    _sessionMonitor.noteInbound(_connection.lastInboundMs());
     return _sessionMonitor.snapshot(monotonicUs() / 1000LL);
 }
 

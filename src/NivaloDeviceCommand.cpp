@@ -92,9 +92,11 @@ void NivaloDevice::Platform::publishAck(const NivaloAck &ack)
 {
     char bytes[AckEnvelopeCapacity];
     uint16_t length = 0U;
-    if (!_device.publishAck(ack, bytes, sizeof(bytes), &length))
+    // The handler's message is decided now, with the result, and travels with a queued ACK.
+    const char *message = _device._invocation.messageFor(ack);
+    if (!_device.publishAck(ack, message, bytes, sizeof(bytes), &length))
     {
         // Built but not sent: the retry sends the same bytes. Not built (no clock): built later.
-        _device.queueAck(ack, bytes, length);
+        _device.queueAck(ack, message, bytes, length);
     }
 }

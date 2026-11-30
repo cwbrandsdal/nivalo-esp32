@@ -45,7 +45,8 @@ bool NivaloDevice::publishEnvelope(const char *topic, const char *payload, size_
 
 // --- ACKs ----------------------------------------------------------------------------------------
 
-bool NivaloDevice::publishAck(const NivaloAck &ack, char *bytes, size_t capacity, uint16_t *length)
+bool NivaloDevice::publishAck(const NivaloAck &ack, const char *message, char *bytes, size_t capacity,
+                              uint16_t *length)
 {
     char topic[128];
     if (!_connection.connected() || !clockValid() || !_topics.ack(ack.operationClass, ack.id, topic, sizeof(topic)))
@@ -58,8 +59,7 @@ bool NivaloDevice::publishAck(const NivaloAck &ack, char *bytes, size_t capacity
         // Room for the handler's message (setFunctionMessage), at most 95 bytes before escaping.
         char payload[NivaloAckPayloadCapacity];
         char messageId[37];
-        const size_t payloadLength =
-            nivaloAckPayload(ack.seq, ack.result, _invocation.messageFor(ack), -1, payload, sizeof(payload));
+        const size_t payloadLength = nivaloAckPayload(ack.seq, ack.result, message, -1, payload, sizeof(payload));
         nextMessageId(messageId);
         const size_t envelope =
             payloadLength == 0U ? 0U
@@ -75,7 +75,7 @@ bool NivaloDevice::publishAck(const NivaloAck &ack, char *bytes, size_t capacity
     return _connection.publish(topic, bytes, false);
 }
 
-void NivaloDevice::queueAck(const NivaloAck &ack, const char *bytes, uint16_t length)
+void NivaloDevice::queueAck(const NivaloAck &ack, const char *message, const char *bytes, uint16_t length)
 {
     for (size_t i = 0U; i < _ackQueueCount; i++)
     {
@@ -98,6 +98,11 @@ void NivaloDevice::queueAck(const NivaloAck &ack, const char *bytes, uint16_t le
     }
     QueuedAck &entry = _ackQueue[_ackQueueCount++];
     entry.ack = ack;
+    entry.message[0] = '\0';
+    if (message != NULL && strlen(message) < sizeof(entry.message))
+    {
+        memcpy(entry.message, message, strlen(message) + 1U);
+    }
     entry.length = length < sizeof(entry.bytes) ? length : 0U;
     if (entry.length > 0U)
     {
@@ -111,7 +116,8 @@ void NivaloDevice::drainAcks()
     while (_ackQueueCount > 0U && _connection.connected() && clockValid())
     {
         QueuedAck &head = _ackQueue[0];
-        if (!publishAck(head.ack, head.bytes, sizeof(head.bytes), &head.length))
+        if (!publishAck(head.ack, head.message[0] != '\0' ? head.message : NULL, head.bytes, sizeof(head.bytes),
+                        &head.length))
         {
             return;
         }

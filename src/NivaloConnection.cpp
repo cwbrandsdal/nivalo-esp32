@@ -75,7 +75,12 @@ size_t field(const String &value)
 }
 } // namespace
 
-NivaloConnection::NivaloConnection() : _mqtt(_activity) { _activity.attach(&_secureClient); }
+NivaloConnection::NivaloConnection()
+{
+    // Every member is constructed here, so PubSubClient is handed a live transport.
+    _activity.attach(&_secureClient);
+    _mqtt.setClient(_activity);
+}
 
 void NivaloConnection::useTls(const char *caCertificate)
 {
@@ -177,5 +182,19 @@ bool NivaloConnection::sendPing()
     // A whole packet in one write, between PubSubClient's own packets on this task. Its PINGRESP
     // is read (and discarded) by PubSubClient's loop().
     static const uint8_t PingRequest[2] = {0xC0U, 0x00U};
-    return _mqtt.connected() && _activity.write(PingRequest, sizeof(PingRequest)) == sizeof(PingRequest);
+    if (!_mqtt.connected())
+    {
+        return false;
+    }
+    const size_t written = _activity.write(PingRequest, sizeof(PingRequest));
+    if (written == sizeof(PingRequest))
+    {
+        return true;
+    }
+    if (written != 0U)
+    {
+        // Half a packet is on the wire: no later packet would be framed correctly.
+        drop();
+    }
+    return false;
 }

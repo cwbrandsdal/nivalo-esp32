@@ -44,11 +44,12 @@ public:
     // Closes the transport without DISCONNECT, so the broker publishes the Will.
     void drop();
     PubSubClient &client();
-    // Monotonic ms since boot of the last byte from the broker (CONNACK, downlinks, PINGRESP); 0
-    // before any.
-    int64_t lastInboundMs() const { return _activity.lastInboundMs(); }
+    // Monotonic ms since boot of the last complete packet from the broker on this connection
+    // (CONNACK, downlinks, PINGRESP); 0 before its first.
+    int64_t lastInboundMs() const { return _activity.lastPacketMs(); }
     // Writes an MQTT PINGREQ while connected (MQTT 3.1.1 lets a client ping at any time); the
-    // broker's PINGRESP shows it is still there. False when it could not be written.
+    // broker's PINGRESP shows it is still there. False when nothing was written. A write that
+    // sent only part of the packet would break the framing, so it closes the connection.
     bool sendPing();
     // True once after a CONNECT whose two SUBSCRIBE packets were both written. PubSubClient
     // cannot observe SUBACK, so this is the profile's point for the birth (section 8.1).
