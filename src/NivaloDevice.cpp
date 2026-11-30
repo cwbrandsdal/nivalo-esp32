@@ -142,7 +142,11 @@ void NivaloDevice::reportConnection()
     // Online is reported by onConnected(), once the birth is out. Everything else prints when it
     // changes: a lost session, the first failure of each kind and reaching the longest back-off,
     // never every attempt.
-    if (_connection.connected())
+    //
+    // Only reads: PubSubClient::connected() stops a transport it finds lost, so it is not called
+    // here; the state it and service() left (state() is a plain read) is enough. The path through
+    // serviceConnection() therefore does exactly what it does without the console.
+    if (!_log.enabled(NIVALO_LOG_WARNING) || _connection.client().state() == MQTT_CONNECTED)
     {
         return;
     }

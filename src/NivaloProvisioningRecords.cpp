@@ -7,6 +7,7 @@ namespace
 const char SelectorKey[] = "active";
 
 const char *slotKey(char slot) { return slot == 'B' ? "slotB" : "slotA"; }
+char otherSlot(char slot) { return slot == 'A' ? 'B' : 'A'; }
 
 struct Expected
 {
@@ -20,11 +21,25 @@ bool sameText(const char *text, size_t length, void *context)
     expected.equal = length == strlen(expected.value) && memcmp(text, expected.value, length) == 0;
     return true;
 }
+
+bool checkText(const char *text, size_t length, void *context)
+{
+    return (*static_cast<NivaloCredentialCheck *>(context))(text, length);
+}
 } // namespace
 
-bool NivaloProvisioningRecords::open(const char *space)
+NivaloProvisioningRecords::~NivaloProvisioningRecords()
 {
-    if (!_opened)
+    if (_opened)
+    {
+        nvs_close(_handle);
+    }
+}
+
+bool NivaloProvisioningRecords::open(const char *space, NivaloCredentialCheck valid)
+{
+    _valid = valid;
+    if (!_opened && valid != NULL)
     {
         _opened = nvs_open(space, NVS_READWRITE, &_handle) == ESP_OK;
     }
@@ -62,32 +77,74 @@ NivaloStoreRead NivaloProvisioningRecords::readSelector(char *slot) const
     return NIVALO_STORE_OK;
 }
 
-NivaloStoreRead NivaloProvisioningRecords::loadActive(NivaloNvsRecordParser parse, void *context,
-                                                      NivaloStoreRead *selector, char *slot) const
+NivaloStoreRead NivaloProvisioningRecords::checkSlot(char slot) const
 {
-    char active = 'A';
-    const NivaloStoreRead selectorRead = readSelector(&active);
+    NivaloCredentialCheck valid = _valid;
+    return nivaloLoadNvsRecord(_handle, slotKey(slot), NULL, checkText, &valid);
+}
+
+NivaloStoreRead NivaloProvisioningRecords::resolveUnselected(char *slot) const
+{
+    const NivaloStoreRead a = checkSlot('A');
+    const NivaloStoreRead b = checkSlot('B');
+    if (a == NIVALO_STORE_UNREADABLE || b == NIVALO_STORE_UNREADABLE)
+    {
+        return NIVALO_STORE_UNREADABLE;
+    }
+    if (a == NIVALO_STORE_MISSING && b == NIVALO_STORE_MISSING)
+    {
+        return NIVALO_STORE_MISSING;
+    }
+    if (a == NIVALO_STORE_OK && b == NIVALO_STORE_MISSING)
+    {
+        *slot = 'A';
+        return NIVALO_STORE_OK;
+    }
+    if (b == NIVALO_STORE_OK && a == NIVALO_STORE_MISSING)
+    {
+        *slot = 'B';
+        return NIVALO_STORE_OK;
+    }
+    // Two identities (which is newer cannot be told) or a damaged slot.
+    return NIVALO_STORE_CORRUPT;
+}
+
+NivaloStoreRead NivaloProvisioningRecords::resolveActive(char *slot, NivaloStoreRead *selector) const
+{
+    const NivaloStoreRead selectorRead = readSelector(slot);
     if (selector != NULL)
     {
         *selector = selectorRead;
     }
+    if (selectorRead == NIVALO_STORE_OK)
+    {
+        // A selector is written only after the slot it names: that slot missing is damage.
+        const NivaloStoreRead named = checkSlot(*slot);
+        return named == NIVALO_STORE_MISSING ? NIVALO_STORE_CORRUPT : named;
+    }
+    if (selectorRead != NIVALO_STORE_MISSING)
+    {
+        return selectorRead;
+    }
+    return resolveUnselected(slot);
+}
+
+NivaloStoreRead NivaloProvisioningRecords::loadActive(NivaloNvsRecordParser parse, void *context,
+                                                      NivaloStoreRead *selector, char *slot) const
+{
+    char active = 'A';
+    const NivaloStoreRead resolved = resolveActive(&active, selector);
     if (slot != NULL)
     {
         *slot = active;
     }
-    if (selectorRead != NIVALO_STORE_OK && selectorRead != NIVALO_STORE_MISSING)
+    if (resolved != NIVALO_STORE_OK)
     {
-        // Which slot is active is unknown: neither may be read as the saved identity.
-        return selectorRead;
+        return resolved;
     }
     const NivaloStoreRead read = nivaloLoadNvsRecord(_handle, slotKey(active), NULL, parse, context);
-    // A selector is written only after the slot it names: that slot missing is damage, never a
-    // unit that was not claimed.
-    if (selectorRead == NIVALO_STORE_OK && read == NIVALO_STORE_MISSING)
-    {
-        return NIVALO_STORE_CORRUPT;
-    }
-    return read;
+    // It was there a moment ago: anything else now is a failure, never absence.
+    return read == NIVALO_STORE_MISSING ? NIVALO_STORE_CORRUPT : read;
 }
 
 bool NivaloProvisioningRecords::writeVerified(const char *key, const char *value)
@@ -105,11 +162,30 @@ NivaloSlotCommit NivaloProvisioningRecords::commit(const char *encoded)
 {
     char current = 'A';
     const NivaloStoreRead selector = readSelector(&current);
-    if (selector != NIVALO_STORE_OK && selector != NIVALO_STORE_MISSING)
+    char next = 'B';
+    if (selector == NIVALO_STORE_OK)
     {
-        return NIVALO_SLOT_SELECTOR_UNREADABLE;
+        // The slot it names is the one in use, readable or not: the other one is written.
+        next = otherSlot(current);
     }
-    const char next = current == 'A' ? 'B' : 'A';
+    else if (selector == NIVALO_STORE_MISSING)
+    {
+        char held = 'A';
+        const NivaloStoreRead resolved = resolveUnselected(&held);
+        if (resolved == NIVALO_STORE_OK)
+        {
+            next = otherSlot(held);
+        }
+        else if (resolved != NIVALO_STORE_MISSING)
+        {
+            return NIVALO_SLOT_STORAGE_UNAVAILABLE;
+        }
+        // Neither slot holds an identity: the first commit, to slot B as always.
+    }
+    else
+    {
+        return NIVALO_SLOT_STORAGE_UNAVAILABLE;
+    }
     if (!writeVerified(slotKey(next), encoded))
     {
         return NIVALO_SLOT_WRITE_FAILED;

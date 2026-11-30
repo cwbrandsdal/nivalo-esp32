@@ -52,6 +52,27 @@ void nivaloUrlHost(const char *url, char *output, size_t capacity)
     output[length] = '\0';
 }
 
+bool nivaloIsPlainHost(const char *host)
+{
+    if (host == NULL)
+    {
+        return false;
+    }
+    size_t length = 0U;
+    for (const char *cursor = host; *cursor != '\0'; ++cursor, ++length)
+    {
+        const char value = *cursor;
+        const bool allowed = (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z') ||
+                             (value >= '0' && value <= '9') || value == '.' || value == '-' || value == '_' ||
+                             value == ':' || value == '[' || value == ']';
+        if (!allowed || length >= 253U)
+        {
+            return false;
+        }
+    }
+    return length > 0U;
+}
+
 void nivaloDescribeEnvironment(const char *apiUrl, char *output, size_t capacity)
 {
     if (output == NULL || capacity == 0U)

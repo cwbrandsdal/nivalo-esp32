@@ -62,6 +62,11 @@ Start decide(Operations &operations)
 // A factory claim (USB or the setup page) may start only on a unit whose saved identity read as
 // never written. Anything else (read but not yet known, unreadable, damaged, or claimed) refuses.
 inline bool admitsFactoryClaim(NivaloStoreRead credentials) { return credentials == NIVALO_STORE_MISSING; }
+
+// What is known of the saved identity after a credential commit: OK when it committed. A commit
+// that failed may still have written (the selector can switch and only its read-back fail), so
+// whatever was read before no longer holds: unknown (UNREADABLE) until a later read or commit.
+inline NivaloStoreRead afterCommit(bool committed) { return committed ? NIVALO_STORE_OK : NIVALO_STORE_UNREADABLE; }
 } // namespace NivaloProvisioningBoot
 
 #endif

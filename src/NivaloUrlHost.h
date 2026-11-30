@@ -12,5 +12,9 @@
 void nivaloUrlHost(const char *url, char *output, size_t capacity);
 // "production" or "staging" for a nivalo.io host, otherwise "API <host>"; "no API origin" without one.
 void nivaloDescribeEnvironment(const char *apiUrl, char *output, size_t capacity);
+// A host name or IP address and nothing else: 1-253 bytes of letters, digits, '.', '-', '_', and
+// ':', '[' and ']' for IPv6. A scheme, user information, a path, a query, a fragment, whitespace or
+// any other byte fails, so such a value can be neither used as a host nor printed.
+bool nivaloIsPlainHost(const char *host);
 
 #endif

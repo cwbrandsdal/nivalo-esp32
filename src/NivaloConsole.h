@@ -9,8 +9,9 @@
 //   (availableForWrite()), so nothing waits for the port or a USB host. A full queue drops whole
 //   lines; once the queue drains the number dropped is printed, with the banner and the current
 //   phases again;
-// - before a CLI frame, nivaloConsoleBeforeFrame() ends a line that is partly written, so every
-//   frame starts on a line of its own; queued lines wait behind the frame;
+// - before a CLI frame, nivaloConsoleBeforeFrame() tells the frame writer whether a line is partly
+//   written, so the frame is written in one piece that starts with a line end then; queued lines
+//   wait behind the frame;
 // - a sink or another output is called only from service(), never from inside an operation.
 // Lines start with "Nivalo ", never '{', and have control bytes replaced, so one can never break
 // into a frame. Secrets (Wi-Fi password, claim and setup codes, MQTT password, keys, signed URLs)
@@ -95,8 +96,9 @@ private:
     uint32_t _replayed = 0U;
 };
 
-// A CLI frame is about to be written to port: a diagnostic line partly written there is ended
-// first (its rest is dropped and counted), so the frame starts on a line of its own.
-void nivaloConsoleBeforeFrame(Print *port);
+// A CLI frame is about to be written to port. True when a diagnostic line was partly written
+// there: it is taken off the queue (its rest dropped and counted) and the caller must start the
+// frame with a line end in the same write as the frame, so the two can only be lost together.
+bool nivaloConsoleBeforeFrame(Print *port);
 
 #endif

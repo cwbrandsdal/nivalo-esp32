@@ -140,6 +140,12 @@ static bool parseCredentialsRecord(const char *text, size_t length, void *contex
 {
     return parseCredentials(text, length, *static_cast<NivaloRuntimeCredentials *>(context));
 }
+// Whether a slot holds a complete identity (NivaloProvisioningRecords decides the active slot).
+static bool validCredentialsText(const char *text, size_t length)
+{
+    NivaloRuntimeCredentials credentials;
+    return parseCredentials(text, length, credentials);
+}
 static bool parsePendingRecord(const char *text, size_t length, void *context)
 {
     return parsePending(text, length, *static_cast<NivaloPendingClaimAttempt *>(context));
@@ -172,7 +178,7 @@ bool NivaloProvisioningStore::begin(bool allowPlaintextNvs)
     if (!_protected && !allowPlaintextNvs) return false;
     // Preferences creates the namespace; the records' own handle on it reads without an error log
     // for absent keys and tells a failed read from an absent key.
-    _opened = _preferences.begin("nivalo-prov", false) && _records.open("nivalo-prov");
+    _opened = _preferences.begin("nivalo-prov", false) && _records.open("nivalo-prov", validCredentialsText);
     return _opened;
 }
 bool NivaloProvisioningStore::storageProtected() const { return _protected; }
@@ -190,6 +196,10 @@ NivaloStoreRead NivaloProvisioningStore::readActive(NivaloRuntimeCredentials &cr
         if (selector != NIVALO_STORE_OK && selector != NIVALO_STORE_MISSING)
             _console->line(NIVALO_LOG_ERROR, "storage: the active credential slot selector %s",
                            selector == NIVALO_STORE_CORRUPT ? "is damaged" : "could not be read");
+        else if (selector == NIVALO_STORE_MISSING)
+            _console->line(NIVALO_LOG_ERROR, "storage: the credential slot selector is missing and the slots %s",
+                           read == NIVALO_STORE_CORRUPT ? "do not show which identity is current"
+                                                         : "could not be read");
         else
             _console->line(NIVALO_LOG_ERROR, "storage: the saved credentials (slot %c) %s", slot,
                            read == NIVALO_STORE_CORRUPT ? "are damaged or missing" : "could not be read");
@@ -205,11 +215,11 @@ bool NivaloProvisioningStore::commit(const NivaloRuntimeCredentials &credentials
     if (!_opened || !credentials.valid()) return false;
     const String encoded = serializeCredentials(credentials);
     const NivaloSlotCommit written = _records.commit(encoded.c_str());
-    if (written == NIVALO_SLOT_SELECTOR_UNREADABLE)
+    if (written == NIVALO_SLOT_STORAGE_UNAVAILABLE)
     {
-        // Which slot is active is unknown, so either could be the one in use: write neither.
+        // Which slot is in use cannot be decided, so either could be: write neither.
         if (_console != NULL)
-            _console->line(NIVALO_LOG_ERROR, "storage: the credential slot selector could not be read; nothing was written");
+            _console->line(NIVALO_LOG_ERROR, "storage: which credential slot is in use cannot be read; nothing was written");
         return false;
     }
     if (written != NIVALO_SLOT_COMMITTED) return false;
@@ -446,7 +456,9 @@ void NivaloProvisioning::continueAfterTimeSync()
         // The new network is connected and the clock is valid. The identity is checked by the
         // device's own counted MQTT session: a separate probe with the same client ID would
         // displace that session.
-        if (_store.commit(_pending))
+        const bool committed = _store.commit(_pending);
+        _credentialRead = NivaloProvisioningBoot::afterCommit(committed);
+        if (committed)
         {
             _credentials = _pending; _state = NIVALO_PROVISIONING_READY;
             _log.line(NIVALO_LOG_INFO, "Wi-Fi: \"%s\" saved; the device keeps its identity", _credentials.wifiSsid.c_str());
@@ -598,10 +610,13 @@ void NivaloProvisioning::loop()
     {
         if ((long)(millis()-_claimRetryAt)<0) return;
         bool claimed = exchangeClaim() && verifyExistingIdentity();
-        if (claimed && !_store.commit(_pending))
+        if (claimed)
         {
-            _lastError = "The claimed identity could not be stored";
-            claimed = false;
+            // A failed commit may have written: until a read or a commit says otherwise, neither a
+            // factory claim nor the claim setup page is admitted (the retries below commit again).
+            claimed = _store.commit(_pending);
+            _credentialRead = NivaloProvisioningBoot::afterCommit(claimed);
+            if (!claimed) _lastError = "The claimed identity could not be stored";
         }
         if (claimed)
         {
@@ -622,7 +637,6 @@ void NivaloProvisioning::loop()
                 _pendingClaimCode = "";
                 _claimAttempt = NivaloPendingClaimAttempt();
                 _state = NIVALO_PROVISIONING_READY;
-                _credentialRead = NIVALO_STORE_OK;
                 _log.line(NIVALO_LOG_INFO, "claim: claimed as device %s", _credentials.deviceId.c_str());
                 reportReady();
                 if (_cliClaimRequestId.length() > 0U)
@@ -1007,6 +1021,8 @@ bool NivaloProvisioning::finishCliProvisioning(const NivaloRuntimeCredentials &r
     const bool completed = stageFirst
                                ? NivaloCliTransaction::start(operations)
                                : NivaloCliTransaction::resume(operations);
+    // A transaction that stopped part-way may have committed.
+    _credentialRead = NivaloProvisioningBoot::afterCommit(completed);
     if (!completed) return false;
     _credentials = operations.committed;
     return true;
@@ -1079,8 +1095,6 @@ bool NivaloProvisioning::handleCliSetupCode(JsonObject root)
 void NivaloProvisioning::sendCliResponse(const char *schema, const String &requestId, bool ok, bool includeIdentity)
 {
     if (_cliSerial == NULL) return;
-    // The frame goes before any queued console line and never continues a partly written one.
-    nivaloConsoleBeforeFrame(_cliSerial);
     StaticJsonDocument<384> response;
     response["schema"] = schema;
     response["requestId"] = requestId;
@@ -1101,14 +1115,34 @@ void NivaloProvisioning::sendCliResponse(const char *schema, const String &reque
             response["hardwareId"] = hardwareId();
         }
     }
-    serializeJson(response, *_cliSerial);
-    _cliSerial->write('\n');
+    writeCliFrame(response);
+}
+
+void NivaloProvisioning::writeCliFrame(const JsonDocument &response)
+{
+    // The frame goes before any queued console line. It is written whole in one call; after a
+    // console line cut short on this port that call starts with the line end, so the frame always
+    // starts on a line of its own and the line end is only ever lost together with the frame.
+    const bool endLine = nivaloConsoleBeforeFrame(_cliSerial);
+    char frame[512];
+    size_t length = endLine ? 1U : 0U;
+    frame[0] = '\n';
+    if (measureJson(response) + length + 1U > sizeof(frame))
+    {
+        // Larger than any response this firmware writes: streamed as before.
+        if (endLine) _cliSerial->write('\n');
+        serializeJson(response, *_cliSerial);
+        _cliSerial->write('\n');
+        return;
+    }
+    length += serializeJson(response, frame + length, sizeof(frame) - length);
+    frame[length++] = '\n';
+    _cliSerial->write(reinterpret_cast<const uint8_t *>(frame), length);
 }
 
 void NivaloProvisioning::sendCliClaimResponse(const String &requestId, bool ok)
 {
     if (_cliSerial == NULL) return;
-    nivaloConsoleBeforeFrame(_cliSerial);
     StaticJsonDocument<256> response;
     response["schema"] = "nivalo.cli.claim.v1";
     response["requestId"] = requestId;
@@ -1128,8 +1162,7 @@ void NivaloProvisioning::sendCliClaimResponse(const String &requestId, bool ok)
             response["deviceId"] = _credentials.deviceId;
         }
     }
-    serializeJson(response, *_cliSerial);
-    _cliSerial->write('\n');
+    writeCliFrame(response);
     _cliSerial->flush();
 }
 

@@ -362,7 +362,8 @@ actually happened.
   keys, request and response bodies and signed download URLs are never
   printed. SSIDs, the access point name, the device ID and host names are; a
   configured URL is reduced to its host (no user information, port, path or
-  query).
+  query), and `NivaloMqttConfig::host` must be a plain host name or address
+  (a value with a scheme, `@`, `/`, `?` or whitespace is refused by `begin()`).
 - **Nothing waits for the console.** Reporting code only formats a whole line,
   with its line ending, into an eight-line queue. `loop()` (and the OTA
   download loop) hands `Serial` only as many bytes as it accepts at once
@@ -372,10 +373,11 @@ actually happened.
   and the current phase again. A `sink` or another `output` is called only
   from `loop()`, never inside an operation.
 - **CLI frames come first.** A CLI response is written before any queued line,
-  and a line partly written when a response is due is ended first, so every
-  frame starts on a line of its own. Lines start with `Nivalo ` and have
-  control bytes replaced; the CLI ignores every line that is not its NDJSON
-  response.
+  as one write. If a line was partly written when the response is due, that
+  write starts with a line end, so the frame always starts on a line of its
+  own and the line end can only be lost together with the frame. Lines start
+  with `Nivalo ` and have control bytes replaced; the CLI ignores every line
+  that is not its NDJSON response.
 - **No flooding.** A line prints when something changes, not for every retry:
   a reconnect loop prints its reason once and once more when the back-off
   reaches its longest wait, and the same line is never queued twice in a row.
@@ -404,18 +406,25 @@ handle the store opens at `begin()` (the selector into a two-byte buffer), so
 an erased or an ordinarily claimed board no longer logs `nvs_get_str len fail:
 cliStage NOT_FOUND`, and a failed read is never taken for an absent key.
 
-**Unreadable credentials are not "unclaimed".** The saved identity reads as
-absent only when no slot selector was ever written and slot A is absent. A
-selector that cannot be read or holds neither `A` nor `B`, an active slot that
-is missing (the selector is written only after it) or cannot be read or
-parsed, all stop provisioning with "the saved credentials could not be read;
-nothing was changed": no setup access point opens, a USB or setup-page factory
-claim is refused, and nothing is written. A restart that reads them carries on;
+**Unreadable credentials are not "unclaimed".** NVS erases an entry whose
+CRC check fails, so a missing selector does not prove a never-claimed unit.
+With a selector, the identity is the slot it names, which must be there (the
+selector is written only after it). Without one, it is the only slot that
+holds an identity; neither slot means never claimed; both slots, or one that is
+damaged or cannot be read, cannot be decided. A selector that cannot be read
+or holds neither `A` nor `B`, a named slot that is missing, unreadable or
+unparsable, and an undecidable pair all stop provisioning with "the saved
+credentials could not be read; nothing was changed": no setup access point
+opens, a USB or setup-page factory claim is refused, and nothing is written.
+After a credential commit that failed (it may have written: the selector can
+switch with only its read-back failing), the unit admits no factory claim and
+no claim setup page until a later read or commit says otherwise. A restart that reads them carries on;
 if the failure persists, manual USB provisioning of the unit's own identity
 (admitted by its journal) writes the inactive slot and selects it, leaving the
 unreadable one in place. A credential commit (claim, Wi-Fi change, USB
-provisioning) is refused before it writes anything when the selector cannot
-be read, so the active slot is never written over. A damaged or unreadable USB
+provisioning) writes the slot not in use and then selects it; it is refused
+before it writes anything when the slot in use cannot be decided, so that slot
+is never written over. A damaged or unreadable USB
 provisioning stage is reported and kept, with the saved credentials used as
 before.
 
@@ -735,9 +744,11 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   `NivaloProvisioningRecords` reads on the same stand-in, with slot B active
   and the selector, slot A or slot B failing to read (or damaged): never
   "unclaimed", never a write to the active slot, a commit refused before it
-  writes; the optional records (absent, valid, superseded, damaged,
-  unreadable, nothing written by a read); and console URLs reduced to their
-  host;
+  writes; the selector lost (only A, only B, both, neither, one damaged or
+  unreadable); a commit that failed after its selector landed; the optional
+  records (absent, valid, superseded, damaged, unreadable, nothing written by
+  a read); console URLs reduced to their host and MQTT hosts that are URLs
+  refused;
 - `nivalo_v11_claim_tests`: claim exchange responses through
   `NivaloClaimResponse` (validation and credential extraction, with the
   response buffer wiped before any value is read).

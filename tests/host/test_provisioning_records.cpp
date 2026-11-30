@@ -78,6 +78,9 @@ bool parse(const char *text, size_t length, void *context)
     return length > 0U && text[0] == '{';
 }
 
+// The same judgement as a complete identity (NivaloProvisioningStore parses the credentials).
+bool validIdentity(const char *text, size_t length) { return length > 0U && text[0] == '{'; }
+
 bool keep(const char *text, size_t length, void *context)
 {
     static_cast<std::string *>(context)->assign(text, length);
@@ -167,7 +170,7 @@ void bootWithSlotBActive()
     {
         claimedWithSlotBActive();
         NivaloProvisioningRecords records;
-        require(records.open(Space), "records did not open");
+        require(records.open(Space, validIdentity), "records did not open");
         Boot boot(records);
         require(NivaloProvisioningBoot::decide(boot) == NivaloProvisioningBoot::SAVED_CREDENTIALS &&
                     boot.credentials.text == Identity,
@@ -190,7 +193,7 @@ void bootWithSlotBActive()
     {
         claimedWithSlotBActive();
         NivaloProvisioningRecords records;
-        require(records.open(Space), "records did not open");
+        require(records.open(Space, validIdentity), "records did not open");
         if (failures[index].lookup)
             nvs().lookupErrors[failures[index].key] = ESP_FAIL;
         else
@@ -215,7 +218,7 @@ void bootWithSlotBActive()
         claimedWithSlotBActive();
         store(Space, "active", selectors[index]);
         NivaloProvisioningRecords records;
-        require(records.open(Space), "records did not open");
+        require(records.open(Space, validIdentity), "records did not open");
         const Storage before = nvs().entries;
         Boot boot(records);
         requireUnavailable(boot, NivaloProvisioningBoot::decide(boot), before, "damaged selector");
@@ -224,7 +227,7 @@ void bootWithSlotBActive()
         claimedWithSlotBActive();
         nvs().entries.erase("nivalo-prov/slotB");
         NivaloProvisioningRecords records;
-        require(records.open(Space), "records did not open");
+        require(records.open(Space, validIdentity), "records did not open");
         const Storage before = nvs().entries;
         Boot boot(records);
         requireUnavailable(boot, NivaloProvisioningBoot::decide(boot), before, "missing active slot read as unclaimed");
@@ -233,7 +236,7 @@ void bootWithSlotBActive()
         claimedWithSlotBActive();
         store(Space, "slotB", "not json");
         NivaloProvisioningRecords records;
-        require(records.open(Space), "records did not open");
+        require(records.open(Space, validIdentity), "records did not open");
         const Storage before = nvs().entries;
         Boot boot(records);
         requireUnavailable(boot, NivaloProvisioningBoot::decide(boot), before, "damaged active slot");
@@ -243,7 +246,7 @@ void bootWithSlotBActive()
     {
         claimedWithSlotBActive();
         NivaloProvisioningRecords records;
-        require(records.open(Space), "records did not open");
+        require(records.open(Space, validIdentity), "records did not open");
         nvs().lookupErrors["nivalo-prov/slotA"] = ESP_FAIL;
         Boot boot(records);
         require(NivaloProvisioningBoot::decide(boot) == NivaloProvisioningBoot::SAVED_CREDENTIALS &&
@@ -258,7 +261,7 @@ void bootOfUnclaimedUnits()
         nvs().reset();
         createNamespace(Space);
         NivaloProvisioningRecords records;
-        require(records.open(Space), "records did not open");
+        require(records.open(Space, validIdentity), "records did not open");
         Boot boot(records);
         require(NivaloProvisioningBoot::decide(boot) == NivaloProvisioningBoot::UNCLAIMED &&
                     NivaloProvisioningBoot::admitsFactoryClaim(boot.credentialRead),
@@ -269,7 +272,7 @@ void bootOfUnclaimedUnits()
         nvs().reset();
         store(Space, "pending", Pending);
         NivaloProvisioningRecords records;
-        require(records.open(Space), "records did not open");
+        require(records.open(Space, validIdentity), "records did not open");
         Boot boot(records);
         require(NivaloProvisioningBoot::decide(boot) == NivaloProvisioningBoot::RESUME_CLAIM && boot.pending.text == Pending,
                 "a pending first claim is not resumed");
@@ -279,7 +282,7 @@ void bootOfUnclaimedUnits()
         nvs().reset();
         store(Space, "pending", Pending);
         NivaloProvisioningRecords records;
-        require(records.open(Space), "records did not open");
+        require(records.open(Space, validIdentity), "records did not open");
         nvs().unreadable.insert("nivalo-prov/pending");
         Boot boot(records);
         require(NivaloProvisioningBoot::decide(boot) == NivaloProvisioningBoot::PENDING_UNREADABLE,
@@ -291,7 +294,7 @@ void bootOfUnclaimedUnits()
         nvs().reset();
         store(Space, "slotA", OldIdentity);
         NivaloProvisioningRecords records;
-        require(records.open(Space), "records did not open");
+        require(records.open(Space, validIdentity), "records did not open");
         Boot boot(records);
         require(NivaloProvisioningBoot::decide(boot) == NivaloProvisioningBoot::SAVED_CREDENTIALS &&
                     boot.credentials.text == OldIdentity,
@@ -304,7 +307,7 @@ void commitWithSlotBActive()
     {
         claimedWithSlotBActive();
         NivaloProvisioningRecords records;
-        require(records.open(Space), "records did not open");
+        require(records.open(Space, validIdentity), "records did not open");
         require(records.commit(NewIdentity) == NIVALO_SLOT_COMMITTED && stored("active") == "A" &&
                     stored("slotA") == NewIdentity && stored("slotB") == Identity,
                 "commit did not write the inactive slot and switch to it");
@@ -322,12 +325,12 @@ void commitWithSlotBActive()
         claimedWithSlotBActive();
         store(Space, "active", selectorFailures[index].value);
         NivaloProvisioningRecords records;
-        require(records.open(Space), "records did not open");
+        require(records.open(Space, validIdentity), "records did not open");
         if (selectorFailures[index].lookup) nvs().lookupErrors["nivalo-prov/active"] = ESP_FAIL;
         if (selectorFailures[index].read) nvs().unreadable.insert("nivalo-prov/active");
         const Storage before = nvs().entries;
         const size_t writes = nvs().writes.size();
-        require(records.commit(NewIdentity) == NIVALO_SLOT_SELECTOR_UNREADABLE, "commit not refused");
+        require(records.commit(NewIdentity) == NIVALO_SLOT_STORAGE_UNAVAILABLE, "commit not refused");
         require(same(nvs().entries, before) && nvs().writes.size() == writes, "a refused commit wrote");
     }
 
@@ -335,7 +338,7 @@ void commitWithSlotBActive()
     {
         claimedWithSlotBActive();
         NivaloProvisioningRecords records;
-        require(records.open(Space), "records did not open");
+        require(records.open(Space, validIdentity), "records did not open");
         nvs().writeErrors["nivalo-prov/slotA"] = ESP_FAIL;
         require(records.commit(NewIdentity) == NIVALO_SLOT_WRITE_FAILED && stored("active") == "B" &&
                     stored("slotB") == Identity,
@@ -344,7 +347,7 @@ void commitWithSlotBActive()
     {
         claimedWithSlotBActive();
         NivaloProvisioningRecords records;
-        require(records.open(Space), "records did not open");
+        require(records.open(Space, validIdentity), "records did not open");
         nvs().unreadable.insert("nivalo-prov/slotA");
         require(records.commit(NewIdentity) == NIVALO_SLOT_WRITE_FAILED && stored("active") == "B" &&
                     stored("slotB") == Identity,
@@ -358,7 +361,7 @@ void commitWithSlotBActive()
     {
         claimedWithSlotBActive();
         NivaloProvisioningRecords records;
-        require(records.open(Space), "records did not open");
+        require(records.open(Space, validIdentity), "records did not open");
         nvs().writeErrors["nivalo-prov/active"] = ESP_FAIL;
         require(records.commit(NewIdentity) == NIVALO_SLOT_WRITE_FAILED && stored("active") == "B" &&
                     stored("slotB") == Identity,
@@ -369,7 +372,7 @@ void commitWithSlotBActive()
     {
         claimedWithSlotBActive();
         NivaloProvisioningRecords records;
-        require(records.open(Space), "records did not open");
+        require(records.open(Space, validIdentity), "records did not open");
         nvs().unreadable.insert("nivalo-prov/slotB");
         require(records.commit(NewIdentity) == NIVALO_SLOT_COMMITTED && stored("active") == "A" &&
                     stored("slotA") == NewIdentity && stored("slotB") == Identity,
@@ -381,7 +384,7 @@ void commitWithSlotBActive()
         nvs().reset();
         createNamespace(Space);
         NivaloProvisioningRecords records;
-        require(records.open(Space), "records did not open");
+        require(records.open(Space, validIdentity), "records did not open");
         require(records.commit(NewIdentity) == NIVALO_SLOT_COMMITTED && stored("active") == "B" &&
                     stored("slotB") == NewIdentity && stored("slotA").empty(),
                 "first commit not to slot B");
@@ -393,9 +396,111 @@ void commitWithSlotBActive()
         NivaloProvisioningRecords records;
         char slot = 0;
         require(records.readSelector(&slot) == NIVALO_STORE_UNREADABLE &&
-                    records.commit(NewIdentity) == NIVALO_SLOT_SELECTOR_UNREADABLE && nvs().writes.empty(),
+                    records.commit(NewIdentity) == NIVALO_SLOT_STORAGE_UNAVAILABLE && nvs().writes.empty(),
                 "unopened records read or wrote");
     }
+}
+
+// NVS erases a string entry whose CRC check fails, so a lost selector reads as not found. "Never
+// claimed" is then only right when neither slot holds an identity; the only one that does is the
+// identity; two (or a damaged or unreadable one) cannot be decided: no setup, no claim, no write.
+void withoutSelector()
+{
+    struct Case
+    {
+        const char *slotA;
+        const char *slotB;
+        NivaloProvisioningBoot::Start start;
+        const char *identity;
+        char committedTo;
+        const char *message;
+    } cases[] = {
+        {NULL, Identity, NivaloProvisioningBoot::SAVED_CREDENTIALS, Identity, 'A', "selector lost, only slot B"},
+        {OldIdentity, NULL, NivaloProvisioningBoot::SAVED_CREDENTIALS, OldIdentity, 'B', "selector lost, only slot A"},
+        {OldIdentity, Identity, NivaloProvisioningBoot::STORAGE_UNAVAILABLE, NULL, 0, "selector lost, both slots"},
+        {NULL, NULL, NivaloProvisioningBoot::UNCLAIMED, NULL, 'B', "selector lost, neither slot"},
+        {"not json", Identity, NivaloProvisioningBoot::STORAGE_UNAVAILABLE, NULL, 0, "selector lost, A damaged"},
+        {Identity, "", NivaloProvisioningBoot::STORAGE_UNAVAILABLE, NULL, 0, "selector lost, B empty"},
+    };
+    for (size_t index = 0U; index < sizeof(cases) / sizeof(cases[0]); ++index)
+    {
+        const Case &item = cases[index];
+        nvs().reset();
+        createNamespace(Space);
+        if (item.slotA != NULL) store(Space, "slotA", item.slotA);
+        if (item.slotB != NULL) store(Space, "slotB", item.slotB);
+        store(Space, "pending", Tombstone);
+        NivaloProvisioningRecords records;
+        require(records.open(Space, validIdentity), "records did not open");
+        const Storage before = nvs().entries;
+        Boot boot(records);
+        const NivaloProvisioningBoot::Start start = NivaloProvisioningBoot::decide(boot);
+        if (item.start == NivaloProvisioningBoot::STORAGE_UNAVAILABLE)
+        {
+            requireUnavailable(boot, start, before, item.message);
+            const size_t writes = nvs().writes.size();
+            require(records.commit(NewIdentity) == NIVALO_SLOT_STORAGE_UNAVAILABLE &&
+                        same(nvs().entries, before) && nvs().writes.size() == writes,
+                    "an undecidable commit wrote");
+            continue;
+        }
+        require(start == item.start, item.message);
+        require(NivaloProvisioningBoot::admitsFactoryClaim(boot.credentialRead) == (item.identity == NULL),
+                "claim admission does not follow the slots");
+        if (item.identity != NULL)
+            require(boot.credentials.text == item.identity, "the identity in use was not read");
+        // A commit writes the slot not in use and selects it; the identity in use stays.
+        require(records.commit(NewIdentity) == NIVALO_SLOT_COMMITTED, "commit failed");
+        const char written[2] = {item.committedTo, '\0'};
+        require(stored("active") == written && stored(item.committedTo == 'A' ? "slotA" : "slotB") == NewIdentity,
+                "commit did not select the slot not in use");
+        if (item.identity != NULL)
+            require(stored(item.committedTo == 'A' ? "slotB" : "slotA") == item.identity,
+                    "commit overwrote the identity in use");
+    }
+    {
+        nvs().reset();
+        store(Space, "slotA", OldIdentity);
+        store(Space, "slotB", Identity);
+        NivaloProvisioningRecords records;
+        require(records.open(Space, validIdentity), "records did not open");
+        nvs().unreadable.insert("nivalo-prov/slotA");
+        const Storage before = nvs().entries;
+        Boot boot(records);
+        requireUnavailable(boot, NivaloProvisioningBoot::decide(boot), before, "selector lost, A unreadable");
+        require(records.commit(NewIdentity) == NIVALO_SLOT_STORAGE_UNAVAILABLE && same(nvs().entries, before),
+                "a commit wrote next to an unreadable slot");
+    }
+}
+
+// A first claim whose selector write lands but whose read-back fails: the unit may now be claimed,
+// so what NivaloProvisioning keeps (afterCommit) admits neither the claim setup page nor a factory
+// claim until a read or a commit says otherwise.
+void commitOutcomeUnknown()
+{
+    nvs().reset();
+    createNamespace(Space);
+    NivaloProvisioningRecords records;
+    require(records.open(Space, validIdentity), "records did not open");
+    Boot boot(records);
+    require(NivaloProvisioningBoot::decide(boot) == NivaloProvisioningBoot::UNCLAIMED &&
+                NivaloProvisioningBoot::admitsFactoryClaim(boot.credentialRead),
+            "fresh unit not unclaimed");
+    // The selector does not exist yet (reads as not found); once written it fails to read.
+    nvs().unreadable.insert("nivalo-prov/active");
+    const NivaloSlotCommit result = records.commit(Identity);
+    require(result == NIVALO_SLOT_WRITE_FAILED && stored("active") == "B" && stored("slotB") == Identity,
+            "the scenario did not leave a durable selector behind a failed commit");
+    const NivaloStoreRead state = NivaloProvisioningBoot::afterCommit(result == NIVALO_SLOT_COMMITTED);
+    require(state != NIVALO_STORE_MISSING && !NivaloProvisioningBoot::admitsFactoryClaim(state),
+            "a failed commit left the unit admitting a factory claim");
+    // The next read finds the identity the failed commit wrote.
+    nvs().unreadable.clear();
+    Boot later(records);
+    require(NivaloProvisioningBoot::decide(later) == NivaloProvisioningBoot::SAVED_CREDENTIALS &&
+                later.credentials.text == Identity && !NivaloProvisioningBoot::admitsFactoryClaim(later.credentialRead),
+            "identity written by a failed commit not found");
+    require(NivaloProvisioningBoot::afterCommit(true) == NIVALO_STORE_OK, "a commit that succeeded is not known");
 }
 
 NivaloStoreRead loadStage(NivaloProvisioningRecords &records, Parsed *parsed)
@@ -413,7 +518,7 @@ void optionalRecords()
                 "erased unit: setup code not absent");
         createNamespace(Space);
         NivaloProvisioningRecords records;
-        require(records.open(Space), "records did not open");
+        require(records.open(Space, validIdentity), "records did not open");
         Parsed parsed;
         require(loadStage(records, &parsed) == NIVALO_STORE_MISSING && parsed.calls == 0, "erased unit: stage not absent");
         char slot = 0;
@@ -423,7 +528,7 @@ void optionalRecords()
     {
         claimedWithSlotBActive();
         NivaloProvisioningRecords records;
-        require(records.open(Space), "records did not open");
+        require(records.open(Space, validIdentity), "records did not open");
         Parsed stage;
         require(loadStage(records, &stage) == NIVALO_STORE_MISSING && stage.calls == 0, "claimed unit: stage not absent");
         Parsed pending;
@@ -446,7 +551,7 @@ void optionalRecords()
         store(Space, "cliStage", Identity);
         store(Space, "pending", Pending);
         NivaloProvisioningRecords records;
-        require(records.open(Space), "records did not open");
+        require(records.open(Space, validIdentity), "records did not open");
         const Storage before = nvs().entries;
         const size_t writes = nvs().writes.size();
         nvs().lookupErrors["nivalo-prov/cliStage"] = ESP_FAIL;
@@ -471,7 +576,7 @@ void optionalRecords()
         nvs().reset();
         store(Space, "cliStage", Identity);
         NivaloProvisioningRecords records;
-        require(records.open(Space), "records did not open");
+        require(records.open(Space, validIdentity), "records did not open");
         // A value that could not be kept (no memory) is a failed read too.
         nvs_handle_t handle = 0;
         require(nvs_open(Space, NVS_READONLY, &handle) == ESP_OK, "test could not open the namespace");
@@ -520,6 +625,20 @@ void consoleUrls()
     require(environment("https://iot-api.nivalo.io") == "production", "production");
     require(environment("https://tok:pw@local.test:1/x?sig=1") == "API local.test", "other API host");
     require(environment(NULL) == "no API origin", "no origin");
+
+    // MQTT hosts: a name or an address, never a URL.
+    const char *plain[] = {"mqtt.nivalo.io", "MQTT.Nivalo.IO.", "192.168.1.10", "::1", "fd00::1", "[::1]", "broker_1",
+                           "localhost"};
+    for (size_t index = 0U; index < sizeof(plain) / sizeof(plain[0]); ++index)
+        require(nivaloIsPlainHost(plain[index]), "plain host refused");
+    const char *urls[] = {"", "mqtt://mqtt.nivalo.io", "user:pw@mqtt.nivalo.io", "mqtt.nivalo.io/x",
+                          "mqtt.nivalo.io?token=1", "mqtt.nivalo.io#f", "mqtt nivalo.io", "mqtt\tnivalo.io",
+                          "mqtt.nivalo.io\n", "mqtt%2enivalo.io"};
+    for (size_t index = 0U; index < sizeof(urls) / sizeof(urls[0]); ++index)
+        require(!nivaloIsPlainHost(urls[index]), "URL accepted as a host");
+    require(!nivaloIsPlainHost(NULL) && !nivaloIsPlainHost(std::string(254U, 'a').c_str()) &&
+                nivaloIsPlainHost(std::string(253U, 'a').c_str()),
+            "host length bound");
 }
 } // namespace
 
@@ -528,6 +647,8 @@ int main()
     bootWithSlotBActive();
     bootOfUnclaimedUnits();
     commitWithSlotBActive();
+    withoutSelector();
+    commitOutcomeUnknown();
     optionalRecords();
     consoleUrls();
     std::cout << "provisioning records: ok\n";

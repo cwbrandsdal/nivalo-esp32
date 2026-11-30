@@ -252,6 +252,13 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
         return startFailed(NIVALO_START_PERMANENT,
                            "device: MQTT configuration rejected: required value missing or device ID not canonical");
     }
+    // A host is a name or an address. A URL (scheme, user information, path, query) is refused
+    // here, so nothing that could carry a credential is ever used as the host or printed with it.
+    if (!nivaloIsPlainHost(config.host))
+    {
+        return startFailed(NIVALO_START_PERMANENT,
+                           "device: MQTT configuration rejected: the host must be a host name or address, not a URL");
+    }
     NivaloFirmwareInfo firmware;
     firmware.version = config.firmwareVersion;
     firmware.hardware = config.hardwareName;

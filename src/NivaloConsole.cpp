@@ -182,24 +182,25 @@ void drain(bool synchronous)
 }
 } // namespace
 
-void nivaloConsoleBeforeFrame(Print *port)
+bool nivaloConsoleBeforeFrame(Print *port)
 {
     if (queueCount == 0U)
     {
-        return;
+        return false;
     }
     QueuedLine &line = queue[queueHead];
     if (line.sink != NULL || line.output != port || line.written == 0U)
     {
-        return;
+        return false;
     }
-    // A complete line is popped as soon as its last byte is taken, so this one is cut short.
-    port->write('\n');
-    popLine();
-    droppedLines++;
+    // A complete line is popped as soon as its last byte is taken, so this one is cut short: the
+    // caller ends it in the same write as its frame. Its rest is dropped and counted.
     droppedOutput = line.output;
     droppedSink = NULL;
     droppedSinkContext = NULL;
+    popLine();
+    droppedLines++;
+    return true;
 }
 
 void NivaloConsole::configure(const NivaloLogConfig &config)
