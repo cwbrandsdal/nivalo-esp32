@@ -8,6 +8,7 @@
 
 #include "Nivalo.h"
 
+#include <esp_task_wdt.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
@@ -33,6 +34,10 @@ const uint32_t ServiceStackBytes = 24U * 1024U;
 // The Arduino loop task's priority. On the single-core C3 the two take turns of one tick (1 ms) while
 // both have work; on the ESP32 and S3 the unpinned service mostly runs on the other core.
 const UBaseType_t ServicePriority = 1U;
+// The task watchdog of the service task, from its first pass on: the device's default. Longer than
+// any one blocking step: an MQTT connect, or either network step of a claim (provisioning feeds the
+// watchdog between the two).
+const uint16_t ServiceWatchdogSeconds = 60U;
 // The CLI's rate.
 const unsigned long SerialBaud = 115200UL;
 
@@ -44,13 +49,13 @@ public:
 
 private:
     void startDevice();
-    void restartForNewIdentity();
+    void restartBoard();
     void publish();
 
     NivaloProvisioning _provisioning;
     NivaloDevice _device;
-    // The identity the device was started with. The device keeps pointers into it (its CA text)
-    // for the whole session, so this is the service's own copy, which provisioning never changes.
+    // The identity of the last device start. The device keeps pointers into it (its CA text) for
+    // the whole session, so this is the service's own copy, which provisioning never changes.
     NivaloRuntimeCredentials _identity;
     NivaloServicePolicy _policy;
     NivaloConsole _log;
@@ -67,8 +72,17 @@ void runService(void *argument)
     static_cast<Service *>(argument)->run();
 }
 
+// This task stays subscribed to the task watchdog. A device start that failed unsubscribes it
+// (NivaloDevice::begin()), so this runs after every start.
+void watchThisTask()
+{
+    if (esp_task_wdt_status(NULL) != ESP_OK) (void)esp_task_wdt_add(NULL);
+}
+
 void Service::run()
 {
+    (void)esp_task_wdt_init(ServiceWatchdogSeconds, true);
+    watchThisTask();
     _log.configure(NivaloLogConfig());
     NivaloProvisioningConfig config;
     nivaloApplyBuildProfile(config);
@@ -77,16 +91,17 @@ void Service::run()
     (void)_provisioning.begin(config);
     for (;;)
     {
+        (void)esp_task_wdt_reset();
         _provisioning.loop();
-        const bool sameIdentity =
-            !_policy.running() || NivaloServicePolicy::sameIdentity(_provisioning.credentials(), _identity);
-        switch (_policy.next(_provisioning.ready(), sameIdentity, millis()))
+        switch (_policy.next(_provisioning.ready(),
+                             NivaloServicePolicy::sameIdentity(_provisioning.credentials(), _identity),
+                             _provisioning.storedCredentialsChanged(), millis()))
         {
         case NivaloServicePolicy::START_DEVICE:
             startDevice();
             break;
         case NivaloServicePolicy::RESTART_BOARD:
-            restartForNewIdentity();
+            restartBoard();
             break;
         case NivaloServicePolicy::WAIT:
             break;
@@ -113,18 +128,21 @@ void Service::startDevice()
     {
         NivaloDeviceConfig config;
         nivaloApplyBuildProfile(config, _identity);
-        // On success the device subscribes this task to the task watchdog; its loop feeds it.
+        config.watchdogTimeoutSeconds = ServiceWatchdogSeconds;
         ok = _device.begin(config);
         permanent = !ok && _device.startResult() == NIVALO_START_PERMANENT;
     }
+    watchThisTask();
     _policy.started(ok, permanent, attemptedAt);
 }
 
-void Service::restartForNewIdentity()
+void Service::restartBoard()
 {
+    const bool running = _policy.running();
     _connected.store(false, std::memory_order_release);
-    _log.line(NIVALO_LOG_INFO, "setup: new device credentials were stored; ending the session and restarting");
-    _device.shutdown();
+    _log.line(NIVALO_LOG_INFO, "setup: the stored device credentials changed; %s",
+              running ? "ending the session and restarting" : "restarting");
+    if (running) _device.shutdown();
     // The line above, and a CLI reply provisioning has just written, leave the port first.
     for (int pass = 0; pass < 25; ++pass)
     {
@@ -150,6 +168,17 @@ void Service::publish()
     _wasConnected = connected;
 }
 
+// Serial runs. A UART's begin() does not say whether its driver installed; its bool does. USB CDC
+// has no such failure, and its bool means that a host is connected.
+bool serialRuns()
+{
+#if ARDUINO_USB_CDC_ON_BOOT
+    return true;
+#else
+    return static_cast<bool>(Serial);
+#endif
+}
+
 // The sketch's task, with no service task running: nothing else uses the console or the port.
 void reportStartFailure(const char *what)
 {
@@ -157,6 +186,21 @@ void reportStartFailure(const char *what)
     console.configure(NivaloLogConfig());
     console.line(NIVALO_LOG_ERROR, "start: %s; nothing was started, and Nivalo.begin() can be called again", what);
     console.service();
+}
+
+// The service, or NULL without the memory for it. Its own block is checked; its members allocate
+// with a throwing new as well (WiFiClientSecure's TLS context), and the service and the members
+// already built are released before the exception arrives here.
+Service *createService()
+{
+    try
+    {
+        return new (std::nothrow) Service();
+    }
+    catch (const std::bad_alloc &)
+    {
+        return NULL;
+    }
 }
 } // namespace
 
@@ -166,9 +210,11 @@ bool NivaloClass::begin()
     if (!serialStarted)
     {
         Serial.begin(SerialBaud);
+        // Without the port nothing can be reported; a later begin() tries again.
+        if (!serialRuns()) return false;
         serialStarted = true;
     }
-    Service *created = new (std::nothrow) Service();
+    Service *created = createService();
     if (created == NULL)
     {
         reportStartFailure("not enough memory for the service");

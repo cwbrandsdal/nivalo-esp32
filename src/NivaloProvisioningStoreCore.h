@@ -227,9 +227,16 @@ struct NivaloCliStageOperations
     NivaloDeviceStore &deviceState;
     const NivaloRuntimeCredentials &replacement;
     NivaloRuntimeCredentials committed;
+    // commitActive() ran: from then on the stored credentials may be replacement's, whatever the
+    // transaction returns.
+    bool activeWritten;
 
     bool stage() { return store.stageCli(replacement); }
-    bool commitActive() { return store.commit(replacement); }
+    bool commitActive()
+    {
+        activeWritten = true;
+        return store.commit(replacement);
+    }
     bool supersedePendingClaim() { return store.clearPending(); }
     bool verifyActive()
     {
@@ -249,17 +256,22 @@ struct NivaloCliStageOperations
 };
 
 // main's finishCliProvisioning(): stage (stageFirst) or resume the USB provisioning transaction;
-// on success credentials is what was committed and read back.
+// on success credentials is what was committed and read back. *activeWritten (when given): the
+// transaction wrote, or tried to write, the active credentials. Then the stored ones may be
+// replacement's even when it failed (and credentials kept the old ones); its stage stays as the
+// recovery marker a restart finishes.
 template <typename Store>
 bool nivaloFinishCliProvisioning(Store &store, NivaloDeviceStore &deviceState, const NivaloRuntimeCredentials &replacement,
-                                 bool stageFirst, NivaloRuntimeCredentials &credentials)
+                                 bool stageFirst, NivaloRuntimeCredentials &credentials, bool *activeWritten = NULL)
 {
-    NivaloCliStageOperations<Store> operations = {store, deviceState, replacement, NivaloRuntimeCredentials()};
+    NivaloCliStageOperations<Store> operations = {store, deviceState, replacement, NivaloRuntimeCredentials(), false};
 
+    if (activeWritten != NULL) *activeWritten = false;
     if (!replacement.valid()) return false;
     const bool completed = stageFirst
                                ? NivaloCliTransaction::start(operations)
                                : NivaloCliTransaction::resume(operations);
+    if (activeWritten != NULL) *activeWritten = operations.activeWritten;
     if (!completed) return false;
     credentials = operations.committed;
     return true;

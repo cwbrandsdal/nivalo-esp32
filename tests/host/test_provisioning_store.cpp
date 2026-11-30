@@ -728,7 +728,56 @@ void claimUrlOutOfMemory()
     NivaloPendingClaimAttempt discarded;
     require(bootRecovery("", discarded) == NivaloProvisioningBoot::UNCLAIMED && discarded.claimCode.length() == 0U,
             "boot recovery on an empty claim URL no longer discards: revisit this test");
-}} // namespace
+}
+
+// USB provisioning says whether it wrote the stored credentials, also when it failed after
+// switching them and the credentials in RAM stayed the old ones. The Nivalo service then restarts
+// the board instead of running a device on credentials that are no longer the stored ones.
+void usbProvisioningActiveWritten()
+{
+    const std::string id = text(credentials<NivaloRuntimeCredentials>(Id, "office", 'p', true));
+    const NivaloRuntimeCredentials rotated = credentials<NivaloRuntimeCredentials>(Id, "usb-wifi", 'q');
+    struct Case
+    {
+        const char *name;
+        Protocol protocol;
+        const char *writeFails;
+        bool finished;
+        bool activeWritten;
+        // The stored credentials are the new ones.
+        bool storedRotated;
+    };
+    const Case cases[] = {
+        {"finished", STATE_OF_ID, NULL, true, true, true},
+        {"the stage write fails", STATE_OF_ID, "nivalo-prov/cliStage", false, false, false},
+        // A failed selector write counts as written: on a device it may still have reached flash.
+        {"the selector write fails", STATE_OF_ID, "nivalo-prov/active", false, true, false},
+        // After the selector switch: the pending claim cannot be superseded, or the protocol state
+        // does not read back.
+        {"superseding the pending claim fails after the switch", STATE_OF_ID, "nivalo-prov/pending", false, true, true},
+        {"the protocol state is unreadable after the switch", STATE_UNREADABLE, NULL, false, true, true},
+    };
+    for (size_t index = 0U; index < sizeof(cases) / sizeof(cases[0]); ++index)
+    {
+        const Case &c = cases[index];
+        const std::string name = c.name;
+        const State state = {c.name, "B", NULL, id.c_str(), NULL, NULL, c.protocol, NULL, NULL, c.writeFails};
+        prepare(state);
+        Store store;
+        NivaloDeviceStore deviceState;
+        NivaloRuntimeCredentials inRam;
+        require(store.begin(true) && store.load(inRam) && text(inRam) == id, name + ": test setup");
+        bool activeWritten = !c.activeWritten;
+        const bool finished = nivaloFinishCliProvisioning(store, deviceState, rotated, true, inRam, &activeWritten);
+        NivaloRuntimeCredentials stored;
+        require(store.load(stored), name + ": the stored credentials do not load");
+        require(finished == c.finished, name + ": finished");
+        require(activeWritten == c.activeWritten, name + ": whether the stored credentials were written");
+        require(text(stored) == (c.storedRotated ? text(rotated) : id), name + ": the stored credentials");
+        require(text(inRam) == (c.finished ? text(rotated) : id), name + ": the credentials in RAM");
+    }
+}
+} // namespace
 
 int main()
 {
@@ -737,6 +786,7 @@ int main()
     consoleUrls();
     pendingClaimService();
     claimUrlOutOfMemory();
+    usbProvisioningActiveWritten();
     std::cout << "provisioning store: same as main on every state\n";
     return 0;
 }

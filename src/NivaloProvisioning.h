@@ -111,6 +111,10 @@ public:
     const char *lastError() const { return _lastError.c_str(); }
     // Whether credentials are stored in encrypted NVS (false on plain NVS).
     bool storageProtected() const { return _store.storageProtected(); }
+    // USB provisioning wrote, or tried to write, the stored credentials since begin(), finished or
+    // not. The stored ones may then differ from credentials() until a restart, which finishes or
+    // retries an unfinished one (its stage is the recovery marker).
+    bool storedCredentialsChanged() const { return _storedCredentialsChanged; }
 
 private:
     void handleCliSerial();
@@ -205,6 +209,7 @@ private:
         NivaloCliProvisioningPolicy::FrameTimeoutMs);
     unsigned long _cliRestartAt = 0U;
     bool _cliProvisioningAllowed = false;
+    bool _storedCredentialsChanged = false;
 };
 
 #endif

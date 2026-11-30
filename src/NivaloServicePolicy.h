@@ -8,14 +8,17 @@
 //   never started again.
 // - A start that failed for a temporary reason (out of memory, a storage error) is tried again
 //   RetryMs after the previous attempt began (wrap-safe). A permanent failure is tried again only
-//   after provisioning has left ready, and so changed something, and RetryMs have passed; or after
-//   a restart.
-// - Once the device runs, provisioning's credentials must keep its MQTT identity. When they stop
-//   (USB provisioning stored new credentials), the board restarts at once: the device runs no
-//   further pass under credentials that are no longer the stored ones, and nothing queued under
-//   them survives. The device cannot begin again under another identity: its journal, boot epoch
-//   and OTA floor are loaded by begin(). A Wi-Fi change keeps the identity, and the device keeps
-//   running.
+//   once provisioning holds another identity than the failed start used (and RetryMs have
+//   passed), or after a restart. A Wi-Fi outage alone changes nothing.
+// - Once the device runs, provisioning's credentials must keep its MQTT identity. When they stop,
+//   the board restarts at once: the device runs no further pass under credentials that are no
+//   longer the stored ones, and nothing queued under them survives. The device cannot begin again
+//   under another identity: its journal, boot epoch and OTA floor are loaded by begin(). A Wi-Fi
+//   change keeps the identity, and the device keeps running.
+// - Once USB provisioning has written the stored credentials, finished or not, the board
+//   restarts, running or not: the stored ones may no longer be provisioning's (a transaction that
+//   failed after switching them keeps the old ones in RAM), and only a restart reads them back,
+//   finishing or retrying an unfinished transaction.
 
 #include <stdint.h>
 
@@ -32,16 +35,14 @@ public:
     };
 
     // Once per service pass, after provisioning's loop. sameIdentity: provisioning's credentials
-    // hold the identity the device runs with (read only while it runs).
-    Action next(bool provisioningReady, bool sameIdentity, uint32_t nowMs)
+    // hold the identity of the last start (the running device's, or the one that failed).
+    // storedCredentialsChanged: NivaloProvisioning::storedCredentialsChanged().
+    Action next(bool provisioningReady, bool sameIdentity, bool storedCredentialsChanged, uint32_t nowMs)
     {
+        if (storedCredentialsChanged) return RESTART_BOARD;
         if (_running) return sameIdentity ? WAIT : RESTART_BOARD;
-        if (!provisioningReady)
-        {
-            _abandoned = false;
-            return WAIT;
-        }
-        if (_abandoned || (_attempted && static_cast<uint32_t>(nowMs - _attemptedAt) < RetryMs)) return WAIT;
+        if (!provisioningReady || (_abandoned && sameIdentity)) return WAIT;
+        if (_attempted && static_cast<uint32_t>(nowMs - _attemptedAt) < RetryMs) return WAIT;
         return START_DEVICE;
     }
 

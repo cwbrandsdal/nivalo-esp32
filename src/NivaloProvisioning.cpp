@@ -20,6 +20,7 @@
 #include <esp_mac.h>
 #include <esp_partition.h>
 #include <esp_system.h>
+#include <esp_task_wdt.h>
 #include <mbedtls/base64.h>
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/entropy.h>
@@ -394,7 +395,11 @@ void NivaloProvisioning::loop()
     else if (_state == NIVALO_PROVISIONING_CLAIMING)
     {
         if ((long)(millis()-_claimRetryAt)<0) return;
-        bool claimed = exchangeClaim() && verifyExistingIdentity();
+        bool claimed = exchangeClaim();
+        // The claim exchange and the broker probe can each block for about 45 s, so a task watchdog
+        // on this task (the Nivalo service's) gets fed between them. Without one this does nothing.
+        (void)esp_task_wdt_reset();
+        claimed = claimed && verifyExistingIdentity();
         if (claimed)
         {
             claimed = _store.commit(_pending);
@@ -777,7 +782,11 @@ bool NivaloProvisioning::handleCliProvision(JsonObject root, const String &reque
 bool NivaloProvisioning::finishCliProvisioning(const NivaloRuntimeCredentials &replacement, bool stageFirst)
 {
     // main's code (NivaloProvisioningStoreCore.h).
-    return nivaloFinishCliProvisioning(_store, _deviceState, replacement, stageFirst, _credentials);
+    bool activeWritten = false;
+    const bool finished =
+        nivaloFinishCliProvisioning(_store, _deviceState, replacement, stageFirst, _credentials, &activeWritten);
+    if (activeWritten) _storedCredentialsChanged = true;
+    return finished;
 }
 
 bool NivaloProvisioning::prepareClaimedState(const String &deviceId)

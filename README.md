@@ -213,10 +213,11 @@ and OTA hooks are not in `Nivalo.h` yet. A sketch that needs them uses
   with the build profile (`nivaloApplyBuildProfile()`), and the console reports
   what they do. `begin()` returns at once. `true` means the task runs, even
   while the board is unclaimed or offline. A second `begin()` returns `true`
-  and starts nothing. `false` means the service (about 31 KB) or its task's
-  stack did not fit in the heap. Nothing was started then, and `begin()` can be
-  called again. Until `begin()` the starter API takes no memory and starts no
-  task.
+  and starts nothing. `false` means that something did not fit in the heap:
+  the UART driver, the service (about 31 KB, including the TLS contexts its
+  members allocate) or its task's stack. Nothing was started then, and
+  `begin()` can be called again. Until `begin()` the starter API takes no
+  memory and starts no task.
 - **`loop()`** returns at once. Call it on every pass of the sketch's
   `loop()`. The sketch's task never waits for the network, the USB host, flash
   or the service.
@@ -232,6 +233,13 @@ and OTA hooks are not in `Nivalo.h` yet. A sketch that needs them uses
   `NivaloProvisioning` or `NivaloDevice` of the sketch's own. Call `Nivalo`'s
   methods from the sketch's task (`setup()` and `loop()`).
 
+The service task is subscribed to the task watchdog (60 s, the device's
+default) from its first pass on, and stays subscribed through device starts
+that fail. It feeds the watchdog on every pass. A claim feeds it once more
+between its two network steps, the claim exchange and the broker probe, each of
+which can block for about 45 s. So a step that hangs restarts the board
+instead of leaving USB unanswered.
+
 On each pass the service does the following:
 
 1. It runs provisioning's loop. That loop keeps answering USB identification
@@ -240,14 +248,17 @@ On each pass the service does the following:
 2. Once provisioning is ready, it starts the device with its own copy of the
    MQTT identity, because the device keeps pointers into the CA text. A start
    that failed for a temporary reason is tried again after 30 s. A permanent
-   failure is tried again only after provisioning has left ready, or after a
-   restart. A running device is never started again. Starting it subscribes
-   the task to the task watchdog.
-3. It restarts the board when provisioning's credentials stop being the
-   running device's identity, which happens when USB provisioning stores new
-   ones. The device is not looped again, its session ends, and the board
-   restarts within about 100 ms, so no pass runs under credentials that are no
-   longer stored. A Wi-Fi change keeps the identity and the session.
+   failure is tried again only once provisioning holds other credentials than
+   the failed start used, or after a restart; a Wi-Fi outage alone doesn't
+   retry it. A running device is never started again.
+3. It restarts the board when the stored credentials may no longer be the ones
+   in RAM, or when provisioning's credentials stop being the running device's.
+   Both happen when USB provisioning writes new credentials, whether its
+   transaction finishes or fails after switching them. The device is not looped
+   again, its session ends, and the board restarts within about 100 ms, so no
+   pass runs on credentials that are no longer stored. The restart reads the
+   stored credentials back and finishes or retries an unfinished transaction.
+   A Wi-Fi change keeps the identity and the session.
 4. It loops the device and publishes `connected()`.
 
 Then it sleeps until the next tick (1 ms), so the idle task runs. On the
@@ -262,6 +273,10 @@ both run:
 Nivalo service: <n> of 24576 stack bytes never used; lowest free heap since boot <n> bytes, largest block now <n>
 ```
 
+A request from the CLI silences the console on that port until the board
+restarts, and a USB claim does not restart it. After a claim over USB, reset
+the board to see the line on the next boot's first connection. That figure
+doesn't include the claim's own HTTPS exchange.
 ## Configuration
 
 Copy the example config in an example project:
@@ -1236,7 +1251,10 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   capitals, once normalized, passes every check the claim exchange makes, and
   that a claim URL whose copy can't be allocated stops the start before NVS
   (the restart resumes the pending claim, which boot recovery on an empty URL
-  would discard);
+  would discard); and that USB provisioning reports writing the stored
+  credentials whenever it reached the commit, also when the selector write or
+  a later step failed and the credentials in RAM stayed the old ones, and not
+  when only the stage write failed;
 - `nivalo_console_cli_tests`: the console and CLI responses on one shared,
   backpressured port (128 and 256 bytes of room): every console write is one
   whole line of at most 128 bytes, no console byte precedes a response on its
@@ -1275,11 +1293,13 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   parses, with a unique key ID;
 - `nivalo_service_tests`: when the starter API's service starts its device (not
   before provisioning is ready, never twice, temporary failures again after
-  30 s across the `millis()` wrap, permanent ones only after provisioning
-  changed something). It restarts the board when another identity replaces
-  the running one, ready or not. Every MQTT credential and the port are part of
-  that identity and a Wi-Fi change is not, and the service's copy holds no
-  Wi-Fi credentials, proof key or claim receipt. The bounded mailbox refuses
+  30 s across the `millis()` wrap, permanent ones only with other credentials,
+  never after a Wi-Fi outage alone). It restarts the board when another
+  identity replaces the running one, ready or not, and whenever USB
+  provisioning wrote the stored credentials, before or after a start. Every
+  MQTT credential and the port are part of that identity and a Wi-Fi change is
+  not, and the service's copy holds no Wi-Fi credentials, proof key or claim
+  receipt. The bounded mailbox refuses
   when full without overwriting, gives each record whole, once and in order
   across the counter wrap, `discard()` drops only what was posted before it,
   and between two threads 200,000 records arrive whole and in order.

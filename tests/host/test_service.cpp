@@ -24,41 +24,59 @@ typedef NivaloServicePolicy Policy;
 
 void deviceStarts()
 {
+    // next(provisioning ready, same identity as the last start, stored credentials written, now)
     Policy policy;
-    require(policy.next(false, true, 0U) == Policy::WAIT, "nothing starts before provisioning is ready");
-    require(policy.next(true, true, 5U) == Policy::START_DEVICE, "the device starts once provisioning is ready");
+    require(policy.next(false, false, false, 0U) == Policy::WAIT, "nothing starts before provisioning is ready");
+    require(policy.next(true, false, false, 5U) == Policy::START_DEVICE, "the device starts once provisioning is ready");
 
     // A temporary failure is tried again RetryMs after the attempt began, across the millis() wrap.
     const uint32_t first = UINT32_MAX - 1000U;
     policy.started(false, false, first);
     require(!policy.running(), "a failed start leaves the device stopped");
-    require(policy.next(true, true, first + Policy::RetryMs - 1U) == Policy::WAIT, "a temporary failure waits RetryMs");
-    require(policy.next(true, true, first + Policy::RetryMs) == Policy::START_DEVICE,
+    require(policy.next(true, true, false, first + Policy::RetryMs - 1U) == Policy::WAIT,
+            "a temporary failure waits RetryMs");
+    require(policy.next(true, true, false, first + Policy::RetryMs) == Policy::START_DEVICE,
             "a temporary failure is retried after RetryMs, across the wrap");
 
-    // A permanent failure waits for provisioning to change something, however long it stays ready.
+    // A permanent failure waits for other credentials, however long provisioning stays ready, and
+    // through a Wi-Fi outage that changes nothing.
     policy.started(false, true, 100U);
-    require(policy.next(true, true, 100U + 10U * Policy::RetryMs) == Policy::WAIT,
+    require(policy.next(true, true, false, 100U + 10U * Policy::RetryMs) == Policy::WAIT,
             "a permanent failure is not retried while provisioning stays ready");
-    require(policy.next(false, true, 200U) == Policy::WAIT, "nothing starts while provisioning is not ready");
-    require(policy.next(true, true, 300U) == Policy::WAIT, "back to ready, the retry still waits RetryMs");
-    require(policy.next(true, true, 100U + Policy::RetryMs) == Policy::START_DEVICE,
-            "a permanent failure is retried after provisioning left ready");
+    require(policy.next(false, true, false, 100U + 11U * Policy::RetryMs) == Policy::WAIT,
+            "nothing starts while provisioning is not ready");
+    require(policy.next(true, true, false, 100U + 12U * Policy::RetryMs) == Policy::WAIT,
+            "a Wi-Fi outage with unchanged credentials does not retry a permanent failure");
+    policy.started(false, true, 1000U);
+    require(policy.next(true, false, false, 1000U + Policy::RetryMs - 1U) == Policy::WAIT,
+            "other credentials still wait RetryMs after the failed start");
+    require(policy.next(true, false, false, 1000U + Policy::RetryMs) == Policy::START_DEVICE,
+            "other credentials retry a permanent failure");
 
     // A running device is never started again, and keeps running through a Wi-Fi outage.
     policy.started(true, false, 40000U);
     require(policy.running(), "a started device runs");
-    require(policy.next(true, true, 40000U + 3U * Policy::RetryMs) == Policy::WAIT, "a running device is not started again");
-    require(policy.next(false, true, 40000U + 4U * Policy::RetryMs) == Policy::WAIT,
+    require(policy.next(true, true, false, 40000U + 3U * Policy::RetryMs) == Policy::WAIT,
+            "a running device is not started again");
+    require(policy.next(false, true, false, 40000U + 4U * Policy::RetryMs) == Policy::WAIT,
             "a running device keeps running while provisioning is not ready");
 
     // Another identity under the running device restarts the board, ready or not.
-    require(policy.next(false, false, 50000U) == Policy::RESTART_BOARD,
+    require(policy.next(false, false, false, 50000U) == Policy::RESTART_BOARD,
             "another identity restarts the board while provisioning is not ready");
-    require(policy.next(true, false, 50001U) == Policy::RESTART_BOARD,
+    require(policy.next(true, false, false, 50001U) == Policy::RESTART_BOARD,
             "another identity restarts the board while provisioning is ready");
-}
 
+    // Stored credentials that USB provisioning wrote, finished or not, restart the board even while
+    // provisioning's credentials (in RAM) are still the running device's, and before any start.
+    require(policy.next(true, true, true, 50002U) == Policy::RESTART_BOARD,
+            "stored credentials written under a running device restart the board");
+    require(policy.next(false, true, true, 50003U) == Policy::RESTART_BOARD,
+            "stored credentials written restart the board while provisioning is not ready");
+    Policy stopped;
+    require(stopped.next(true, false, true, 0U) == Policy::RESTART_BOARD,
+            "stored credentials written before the device started restart the board instead of a start");
+}
 NivaloRuntimeCredentials claimed()
 {
     NivaloRuntimeCredentials credentials;
