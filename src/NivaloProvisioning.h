@@ -12,7 +12,7 @@
 #include "NivaloCliTransaction.h"
 #include "NivaloConsole.h"
 #include "NivaloDeviceStore.h"
-#include "NivaloProvisioningRecords.h"
+#include "NivaloNvsProbe.h"
 
 struct NivaloRuntimeCredentials
 {
@@ -79,25 +79,18 @@ class NivaloProvisioningStore
 {
 public:
     bool begin(bool allowPlaintextNvs);
-    // Where read failures are reported; NULL reports nothing.
+    // Where damaged records are reported; NULL reports nothing. Reporting changes no result.
     void setConsole(NivaloConsole *console) { _console = console; }
-    // The saved identity (NivaloProvisioningRecords): OK; MISSING only for a unit that was never
-    // claimed; CORRUPT or UNREADABLE when it may be claimed but cannot be read now. credentials is
-    // cleared unless OK.
-    NivaloStoreRead readActive(NivaloRuntimeCredentials &credentials);
-    // readActive() == OK.
+    // The active A/B slot (NivaloCredentialSlots.h). Keys that NVS reports absent are read without
+    // the Preferences error log (NivaloNvsProbe.h); every result is unchanged.
     bool load(NivaloRuntimeCredentials &credentials);
-    // false, with nothing written, also when the slot selector cannot be read.
     bool commit(const NivaloRuntimeCredentials &credentials);
     // The pending claim attempt, which is also the recovery marker of a claim commit: OK, MISSING
     // (never written, or superseded), CORRUPT or UNREADABLE (a failed read is never absence).
     NivaloStoreRead loadPending(NivaloPendingClaimAttempt &attempt);
     bool savePending(const NivaloPendingClaimAttempt &attempt);
     bool clearPending();
-    // A staged CLI transaction (manual credentials for an identity whose protocol state exists):
-    // OK, MISSING (never written, or finished), CORRUPT or UNREADABLE.
-    NivaloStoreRead readCliStaged(NivaloRuntimeCredentials &credentials);
-    // readCliStaged() == OK: true only when a staged transaction is there to finish.
+    // A staged CLI transaction (manual credentials for an identity whose protocol state exists).
     bool loadCliStaged(NivaloRuntimeCredentials &credentials);
     bool stageCli(const NivaloRuntimeCredentials &credentials);
     bool clearCliStaged();
@@ -107,7 +100,7 @@ public:
     bool storageProtected() const;
 private:
     Preferences _preferences;
-    NivaloProvisioningRecords _records;
+    NivaloNvsProbe _probe;
     NivaloConsole *_console = NULL;
     bool _opened = false;
     bool _protected = false;
@@ -137,9 +130,9 @@ private:
     bool handleCliProvision(JsonObject root, const String &requestId);
     bool handleCliClaim(JsonObject root, const String &requestId);
     bool handleCliSetupCode(JsonObject root);
-    // The per-unit setup code from the factory namespace, which no reset clears: OK with a valid
-    // code, MISSING, CORRUPT (not a valid code) or UNREADABLE.
-    NivaloStoreRead readSetupCode(char code[17]);
+    // The per-unit setup code from the factory namespace, which no reset clears. When there is
+    // none, *problem says why (for the serial console only).
+    bool loadSetupCode(char code[17], const char **problem);
     // Protocol state (command journal, boot counter) after a claim of deviceId: initialized when
     // it belongs to another identity, kept when it is deviceId's (an interrupted commit).
     bool prepareClaimedState(const String &deviceId);
@@ -181,9 +174,6 @@ private:
     void reportWifiFailure();
 
     NivaloProvisioningConfig _config;
-    // How the saved identity last read. A factory claim and the claim setup page need MISSING (see
-    // NivaloProvisioningBoot::admitsFactoryClaim); until begin() has read it, it is not known.
-    NivaloStoreRead _credentialRead = NIVALO_STORE_UNREADABLE;
     NivaloConsole _log;
     // The network of the current join attempt, and why the setup access point is not running.
     String _joiningSsid;

@@ -400,34 +400,25 @@ deviceConfig.log.sink = consoleLine;
 claimed again); `Esp32Only` retries only the first. The console line says
 which.
 
-Optional storage keys (the USB provisioning stage, the pending claim, the slot
-selector, the slots, the setup code) are read with the native NVS API on one
-handle the store opens at `begin()` (the selector into a two-byte buffer), so
-an erased or an ordinarily claimed board no longer logs `nvs_get_str len fail:
-cliStage NOT_FOUND`, and a failed read is never taken for an absent key.
+Optional storage keys (the slot selector, the slots, the USB provisioning stage,
+the setup code) are probed before they are read, so an erased or an ordinarily
+claimed board no longer logs `nvs_get_str len fail: cliStage NOT_FOUND`. The
+probe asks NVS what `Preferences::getString()` asks first (the string length);
+only when NVS answers "not found" is the fallback returned without asking
+Preferences. Every other key is still read by Preferences, so every read
+returns exactly what it did before, and real read errors are still logged.
+Which slot is active, how a commit writes and how a boot continues are
+unchanged (`NivaloCredentialSlots.h`, `NivaloProvisioningBoot.h`); a host test
+runs every boot state through both this code and the previous version.
 
-**Unreadable credentials are not "unclaimed".** NVS erases an entry whose
-CRC check fails, so a missing selector does not prove a never-claimed unit.
-With a selector, the identity is the slot it names, which must be there (the
-selector is written only after it). Without one, it is the only slot that
-holds an identity; neither slot means never claimed; both slots, or one that is
-damaged or cannot be read, cannot be decided. A selector that cannot be read
-or holds neither `A` nor `B`, a named slot that is missing, unreadable or
-unparsable, and an undecidable pair all stop provisioning with "the saved
-credentials could not be read; nothing was changed": no setup access point
-opens, a USB or setup-page factory claim is refused, and nothing is written.
-After a credential commit that failed (it may have written: the selector can
-switch with only its read-back failing), the unit admits no factory claim and
-no claim setup page until a later read or commit says otherwise. A restart that reads them carries on;
-if the failure persists, manual USB provisioning of the unit's own identity
-(admitted by its journal) writes the inactive slot and selects it, leaving the
-unreadable one in place. A credential commit (claim, Wi-Fi change, USB
-provisioning) writes the slot not in use and then selects it; it is refused
-before it writes anything when the slot in use cannot be decided, so that slot
-is never written over. A damaged or unreadable USB
-provisioning stage is reported and kept, with the saved credentials used as
-before.
-
+The console reports what it can see without changing that: a selected slot that
+is there but cannot be read or parsed ("this start has none; restart the board
+to read them again") and a damaged USB provisioning stage (ignored and kept, as
+before). **Known limitation:** a slot selector that is lost (NVS erases an
+entry whose CRC check fails, which then reads as not found), unreadable or not
+`A`/`B` still falls back to slot A, and a selected slot that cannot be read
+still counts as no saved credentials. Both are as before; issue #44 tracks the
+change.
 ## MQTT session (protocol v1.1)
 
 All topics are `nivalo/v1.1/devices/{deviceId}/{route}`: uplinks `telemetry`,
@@ -739,16 +730,14 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   stand-in for the native NVS API (`tests/host/fakes`) with injectable lookup
   and read errors: what a credential change may do to the journal and the boot
   counter, and unreadable floor, journal, pending and catalog records;
-- `nivalo_provisioning_records_tests`: the boot decision
-  (`NivaloProvisioningBoot`) and the credential commit over the real
-  `NivaloProvisioningRecords` reads on the same stand-in, with slot B active
-  and the selector, slot A or slot B failing to read (or damaged): never
-  "unclaimed", never a write to the active slot, a commit refused before it
-  writes; the selector lost (only A, only B, both, neither, one damaged or
-  unreadable); a commit that failed after its selector landed; the optional
-  records (absent, valid, superseded, damaged, unreadable, nothing written by
-  a read); console URLs reduced to their host and MQTT hosts that are URLs
-  refused;
+- `nivalo_provisioning_store_tests`: the provisioning store's quiet reads,
+  slot selection, boot decision and commit against a copy of the previous
+  version (`main` at 15a7fbd) on a model of Arduino-ESP32 Preferences over the
+  same stand-in, for every boot state (fresh, interrupted claim, rotations, a
+  lost, damaged or unreadable selector or slot, USB stage, pending claim, write
+  failures): the same credentials, boot path, commit result and NVS bytes, with
+  no error logged for an absent key and real errors still logged; also console
+  URLs reduced to their host and MQTT hosts that are URLs refused;
 - `nivalo_v11_claim_tests`: claim exchange responses through
   `NivaloClaimResponse` (validation and credential extraction, with the
   response buffer wiped before any value is read).

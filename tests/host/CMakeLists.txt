@@ -161,14 +161,14 @@ target_compile_definitions(nivalo_v11_store_tests PRIVATE NIVALO_PROTOCOL_DIR="$
 nivalo_warnings(nivalo_v11_store_tests)
 add_test(NAME nivalo_v11_store_tests COMMAND nivalo_v11_store_tests)
 
-# The provisioning boot decision and credential commit over the real record reads on the same
-# stand-in (slot B active, each read failing), the optional records, and console URL hosts.
-add_executable(nivalo_provisioning_records_tests test_provisioning_records.cpp ../../src/NivaloNvsText.cpp
-    ../../src/NivaloProvisioningRecords.cpp ../../src/NivaloUrlHost.cpp)
-target_include_directories(nivalo_provisioning_records_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
-target_link_libraries(nivalo_provisioning_records_tests PRIVATE nivalo_v11)
-nivalo_warnings(nivalo_provisioning_records_tests)
-add_test(NAME nivalo_provisioning_records_tests COMMAND nivalo_provisioning_records_tests)
+# The provisioning store (quiet reads, A/B slots, boot decision, commit) against a copy of the code
+# it replaces (main at 15a7fbd) on every boot state, on the same stand-in; console URL and MQTT hosts.
+add_executable(nivalo_provisioning_store_tests test_provisioning_store.cpp ../../src/NivaloNvsProbe.cpp
+    ../../src/NivaloUrlHost.cpp)
+target_include_directories(nivalo_provisioning_store_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
+target_link_libraries(nivalo_provisioning_store_tests PRIVATE nivalo_v11)
+nivalo_warnings(nivalo_provisioning_store_tests)
+add_test(NAME nivalo_provisioning_store_tests COMMAND nivalo_provisioning_store_tests)
 
 # Every uplink the firmware builds is checked against the protocol's reference model.
 find_package(Python3 COMPONENTS Interpreter)
