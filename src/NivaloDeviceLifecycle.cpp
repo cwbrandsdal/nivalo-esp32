@@ -363,8 +363,8 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
         configTime(0, 0, config.primaryNtpServer == NULL ? "pool.ntp.org" : config.primaryNtpServer,
                    config.secondaryNtpServer == NULL ? "time.cloudflare.com" : config.secondaryNtpServer);
     }
-    // Trusted synchronisations from now on also tighten the active operation's deadline.
-    nivaloSetTrustedSyncObserver(&NivaloDevice::onTrustedSync, this);
+    // SNTP samples from now on also tighten the active operation's deadline as they arrive.
+    nivaloSetClockSampleObserver(&NivaloDevice::onClockSample, this);
     pumpClock();
 
     if (!_connection.configure(_mqttHost.c_str(), _mqttPort, _clientId.c_str(), _username.c_str(), _password.c_str(),

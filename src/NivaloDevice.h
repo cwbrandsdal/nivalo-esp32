@@ -272,7 +272,7 @@ private:
     friend class Platform;
 
     static const char *buildWill(void *context);
-    static void onTrustedSync(void *context, int64_t utcMs, int64_t monotonicUs);
+    static void onClockSample(void *context, int64_t utcUs, int64_t monotonicUs);
     void feedWatchdog();
     void serviceCompletion();
     void serviceReconciliation();

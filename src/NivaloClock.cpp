@@ -2,34 +2,34 @@
 
 #include <stddef.h>
 
-bool NivaloClock::onSync(int64_t utcMs, int64_t monotonicUs)
+bool NivaloClock::onSyncUs(int64_t utcUs, int64_t monotonicUs)
 {
     if (!_synced)
     {
         _synced = true;
         _stepped = false;
-        _syncUtcMs = utcMs;
+        _syncUtcUs = utcUs;
         _syncMonotonicUs = monotonicUs;
         return true;
     }
-    const int64_t projectedMs = _syncUtcMs + (monotonicUs - _syncMonotonicUs) / 1000;
+    const int64_t projectedUs = _syncUtcUs + (monotonicUs - _syncMonotonicUs);
     if (_stepped)
     {
-        if (utcMs < _trustedInstantMs)
+        if (utcUs < _trustedInstantUs)
         {
             return false;
         }
         _stepped = false;
     }
-    else if (utcMs < projectedMs - MaxBackwardStepMs)
+    else if (utcUs < projectedUs - MaxBackwardStepMs * 1000LL)
     {
         // A backward step of more than 2 s: invalid until a synchronisation reaches the instant
         // the trusted timeline had reached when the step was observed.
         _stepped = true;
-        _trustedInstantMs = projectedMs;
+        _trustedInstantUs = projectedUs;
         return false;
     }
-    _syncUtcMs = utcMs;
+    _syncUtcUs = utcUs;
     _syncMonotonicUs = monotonicUs;
     return true;
 }
@@ -44,24 +44,31 @@ NivaloClockReading NivaloClock::read(int64_t monotonicUs) const
     NivaloClockReading reading;
     reading.monotonicUs = monotonicUs;
     reading.valid = valid(monotonicUs);
-    reading.utcMs = _synced ? _syncUtcMs + (monotonicUs - _syncMonotonicUs) / 1000 : 0;
+    if (_synced)
+    {
+        reading.utcUs = _syncUtcUs + (monotonicUs - _syncMonotonicUs);
+        // Rounded down, also before the epoch.
+        reading.utcMs = reading.utcUs / 1000 - (reading.utcUs % 1000 < 0 ? 1 : 0);
+    }
     return reading;
 }
 
 void NivaloDeadline::start(int64_t expiresAtMs, const NivaloClockReading &claim)
 {
+    // The claim's UTC is the anchor's plus the monotonic time since, to the microsecond, so this is
+    // the instant the anchor puts expiresAt at.
     _active = true;
-    _expiresAtMs = expiresAtMs;
-    _deadlineUs = claim.monotonicUs + (expiresAtMs - claim.utcMs) * 1000;
+    _expiresAtUs = expiresAtMs * 1000LL;
+    _deadlineUs = claim.monotonicUs + (_expiresAtUs - claim.utcUs);
 }
 
-void NivaloDeadline::observe(int64_t utcMs, int64_t monotonicUs)
+void NivaloDeadline::observe(int64_t utcUs, int64_t monotonicUs)
 {
     if (!_active)
     {
         return;
     }
-    const int64_t candidate = monotonicUs + (_expiresAtMs - utcMs) * 1000;
+    const int64_t candidate = monotonicUs + (_expiresAtUs - utcUs);
     if (candidate < _deadlineUs)
     {
         _deadlineUs = candidate;
@@ -78,11 +85,19 @@ bool NivaloDeadline::permits(const NivaloClockReading &reading, bool *clockInval
     {
         return false;
     }
-    observe(reading.utcMs, reading.monotonicUs);
+    observe(reading.utcUs, reading.monotonicUs);
     return reading.monotonicUs < _deadlineUs;
 }
+void NivaloSyncQueue::arrive(int64_t utcUs, int64_t monotonicUs, NivaloClockSampleObserver observer, void *context)
+{
+    if (observer != NULL)
+    {
+        observer(context, utcUs, monotonicUs);
+    }
+    push(utcUs, monotonicUs);
+}
 
-void NivaloSyncQueue::push(int64_t utcMs, int64_t monotonicUs)
+void NivaloSyncQueue::push(int64_t utcUs, int64_t monotonicUs)
 {
     const bool full = _count == Capacity;
     if (full)
@@ -93,7 +108,7 @@ void NivaloSyncQueue::push(int64_t utcMs, int64_t monotonicUs)
         }
         _count--;
     }
-    _syncs[_count].utcMs = utcMs;
+    _syncs[_count].utcUs = utcUs;
     _syncs[_count].monotonicUs = monotonicUs;
     _count++;
     if (full)
@@ -113,7 +128,7 @@ void NivaloSyncQueue::drain(Fold fold, void *context)
         {
             _queuedAtLoss--;
         }
-        if (fold(context, _syncs[index].utcMs, _syncs[index].monotonicUs) && fresh)
+        if (fold(context, _syncs[index].utcUs, _syncs[index].monotonicUs) && fresh)
         {
             _trustLost = false;
         }

@@ -11,7 +11,7 @@ namespace
 portMUX_TYPE clockLock = portMUX_INITIALIZER_UNLOCKED;
 NivaloSyncQueue syncQueue;
 NivaloClock systemClock;
-NivaloTrustedSyncObserver observer = NULL;
+NivaloClockSampleObserver observer = NULL;
 void *observerContext = NULL;
 
 void onTimeSync(struct timeval *tv)
@@ -20,36 +20,37 @@ void onTimeSync(struct timeval *tv)
     {
         return;
     }
-    const int64_t utcMs = (int64_t)tv->tv_sec * 1000LL + (int64_t)tv->tv_usec / 1000LL;
+    const int64_t utcUs = (int64_t)tv->tv_sec * 1000000LL + (int64_t)tv->tv_usec;
     portENTER_CRITICAL(&clockLock);
-    // Stamped under the lock: a reading taken under it has either folded this synchronisation or
-    // was taken before it was stamped.
-    syncQueue.push(utcMs, esp_timer_get_time());
+    // Stamped under the lock: a reading taken under it either comes after this sample, which has
+    // then shortened the deadline already, or before it was stamped. The sample reaches the
+    // deadline at once, trusted or not, and is queued for the trust rules only.
+    syncQueue.arrive(utcUs, esp_timer_get_time(), observer, observerContext);
     portEXIT_CRITICAL(&clockLock);
 }
 
-bool foldSync(void *, int64_t utcMs, int64_t monotonicUs)
+bool foldSync(void *, int64_t utcUs, int64_t monotonicUs)
 {
-    if (!systemClock.onSync(utcMs, monotonicUs))
-    {
-        return false;
-    }
-    if (observer != NULL)
-    {
-        observer(observerContext, utcMs, monotonicUs);
-    }
-    return true;
+    return systemClock.onSyncUs(utcUs, monotonicUs);
 }
 
-// With the lock held: everything queued is folded before the time is read.
-NivaloClockReading readLocked(bool forDeadline)
+// With the lock held: everything queued is judged before the time is read.
+NivaloClockReading readLocked(bool trustedForDeadlines)
 {
     syncQueue.drain(foldSync, NULL);
     NivaloClockReading reading = systemClock.read(esp_timer_get_time());
-    if (forDeadline && syncQueue.trustLost())
+    if (trustedForDeadlines && syncQueue.trustLost())
     {
         reading.valid = false;
     }
+    return reading;
+}
+
+NivaloClockReading readUnderLock(bool trustedForDeadlines)
+{
+    portENTER_CRITICAL(&clockLock);
+    const NivaloClockReading reading = readLocked(trustedForDeadlines);
+    portEXIT_CRITICAL(&clockLock);
     return reading;
 }
 
@@ -73,10 +74,7 @@ void nivaloPumpSystemClock()
 
 NivaloClockReading nivaloReadSystemClock()
 {
-    portENTER_CRITICAL(&clockLock);
-    const NivaloClockReading reading = readLocked(false);
-    portEXIT_CRITICAL(&clockLock);
-    return reading;
+    return readUnderLock(false);
 }
 
 bool nivaloSystemClockValid()
@@ -84,10 +82,15 @@ bool nivaloSystemClockValid()
     return nivaloReadSystemClock().valid;
 }
 
-void nivaloSetTrustedSyncObserver(NivaloTrustedSyncObserver trustedObserver, void *context)
+NivaloClockReading nivaloReadTrustedSystemClock()
+{
+    return readUnderLock(true);
+}
+
+void nivaloSetClockSampleObserver(NivaloClockSampleObserver sampleObserver, void *context)
 {
     portENTER_CRITICAL(&clockLock);
-    observer = trustedObserver;
+    observer = sampleObserver;
     observerContext = context;
     portEXIT_CRITICAL(&clockLock);
 }

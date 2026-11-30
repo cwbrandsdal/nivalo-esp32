@@ -367,15 +367,18 @@ void loop() { Nivalo.loop(); }
      command meanwhile. The claim, the prepared arguments and the armed handler
      stay as they were offered.
   2. `Nivalo.loop()` takes it and makes the final check in one critical
-     section, the clock lock: it folds the queued SNTP synchronisations, reads
+     section, the clock lock: it judges the queued SNTP synchronisations, reads
      the time and decides. Then it leaves the critical section and calls the
-     handler, with nothing in between. The command's deadline is monotonic:
-     `expiresAt` converted at the claim reading, and only ever made earlier by a
-     later trusted synchronisation, whichever task folds it. An expired deadline
-     (`expired`) or an untrusted clock (`clock_unsynced`) means the handler is
-     never called. If the SNTP queue overflows, a synchronisation that may have
-     shortened the deadline is lost, so every check refuses (`clock_unsynced`)
-     until a synchronisation that arrives after the loss is trusted.
+     handler, with nothing in between. The command's deadline is monotonic and
+     kept in microseconds: `expiresAt` converted from the clock's anchor at the
+     claim. Every SNTP sample reaches it under the same lock the moment it
+     arrives, trusted or not: one that puts UTC later moves the deadline
+     earlier, and none moves it later. An expired deadline (`expired`) or an
+     untrusted clock (`clock_unsynced`) means the handler is never called. The
+     SNTP queue only feeds the trust rules. If it overflows, a dropped sample
+     might have untrusted the clock, so every check refuses (`clock_unsynced`),
+     and results wait to be sent, until a sample that arrives after the loss is
+     trusted.
   3. The sketch keeps what the handler returns. A handler must return quickly,
      and work that takes longer returns `pending()`. Taking the invocation
      starts a one-shot 30 s timer, which stops as soon as the handler returns
@@ -391,6 +394,12 @@ void loop() { Nivalo.loop(); }
   one compare-and-swap. That loses cleanly to a take: once the sketch has the
   invocation, it's never timed out or run twice. A duplicate delivery is
   answered `running`, or from the journal, and never runs again.
+
+  New credentials over USB (a provision or a claim) never replace the
+  identity under an invocation. An offer is withdrawn first (`failed`,
+  `handler_failed`: it never ran), and a running handler is waited for. The
+  CLI's request is answered once the credentials are stored, and the board
+  then restarts.
 - **Work that takes longer.** In the handler:
   1. Save `Nivalo.functionToken()`, which is nonzero only during the handler
      call.
@@ -1451,8 +1460,13 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
     so it's stamped after that reading, never left out of it; an overflowed
     SNTP queue refuses every check, across commands, until a fresh trusted
     synchronisation (not the ones queued at the loss, not an untrusted one);
-    and an early completion arriving between the service's step and its drain
-    stays queued and applies;
+    a sample that put UTC past `expiresAt` keeps the command expired after the
+    queue evicts it; a 1 ms backward step can't revive a command whose
+    deadline a millisecond reading would have stretched; and an early
+    completion arriving between the service's step and its drain stays queued
+    and applies;
+  - an identity change withdraws an offer (never taken, `handler_failed`) and
+    waits while a handler runs;
   - a registration whose string copy can't be allocated is refused;
   - arguments of the wrong type, missing, out of range or with a wrong key
     case never reach the output;

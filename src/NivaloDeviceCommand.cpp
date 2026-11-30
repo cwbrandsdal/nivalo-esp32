@@ -98,8 +98,7 @@ void NivaloDevice::Platform::unlockClock()
 
 NivaloClockReading NivaloDevice::Platform::readClock()
 {
-    // The executor holds the clock lock: folds (each trusted synchronisation also reaches the
-    // executor's deadline through onTrustedSync()), then reads the time.
+    // The executor holds the clock lock: judges what is queued, then reads the time.
     return nivaloReadSystemClockLocked();
 }
 

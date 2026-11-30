@@ -93,6 +93,7 @@ public:
 
 private:
     static void onHandlerTimer(void *argument);
+    static bool identityMayChange(void *argument);
     void watch();
     void startDevice();
     void restartBoard();
@@ -166,6 +167,15 @@ void Service::onHandlerTimer(void *argument)
     esp_restart();
 }
 
+// Provisioning's identity gate, on this task: USB provisioning replaces the device's identity only
+// once no invocation is offered or running. An offered one is withdrawn first; a running handler
+// returns, or its timer restarts the board. Nothing is offered between this and the commit, which
+// follow each other on this task, and the restart comes in the same pass.
+bool Service::identityMayChange(void *argument)
+{
+    return static_cast<Service *>(argument)->_handoff.readyForIdentityChange();
+}
+
 void runService(void *argument)
 {
     static_cast<Service *>(argument)->run();
@@ -189,6 +199,7 @@ void Service::run()
     watch();
     NivaloProvisioningConfig config;
     nivaloApplyBuildProfile(config);
+    _provisioning.setIdentityGate(&Service::identityMayChange, this);
     // A refusal (credentials need encrypted NVS, an unreadable record) is on the console. The loop
     // still answers the CLI over USB, so the board can be identified.
     (void)_provisioning.begin(config);

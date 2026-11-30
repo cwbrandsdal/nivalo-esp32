@@ -93,6 +93,11 @@ public:
     // The completion belongs to the executor's active invocation, whose handler has returned
     // PENDING. Anything else (a stale token, a handler that returned a result) is dropped.
     bool completionApplies(const NivaloHandoffCompletion &completion) const;
+    // Before the device's MQTT identity changes (USB provisioning): records a returned invocation
+    // and withdraws an offered one (it never ran: failed, handler_failed), so the sketch can never
+    // take an offer of the previous identity. True once nothing is offered or running; until then
+    // the change waits for the running handler, which returns or hits its budget.
+    bool readyForIdentityChange();
 
     // --- The timer's callback --------------------------------------------------------------------
     // True, once, when the invocation the sketch is running has been running for HandlerBudgetMs

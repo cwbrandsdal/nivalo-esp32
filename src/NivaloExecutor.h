@@ -103,9 +103,9 @@ public:
     // deadline. A single-task platform may leave both empty.
     virtual void lockClock() {}
     virtual void unlockClock() {}
-    // With the clock lock held: folds every trusted synchronisation since the last call into the
-    // executor (NivaloExecutor::onTrustedSync), then returns a fresh reading, so it has folded every
-    // synchronisation made before it. Not valid while the clock is untrusted.
+    // With the clock lock held: a fresh reading. Every SNTP sample stamped before it has reached the
+    // executor (NivaloExecutor::onClockSample(), under the same lock, as it arrived), and the queued
+    // ones have been judged by the trust rules first. Not valid while the clock is untrusted.
     virtual NivaloClockReading readClock() = 0;
     virtual void publishAck(const NivaloAck &ack) = 0;
     // Generic commands. prepareFunction() runs before the claim: it parses the operation's
@@ -203,9 +203,9 @@ public:
     bool completeDownload(uint32_t token, NivaloDownloadOutcome outcome);
     // A fresh clock reading against the active operation's deadline (section 9).
     bool deadlinePermits();
-    // A trusted SNTP synchronisation (section 9), folded with the clock lock held: it can only
-    // shorten the deadline.
-    void onTrustedSync(int64_t utcMs, int64_t monotonicUs);
+    // An SNTP sample (section 9; UTC in microseconds), trusted or not, as it arrives, with the
+    // clock lock held: it can only shorten the deadline.
+    void onClockSample(int64_t utcUs, int64_t monotonicUs);
     // After every birth and with every heartbeat: the journaled terminal ACK, from RAM.
     void republishResult();
 

@@ -19,14 +19,14 @@ int64_t NivaloDevice::monotonicUs() const
     return esp_timer_get_time();
 }
 
-void NivaloDevice::onTrustedSync(void *context, int64_t utcMs, int64_t monotonicUs)
+void NivaloDevice::onClockSample(void *context, int64_t utcUs, int64_t monotonicUs)
 {
-    static_cast<NivaloDevice *>(context)->_executor.onTrustedSync(utcMs, monotonicUs);
+    static_cast<NivaloDevice *>(context)->_executor.onClockSample(utcUs, monotonicUs);
 }
 
 void NivaloDevice::pumpClock()
 {
-    // Trusted synchronisations reach the executor through onTrustedSync, whoever pumps.
+    // Judges queued synchronisations; each sample reached the executor as it arrived.
     nivaloPumpSystemClock();
 }
 
@@ -102,7 +102,9 @@ const char *NivaloDevice::buildWill(void *context)
     // Built straight into the device's own envelope buffer, which nothing else touches before
     // CONNECT has been written; no heap copy can fail in between.
     NivaloDevice &device = *static_cast<NivaloDevice *>(context);
-    if (!device.clockValid() || !device.advanceConnection())
+    // One reading checks the clock and stamps the envelope.
+    const NivaloClockReading now = nivaloReadSystemClock();
+    if (!now.valid || !device.advanceConnection())
     {
         return NULL;
     }
@@ -111,8 +113,7 @@ const char *NivaloDevice::buildWill(void *context)
     char messageId[37];
     const size_t length = nivaloEndPayload(device._epoch, false, payload, sizeof(payload));
     device.nextMessageId(messageId);
-    const size_t envelope = nivaloBuildEnvelope(device._deviceId.c_str(), messageId,
-                                                nivaloReadSystemClock().utcMs, NULL, NULL, payload,
+    const size_t envelope = nivaloBuildEnvelope(device._deviceId.c_str(), messageId, now.utcMs, NULL, NULL, payload,
                                                 length, device._envelope, sizeof(device._envelope));
     return length == 0U || envelope == 0U ? NULL : device._envelope;
 }

@@ -234,10 +234,10 @@ void NivaloExecutor::republishResult()
     }
 }
 
-void NivaloExecutor::onTrustedSync(int64_t utcMs, int64_t monotonicUs)
+void NivaloExecutor::onClockSample(int64_t utcUs, int64_t monotonicUs)
 {
-    // The platform folds with the clock lock held.
-    _deadline.observe(utcMs, monotonicUs);
+    // The platform passes it on with the clock lock held.
+    _deadline.observe(utcUs, monotonicUs);
 }
 
 void NivaloExecutor::stopDeadline()
@@ -314,9 +314,9 @@ void NivaloExecutor::execute(const NivaloOperation &operation)
 {
     const bool generic = operation.operationClass == NIVALO_OPERATION_COMMAND &&
                          strcmp(operation.command, "requestDefinitions") != 0;
-    // expiresAt becomes a monotonic deadline at the claim reading, in the same step, so every trusted
-    // synchronisation folded after that reading, on either task, can only shorten it. It is stopped
-    // again below unless the operation is claimed.
+    // expiresAt becomes a monotonic deadline from the clock's anchor at the claim reading, in the
+    // same step, so every SNTP sample after that reading can only shorten it. It is stopped again
+    // below unless the operation is claimed.
     _platform.lockClock();
     const NivaloClockReading claimReading = _platform.readClock();
     if (claimReading.valid)

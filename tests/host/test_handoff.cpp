@@ -54,6 +54,7 @@ NivaloClockReading reading(const char *now, int64_t elapsedSeconds, bool valid =
     NivaloClockReading value;
     value.valid = valid;
     value.utcMs = utc(now);
+    value.utcUs = value.utcMs * 1000LL;
     value.monotonicUs = MonotonicBaseUs + elapsedSeconds * 1000000LL;
     return value;
 }
@@ -62,6 +63,7 @@ NivaloClockReading at(int64_t elapsedSeconds)
 {
     NivaloClockReading value = reading("2026-11-24T12:00:00Z", elapsedSeconds);
     value.utcMs += elapsedSeconds * 1000LL;
+    value.utcUs = value.utcMs * 1000LL;
     return value;
 }
 
@@ -124,18 +126,19 @@ public:
         clock = value;
         release();
     }
-    // As the SNTP callback: a synchronisation queued under the lock, at monotonicUs.
+    // As the SNTP callback (NivaloSystemClock.cpp), at monotonicUs: under the lock, the sample
+    // reaches the executor's deadline at once, trusted or not, and is queued for the trust rules.
     void queueSync(int64_t utcMs, int64_t monotonicUs)
     {
         acquire();
-        syncs.push(utcMs, monotonicUs);
+        arrive(utcMs * 1000LL, monotonicUs);
         release();
     }
     // As the SNTP callback exactly: stamped with the clock's time once it holds the lock.
     void deliverSync(int64_t utcMs)
     {
         acquire();
-        syncs.push(utcMs, clock.monotonicUs);
+        arrive(utcMs * 1000LL, clock.monotonicUs);
         release();
     }
     // What the service's own work does every pass (provisioning, the MQTT loop): folds the queue.
@@ -207,7 +210,8 @@ public:
     void moveOnHeld(int64_t us)
     {
         clock.monotonicUs += us;
-        clock.utcMs += us / 1000;
+        clock.utcUs += us;
+        clock.utcMs = clock.utcUs / 1000;
     }
     // Run once: from the next readClock(), straight after it read the time (with the lock held),
     // and after the next unlockClock() (the lock released).
@@ -316,14 +320,16 @@ private:
         }
     }
     void release() { clockMutex.unlock(); }
-    // As NivaloSystemClock.cpp's foldSync(): judged by the clock's trust rules; a trusted one
-    // shortens the executor's deadline.
-    static bool fold(void *context, int64_t utcMs, int64_t monotonicUs)
+    void arrive(int64_t utcUs, int64_t monotonicUs) { syncs.arrive(utcUs, monotonicUs, &Platform::sample, this); }
+    // As NivaloDevice::onClockSample().
+    static void sample(void *context, int64_t utcUs, int64_t monotonicUs)
     {
-        Platform &platform = *static_cast<Platform *>(context);
-        if (!platform.trust.onSync(utcMs, monotonicUs)) return false;
-        platform.executor->onTrustedSync(utcMs, monotonicUs);
-        return true;
+        static_cast<Platform *>(context)->executor->onClockSample(utcUs, monotonicUs);
+    }
+    // As NivaloSystemClock.cpp's foldSync(): the trust rules only.
+    static bool fold(void *context, int64_t utcUs, int64_t monotonicUs)
+    {
+        return static_cast<Platform *>(context)->trust.onSyncUs(utcUs, monotonicUs);
     }
 
     std::mutex clockMutex;
@@ -1131,6 +1137,45 @@ int clockUnderOneLock()
               bench->acks());
     checked++;
 
+    context() = "a sample that puts UTC past expiresAt shortens the deadline as it arrives: evicting it from the queue "
+                "loses nothing (the reviewer's sequence)";
+    reset(setLight, holder);
+    V11_CHECK(bench->servicePass(&on), "service pass refused");
+    // It says UTC is 10 s past expiresAt; four more that say it is not evict it from the queue.
+    bench->platform.queueSync(utc("2026-11-24T12:05:10Z"), MonotonicBaseUs + 31000000LL);
+    for (int i = 0; i < 4; i++) bench->platform.queueSync(utc("2026-11-24T12:00:31Z"), MonotonicBaseUs + 31000000LL);
+    V11_CHECK(bench->platform.trustLost(), "the queue did not overflow");
+    // The service judges the four left; then a fresh trusted synchronisation restores trust.
+    bench->platform.pump();
+    bench->platform.queueSync(utc("2026-11-24T12:00:32Z"), MonotonicBaseUs + 32000000LL);
+    bench->platform.pump();
+    V11_CHECK(!bench->platform.trustLost(), "trust was not restored");
+    bench->platform.setClock(at(33));
+    V11_CHECK(bench->sketchPass() && gpio.writes == 0, "the expired command ran");
+    V11_CHECK(bench->servicePass() && bench->acks() == "{43 accepted}{43 failed expired}", bench->acks());
+    checked++;
+
+    context() = "deadlines are microseconds from the anchor: a 1 ms backward step does not revive a command (claim "
+                "999 us after the sync, expiry 10 ms after it; the reviewer's numbers)";
+    {
+        NivaloClock clock;
+        const int64_t syncUs = MonotonicBaseUs;
+        const int64_t syncUtcMs = utc("2026-11-24T12:00:00Z");
+        V11_CHECK(clock.onSync(syncUtcMs, syncUs), "the first synchronisation was not trusted");
+        NivaloDeadline deadline;
+        deadline.start(syncUtcMs + 10, clock.read(syncUs + 999));
+        V11_CHECK(deadline.deadlineUs() == syncUs + 10000,
+                  "deadline " << deadline.deadlineUs() - syncUs << " us after the sync, not 10000");
+        // A trusted step 1 ms back, at 10,025 us.
+        const int64_t stepUs = syncUs + 10025;
+        const int64_t stepUtcUs = syncUtcMs * 1000LL + 10025 - 1000;
+        V11_CHECK(clock.onSyncUs(stepUtcUs, stepUs), "the 1 ms step was not trusted");
+        deadline.observe(stepUtcUs, stepUs);
+        bool invalid = false;
+        V11_CHECK(!deadline.permits(clock.read(syncUs + 10500), &invalid) && !invalid,
+                  "permitted at 10,500 us, after UTC had reached expiry");
+        checked++;
+    }
     context() = "an early completion arriving between the service's step and its drain stays queued";
     reset(earlyBlink, holder);
     V11_CHECK(bench->servicePass(&on), "service pass refused");
@@ -1142,6 +1187,48 @@ int clockUnderOneLock()
     V11_CHECK(bench->servicePass() && bench->acks() == "{43 accepted}{43 succeeded \"Blink finished\"}" &&
                   !bench->executor->busy() && bench->platform.terminalWrites == 1,
               "the early completion was lost: " << bench->acks());
+    checked++;
+    return checked;
+}
+// --- The device's identity never changes under an invocation it handed to the sketch -----------
+
+int identityChange()
+{
+    int checked = 0;
+    std::unique_ptr<Bench> holder;
+    const NivaloOperation on = command(43U, "{\"on\":true}");
+
+    context() = "an identity change withdraws an offer first: it fails without running, and the sketch never takes it";
+    reset(setLight, holder);
+    V11_CHECK(bench->servicePass(&on), "service pass refused");
+    V11_CHECK(bench->handoff->readyForIdentityChange(), "not ready with an offer that can be withdrawn");
+    V11_CHECK(bench->acks() == "{43 accepted}{43 failed handler_failed}" &&
+                  bench->platform.journal.phase == NIVALO_PHASE_DONE,
+              bench->acks());
+    V11_CHECK(!bench->sketchPass() && gpio.writes == 0, "the sketch took an offer of the previous identity");
+    checked++;
+
+    context() = "an identity change waits while a handler runs, and goes ahead once its result is recorded";
+    {
+        reset(heldLight, holder);
+        holdingLight.store(false);
+        releaseLight.store(false);
+        V11_CHECK(bench->servicePass(&on), "service pass refused");
+        std::thread sketch([]() { (void)bench->sketchPass(); });
+        while (!holdingLight.load()) std::this_thread::yield();
+        const bool readyWhileRunning = bench->handoff->readyForIdentityChange();
+        releaseLight.store(true);
+        sketch.join();
+        V11_CHECK(!readyWhileRunning, "ready while a handler runs");
+        V11_CHECK(bench->handoff->readyForIdentityChange() &&
+                      bench->acks() == "{43 accepted}{43 succeeded \"Light on\"}",
+                  "not ready once the handler returned: " << bench->acks());
+        checked++;
+    }
+
+    context() = "an identity change with nothing offered goes ahead";
+    reset(setLight, holder);
+    V11_CHECK(bench->handoff->readyForIdentityChange() && bench->acks().empty(), bench->acks());
     checked++;
     return checked;
 }
@@ -1327,6 +1414,7 @@ int main()
     checked += withdrawal();
     checked += handlerBudget();
     checked += clockUnderOneLock();
+    checked += identityChange();
     checked += argumentTyping();
     checked += replyMessages();
     checked += registryCopies();

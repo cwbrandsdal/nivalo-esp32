@@ -99,6 +99,26 @@ bool NivaloHandoff::takeCompletion(NivaloHandoffCompletion *completion)
            _completions.take(*completion);
 }
 
+bool NivaloHandoff::readyForIdentityChange()
+{
+    if (_executor == NULL)
+    {
+        return true;
+    }
+    // Records a returned invocation (or withdraws an offer whose deadline has passed).
+    service();
+    uint8_t state = OFFERED;
+    if (_state.compare_exchange_strong(state, (uint8_t)WITHDRAWING, std::memory_order_acquire,
+                                       std::memory_order_relaxed))
+    {
+        _executor->resolveOffered(false, NIVALO_FUNCTION_FAILED, nivaloResult(NIVALO_ACK_FAILED, NIVALO_CODE_HANDLER_FAILED),
+                                  false);
+        _state.store(IDLE, std::memory_order_release);
+    }
+    // Lost to a take: the handler runs, and a later call finds it returned.
+    return _state.load(std::memory_order_acquire) == IDLE;
+}
+
 bool NivaloHandoff::completionApplies(const NivaloHandoffCompletion &completion) const
 {
     return _executor != NULL && completion.token != 0U && completion.token == _executor->activeToken() &&

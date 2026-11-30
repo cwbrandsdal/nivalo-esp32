@@ -395,6 +395,9 @@ void NivaloProvisioning::loop()
     else if (_state == NIVALO_PROVISIONING_CLAIMING)
     {
         if ((long)(millis()-_claimRetryAt)<0) return;
+        // A running device's invocation is withdrawn or finishes before its identity can change;
+        // nothing is offered while the exchange and the commit below run on this task.
+        if (!identityChangeAllowed()) return;
         bool claimed = exchangeClaim();
         // The claim exchange (at most 40 s) and the broker probe (about 35 s: DNS, connect, TLS,
         // CONNACK) together can outlast a 60 s task watchdog on this task, so it is fed between
@@ -547,6 +550,17 @@ void NivaloProvisioning::handleCliSerial()
     }
     if (_cliSerial == NULL || _cliLine == NULL) return;
     _cliFrame.expire(millis(), _cliLine);
+    if (_cliDeferredRequest.length() > 0U)
+    {
+        // A provision request waiting for the identity gate: tried again, and nothing more is read
+        // from the port until it has gone through.
+        const size_t length = _cliDeferredRequest.length();
+        const bool fits = length <= NivaloCliProvisioningPolicy::MaximumLineLength;
+        if (fits) memcpy(_cliLine, _cliDeferredRequest.c_str(), length + 1U);
+        _cliDeferredRequest = "";
+        if (fits) handleCliLine(_cliLine, length);
+        if (_cliDeferredRequest.length() > 0U || _cliRestartAt != 0U) return;
+    }
 
     size_t processed = 0U;
     while (_cliSerial->available() > 0 && processed++ < 256U)
@@ -564,7 +578,7 @@ void NivaloProvisioning::handleCliSerial()
             _cliLine[length] = '\0';
             handleCliLine(_cliLine, length);
             resetCliFrame();
-            if (_cliRestartAt != 0U) return;
+            if (_cliRestartAt != 0U || _cliDeferredRequest.length() > 0U) return;
         }
         else if (result == NIVALO_CLI_FRAME_DROPPED) resetCliFrame();
     }
@@ -591,7 +605,16 @@ void NivaloProvisioning::handleCliLine(char *line, size_t length)
     }
     else if (schema == "nivalo.cli.provision.v1")
     {
+        _cliDeferred = false;
         const bool ok = handleCliProvision(root, requestId);
+        if (_cliDeferred)
+        {
+            // Answered once the identity gate lets it through (handleCliSerial()).
+            _cliDeferred = false;
+            _cliDeferredRequest = "";
+            serializeJson(root, _cliDeferredRequest);
+            return;
+        }
         sendCliResponse("nivalo.cli.provision.v1", requestId, ok);
         if (ok)
         {
@@ -772,7 +795,14 @@ bool NivaloProvisioning::handleCliProvision(JsonObject root, const String &reque
     // state comes only from a claim.
     const NivaloIdentityAdmission admission = _deviceState.admitManualCredentials(deviceId.c_str());
     _deviceState.end();
-    if (admission != NIVALO_IDENTITY_KEEP || !finishCliProvisioning(replacement, true)) return false;
+    if (admission != NIVALO_IDENTITY_KEEP) return false;
+    // A running device's invocation is withdrawn or finishes before its identity changes.
+    if (!identityChangeAllowed())
+    {
+        _cliDeferred = true;
+        return false;
+    }
+    if (!finishCliProvisioning(replacement, true)) return false;
 
     _pending = NivaloRuntimeCredentials();
     _claimAttempt = NivaloPendingClaimAttempt();
