@@ -12,7 +12,6 @@
 #include "NivaloCliTransaction.h"
 #include "NivaloConsole.h"
 #include "NivaloDeviceStore.h"
-#include "NivaloNvsProbe.h"
 
 struct NivaloRuntimeCredentials
 {
@@ -81,8 +80,7 @@ public:
     bool begin(bool allowPlaintextNvs);
     // Where damaged records are reported; NULL reports nothing. Reporting changes no result.
     void setConsole(NivaloConsole *console) { _console = console; }
-    // The active A/B slot (NivaloCredentialSlots.h). Keys that NVS reports absent are read without
-    // the Preferences error log (NivaloNvsProbe.h); every result is unchanged.
+    // The active A/B slot (NivaloCredentialSlots.h).
     bool load(NivaloRuntimeCredentials &credentials);
     bool commit(const NivaloRuntimeCredentials &credentials);
     // The pending claim attempt, which is also the recovery marker of a claim commit: OK, MISSING
@@ -100,7 +98,6 @@ public:
     bool storageProtected() const;
 private:
     Preferences _preferences;
-    NivaloNvsProbe _probe;
     NivaloConsole *_console = NULL;
     bool _opened = false;
     bool _protected = false;

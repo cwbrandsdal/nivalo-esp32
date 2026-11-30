@@ -20,6 +20,7 @@
 #include <Arduino.h>
 #include <stdarg.h>
 
+#include "NivaloCliReply.h"
 #include "NivaloUrlHost.h"
 
 // The library release (library.json and library.properties), shown in the boot banner.
@@ -100,5 +101,8 @@ private:
 // there: it is taken off the queue (its rest dropped and counted) and the caller must start the
 // frame with a line end in the same write as the frame, so the two can only be lost together.
 bool nivaloConsoleBeforeFrame(Print *port);
+// The port with an unfinished line left by a reply cut short (NivaloCliReply). The console writes
+// the line end there before its next line; the next reply does the same.
+NivaloOpenLine &nivaloConsoleOpenLine();
 
 #endif

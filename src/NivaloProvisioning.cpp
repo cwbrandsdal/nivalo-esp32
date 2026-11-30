@@ -161,38 +161,29 @@ bool NivaloProvisioningStore::begin(bool allowPlaintextNvs)
     _protected = nvsEncrypted();
     if (!_protected && !allowPlaintextNvs) return false;
     _opened = _preferences.begin("nivalo-prov", false);
-    // Only for quiet reads of absent keys (NivaloNvsProbe); without it every read goes to
-    // Preferences as before.
-    if (_opened) _probe.open("nivalo-prov");
     return _opened;
 }
 bool NivaloProvisioningStore::storageProtected() const { return _protected; }
 
-// Preferences, with keys NVS reports absent answered by their fallback without an error log. Every
-// read returns what Preferences::getString() returns (NivaloCredentialSlots.h).
-typedef NivaloQuietPreferences<Preferences, String> QuietPreferences;
-
+// The slots are read and written by NivaloCredentialSlots on Preferences itself: the same calls as
+// before, once each, in the same order.
 bool NivaloProvisioningStore::load(NivaloRuntimeCredentials &credentials)
 {
     if (!_opened) return false;
-    QuietPreferences preferences = {_preferences, _probe};
     String value;
     const char *slot = "slotA";
-    const bool loaded = NivaloCredentialSlots::load(preferences, &value, &slot) && parseCredentials(value, credentials);
-    // Reported only; what follows is decided as before (no saved credentials).
-    if (!loaded && _probe.present(slot) && _console != NULL)
-        _console->line(NIVALO_LOG_ERROR,
-                       "storage: the saved credentials (%s) could not be read or are damaged, so this start has none; "
-                       "restart the board to read them again",
-                       slot);
-    return loaded;
+    if (!NivaloCredentialSlots::load(_preferences, &value, &slot)) return false;
+    if (parseCredentials(value, credentials)) return true;
+    // Reported from the text already read; what follows is decided as before (no credentials).
+    if (_console != NULL)
+        _console->line(NIVALO_LOG_ERROR, "storage: the saved credentials (%s) are damaged, so this start has none", slot);
+    return false;
 }
 bool NivaloProvisioningStore::commit(const NivaloRuntimeCredentials &credentials)
 {
     if (!_opened || !credentials.valid()) return false;
-    QuietPreferences preferences = {_preferences, _probe};
     String encoded = serializeCredentials(credentials);
-    if (!NivaloCredentialSlots::commit(preferences, encoded)) return false;
+    if (!NivaloCredentialSlots::commit(_preferences, encoded)) return false;
     NivaloRuntimeCredentials committed;
     return load(committed) && serializeCredentials(committed) == encoded;
 }
@@ -255,12 +246,12 @@ bool NivaloProvisioningStore::clearPending()
 bool NivaloProvisioningStore::loadCliStaged(NivaloRuntimeCredentials &credentials)
 {
     if (!_opened) return false;
-    QuietPreferences preferences = {_preferences, _probe};
     // Absent on every board never provisioned over USB, the marker once a USB provisioning finished.
-    const String value = preferences.getString("cliStage", CliStageTombstone);
+    const String value = _preferences.getString("cliStage", CliStageTombstone);
     if (parseCredentials(value, credentials)) return true;
-    // Reported only: as before, anything that is not a stage is no stage, and it is left as it is.
-    if (value != CliStageTombstone && _probe.present("cliStage") && _console != NULL)
+    // Reported from the text already read: as before, anything that is not a stage is no stage,
+    // and it is left as it is.
+    if (value != CliStageTombstone && _console != NULL)
         _console->line(NIVALO_LOG_WARNING,
                        "storage: an interrupted USB provisioning record is damaged; it is ignored and kept, and the "
                        "saved credentials are used");
@@ -1016,24 +1007,18 @@ bool NivaloProvisioning::protocolStateReady(const String &deviceId)
 
 bool NivaloProvisioning::loadSetupCode(char code[17], const char **problem)
 {
-    // The namespace and the key are both absent until a code is stored over USB: answered here,
-    // without the Preferences error log. Anything else is read as before.
-    if (nivaloNvsAbsent("nivalo-fact", "setupCode"))
-    {
-        *problem = "no setup code is stored";
-        return false;
-    }
+    // Absent and unreadable look the same here (as before, both mean no setup code).
+    *problem = "no setup code could be read (none is stored yet, or it is unreadable)";
     Preferences factory;
     if (!factory.begin("nivalo-fact", true))
     {
-        *problem = "the setup code could not be read";
         return false;
     }
     const size_t length = factory.getString("setupCode", code, 17U);
     factory.end();
-    const bool loaded = length == 17U && NivaloCliProvisioningPolicy::isSetupCode(code, 16U);
-    if (!loaded) *problem = "the stored setup code could not be read or is not valid";
-    return loaded;
+    if (length == 17U && NivaloCliProvisioningPolicy::isSetupCode(code, 16U)) return true;
+    if (length == 17U) *problem = "the stored setup code is not valid";
+    return false;
 }
 
 bool NivaloProvisioning::handleCliSetupCode(JsonObject root)
@@ -1096,44 +1081,32 @@ void NivaloProvisioning::sendCliResponse(const char *schema, const String &reque
 
 void NivaloProvisioning::writeCliFrame(const JsonDocument &response)
 {
-    // The frame goes before any queued console line. It is written whole in one call; after a
-    // console line cut short on this port that call starts with the line end, so the frame always
-    // starts on a line of its own and the line end is only ever lost together with the frame.
-    const bool endLine = nivaloConsoleBeforeFrame(_cliSerial);
+    // The reply goes before any queued console line. It starts with a line end when a console
+    // line was partly written on this port or an earlier reply here was cut short, it is written
+    // within a short budget (the CLI is reading, so a brief wait is fine here and only here), and
+    // when it cannot be finished the next thing written on this port starts with a line end
+    // (NivaloCliReply.h).
+    const bool lineEnd = nivaloConsoleBeforeFrame(_cliSerial);
     char frame[512];
-    size_t length = endLine ? 1U : 0U;
-    frame[0] = '\n';
-    if (measureJson(response) + length + 1U > sizeof(frame))
+    if (measureJson(response) + 2U > sizeof(frame))
     {
-        // Larger than any response this firmware writes: streamed as before.
-        if (endLine) _cliSerial->write('\n');
-        serializeJson(response, *_cliSerial);
-        _cliSerial->write('\n');
+        // Larger than any reply this firmware builds (their documents hold at most 384 bytes).
+        _log.line(NIVALO_LOG_ERROR, "USB: a reply was too large to send");
+        if (lineEnd) nivaloConsoleOpenLine().leave(static_cast<const Print *>(_cliSerial));
         return;
     }
-    length += serializeJson(response, frame + length, sizeof(frame) - length);
+    size_t length = 1U + serializeJson(response, frame + 1, sizeof(frame) - 1U);
     frame[length++] = '\n';
-    // Finished when the port takes it in parts: the CLI is reading, so a short wait is fine here
-    // (and only here). A frame still cut short after that is reported; the CLI then times out.
-    static const unsigned long FrameWriteMs = 100UL;
-    const uint8_t *bytes = reinterpret_cast<const uint8_t *>(frame);
-    size_t sent = 0U;
-    const unsigned long started = millis();
-    while (sent < length)
+    struct Clock
     {
-        const size_t written = _cliSerial->write(bytes + sent, length - sent);
-        sent += written;
-        if (sent < length && written == 0U)
-        {
-            if (millis() - started >= FrameWriteMs) break;
-            delay(1);
-        }
-    }
-    if (sent < length)
-        _log.line(NIVALO_LOG_WARNING, "USB: a response was cut off after %u of %u bytes; the CLI will time out",
-                  (unsigned)sent, (unsigned)length);
+        uint32_t now() const { return millis(); }
+        void wait() const { delay(1); }
+    } clock;
+    static const uint32_t ReplyBudgetMs = 100U;
+    if (!NivaloCliReply::write(*_cliSerial, static_cast<const Print *>(_cliSerial), nivaloConsoleOpenLine(), lineEnd,
+                               frame, length, clock, ReplyBudgetMs))
+        _log.line(NIVALO_LOG_WARNING, "USB: a reply could not be written in time; the CLI will time out");
 }
-
 void NivaloProvisioning::sendCliClaimResponse(const String &requestId, bool ok)
 {
     if (_cliSerial == NULL) return;

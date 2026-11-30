@@ -372,12 +372,14 @@ actually happened.
   once it drains, the board says how many were dropped and prints the banner
   and the current phase again. A `sink` or another `output` is called only
   from `loop()`, never inside an operation.
-- **CLI frames come first.** A CLI response is written before any queued line,
-  as one write. If a line was partly written when the response is due, that
-  write starts with a line end, so the frame always starts on a line of its
-  own and the line end can only be lost together with the frame. Lines start
-  with `Nivalo ` and have control bytes replaced; the CLI ignores every line
-  that is not its NDJSON response.
+- **CLI frames come first.** A CLI response is written before any queued line.
+  It starts with a line end when a console line was partly written on the
+  port or an earlier response there was cut short, so a frame always starts
+  on a line of its own. It is written within 100 ms (the deadline is checked
+  after every write); a response that cannot be finished in time is reported,
+  and the next thing written on that port starts with a line end, so nothing
+  ever continues it. Lines start with `Nivalo ` and have control bytes
+  replaced; the CLI ignores every line that is not its NDJSON response.
 - **No flooding.** A line prints when something changes, not for every retry:
   a reconnect loop prints its reason once and once more when the back-off
   reaches its longest wait, and the same line is never queued twice in a row.
@@ -400,25 +402,21 @@ deviceConfig.log.sink = consoleLine;
 claimed again); `Esp32Only` retries only the first. The console line says
 which.
 
-Optional storage keys (the slot selector, the slots, the USB provisioning stage,
-the setup code) are probed before they are read, so an erased or an ordinarily
-claimed board no longer logs `nvs_get_str len fail: cliStage NOT_FOUND`. The
-probe asks NVS what `Preferences::getString()` asks first (the string length);
-only when NVS answers "not found" is the fallback returned without asking
-Preferences. Every other key is still read by Preferences, so every read
-returns exactly what it did before, and real read errors are still logged.
-Which slot is active, how a commit writes and how a boot continues are
-unchanged (`NivaloCredentialSlots.h`, `NivaloProvisioningBoot.h`); a host test
-runs every boot state through both this code and the previous version.
+Storage reads are not touched by the console: which slot is active, how a
+commit writes and how a boot continues are the previous code, call for call
+(`NivaloCredentialSlots.h`, `NivaloProvisioningBoot.h`), and a host test runs
+every boot state through both and compares every NVS call. The console only
+reports from values already read: a selected slot whose text is damaged
+("this start has none") and a damaged USB provisioning stage (ignored and
+kept, as before).
 
-The console reports what it can see without changing that: a selected slot that
-is there but cannot be read or parsed ("this start has none; restart the board
-to read them again") and a damaged USB provisioning stage (ignored and kept, as
-before). **Known limitation:** a slot selector that is lost (NVS erases an
+**Known limitations, unchanged:** an erased or ordinarily claimed board still
+prints Arduino `Preferences` errors such as `nvs_get_str len fail: cliStage
+NOT_FOUND` for optional keys that are not there (issue #45 tracks quieting them
+without changing any outcome). A slot selector that is lost (NVS erases an
 entry whose CRC check fails, which then reads as not found), unreadable or not
-`A`/`B` still falls back to slot A, and a selected slot that cannot be read
-still counts as no saved credentials. Both are as before; issue #44 tracks the
-change.
+`A`/`B` falls back to slot A, and a selected slot that cannot be read counts as
+no saved credentials (issue #44).
 ## MQTT session (protocol v1.1)
 
 All topics are `nivalo/v1.1/devices/{deviceId}/{route}`: uplinks `telemetry`,
@@ -730,15 +728,17 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   stand-in for the native NVS API (`tests/host/fakes`) with injectable lookup
   and read errors: what a credential change may do to the journal and the boot
   counter, and unreadable floor, journal, pending and catalog records;
-- `nivalo_provisioning_store_tests`: the provisioning store's quiet reads,
-  slot selection, boot decision and commit against a copy of the previous
-  version (`main` at 15a7fbd) on a model of Arduino-ESP32 Preferences over the
-  same stand-in, for every boot state (fresh, interrupted claim, rotations, a
-  lost, damaged or unreadable selector or slot, USB stage, pending claim, write
-  failures): the same credentials, boot path, commit result and NVS bytes, with
-  no error logged for an absent key and real errors still logged; also console
-  URLs reduced to their host and MQTT hosts that are URLs refused;
-- `nivalo_v11_claim_tests`: claim exchange responses through
+- `nivalo_provisioning_store_tests`: the provisioning store (USB stage
+  recovery, slot selection, boot decision, commit, setup code) against a copy
+  of the previous version (`main` at 15a7fbd) on a model of Arduino-ESP32
+  Preferences over the same stand-in, for every boot state (fresh, interrupted
+  claim, rotations, lost, damaged or unreadable selectors and slots, USB stage,
+  pending claim, write failures): the same NVS calls in the same order, the
+  same results, logged errors and bytes; also console URLs reduced to their
+  host and MQTT hosts that are URLs refused;
+- `nivalo_cli_reply_tests`: CLI replies on a port that takes less than it is
+  given or nothing: the deadline holds on every partial write, and the next
+  reply after one cut short starts on a line of its own;- `nivalo_v11_claim_tests`: claim exchange responses through
   `NivaloClaimResponse` (validation and credential extraction, with the
   response buffer wiped before any value is read).
 

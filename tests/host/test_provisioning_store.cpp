@@ -1,15 +1,16 @@
 // The provisioning store against the code it replaces. Every boot state a board can reach (and the
-// damaged and unreadable ones) runs through the device code (the quiet reads of NivaloNvsProbe and
-// NivaloQuietPreferences, NivaloCredentialSlots, NivaloProvisioningBoot) and through nivalo-esp32
-// main at 15a7fbd, copied below as the oracle, on the same NVS stand-in and a model of
-// Arduino-ESP32 2.0.17 Preferences. Both must give the same credentials, the same stage, the same
-// boot path, the same commit result and the same bytes and writes in NVS afterwards; the device code
-// must only drop the error log for keys that are absent. Also: console URLs and MQTT hosts.
+// damaged and unreadable ones) runs through the device code (NivaloCredentialSlots,
+// NivaloProvisioningBoot, NivaloCliTransaction) and through nivalo-esp32 main at 15a7fbd, copied
+// below as the oracle, on the same NVS stand-in and a model of Arduino-ESP32 2.0.17 Preferences:
+// the USB stage (finished end to end when there is one, as begin() does), the boot path, a later
+// commit. Both must make exactly the same NVS calls in the same order with the same results (so no
+// read is repeated and no failure swallowed), log the same errors, and leave the same bytes. Also:
+// console URLs and MQTT hosts.
 
 #include <nvs.h>
 
+#include "NivaloCliTransaction.h"
 #include "NivaloCredentialSlots.h"
-#include "NivaloNvsProbe.h"
 #include "NivaloProvisioningBoot.h"
 #include "NivaloUrlHost.h"
 
@@ -108,7 +109,12 @@ public:
     size_t putString(const char *key, const char *value)
     {
         if (!_started || key == NULL || value == NULL) return 0U;
-        if (nvs_set_str(_handle, key, value) != ESP_OK || nvs_commit(_handle) != ESP_OK)
+        if (nvs_set_str(_handle, key, value) != ESP_OK)
+        {
+            errors++;
+            return 0U;
+        }
+        if (nvs_commit(_handle) != ESP_OK)
         {
             errors++;
             return 0U;
@@ -124,8 +130,8 @@ private:
     bool _started = false;
 };
 
-// main's NivaloProvisioningStore::loadPending() with its readNvsString() (unchanged by the device
-// code, so both sides use it).
+// main's NivaloProvisioningStore::loadPending() with its readNvsString(), clearPending() and
+// clearCliStaged(), which the device code keeps unchanged (both sides use them).
 NivaloStoreRead loadPending(std::string *encoded)
 {
     encoded->clear();
@@ -151,38 +157,79 @@ NivaloStoreRead loadPending(std::string *encoded)
     return parse(*encoded) ? NIVALO_STORE_OK : NIVALO_STORE_CORRUPT;
 }
 
+bool clearPending(PreferencesModel &preferences)
+{
+    return preferences.putString("pending", Tombstone) == strlen(Tombstone) &&
+           preferences.getString("pending", "") == Tombstone;
+}
+
+bool clearCliStaged(PreferencesModel &preferences)
+{
+    return preferences.putString("cliStage", Tombstone) == strlen(Tombstone) &&
+           preferences.getString("cliStage", "") == Tombstone;
+}
+
 // --- The oracle: nivalo-esp32 main at 15a7fbd, src/NivaloProvisioning.cpp ----------------------
 
-namespace oracle
+struct Oracle
 {
-bool load(PreferencesModel &preferences, std::string *credentials)
-{
-    std::string active = preferences.getString("active", "A");
-    std::string value = preferences.getString(active == "B" ? "slotB" : "slotA", "");
-    *credentials = value;
-    return value.length() > 0U && parse(value);
-}
+    PreferencesModel &preferences;
 
-bool commit(PreferencesModel &preferences, const std::string &encoded)
-{
-    std::string current = preferences.getString("active", "A");
-    const char *next = current == "A" ? "B" : "A";
-    const char *key = next[0] == 'B' ? "slotB" : "slotA";
-    if (preferences.putString(key, encoded) != encoded.length() || preferences.getString(key, "") != encoded)
-        return false;
-    if (preferences.putString("active", next) != 1U || preferences.getString("active", "") != next)
-        return false;
-    std::string committed;
-    return load(preferences, &committed) && committed == encoded;
-}
+    bool load(std::string *credentials)
+    {
+        std::string active = preferences.getString("active", "A");
+        std::string value = preferences.getString(active == "B" ? "slotB" : "slotA", "");
+        *credentials = value;
+        return value.length() > 0U && parse(value);
+    }
 
-bool loadCliStaged(PreferencesModel &preferences, std::string *stage)
-{
-    *stage = preferences.getString("cliStage", Tombstone);
-    return parse(*stage);
-}
+    bool commit(const std::string &encoded)
+    {
+        std::string current = preferences.getString("active", "A");
+        const char *next = current == "A" ? "B" : "A";
+        const char *key = next[0] == 'B' ? "slotB" : "slotA";
+        if (preferences.putString(key, encoded) != encoded.length() || preferences.getString(key, "") != encoded)
+            return false;
+        if (preferences.putString("active", next) != 1U || preferences.getString("active", "") != next)
+            return false;
+        std::string committed;
+        return load(&committed) && committed == encoded;
+    }
 
-bool loadSetupCode(char code[17], int *errors)
+    bool loadCliStaged(std::string *stage)
+    {
+        *stage = preferences.getString("cliStage", Tombstone);
+        return parse(*stage);
+    }
+
+    // begin() after the stage, with the outcome named as NivaloProvisioningBoot names it.
+    template <typename Operations>
+    NivaloProvisioningBoot::Start begin(Operations &operations)
+    {
+        bool hasCredentials = operations.loadCredentials();
+        const NivaloStoreRead pendingRead = operations.loadPending();
+        const bool hasPendingAttempt = pendingRead == NIVALO_STORE_OK;
+        if (pendingRead == NIVALO_STORE_UNREADABLE || pendingRead == NIVALO_STORE_CORRUPT)
+        {
+            if (!hasCredentials || !operations.protocolStateReady()) return NivaloProvisioningBoot::PENDING_UNREADABLE;
+            return NivaloProvisioningBoot::SAVED_CREDENTIALS;
+        }
+        if (hasCredentials && hasPendingAttempt && operations.pendingWasCommitted())
+        {
+            if (!operations.prepareClaimedState() || !operations.clearPending())
+                return NivaloProvisioningBoot::CLAIM_CLEANUP_FAILED;
+            return NivaloProvisioningBoot::CLAIM_FINISHED;
+        }
+        else if (hasPendingAttempt)
+            return NivaloProvisioningBoot::RESUME_CLAIM;
+        else if (hasCredentials)
+            return NivaloProvisioningBoot::SAVED_CREDENTIALS;
+        else
+            return NivaloProvisioningBoot::UNCLAIMED;
+    }
+};
+
+bool oracleSetupCode(char code[17], int *errors)
 {
     PreferencesModel factory;
     if (!factory.begin(Factory, true))
@@ -196,116 +243,109 @@ bool loadSetupCode(char code[17], int *errors)
     return length == 17U && strlen(code) == 16U;
 }
 
-// begin() after the stage, with the outcome named as NivaloProvisioningBoot names it.
-template <typename Operations>
-NivaloProvisioningBoot::Start begin(Operations &operations)
-{
-    bool hasCredentials = operations.loadCredentials();
-    const NivaloStoreRead pendingRead = operations.loadPending();
-    const bool hasPendingAttempt = pendingRead == NIVALO_STORE_OK;
-    if (pendingRead == NIVALO_STORE_UNREADABLE || pendingRead == NIVALO_STORE_CORRUPT)
-    {
-        if (!hasCredentials || !operations.protocolStateReady()) return NivaloProvisioningBoot::PENDING_UNREADABLE;
-        return NivaloProvisioningBoot::SAVED_CREDENTIALS;
-    }
-    if (hasCredentials && hasPendingAttempt && operations.pendingWasCommitted())
-    {
-        if (!operations.prepareClaimedState() || !operations.clearPending())
-            return NivaloProvisioningBoot::CLAIM_CLEANUP_FAILED;
-        return NivaloProvisioningBoot::CLAIM_FINISHED;
-    }
-    else if (hasPendingAttempt)
-        return NivaloProvisioningBoot::RESUME_CLAIM;
-    else if (hasCredentials)
-        return NivaloProvisioningBoot::SAVED_CREDENTIALS;
-    else
-        return NivaloProvisioningBoot::UNCLAIMED;
-}
-} // namespace oracle
-
 // --- The device code -----------------------------------------------------------------------------
 
-typedef NivaloQuietPreferences<PreferencesModel, std::string> QuietPreferences;
+// NivaloProvisioningStore::load(), commit() and loadCliStaged() are these lines around
+// NivaloCredentialSlots on the device, with Preferences for the model; begin() runs
+// NivaloProvisioningBoot::decide().
+struct Device
+{
+    PreferencesModel &preferences;
 
-// NivaloProvisioningStore::load(), commit() and loadCliStaged() and NivaloProvisioning::
-// loadSetupCode() are these few lines around the code under test on the device.
-namespace device
+    bool load(std::string *credentials)
+    {
+        std::string value;
+        if (!NivaloCredentialSlots::load(preferences, &value))
+        {
+            *credentials = value;
+            return false;
+        }
+        *credentials = value;
+        return parse(value);
+    }
+
+    bool commit(const std::string &encoded)
+    {
+        if (!NivaloCredentialSlots::commit(preferences, encoded)) return false;
+        std::string committed;
+        return load(&committed) && committed == encoded;
+    }
+
+    bool loadCliStaged(std::string *stage)
+    {
+        *stage = preferences.getString("cliStage", Tombstone);
+        return parse(*stage);
+    }
+
+    template <typename Operations>
+    NivaloProvisioningBoot::Start begin(Operations &operations)
+    {
+        return NivaloProvisioningBoot::decide(operations);
+    }
+};
+
+// NivaloProvisioning::loadSetupCode() on the device.
+bool deviceSetupCode(char code[17], int *errors)
 {
-bool load(QuietPreferences &preferences, std::string *credentials)
-{
-    std::string value;
-    const bool loaded = NivaloCredentialSlots::load(preferences, &value) && parse(value);
-    *credentials = value;
-    return loaded;
+    PreferencesModel factory;
+    if (!factory.begin(Factory, true))
+    {
+        *errors += factory.errors;
+        return false;
+    }
+    const size_t length = factory.getString("setupCode", code, 17U);
+    factory.end();
+    *errors += factory.errors;
+    if (length == 17U && strlen(code) == 16U) return true;
+    return false;
 }
 
-bool commit(QuietPreferences &preferences, const std::string &encoded)
-{
-    if (!NivaloCredentialSlots::commit(preferences, encoded)) return false;
-    std::string committed;
-    return load(preferences, &committed) && committed == encoded;
-}
+// --- One boot on either side ---------------------------------------------------------------------
 
-bool loadCliStaged(QuietPreferences &preferences, std::string *stage)
-{
-    *stage = preferences.getString("cliStage", Tombstone);
-    return parse(*stage);
-}
-
-bool loadSetupCode(char code[17], int *errors)
-{
-    if (nivaloNvsAbsent(Factory, "setupCode")) return false;
-    return oracle::loadSetupCode(code, errors);
-}
-} // namespace device
-
-// Both sides' boot operations: the credential read differs, the rest is shared.
-template <typename Load>
+template <typename Side>
 struct BootOperations
 {
-    Load load;
+    Side &side;
     PreferencesModel &preferences;
     bool protocolReady;
     std::string credentials;
     std::string pending;
-    int calls;
 
-    BootOperations(Load source, PreferencesModel &store, bool ready)
-        : load(source), preferences(store), protocolReady(ready), calls(0)
+    BootOperations(Side &source, PreferencesModel &store, bool ready)
+        : side(source), preferences(store), protocolReady(ready)
     {
     }
-    bool loadCredentials()
+    bool loadCredentials() { return side.load(&credentials); }
+    NivaloStoreRead loadPending() { return ::loadPending(&pending); }
+    bool protocolStateReady() { return protocolReady; }
+    bool pendingWasCommitted() { return committedFrom(credentials, pending); }
+    bool prepareClaimedState() { return true; }
+    bool clearPending() { return ::clearPending(preferences); }
+};
+
+// finishCliProvisioning()'s operations for NivaloCliTransaction::resume(), as begin() runs them.
+template <typename Side>
+struct StageOperations
+{
+    Side &side;
+    PreferencesModel &preferences;
+    std::string replacement;
+    bool protocolReady;
+
+    StageOperations(Side &source, PreferencesModel &store, const std::string &staged, bool ready)
+        : side(source), preferences(store), replacement(staged), protocolReady(ready)
     {
-        calls++;
-        return load(&credentials);
     }
-    NivaloStoreRead loadPending()
+    bool stage() { return false; }
+    bool commitActive() { return side.commit(replacement); }
+    bool supersedePendingClaim() { return clearPending(preferences); }
+    bool verifyActive()
     {
-        calls++;
-        return ::loadPending(&pending);
+        std::string committed;
+        return side.load(&committed) && committed == replacement;
     }
-    bool protocolStateReady()
-    {
-        calls++;
-        return protocolReady;
-    }
-    bool pendingWasCommitted()
-    {
-        calls++;
-        return committedFrom(credentials, pending);
-    }
-    bool prepareClaimedState()
-    {
-        calls++;
-        return true;
-    }
-    // main's clearPending().
-    bool clearPending()
-    {
-        calls++;
-        return preferences.putString("pending", Tombstone) == strlen(Tombstone) &&
-               preferences.getString("pending", "") == Tombstone;
-    }
+    bool prepareState() { return protocolReady; }
+    bool clearStage() { return clearCliStaged(preferences); }
 };
 
 struct State
@@ -327,13 +367,13 @@ struct Outcome
 {
     bool stageLoaded = false;
     std::string stage;
-    NivaloProvisioningBoot::Start start = NivaloProvisioningBoot::UNCLAIMED;
-    int bootCalls = 0;
+    bool stageFinished = false;
+    int start = -1;
     bool loaded = false;
     std::string credentials;
     bool committed = false;
     std::map<std::string, std::vector<uint8_t> > storage;
-    std::vector<std::string> writes;
+    std::vector<std::string> calls;
     int errors = 0;
 };
 
@@ -348,64 +388,40 @@ void prepare(const State &state)
         if (values[index] != NULL) require(nvs_set_str(handle, keys[index], values[index]) == ESP_OK, "test setup write");
     nvs_close(handle);
     nvs().writes.clear();
+    nvs().calls.clear();
     if (state.lookupFails != NULL) nvs().lookupErrors[std::string(Space) + "/" + state.lookupFails] = ESP_FAIL;
     if (state.readFails != NULL) nvs().unreadable.insert(std::string(Space) + "/" + state.readFails);
     if (state.writeFails != NULL) nvs().writeErrors[std::string(Space) + "/" + state.writeFails] = ESP_FAIL;
 }
 
-void capture(Outcome &outcome, int errors)
+// NivaloProvisioning::begin() from the store on: a USB stage is finished and begin() returns;
+// otherwise the boot decision. Then (as a claim, a Wi-Fi change or USB provisioning would) a commit.
+template <typename Side>
+Outcome run(const State &state)
 {
+    prepare(state);
+    Outcome outcome;
+    PreferencesModel preferences;
+    require(preferences.begin(Space, false), "store did not open");
+    Side side = {preferences};
+    outcome.stageLoaded = side.loadCliStaged(&outcome.stage);
+    if (outcome.stageLoaded)
+    {
+        StageOperations<Side> stage(side, preferences, outcome.stage, state.protocolReady);
+        outcome.stageFinished = NivaloCliTransaction::resume(stage);
+    }
+    else
+    {
+        BootOperations<Side> boot(side, preferences, state.protocolReady);
+        outcome.start = side.begin(boot);
+    }
+    outcome.loaded = side.load(&outcome.credentials);
+    outcome.committed = side.commit(NewIdentity);
     for (std::map<std::string, FakeNvs::Entry>::const_iterator entry = nvs().entries.begin(); entry != nvs().entries.end();
          ++entry)
         outcome.storage[entry->first] = entry->second.bytes;
-    outcome.writes = nvs().writes;
-    outcome.errors = errors;
-}
-
-// The store's sequence in NivaloProvisioning::begin(): the stage, the boot decision, then (as a
-// claim, a Wi-Fi change or USB provisioning would) one commit.
-Outcome runOracle(const State &state)
-{
-    prepare(state);
-    Outcome outcome;
-    PreferencesModel preferences;
-    require(preferences.begin(Space, false), "oracle store did not open");
-    outcome.stageLoaded = oracle::loadCliStaged(preferences, &outcome.stage);
-    struct Load
-    {
-        PreferencesModel *preferences;
-        bool operator()(std::string *credentials) { return oracle::load(*preferences, credentials); }
-    } load = {&preferences};
-    BootOperations<Load> boot(load, preferences, state.protocolReady);
-    outcome.start = oracle::begin(boot);
-    outcome.bootCalls = boot.calls;
-    outcome.loaded = oracle::load(preferences, &outcome.credentials);
-    outcome.committed = oracle::commit(preferences, NewIdentity);
-    capture(outcome, preferences.errors);
-    return outcome;
-}
-
-Outcome runDevice(const State &state)
-{
-    prepare(state);
-    Outcome outcome;
-    PreferencesModel preferences;
-    require(preferences.begin(Space, false), "device store did not open");
-    NivaloNvsProbe probe;
-    require(probe.open(Space), "probe did not open");
-    QuietPreferences quiet = {preferences, probe};
-    outcome.stageLoaded = device::loadCliStaged(quiet, &outcome.stage);
-    struct Load
-    {
-        QuietPreferences *preferences;
-        bool operator()(std::string *credentials) { return device::load(*preferences, credentials); }
-    } load = {&quiet};
-    BootOperations<Load> boot(load, preferences, state.protocolReady);
-    outcome.start = NivaloProvisioningBoot::decide(boot);
-    outcome.bootCalls = boot.calls;
-    outcome.loaded = device::load(quiet, &outcome.credentials);
-    outcome.committed = device::commit(quiet, NewIdentity);
-    capture(outcome, preferences.errors);
+    outcome.calls = nvs().calls;
+    outcome.errors = preferences.errors;
     return outcome;
 }
 
@@ -418,6 +434,8 @@ void sameAsMain()
         {"first commit interrupted after slot B", NULL, NULL, Identity, PendingForIdentity, NULL, NULL, NULL, NULL, true},
         {"claimed, slot B selected", "B", OldIdentity, Identity, Tombstone, NULL, NULL, NULL, NULL, true},
         {"claimed, committed claim not cleaned up", "B", OldIdentity, Identity, PendingForIdentity, NULL, NULL, NULL, NULL, true},
+        {"claimed, B selected, A empty", "B", NULL, Identity, Tombstone, NULL, NULL, NULL, NULL, true},
+        {"claimed, B selected, A empty, selector lookup fails", "B", NULL, Identity, Tombstone, NULL, "active", NULL, NULL, true},
         {"rotation interrupted before the selector switch", "B", RotatedIdentity, Identity, Tombstone, NULL, NULL, NULL, NULL, true},
         {"rotation finished", "A", RotatedIdentity, Identity, Tombstone, NULL, NULL, NULL, NULL, true},
         {"no selector, only slot A", NULL, OldIdentity, NULL, NULL, NULL, NULL, NULL, NULL, true},
@@ -435,10 +453,16 @@ void sameAsMain()
         {"selected slot empty", "B", OldIdentity, "", NULL, NULL, NULL, NULL, NULL, true},
         {"selected slot unreadable", "B", OldIdentity, Identity, NULL, NULL, NULL, "slotB", NULL, true},
         {"selected slot lookup fails", "B", OldIdentity, Identity, NULL, NULL, "slotB", NULL, NULL, true},
-        {"USB provisioning stage to finish", "B", OldIdentity, Identity, Tombstone, RotatedIdentity, NULL, NULL, NULL, true},
-        {"USB provisioning stage finished", "B", OldIdentity, Identity, Tombstone, Tombstone, NULL, NULL, NULL, true},
-        {"USB provisioning stage damaged", "B", OldIdentity, Identity, Tombstone, "not json", NULL, NULL, NULL, true},
-        {"USB provisioning stage unreadable", "B", OldIdentity, Identity, Tombstone, Identity, NULL, "cliStage", NULL, true},
+        {"USB stage to finish", "B", OldIdentity, Identity, Tombstone, RotatedIdentity, NULL, NULL, NULL, true},
+        {"USB stage to finish, pending claim to supersede", "B", OldIdentity, Identity, PendingForIdentity, RotatedIdentity, NULL, NULL, NULL, true},
+        {"USB stage to finish, protocol state not ready", "B", OldIdentity, Identity, Tombstone, RotatedIdentity, NULL, NULL, NULL, false},
+        {"USB stage to finish, slot write fails", "B", OldIdentity, Identity, Tombstone, RotatedIdentity, NULL, NULL, "slotA", true},
+        {"USB stage to finish, stage clear fails", "B", OldIdentity, Identity, Tombstone, RotatedIdentity, NULL, NULL, "cliStage", true},
+        {"USB stage to finish on a unit without credentials", NULL, NULL, NULL, NULL, RotatedIdentity, NULL, NULL, NULL, true},
+        {"USB stage finished", "B", OldIdentity, Identity, Tombstone, Tombstone, NULL, NULL, NULL, true},
+        {"USB stage damaged", "B", OldIdentity, Identity, Tombstone, "not json", NULL, NULL, NULL, true},
+        {"USB stage unreadable", "B", OldIdentity, Identity, Tombstone, Identity, NULL, "cliStage", NULL, true},
+        {"USB stage lookup fails", "B", OldIdentity, Identity, Tombstone, Identity, "cliStage", NULL, NULL, true},
         {"pending unreadable, protocol state ready", "B", OldIdentity, Identity, PendingForIdentity, NULL, NULL, "pending", NULL, true},
         {"pending unreadable, protocol state not ready", "B", OldIdentity, Identity, PendingForIdentity, NULL, NULL, "pending", NULL, false},
         {"pending unreadable, no credentials", NULL, NULL, NULL, PendingForNew, NULL, NULL, "pending", NULL, true},
@@ -452,25 +476,20 @@ void sameAsMain()
     {
         const State &state = states[index];
         const std::string name = state.name;
-        const Outcome expected = runOracle(state);
-        const Outcome actual = runDevice(state);
+        const Outcome expected = run<Oracle>(state);
+        const Outcome actual = run<Device>(state);
         require(actual.stageLoaded == expected.stageLoaded && actual.stage == expected.stage, name + ": USB stage differs");
-        require(actual.start == expected.start && actual.bootCalls == expected.bootCalls, name + ": boot path differs");
+        require(actual.stageFinished == expected.stageFinished, name + ": USB stage recovery differs");
+        require(actual.start == expected.start, name + ": boot path differs");
         require(actual.loaded == expected.loaded && actual.credentials == expected.credentials,
                 name + ": saved credentials differ");
         require(actual.committed == expected.committed, name + ": commit result differs");
-        require(actual.storage == expected.storage && actual.writes == expected.writes, name + ": NVS differs after commit");
-        // Quieter, never louder: no log for an absent key, and a real error in a key read or written
-        // through Preferences still logged (the pending claim was always read natively, unlogged).
-        require(actual.errors <= expected.errors, name + ": more errors logged");
-        const bool preferencesFault = (state.lookupFails != NULL && strcmp(state.lookupFails, "pending") != 0) ||
-                                      (state.readFails != NULL && strcmp(state.readFails, "pending") != 0) ||
-                                      state.writeFails != NULL;
-        if (!preferencesFault) require(actual.errors == 0, name + ": an absent key was logged");
-        if (preferencesFault) require(actual.errors > 0, name + ": a real error was not logged");
+        require(actual.calls == expected.calls, name + ": NVS calls differ (a read repeated, skipped or added)");
+        require(actual.errors == expected.errors, name + ": logged errors differ");
+        require(actual.storage == expected.storage, name + ": NVS differs afterwards");
     }
-    // The fresh board is where main logged its "NOT_FOUND" errors.
-    require(runOracle(states[0]).errors > 0, "the oracle does not log absent keys");
+    // The stage branch really runs: begin() returns after it, without the boot decision.
+    require(run<Device>(states[24]).stageFinished && run<Device>(states[24]).start == -1, "USB stage not finished");
 }
 
 void setupCodeSameAsMain()
@@ -498,6 +517,7 @@ void setupCodeSameAsMain()
         bool results[2] = {false, false};
         int errors[2] = {0, 0};
         std::string codes[2];
+        std::vector<std::string> calls[2];
         for (int side = 0; side < 2; ++side)
         {
             nvs().reset();
@@ -510,13 +530,14 @@ void setupCodeSameAsMain()
             }
             if (item.lookupFails) nvs().lookupErrors["nivalo-fact/setupCode"] = ESP_FAIL;
             if (item.readFails) nvs().unreadable.insert("nivalo-fact/setupCode");
+            nvs().calls.clear();
             char code[17] = {0};
-            results[side] = side == 0 ? oracle::loadSetupCode(code, &errors[side]) : device::loadSetupCode(code, &errors[side]);
+            results[side] = side == 0 ? oracleSetupCode(code, &errors[side]) : deviceSetupCode(code, &errors[side]);
             codes[side] = results[side] ? code : "";
+            calls[side] = nvs().calls;
         }
         require(results[0] == results[1] && codes[0] == codes[1], name + ": differs from main");
-        require(errors[1] <= errors[0], name + ": more errors logged");
-        if (item.code == NULL) require(errors[1] == 0, name + ": an absent code was logged");
+        require(calls[0] == calls[1] && errors[0] == errors[1], name + ": NVS calls or errors differ from main");
     }
 }
 

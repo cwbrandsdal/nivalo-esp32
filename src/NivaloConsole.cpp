@@ -36,6 +36,9 @@ void *droppedSinkContext = NULL;
 // Advanced when a notice is queued; every console then queues its banner and phase again.
 uint32_t replayGeneration = 0U;
 
+// A reply cut short on a port: the next line there starts with a line end.
+NivaloOpenLine openLine;
+
 // FNV-1a of the last queued line: the same line straight after it is not queued again, so a step
 // that is retried and fails the same way prints once.
 uint32_t lastLineHash = 0U;
@@ -158,6 +161,17 @@ void drain(bool synchronous)
         {
             return;
         }
+        if (line.written == 0U && openLine.open(serialPort()))
+        {
+            // A reply was cut short here: end its line before this one starts.
+            static const uint8_t LineEnd[1] = {'\n'};
+            if (Serial.write(LineEnd, 1U) != 1U)
+            {
+                return;
+            }
+            openLine.take(serialPort());
+            continue;
+        }
         size_t count = (size_t)(line.length - line.written);
         if ((size_t)room < count)
         {
@@ -181,6 +195,8 @@ void drain(bool synchronous)
     }
 }
 } // namespace
+
+NivaloOpenLine &nivaloConsoleOpenLine() { return openLine; }
 
 bool nivaloConsoleBeforeFrame(Print *port)
 {

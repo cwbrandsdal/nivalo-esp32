@@ -55,6 +55,8 @@ struct FakeNvs
     std::set<std::string> created;
     // Every write, as "namespace/key".
     std::vector<std::string> writes;
+    // Every open, close, commit and string read or write, in order, with its result.
+    std::vector<std::string> calls;
     std::map<nvs_handle_t, std::string> handles;
     nvs_handle_t nextHandle = 1U;
 
@@ -110,7 +112,7 @@ struct FakeNvs
     }
 };
 
-inline esp_err_t nvs_open(const char *name, nvs_open_mode_t mode, nvs_handle_t *handle)
+inline esp_err_t fakeNvsOpen(const char *name, nvs_open_mode_t mode, nvs_handle_t *handle)
 {
     FakeNvs &nvs = FakeNvs::instance();
     const std::string space = name == NULL ? "" : name;
@@ -132,9 +134,9 @@ inline esp_err_t nvs_open(const char *name, nvs_open_mode_t mode, nvs_handle_t *
     return ESP_OK;
 }
 
-inline void nvs_close(nvs_handle_t handle) { FakeNvs::instance().handles.erase(handle); }
+inline void fakeNvsClose(nvs_handle_t handle) { FakeNvs::instance().handles.erase(handle); }
 
-inline esp_err_t nvs_commit(nvs_handle_t handle)
+inline esp_err_t fakeNvsCommit(nvs_handle_t handle)
 {
     return FakeNvs::instance().handles.count(handle) > 0U ? ESP_OK : ESP_ERR_NVS_INVALID_HANDLE;
 }
@@ -187,7 +189,7 @@ inline esp_err_t nvs_set_blob(nvs_handle_t handle, const char *key, const void *
 }
 
 // As ESP-IDF: *length includes the terminating NUL; out NULL asks for that length only.
-inline esp_err_t nvs_get_str(nvs_handle_t handle, const char *key, char *out, size_t *length)
+inline esp_err_t fakeNvsGetStr(nvs_handle_t handle, const char *key, char *out, size_t *length)
 {
     const FakeNvs &nvs = FakeNvs::instance();
     const FakeNvs::Entry *entry = NULL;
@@ -215,7 +217,7 @@ inline esp_err_t nvs_get_str(nvs_handle_t handle, const char *key, char *out, si
     return ESP_OK;
 }
 
-inline esp_err_t nvs_set_str(nvs_handle_t handle, const char *key, const char *value)
+inline esp_err_t fakeNvsSetStr(nvs_handle_t handle, const char *key, const char *value)
 {
     FakeNvs &nvs = FakeNvs::instance();
     std::string where;
@@ -279,6 +281,45 @@ inline esp_err_t nvs_erase_key(nvs_handle_t handle, const char *key)
     }
     nvs.writes.push_back(where);
     return nvs.entries.erase(where) > 0U ? ESP_OK : ESP_ERR_NVS_NOT_FOUND;
+}
+
+// The string, open, close and commit calls, each recorded in FakeNvs::calls with its result.
+inline std::string fakeNvsSpace(nvs_handle_t handle)
+{
+    std::map<nvs_handle_t, std::string>::const_iterator found = FakeNvs::instance().handles.find(handle);
+    return found == FakeNvs::instance().handles.end() ? std::string("?") : found->second;
+}
+inline esp_err_t nvs_open(const char *name, nvs_open_mode_t mode, nvs_handle_t *handle)
+{
+    const esp_err_t result = fakeNvsOpen(name, mode, handle);
+    FakeNvs::instance().calls.push_back(std::string("open ") + (name == NULL ? "" : name) +
+                                        (mode == NVS_READONLY ? " ro " : " rw ") + std::to_string(result));
+    return result;
+}
+inline void nvs_close(nvs_handle_t handle)
+{
+    FakeNvs::instance().calls.push_back("close " + fakeNvsSpace(handle));
+    fakeNvsClose(handle);
+}
+inline esp_err_t nvs_commit(nvs_handle_t handle)
+{
+    const esp_err_t result = fakeNvsCommit(handle);
+    FakeNvs::instance().calls.push_back("commit " + fakeNvsSpace(handle) + " " + std::to_string(result));
+    return result;
+}
+inline esp_err_t nvs_get_str(nvs_handle_t handle, const char *key, char *out, size_t *length)
+{
+    const esp_err_t result = fakeNvsGetStr(handle, key, out, length);
+    FakeNvs::instance().calls.push_back(std::string(out == NULL ? "length " : "read ") + fakeNvsSpace(handle) + "/" +
+                                        (key == NULL ? "" : key) + " " + std::to_string(result));
+    return result;
+}
+inline esp_err_t nvs_set_str(nvs_handle_t handle, const char *key, const char *value)
+{
+    const esp_err_t result = fakeNvsSetStr(handle, key, value);
+    FakeNvs::instance().calls.push_back("write " + fakeNvsSpace(handle) + "/" + (key == NULL ? "" : key) + " " +
+                                        std::to_string(result));
+    return result;
 }
 
 #endif
