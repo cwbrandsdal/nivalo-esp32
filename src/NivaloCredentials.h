@@ -47,6 +47,12 @@ bool pendingMadeFor(const NivaloPendingClaimAttempt &attempt, const char *claimU
 // NivaloProvisioning uses it for its claim URL, so admission, attempts and the claim exchange all
 // see the same URL. False, with normalized "", when the copy cannot be allocated.
 bool normalizeClaimUrl(const char *claimUrl, String &normalized);
+// The MQTT identity a device runs with: device ID, broker, client ID, username, password and CA.
+// A Wi-Fi change keeps it; a new claim or USB provisioning replaces it.
+bool sameDeviceIdentity(const NivaloRuntimeCredentials &a, const NivaloRuntimeCredentials &b);
+// to = from's MQTT identity and nothing else (no Wi-Fi, proof key or claim receipt). False when a
+// copy could not be allocated.
+bool copyDeviceIdentity(const NivaloRuntimeCredentials &from, NivaloRuntimeCredentials &to);
 } // namespace NivaloCredentialRecords
 
 #endif

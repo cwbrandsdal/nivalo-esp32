@@ -180,6 +180,17 @@ target_compile_definitions(nivalo_provisioning_store_tests PRIVATE ARDUINOJSON_E
 nivalo_warnings(nivalo_provisioning_store_tests)
 add_test(NAME nivalo_provisioning_store_tests COMMAND nivalo_provisioning_store_tests)
 
+# The starter API's service task (Nivalo.cpp): when it starts the device or restarts the board for
+# another identity, and the bounded mailbox between the sketch's task and the service, also on two
+# real threads.
+find_package(Threads REQUIRED)
+add_executable(nivalo_service_tests test_service.cpp ../../src/NivaloCredentials.cpp)
+target_include_directories(nivalo_service_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
+target_link_libraries(nivalo_service_tests PRIVATE nivalo_v11 Threads::Threads)
+target_compile_definitions(nivalo_service_tests PRIVATE ARDUINOJSON_ENABLE_ARDUINO_STRING=1)
+nivalo_warnings(nivalo_service_tests)
+add_test(NAME nivalo_service_tests COMMAND nivalo_service_tests)
+
 # The serial console and CLI replies on one shared, backpressured port: whole console lines only,
 # nothing of the console's once a CLI request starts; random interleavings.
 add_executable(nivalo_console_cli_tests test_console_cli.cpp)
