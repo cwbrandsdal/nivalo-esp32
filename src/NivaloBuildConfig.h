@@ -16,14 +16,29 @@
 //
 // The environment fixes the API origin, the claim URL and the firmware trust (NivaloFirmwareTrust.h).
 // A NIVALO_API_ORIGIN or NIVALO_DEVICE_CLAIM_URL flag must name the same, and firmware keys defined
-// anywhere but the SDK are refused. An invalid or conflicting value fails the build here, never
-// later on a device. A sketch for another platform passes its own origin, claim URL and keys in
-// NivaloMqttConfig and NivaloProvisioningConfig instead.
+// anywhere but the SDK are refused, as is any NIVALO_BUILD_* value set from outside. An invalid or
+// conflicting value fails the build here, never later on a device. A build that names its
+// environment is a release profile: NivaloDevice then refuses any firmware key that is not one of
+// that environment's. A developer build without an environment flag may still pass its own origin,
+// claim URL and keys in NivaloMqttConfig and NivaloProvisioningConfig.
 //
 // Arduino-free: the host tests compile it.
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
+
+// Everything this header resolves is the SDK's: a project or build flag that sets one of these
+// values instead of the flags above fails the build.
+#if defined(NIVALO_BUILD_ENVIRONMENT) || defined(NIVALO_BUILD_RELEASE_PROFILE) || defined(NIVALO_BUILD_API_ORIGIN) ||     \
+    defined(NIVALO_BUILD_STAGING_API_ORIGIN) || defined(NIVALO_BUILD_PRODUCTION_API_ORIGIN) ||                             \
+    defined(NIVALO_BUILD_CLAIM_URL) || defined(NIVALO_BUILD_CURRENT_KEY_ID) || defined(NIVALO_BUILD_CURRENT_PUBLIC_KEY_PEM) || \
+    defined(NIVALO_BUILD_PREVIOUS_KEY_ID) || defined(NIVALO_BUILD_PREVIOUS_PUBLIC_KEY_PEM) ||                              \
+    defined(NIVALO_BUILD_PRODUCT_ID) || defined(NIVALO_BUILD_SECURITY_VERSION) ||                                          \
+    defined(NIVALO_BUILD_FIRMWARE_VERSION) || defined(NIVALO_BUILD_HARDWARE_NAME) ||                                       \
+    defined(NIVALO_BUILD_ALLOW_PLAINTEXT_NVS) || defined(NIVALO_BUILD_STATUS_PIXEL) || defined(NIVALO_BUILD_LENGTH)
+#error "NIVALO_BUILD_* values come from the build profile: remove them from the project and its build flags, and set the NIVALO_* flags of NivaloBuildConfig.h instead"
+#endif
 
 #include "NivaloBoard.h"
 #include "NivaloFirmwareTrust.h"
@@ -152,6 +167,15 @@ constexpr bool publicKeyPem(const char *pem, size_t length)
 #define NIVALO_BUILD_STAGING_API_ORIGIN "https://iot-api-staging.nivalo.io"
 #define NIVALO_BUILD_PRODUCTION_API_ORIGIN "https://iot-api.nivalo.io"
 
+// A release profile names its environment. It trusts only that environment's firmware keys, also
+// when a sketch passes keys to NivaloDevice itself (NivaloMqttConfig::firmwareSigningKeys). A build
+// without an environment flag stays the developer's: its NivaloDevice keys are its own.
+#if defined(NIVALO_ENVIRONMENT_STAGING) || defined(NIVALO_ENVIRONMENT_PRODUCTION)
+#define NIVALO_BUILD_RELEASE_PROFILE 1
+#else
+#define NIVALO_BUILD_RELEASE_PROFILE 0
+#endif
+
 #if defined(NIVALO_ENVIRONMENT_PRODUCTION)
 #define NIVALO_BUILD_ENVIRONMENT "production"
 #define NIVALO_BUILD_API_ORIGIN NIVALO_BUILD_PRODUCTION_API_ORIGIN
@@ -231,7 +255,19 @@ static_assert(!NivaloBuild::sameText(NIVALO_TRUST_STAGING_PREVIOUS_KEY_ID, NIVAL
 #endif
 
 // The selected environment's keys: NIVALO_BUILD_CURRENT_* and, during a rotation,
-// NIVALO_BUILD_PREVIOUS_*.
+// NIVALO_BUILD_PREVIOUS_*. Checked again as selected, since these are what the device trusts.
+static_assert(NivaloBuild::releaseKeyId(NIVALO_BUILD_CURRENT_KEY_ID, NIVALO_BUILD_LENGTH(NIVALO_BUILD_CURRENT_KEY_ID)) &&
+                  NivaloBuild::publicKeyPem(NIVALO_BUILD_CURRENT_PUBLIC_KEY_PEM,
+                                            NIVALO_BUILD_LENGTH(NIVALO_BUILD_CURRENT_PUBLIC_KEY_PEM)),
+              "the selected current firmware key needs a release key ID and a PEM public key");
+#if defined(NIVALO_BUILD_PREVIOUS_KEY_ID)
+static_assert(NivaloBuild::releaseKeyId(NIVALO_BUILD_PREVIOUS_KEY_ID, NIVALO_BUILD_LENGTH(NIVALO_BUILD_PREVIOUS_KEY_ID)) &&
+                  NivaloBuild::publicKeyPem(NIVALO_BUILD_PREVIOUS_PUBLIC_KEY_PEM,
+                                            NIVALO_BUILD_LENGTH(NIVALO_BUILD_PREVIOUS_PUBLIC_KEY_PEM)) &&
+                  !NivaloBuild::sameText(NIVALO_BUILD_PREVIOUS_KEY_ID, NIVALO_BUILD_CURRENT_KEY_ID),
+              "the selected previous firmware key needs its own release key ID and a PEM public key");
+#endif
+
 namespace NivaloBuild
 {
 #if defined(NIVALO_BUILD_PREVIOUS_KEY_ID)
@@ -239,6 +275,19 @@ constexpr size_t FirmwareSigningKeyCount = 2U;
 #else
 constexpr size_t FirmwareSigningKeyCount = 1U;
 #endif
+
+// One of the selected environment's keys, key ID and PEM byte for byte.
+inline bool environmentFirmwareKey(const char *keyId, const char *publicKeyPem)
+{
+    return keyId != NULL && publicKeyPem != NULL &&
+           ((strcmp(keyId, NIVALO_BUILD_CURRENT_KEY_ID) == 0 &&
+             strcmp(publicKeyPem, NIVALO_BUILD_CURRENT_PUBLIC_KEY_PEM) == 0)
+#if defined(NIVALO_BUILD_PREVIOUS_KEY_ID)
+            || (strcmp(keyId, NIVALO_BUILD_PREVIOUS_KEY_ID) == 0 &&
+                strcmp(publicKeyPem, NIVALO_BUILD_PREVIOUS_PUBLIC_KEY_PEM) == 0)
+#endif
+           );
+}
 } // namespace NivaloBuild
 
 // --- Firmware identity (the image descriptor, NivaloImageIdentity.cpp) ---------------------------
@@ -295,6 +344,22 @@ static_assert(NivaloBuild::isText(NIVALO_BUILD_HARDWARE_NAME, NIVALO_BUILD_LENGT
 #define NIVALO_BUILD_ALLOW_PLAINTEXT_NVS NIVALO_ALLOW_PLAINTEXT_NVS
 #else
 #define NIVALO_BUILD_ALLOW_PLAINTEXT_NVS 0
+#endif
+
+// --- Status pixel --------------------------------------------------------------------------------
+
+// The profile drives the SDK's status pixel only when the build names it itself:
+// NIVALO_STATUS_NEOPIXEL_ENABLED=1 with NIVALO_STATUS_NEOPIXEL_PIN, not NivaloStatusPixel.h's
+// defaults (its _DEFAULTED markers), on a board profile or not.
+#if defined(NIVALO_STATUS_NEOPIXEL_ENABLED) && !defined(NIVALO_STATUS_NEOPIXEL_ENABLED_DEFAULTED) && \
+    defined(NIVALO_STATUS_NEOPIXEL_PIN) && !defined(NIVALO_STATUS_NEOPIXEL_PIN_DEFAULTED)
+#if NIVALO_STATUS_NEOPIXEL_ENABLED
+#define NIVALO_BUILD_STATUS_PIXEL 1
+#else
+#define NIVALO_BUILD_STATUS_PIXEL 0
+#endif
+#else
+#define NIVALO_BUILD_STATUS_PIXEL 0
 #endif
 
 #endif

@@ -1,4 +1,5 @@
 #include "NivaloDevice.h"
+#include "NivaloBuildConfig.h"
 
 #include <esp_ota_ops.h>
 #include <esp_task_wdt.h>
@@ -213,6 +214,7 @@ boolean NivaloDevice::begin(const NivaloDeviceConfig &config)
     }
     _pins = config.pins;
     _hardSerial = config.secondarySerial;
+    _statusPixel.setEnabled(config.statusPixel);
     _watchdogEnabled = config.watchdogEnabled;
     if (_watchdogEnabled)
     {
@@ -315,6 +317,16 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
                                    "device: MQTT configuration rejected: duplicate firmware signing keyId");
             }
         }
+#if NIVALO_BUILD_RELEASE_PROFILE
+        // A staging or production build trusts its environment's release keys and no others.
+        if (!NivaloBuild::environmentFirmwareKey(config.firmwareSigningKeys[i].keyId,
+                                                 config.firmwareSigningKeys[i].publicKeyPem))
+        {
+            return startFailed(NIVALO_START_PERMANENT,
+                               "device: MQTT configuration rejected: a staging or production build trusts only "
+                               "its environment's firmware keys (NivaloFirmwareTrust.h)");
+        }
+#endif
     }
 
     // Every allocation that can fail comes before the boot counter advances, so a failed start

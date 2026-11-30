@@ -7,7 +7,9 @@
 // damaged and unreadable ones: begin() (with the USB stage finished end to end when there is one),
 // then a USB provisioning and a commit. Both must make exactly the same NVS calls in the same order
 // with the same results (so no read is repeated and no failure swallowed), log the same errors,
-// start the same way and leave the same bytes. Also: console URLs and MQTT hosts.
+// start the same way and leave the same bytes. Also: console URLs and MQTT hosts, and the one
+// step begin() adds to main's decision: a pending claim made for another claim service (another
+// environment's image was flashed over USB) or by older firmware is discarded, never sent.
 
 #include <nvs.h>
 
@@ -33,6 +35,9 @@ const char Tombstone[] = "superseded";
 const char OldId[] = "11111111-1111-4111-8111-111111111111";
 const char Id[] = "22222222-2222-4222-8222-222222222222";
 const char NewId[] = "33333333-3333-4333-8333-333333333333";
+// This image's claim service, and another environment's.
+const char ClaimUrl[] = "https://iot-api.nivalo.io/v1/device-claims/exchange";
+const char OtherClaimUrl[] = "https://iot-api-staging.nivalo.io/v1/device-claims/exchange";
 
 typedef NivaloProvisioningStoreCore<PreferencesModel> Store;
 
@@ -74,9 +79,11 @@ Credentials credentials(const char *deviceId, const char *ssid, char secret, boo
 
 std::string text(const NivaloRuntimeCredentials &c) { return NivaloCredentialRecords::serializeCredentials(c).c_str(); }
 
-std::string pendingText(char secret, const char *claimCode = "ABCD2345")
+// claimUrl NULL: an attempt recorded without its claim service, as main and older firmware wrote it.
+std::string pendingText(char secret, const char *claimCode = "ABCD2345", const char *claimUrl = NULL)
 {
     NivaloPendingClaimAttempt a;
+    if (claimUrl != NULL) require(NivaloCredentialRecords::claimOrigin(claimUrl, a.claimOrigin), "test claim URL");
     a.wifiSsid = "claim-wifi";
     a.wifiPassword = "claim-wifi-password";
     a.claimCode = claimCode;
@@ -214,7 +221,8 @@ Outcome runMain(const State &state)
     return outcome;
 }
 
-// The device: the same, through the device's code; locals in the order of main's members.
+// The device: the same, through the device's code; locals in the order of main's members. Main's
+// decision only: begin() then runs admitPendingClaim(), below in pendingClaimService().
 Outcome runDevice(const State &state)
 {
     prepare(state);
@@ -226,7 +234,8 @@ Outcome runDevice(const State &state)
         NivaloPendingClaimAttempt attempt;
         String pendingClaimCode;
         require(store.begin(true), "the device's store did not open");
-        NivaloBootOperations<Store> operations = {store, deviceState, saved, attempt, NivaloRuntimeCredentials()};
+        NivaloBootOperations<Store> operations = {store,    deviceState, saved, attempt, NivaloRuntimeCredentials(),
+                                                  ClaimUrl, false};
         const NivaloProvisioningBoot::Start start = NivaloProvisioningBoot::decide(operations);
         outcome.start = start;
         // What NivaloProvisioning::begin() does on each start.
@@ -503,6 +512,95 @@ void consoleUrls()
                 !nivaloIsPlainHost((std::string(254U, 'a') + ".").c_str()) && !nivaloIsPlainHost("."),
             "trailing root dot");
 }
+
+// begin() continues a pending claim only with the claim service it was made for: after a USB
+// reflash to another environment's image, a claim code and proposed credential made for the old
+// one are discarded, never sent to the new one.
+void pendingClaimService()
+{
+    const std::string id = text(credentials<NivaloRuntimeCredentials>(Id, "office", 'p', true));
+    const std::string here = pendingText('n', "ABCD2345", ClaimUrl);
+    const std::string other = pendingText('n', "ABCD2345", OtherClaimUrl);
+    const std::string otherPort = pendingText('n', "ABCD2345", "https://iot-api.nivalo.io:8443/v1/device-claims/exchange");
+    const std::string older = pendingText('n');
+    // The claim whose identity is already committed (secret 'p', as in id).
+    const std::string committedOther = pendingText('p', "ABCD2345", OtherClaimUrl);
+    const char *I = id.c_str();
+
+    struct Case
+    {
+        State state;
+        NivaloProvisioningBoot::Start start;
+        bool resumed;
+    };
+    const Case cases[] = {
+        {{"made for this claim service", NULL, NULL, NULL, here.c_str(), NULL, NO_STATE, NULL, NULL, NULL},
+         NivaloProvisioningBoot::RESUME_CLAIM, true},
+        {{"made for another environment", NULL, NULL, NULL, other.c_str(), NULL, NO_STATE, NULL, NULL, NULL},
+         NivaloProvisioningBoot::UNCLAIMED, false},
+        {{"made for another port", NULL, NULL, NULL, otherPort.c_str(), NULL, NO_STATE, NULL, NULL, NULL},
+         NivaloProvisioningBoot::UNCLAIMED, false},
+        {{"recorded by older firmware", NULL, NULL, NULL, older.c_str(), NULL, NO_STATE, NULL, NULL, NULL},
+         NivaloProvisioningBoot::UNCLAIMED, false},
+        {{"claimed, another environment's claim pending", "B", NULL, I, other.c_str(), NULL, STATE_OF_ID, NULL, NULL,
+          NULL},
+         NivaloProvisioningBoot::SAVED_CREDENTIALS, false},
+        {{"another environment's, discard fails", NULL, NULL, NULL, other.c_str(), NULL, NO_STATE, NULL, NULL,
+          "nivalo-prov/pending"},
+         NivaloProvisioningBoot::PENDING_DISCARD_FAILED, false},
+        // Finishing a committed claim sends nothing.
+        {{"committed claim of another environment", "B", NULL, I, committedOther.c_str(), NULL, STATE_OF_ID, NULL, NULL,
+          NULL},
+         NivaloProvisioningBoot::CLAIM_FINISHED, false},
+    };
+    for (size_t index = 0U; index < sizeof(cases) / sizeof(cases[0]); ++index)
+    {
+        const Case &c = cases[index];
+        const std::string name = c.state.name;
+        prepare(c.state);
+        Store store;
+        NivaloDeviceStore deviceState;
+        NivaloRuntimeCredentials saved;
+        NivaloPendingClaimAttempt attempt;
+        require(store.begin(true), "the device's store did not open");
+        NivaloBootOperations<Store> operations = {store,    deviceState, saved, attempt, NivaloRuntimeCredentials(),
+                                                  ClaimUrl, false};
+        const NivaloProvisioningBoot::Start start =
+            NivaloProvisioningBoot::admitPendingClaim(NivaloProvisioningBoot::decide(operations), operations);
+        require(start == c.start, name + ": starts another way");
+        // As begin() does on a finished claim.
+        if (start == NivaloProvisioningBoot::CLAIM_FINISHED) attempt = NivaloPendingClaimAttempt();
+        // What begin() continues with: the claim code it would send, and what a restart reads.
+        require(c.resumed ? attempt.claimCode == "ABCD2345" && NivaloCredentialRecords::pendingMadeFor(attempt, ClaimUrl)
+                          : attempt.claimCode.length() == 0U,
+                name + (c.resumed ? ": the claim is not continued" : ": a claim code stays in memory"));
+        nvs().writeErrors.clear();
+        Store reread;
+        NivaloPendingClaimAttempt left;
+        require(reread.begin(true), "reread store");
+        const NivaloStoreRead read = reread.loadPending(left);
+        if (c.resumed)
+            require(read == NIVALO_STORE_OK && left.claimOrigin == attempt.claimOrigin, name + ": the attempt was not kept");
+        else if (c.start != NivaloProvisioningBoot::PENDING_DISCARD_FAILED)
+            require(read == NIVALO_STORE_MISSING, name + ": the attempt is still stored, a restart would send it");
+    }
+
+    // The service of a claim URL, and attempts without one.
+    String origin;
+    require(NivaloCredentialRecords::claimOrigin(ClaimUrl, origin) && origin == "https://iot-api.nivalo.io:443",
+            "claim origin");
+    require(!NivaloCredentialRecords::claimOrigin("http://iot-api.nivalo.io/v1/device-claims/exchange", origin) &&
+                !NivaloCredentialRecords::claimOrigin("https://IOT-API.nivalo.io/v1/device-claims/exchange", origin) &&
+                !NivaloCredentialRecords::claimOrigin(NULL, origin),
+            "a claim URL that is not lowercase HTTPS has an origin");
+    NivaloPendingClaimAttempt parsed;
+    require(NivaloCredentialRecords::parsePending(here.c_str(), parsed) && NivaloCredentialRecords::pendingMadeFor(parsed, ClaimUrl) &&
+                !NivaloCredentialRecords::pendingMadeFor(parsed, OtherClaimUrl) &&
+                !NivaloCredentialRecords::pendingMadeFor(parsed, NULL),
+            "an attempt's claim service does not survive its record");
+    require(NivaloCredentialRecords::parsePending(older.c_str(), parsed) && !NivaloCredentialRecords::pendingMadeFor(parsed, ClaimUrl),
+            "an attempt without a claim service is sent");
+}
 } // namespace
 
 int main()
@@ -510,6 +608,7 @@ int main()
     sameAsMain();
     setupCodeSameAsMain();
     consoleUrls();
+    pendingClaimService();
     std::cout << "provisioning store: same as main on every state\n";
     return 0;
 }

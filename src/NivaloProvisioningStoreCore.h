@@ -236,7 +236,7 @@ bool nivaloFinishCliProvisioning(Store &store, NivaloDeviceStore &deviceState, c
 }
 
 // begin()'s operations for NivaloProvisioningBoot::decide(), with main's finishCliProvisioning(),
-// protocolStateReady() and prepareClaimedState().
+// protocolStateReady() and prepareClaimedState(), and for admitPendingClaim().
 template <typename Store>
 struct NivaloBootOperations
 {
@@ -245,10 +245,19 @@ struct NivaloBootOperations
     NivaloRuntimeCredentials &credentials;
     NivaloPendingClaimAttempt &attempt;
     NivaloRuntimeCredentials cliStaged;
+    // This image's claim URL (NivaloProvisioningConfig::claimUrl).
+    const char *claimUrl;
+    bool credentialsLoaded;
 
     bool loadCliStaged() { return store.loadCliStaged(cliStaged); }
     bool finishCliStage() { return nivaloFinishCliProvisioning(store, deviceState, cliStaged, false, credentials); }
-    bool loadCredentials() { return store.load(credentials); }
+    bool loadCredentials()
+    {
+        credentialsLoaded = store.load(credentials);
+        return credentialsLoaded;
+    }
+    bool pendingMadeForThisImage() { return NivaloCredentialRecords::pendingMadeFor(attempt, claimUrl); }
+    void forgetPending() { attempt = NivaloPendingClaimAttempt(); }
     NivaloStoreRead loadPending() { return store.loadPending(attempt); }
     bool protocolStateReady()
     {

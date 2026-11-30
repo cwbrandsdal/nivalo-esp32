@@ -114,6 +114,9 @@ struct NivaloDeviceConfig
     // The serial console: connection phases, OTA progress and start failures (README, "What the
     // serial console shows"). On by default, on Serial.
     NivaloLogConfig log;
+    // false: the SDK never constructs or drives its status pixel, whatever NIVALO_STATUS_NEOPIXEL_*
+    // say. The build profile (nivaloApplyBuildProfile()) turns it off unless the build names it.
+    bool statusPixel = true;
 };
 
 #define NIVALO_MIN_WATCHDOG_SECONDS 50

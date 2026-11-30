@@ -51,11 +51,12 @@ lib_deps =
   symlink://../..
 ```
 
-From GitHub, consumers can use:
+From GitHub, consumers pin the full commit SHA of the release they use, never a
+branch:
 
 ```ini
 lib_deps =
-  https://github.com/cwbrandsdal/nivalo-esp32.git
+  https://github.com/cwbrandsdal/nivalo-esp32.git#<full commit SHA>
 ```
 
 ## Build profile
@@ -84,23 +85,33 @@ itself may use:
 | `NIVALO_BOARD_FEATHER_ESP32` | `featheresp32` | `featheresp32` | none: set up over USB | off |
 | `NIVALO_BOARD_S3_DEVKITC_1_N8` | `esp32-s3-devkitc-1` | `esp32-s3-devkitc-1` | BOOT (GPIO0), hold 3 s after startup | off |
 | `NIVALO_BOARD_C3_DEVKITM_1` | `esp32-c3-devkitm-1` | `esp32-c3-devkitm-1` | BOOT (GPIO9), hold 3 s after startup | off |
-| none | any ESP32, S3 or C3 | `esp32` | none | as `NIVALO_STATUS_NEOPIXEL_*` say |
+| none | any ESP32, S3 or C3 | `esp32` | none | off |
 
-Under a profile the SDK's status pixel stays off unless the build sets both
-`NIVALO_STATUS_NEOPIXEL_ENABLED=1` and `NIVALO_STATUS_NEOPIXEL_PIN`; the board's
-own LEDs are the application's. The S3 kit's RGB LED moved between board
-revisions (GPIO48, GPIO38), so no profile assumes it.
+The profile never drives the SDK's status pixel unless the build names it
+itself, with both `NIVALO_STATUS_NEOPIXEL_ENABLED=1` and
+`NIVALO_STATUS_NEOPIXEL_PIN`: `nivaloApplyBuildProfile()` sets
+`NivaloDeviceConfig::statusPixel = false`, and the pixel is then never
+constructed, so its default GPIO27 is never touched. The board's own LEDs are the
+application's. The S3 kit's RGB LED moved between board revisions (GPIO48,
+GPIO38), so no profile assumes it. A sketch that uses `NivaloDevice` directly
+keeps the old default (`statusPixel = true`, GPIO27 without a profile).
 
 The firmware trust is the SDK's: `src/NivaloFirmwareTrust.h` holds each
 environment's release public key and, during a rotation, the previous one
-(Firmware updates). Key definitions anywhere else fail the build. A sketch that
-talks to another platform keeps passing its own origin, claim URL, CA and keys
-in `NivaloMqttConfig` and `NivaloProvisioningConfig`.
+(Firmware updates). A project header or build flag that defines a key slot
+(`NIVALO_FIRMWARE_*`, `NIVALO_TRUST_*`) or any value the profile resolves
+(`NIVALO_BUILD_*`, `NIVALO_BOARD_NAME`, `NIVALO_BOARD_SETUP_BUTTON_*`) fails the
+build. A build that names its environment is a **release profile**: its
+`NivaloDevice` also refuses, at `begin()`, any firmware key in
+`NivaloMqttConfig::firmwareSigningKeys` that is not one of that environment's.
+Only a developer build without an environment flag may pass its own origin,
+claim URL, CA and keys in `NivaloMqttConfig` and `NivaloProvisioningConfig`.
 
 `nivaloApplyBuildProfile()` (`src/NivaloBuildProfile.h`) fills a
 `NivaloProvisioningConfig` (claim URL, hardware name, firmware version, storage
-policy, setup button) and a claimed identity's `NivaloMqttConfig` (TLS, API
-origin, firmware keys, firmware version, hardware name) from the profile.
+policy, setup button) and, for a claimed identity, a `NivaloDeviceConfig` (MQTT
+over TLS, API origin, firmware keys, firmware version, hardware name, status
+pixel) from the profile.
 
 ### Starter template
 
@@ -108,9 +119,10 @@ origin, firmware keys, firmware version, hardware name) from the profile.
 `platformio.ini` with one environment per kit, `src/main.cpp` (for now a sketch
 on `NivaloDevice` that claims the board and keeps it online), and `nivalo.json`
 (`{"board":"featheresp32","libraries":[]}`), the board and libraries an
-exported project names. The console's product snippet and Nivalo Build render
-it by replacing the three `[nivalo]` values and keeping the chosen kit's
-environment:
+exported project names. It is rendered before it builds: the console's product
+snippet, Nivalo Build and `scripts/render_template.py` replace the three
+`[nivalo]` values and keep the chosen kit's environment. A rendered production
+project for a C3 kit has:
 
 ```ini
 [nivalo]
@@ -121,6 +133,23 @@ identity_flags =
     -DNIVALO_SECURITY_VERSION=<positive integer>
     -DNIVALO_IOT_FIRMWARE_VERSION=\"1.2.0\"
 ```
+
+```sh
+python scripts/render_template.py --output my-project --sdk-commit <full commit SHA> \
+  --environment production --product-id <firmware product ID> --security-version 3 \
+  --firmware-version 1.2.0 --board esp32-c3-devkitm-1
+```
+
+The template in this repository names no SDK commit: its `sdk` is
+`https://github.com/cwbrandsdal/nivalo-esp32.git#@NIVALO_SDK_COMMIT@`. A copy
+that was never rendered fails to resolve the SDK rather than building against a
+local checkout or a moving branch, and the renderer refuses a template whose
+`sdk` is anything else. **The SHA on release:** whoever renders the template
+fills in the full commit of the SDK release they ship. For a release that is
+the commit its tag names (`git rev-parse v<version>^{commit}`); the release
+packaging, the console's snippet and Nivalo Build each pin it with the SDK
+release they use. Nothing in this repository needs updating for a new commit.
+CI renders the template with `--sdk-path` (this checkout) instead.
 
 Left empty, `identity_flags` builds an image that installs over USB only. Every
 template environment pins Espressif32 7.0.1 (Arduino-ESP32 2.0.17), uses a
@@ -152,14 +181,18 @@ example when its boot counter is missing (re-claim the device).
 ### Product identity, staging and production
 
 Each image carries one product ID and security version, set per environment at
-build time:
+build time. For production:
 
 ```ini
 build_flags =
+    -DNIVALO_ENVIRONMENT_PRODUCTION=1
     -DNIVALO_PRODUCT_ID=\"<product UUID>\"
     -DNIVALO_SECURITY_VERSION=<1..2147483647>
     -DNIVALO_API_ORIGIN=\"https://iot-api.nivalo.io\"
 ```
+
+The `Esp32Only` sketch reads `NIVALO_API_ORIGIN`; whenever it is set, it must be
+the environment's origin (Build profile).
 
 Staging and production use **different product IDs**, so an image signed for one
 environment never installs on a device of the other. The `Esp32Only` example
@@ -264,6 +297,14 @@ Committing a newly claimed identity also prepares its protocol state: a fresh
 command journal (`highWater` 0) for the new device ID and, if missing, the boot
 counter. The pending claim is kept until both the credentials and that state
 are durable and read back, and an interrupted commit is finished at boot.
+
+A pending claim records the claim service it was made for (`claimOrigin`, the
+scheme, host and port of `claimUrl`). At boot it is continued only with that
+service: after a USB flash of another environment's image, or when the record
+comes from older firmware that did not store it, the attempt is discarded
+unsent, the console says so, and the unit starts as if it had no pending claim
+(claim it again). The claim exchange checks the same before it sends anything,
+so a claim code and proposed credential never reach another environment.
 Wi-Fi changes, credential resets and `factoryReset()` keep the setup code, the
 OTA floor, the journal and the boot counter (section 15 of the spec).
 
@@ -1053,7 +1094,10 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   stages and pending claims, protocol state missing, of another identity or
   unreadable, write failures): the same NVS calls in the same order, the same
   results, logged errors and bytes; also console URLs reduced to their host and
-  MQTT hosts that are URLs refused;
+  MQTT hosts that are URLs refused; and that a pending claim made for another
+  claim service (another environment, another port) or recorded without one is
+  discarded at boot, in memory and in NVS, while one made for this image's
+  service is continued and a committed one is still finished;
 - `nivalo_console_cli_tests`: the console and CLI responses on one shared,
   backpressured port (128 and 256 bytes of room): every console write is one
   whole line of at most 128 bytes, no console byte precedes a response on its
@@ -1078,10 +1122,15 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   of up to three bytes, four-byte strings over the UTF-8 boundaries);
 - `nivalo_build_config_accepts_*` and `nivalo_build_config_rejects_*`
   (`build_config_probe.cpp`, compiled as C++11): valid profiles resolve their
-  environment, trust, identity and board; each invalid or conflicting input
-  (both environments, another environment's origin or claim URL, local or
-  broken keys, a malformed or half product identity, bad text, two boards, a
-  board on another chip) fails to compile with its own message.
+  environment, trust (and which keys a release profile's `NivaloDevice`
+  accepts), identity, board and status pixel; each invalid or conflicting input
+  (both environments, another environment's origin or claim URL, key slots or
+  resolved values set from outside the SDK, a malformed or half product
+  identity, bad text, two boards, a board on another chip) fails to compile
+  with its own message as an error (`compile_must_fail.cmake`);
+- `nivalo_firmware_trust_tests`: every key in `src/NivaloFirmwareTrust.h`,
+  current and previous, is an ECDSA P-256 public key the device's mbedtls
+  parses, with a unique key ID.
 
 The execution tests also cover asynchronous completion tokens, correctly
 rounded argument numbers, the order of arming, the final clock reading and the
@@ -1126,9 +1175,10 @@ DAP provenance checks, the Python tooling tests, Arduino Lint (specification),
 and cached PlatformIO builds of the standalone example (`featheresp32` staging
 and `featheresp32-production`, each with its trust anchor, and the ESP32-S3
 staging build `esp32-s3-devkitc-1`), of the bridge
-(`featheresp32`) and of the starter template (the Feather product-bound, the
-S3 and C3 kits USB-only, each image inspected with
-`scripts/inspect_firmware_image.py`). The PlatformIO cache also keeps
+(`featheresp32`) and of the starter template, rendered by
+`scripts/render_template.py` with this checkout as the SDK (the Feather
+product-bound for production, the S3 and C3 kits USB-only, each image inspected
+with `scripts/inspect_firmware_image.py`). The PlatformIO cache also keeps
 PlatformIO's build cache, so unchanged objects are not compiled again. The browser-provisioning, NodeMCU and Arduino-sketch builds, the factory-image inspection and the
 clean-cache registry archive builds run in the `Registry release` workflow (see
 `docs/registry-release.md`).

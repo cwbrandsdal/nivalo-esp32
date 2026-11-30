@@ -15,8 +15,9 @@
 void nivaloApplyBuildProfile(NivaloProvisioningConfig &config);
 
 // The claimed identity's MQTT session over TLS, with the environment's API origin and firmware
-// signing keys, the firmware version and the hardware name. The settings point into credentials,
-// which must stay unchanged while the device runs.
-void nivaloApplyBuildProfile(NivaloMqttConfig &config, const NivaloRuntimeCredentials &credentials);
+// signing keys, the firmware version and the hardware name; the SDK's status pixel stays off unless
+// the build names it (NIVALO_BUILD_STATUS_PIXEL). The settings point into credentials, which must
+// stay unchanged while the device runs.
+void nivaloApplyBuildProfile(NivaloDeviceConfig &config, const NivaloRuntimeCredentials &credentials);
 
 #endif

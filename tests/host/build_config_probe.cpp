@@ -1,7 +1,8 @@
-// Build profile probes (src/NivaloBuildConfig.h, NivaloBoard.h). CMakeLists.txt compiles this file
-// once per NIVALO_PROBE_<case>: each REJECT case must fail to compile with its own message, each
-// ACCEPT case must compile and run. The macros a case defines stand in for project-wide build flags
-// (the strings with control or non-UTF-8 bytes are easier to write here than on a command line).
+// Build profile probes (src/NivaloBuildConfig.h, NivaloBoard.h, NivaloFirmwareTrust.h). CMakeLists.txt
+// compiles this file once per NIVALO_PROBE_<case>: each REJECT case must fail to compile with its
+// own message, each ACCEPT case must compile and run. The macros a case defines stand in for a
+// project header or project-wide build flags (the strings with control or non-UTF-8 bytes are
+// easier to write here than on a command line).
 
 // --- Rejected: environment, origin and trust ----------------------------------------------------
 #if defined(NIVALO_PROBE_REJECT_BOTH_ENVIRONMENTS)
@@ -19,17 +20,22 @@
 #define NIVALO_DEVICE_CLAIM_URL "https://iot-api-staging.nivalo.io/v1/device-claims/exchange"
 #elif defined(NIVALO_PROBE_REJECT_LOCAL_KEY)
 #define NIVALO_FIRMWARE_PREVIOUS_KEY_ID "nivalo-prod-2026-11"
-#elif defined(NIVALO_PROBE_REJECT_PREVIOUS_KEY_WITHOUT_PEM)
-#define NIVALO_TRUST_STAGING_PREVIOUS_KEY_ID "staging-0000000000000000"
-#elif defined(NIVALO_PROBE_REJECT_PREVIOUS_KEY_DUPLICATE_ID)
-#define NIVALO_TRUST_PRODUCTION_PREVIOUS_KEY_ID "nivalo-prod-2026-11"
+// The SDK's own trust slots, filled from outside: a rotation key, and the current one replaced.
+#elif defined(NIVALO_PROBE_REJECT_PROJECT_ROTATION_KEY)
+#define NIVALO_ENVIRONMENT_PRODUCTION 1
+#define NIVALO_TRUST_PRODUCTION_PREVIOUS_KEY_ID "nivalo-prod-attacker"
 #define NIVALO_TRUST_PRODUCTION_PREVIOUS_PUBLIC_KEY_PEM "-----BEGIN PUBLIC KEY-----\nAA==\n-----END PUBLIC KEY-----\n"
-#elif defined(NIVALO_PROBE_REJECT_PREVIOUS_KEY_TEST_ID)
-#define NIVALO_TRUST_STAGING_PREVIOUS_KEY_ID "test-staging"
-#define NIVALO_TRUST_STAGING_PREVIOUS_PUBLIC_KEY_PEM "-----BEGIN PUBLIC KEY-----\nAA==\n-----END PUBLIC KEY-----\n"
-#elif defined(NIVALO_PROBE_REJECT_PREVIOUS_KEY_NOT_PEM)
-#define NIVALO_TRUST_STAGING_PREVIOUS_KEY_ID "staging-0000000000000000"
-#define NIVALO_TRUST_STAGING_PREVIOUS_PUBLIC_KEY_PEM "AA=="
+#elif defined(NIVALO_PROBE_REJECT_PROJECT_CURRENT_KEY)
+#define NIVALO_TRUST_STAGING_CURRENT_KEY_ID "staging-attacker"
+// The resolved values, set from outside.
+#elif defined(NIVALO_PROBE_REJECT_RESOLVED_PREVIOUS_KEY)
+#define NIVALO_ENVIRONMENT_STAGING 1
+#define NIVALO_BUILD_PREVIOUS_KEY_ID "test-key"
+#define NIVALO_BUILD_PREVIOUS_PUBLIC_KEY_PEM "-----BEGIN PUBLIC KEY-----\nAA==\n-----END PUBLIC KEY-----\n"
+#elif defined(NIVALO_PROBE_REJECT_RESOLVED_ORIGIN)
+#define NIVALO_BUILD_API_ORIGIN "https://attacker.example"
+#elif defined(NIVALO_PROBE_REJECT_RESOLVED_BOARD_PIN)
+#define NIVALO_BOARD_SETUP_BUTTON_PIN 5
 
 // --- Rejected: firmware identity ---------------------------------------------------------------
 #elif defined(NIVALO_PROBE_REJECT_PRODUCT_UPPERCASE)
@@ -88,14 +94,33 @@
 
 // --- Accepted ----------------------------------------------------------------------------------
 #elif defined(NIVALO_PROBE_ACCEPT_DEFAULTS)
-// A generic board, unbound staging, strict storage.
+// A generic board, unbound staging without an environment flag (a developer build), strict storage.
 #define EXPECT_PRODUCTION 0
+#define EXPECT_RELEASE_PROFILE 0
 #define EXPECT_HARDWARE_NAME "esp32"
 #define EXPECT_FIRMWARE_VERSION "0.0.0-dev"
 #define EXPECT_PRODUCT_ID ""
 #define EXPECT_SECURITY_VERSION 0
 #define EXPECT_PLAINTEXT_NVS 0
 #define EXPECT_SETUP_BUTTON_PIN (-1)
+#define EXPECT_STATUS_PIXEL 0
+#elif defined(NIVALO_PROBE_ACCEPT_GENERIC_AFTER_PIXEL_DEFAULTS)
+// NivaloStatusPixel.h was included first and applied its defaults (GPIO27): the profile still
+// leaves the pixel off.
+#define NIVALO_STATUS_NEOPIXEL_ENABLED_DEFAULTED 1
+#define NIVALO_STATUS_NEOPIXEL_ENABLED 1
+#define NIVALO_STATUS_NEOPIXEL_PIN_DEFAULTED 1
+#define NIVALO_STATUS_NEOPIXEL_PIN 27
+#define NIVALO_ENVIRONMENT_STAGING 1
+#define EXPECT_PRODUCTION 0
+#define EXPECT_RELEASE_PROFILE 1
+#define EXPECT_HARDWARE_NAME "esp32"
+#define EXPECT_FIRMWARE_VERSION "0.0.0-dev"
+#define EXPECT_PRODUCT_ID ""
+#define EXPECT_SECURITY_VERSION 0
+#define EXPECT_PLAINTEXT_NVS 0
+#define EXPECT_SETUP_BUTTON_PIN (-1)
+#define EXPECT_STATUS_PIXEL 0
 #elif defined(NIVALO_PROBE_ACCEPT_STAGING_FEATHER_USB_ONLY)
 #define CONFIG_IDF_TARGET "esp32"
 #define CONFIG_IDF_TARGET_ESP32 1
@@ -103,14 +128,18 @@
 #define NIVALO_API_ORIGIN "https://iot-api-staging.nivalo.io"
 #define NIVALO_ALLOW_PLAINTEXT_NVS 1
 #define NIVALO_BOARD_FEATHER_ESP32 1
+#define NIVALO_STATUS_NEOPIXEL_ENABLED 0
 #define EXPECT_PRODUCTION 0
+#define EXPECT_RELEASE_PROFILE 1
 #define EXPECT_HARDWARE_NAME "featheresp32"
 #define EXPECT_FIRMWARE_VERSION "0.0.0-dev"
 #define EXPECT_PRODUCT_ID ""
 #define EXPECT_SECURITY_VERSION 0
 #define EXPECT_PLAINTEXT_NVS 1
 #define EXPECT_SETUP_BUTTON_PIN (-1)
+#define EXPECT_STATUS_PIXEL 0
 #elif defined(NIVALO_PROBE_ACCEPT_PRODUCTION_S3_BOUND)
+// A board profile that names its status pixel.
 #define CONFIG_IDF_TARGET "esp32s3"
 #define CONFIG_IDF_TARGET_ESP32S3 1
 #define NIVALO_ENVIRONMENT_PRODUCTION 1
@@ -120,31 +149,34 @@
 #define NIVALO_IOT_FIRMWARE_VERSION "1.2.0 \xC3\xA9t\xC3\xA9"
 #define NIVALO_ALLOW_PLAINTEXT_NVS 1
 #define NIVALO_BOARD_S3_DEVKITC_1_N8 1
+#define NIVALO_STATUS_NEOPIXEL_ENABLED 1
+#define NIVALO_STATUS_NEOPIXEL_PIN 48
 #define EXPECT_PRODUCTION 1
+#define EXPECT_RELEASE_PROFILE 1
 #define EXPECT_HARDWARE_NAME "esp32-s3-devkitc-1"
 #define EXPECT_FIRMWARE_VERSION "1.2.0 \xC3\xA9t\xC3\xA9"
 #define EXPECT_PRODUCT_ID "0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c"
 #define EXPECT_SECURITY_VERSION 2147483647
 #define EXPECT_PLAINTEXT_NVS 1
 #define EXPECT_SETUP_BUTTON_PIN 0
-#elif defined(NIVALO_PROBE_ACCEPT_STAGING_C3_BOUND_ROTATION)
-// A staging rotation in progress: the previous key is trusted after the current one.
+#define EXPECT_STATUS_PIXEL 1
+#elif defined(NIVALO_PROBE_ACCEPT_STAGING_C3_BOUND)
 #define CONFIG_IDF_TARGET "esp32c3"
 #define CONFIG_IDF_TARGET_ESP32C3 1
-#define NIVALO_TRUST_STAGING_PREVIOUS_KEY_ID "staging-0000000000000000"
-#define NIVALO_TRUST_STAGING_PREVIOUS_PUBLIC_KEY_PEM "-----BEGIN PUBLIC KEY-----\nAA==\n-----END PUBLIC KEY-----\n"
+#define NIVALO_ENVIRONMENT_STAGING 1
 #define NIVALO_PRODUCT_ID "0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c"
 #define NIVALO_SECURITY_VERSION 1
 #define NIVALO_IOT_HARDWARE_NAME "kitchen-c3"
 #define NIVALO_BOARD_C3_DEVKITM_1 1
 #define EXPECT_PRODUCTION 0
-#define EXPECT_PREVIOUS_KEY_ID "staging-0000000000000000"
+#define EXPECT_RELEASE_PROFILE 1
 #define EXPECT_HARDWARE_NAME "kitchen-c3"
 #define EXPECT_FIRMWARE_VERSION "0.0.0-dev"
 #define EXPECT_PRODUCT_ID "0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c"
 #define EXPECT_SECURITY_VERSION 1
 #define EXPECT_PLAINTEXT_NVS 0
 #define EXPECT_SETUP_BUTTON_PIN 9
+#define EXPECT_STATUS_PIXEL 0
 #else
 #error "Select a probe: NIVALO_PROBE_REJECT_* or NIVALO_PROBE_ACCEPT_*"
 #endif
@@ -171,6 +203,8 @@ int main()
     expect(std::strcmp(NIVALO_BUILD_CLAIM_URL, "https://iot-api.nivalo.io/v1/device-claims/exchange") == 0, "claim URL");
     const char *currentKeyId = NIVALO_TRUST_PRODUCTION_CURRENT_KEY_ID;
     const char *currentPem = NIVALO_TRUST_PRODUCTION_CURRENT_PUBLIC_KEY_PEM;
+    const char *otherKeyId = NIVALO_TRUST_STAGING_CURRENT_KEY_ID;
+    const char *otherPem = NIVALO_TRUST_STAGING_CURRENT_PUBLIC_KEY_PEM;
 #else
     expect(std::strcmp(NIVALO_BUILD_ENVIRONMENT, "staging") == 0, "environment");
     expect(std::strcmp(NIVALO_BUILD_API_ORIGIN, "https://iot-api-staging.nivalo.io") == 0, "API origin");
@@ -178,16 +212,21 @@ int main()
            "claim URL");
     const char *currentKeyId = NIVALO_TRUST_STAGING_CURRENT_KEY_ID;
     const char *currentPem = NIVALO_TRUST_STAGING_CURRENT_PUBLIC_KEY_PEM;
+    const char *otherKeyId = NIVALO_TRUST_PRODUCTION_CURRENT_KEY_ID;
+    const char *otherPem = NIVALO_TRUST_PRODUCTION_CURRENT_PUBLIC_KEY_PEM;
 #endif
+    expect(NIVALO_BUILD_RELEASE_PROFILE == EXPECT_RELEASE_PROFILE, "release profile");
     expect(std::strcmp(NIVALO_BUILD_CURRENT_KEY_ID, currentKeyId) == 0 &&
                std::strcmp(NIVALO_BUILD_CURRENT_PUBLIC_KEY_PEM, currentPem) == 0,
            "the environment's current key");
-#if defined(EXPECT_PREVIOUS_KEY_ID)
-    expect(NivaloBuild::FirmwareSigningKeyCount == 2U && std::strcmp(NIVALO_BUILD_PREVIOUS_KEY_ID, EXPECT_PREVIOUS_KEY_ID) == 0,
-           "the previous key during a rotation");
-#else
     expect(NivaloBuild::FirmwareSigningKeyCount == 1U, "one key outside a rotation");
-#endif
+    // What a release profile's NivaloDevice accepts: this environment's key, exactly.
+    expect(NivaloBuild::environmentFirmwareKey(currentKeyId, currentPem), "own key refused");
+    expect(!NivaloBuild::environmentFirmwareKey(otherKeyId, otherPem), "the other environment's key accepted");
+    expect(!NivaloBuild::environmentFirmwareKey(currentKeyId, otherPem), "own key ID with another key accepted");
+    expect(!NivaloBuild::environmentFirmwareKey("test-key", currentPem), "a test- key ID accepted");
+    expect(!NivaloBuild::environmentFirmwareKey(NULL, currentPem) && !NivaloBuild::environmentFirmwareKey(currentKeyId, NULL),
+           "a missing key accepted");
     expect(std::strcmp(NIVALO_BUILD_HARDWARE_NAME, EXPECT_HARDWARE_NAME) == 0, "hardware name");
     expect(std::strcmp(NIVALO_BUILD_FIRMWARE_VERSION, EXPECT_FIRMWARE_VERSION) == 0, "firmware version");
     expect(std::strcmp(NIVALO_BUILD_PRODUCT_ID, EXPECT_PRODUCT_ID) == 0, "product ID");
@@ -195,6 +234,7 @@ int main()
     expect(NIVALO_BUILD_ALLOW_PLAINTEXT_NVS == EXPECT_PLAINTEXT_NVS, "plain-NVS policy");
     expect(NIVALO_BOARD_SETUP_BUTTON_PIN == EXPECT_SETUP_BUTTON_PIN && NIVALO_BOARD_SETUP_BUTTON_ACTIVE_LOW == 1,
            "setup button");
+    expect(NIVALO_BUILD_STATUS_PIXEL == EXPECT_STATUS_PIXEL, "status pixel");
     return failures == 0 ? 0 : 1;
 }
 #endif

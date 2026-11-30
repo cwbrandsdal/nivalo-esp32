@@ -23,6 +23,12 @@
 #include <sdkconfig.h>
 #endif
 
+// The profile's values are the SDK's: select a profile, never set its values.
+#if defined(NIVALO_BOARD_PROFILE_SELECTED) || defined(NIVALO_BOARD_NAME) || defined(NIVALO_BOARD_SETUP_BUTTON_PIN) || \
+    defined(NIVALO_BOARD_SETUP_BUTTON_ACTIVE_LOW)
+#error "NIVALO_BOARD_PROFILE_SELECTED, NIVALO_BOARD_NAME and NIVALO_BOARD_SETUP_BUTTON_* come from the board profile: remove them from the project and its build flags"
+#endif
+
 #if defined(NIVALO_BOARD_FEATHER_ESP32) && NIVALO_BOARD_FEATHER_ESP32 != 1
 #error "NIVALO_BOARD_FEATHER_ESP32 selects the Feather ESP32 board profile: set it to 1 or remove it"
 #endif

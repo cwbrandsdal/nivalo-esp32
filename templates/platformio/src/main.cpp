@@ -37,7 +37,7 @@ void loop()
         deviceStartAttempted = true;
         deviceStartAttemptAt = millis();
         NivaloDeviceConfig config;
-        nivaloApplyBuildProfile(config.mqtt, provisioning.credentials());
+        nivaloApplyBuildProfile(config, provisioning.credentials());
         deviceStarted = device.begin(config);
         deviceStartAbandoned = !deviceStarted && device.startResult() == NIVALO_START_PERMANENT;
     }

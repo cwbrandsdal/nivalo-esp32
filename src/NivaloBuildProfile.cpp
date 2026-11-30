@@ -24,20 +24,22 @@ void nivaloApplyBuildProfile(NivaloProvisioningConfig &config)
     config.localDeveloperFixture = NULL;
 }
 
-void nivaloApplyBuildProfile(NivaloMqttConfig &config, const NivaloRuntimeCredentials &credentials)
+void nivaloApplyBuildProfile(NivaloDeviceConfig &config, const NivaloRuntimeCredentials &credentials)
 {
-    config.deviceId = credentials.deviceId.c_str();
-    config.clientId = credentials.mqttClientId.c_str();
-    config.username = credentials.mqttUsername.c_str();
-    config.password = credentials.mqttPassword.c_str();
-    config.host = credentials.mqttHost.c_str();
-    config.port = credentials.mqttPort;
-    config.transport = NIVALO_MQTT_TRANSPORT_TLS;
+    NivaloMqttConfig &mqtt = config.mqtt;
+    mqtt.deviceId = credentials.deviceId.c_str();
+    mqtt.clientId = credentials.mqttClientId.c_str();
+    mqtt.username = credentials.mqttUsername.c_str();
+    mqtt.password = credentials.mqttPassword.c_str();
+    mqtt.host = credentials.mqttHost.c_str();
+    mqtt.port = credentials.mqttPort;
+    mqtt.transport = NIVALO_MQTT_TRANSPORT_TLS;
     // The claim's CA for the broker, else the built-in public bundle.
-    config.caCertificate = credentials.mqttCaCertificate.length() > 0U ? credentials.mqttCaCertificate.c_str() : NULL;
-    config.firmwareVersion = NIVALO_BUILD_FIRMWARE_VERSION;
-    config.hardwareName = NIVALO_BUILD_HARDWARE_NAME;
-    config.apiOrigin = NIVALO_BUILD_API_ORIGIN;
-    config.firmwareSigningKeys = FirmwareSigningKeys;
-    config.firmwareSigningKeyCount = NivaloBuild::FirmwareSigningKeyCount;
+    mqtt.caCertificate = credentials.mqttCaCertificate.length() > 0U ? credentials.mqttCaCertificate.c_str() : NULL;
+    mqtt.firmwareVersion = NIVALO_BUILD_FIRMWARE_VERSION;
+    mqtt.hardwareName = NIVALO_BUILD_HARDWARE_NAME;
+    mqtt.apiOrigin = NIVALO_BUILD_API_ORIGIN;
+    mqtt.firmwareSigningKeys = FirmwareSigningKeys;
+    mqtt.firmwareSigningKeyCount = NivaloBuild::FirmwareSigningKeyCount;
+    config.statusPixel = NIVALO_BUILD_STATUS_PIXEL != 0;
 }

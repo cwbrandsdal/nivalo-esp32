@@ -26,7 +26,9 @@ enum Start
     // Connect with the saved credentials.
     SAVED_CREDENTIALS,
     // No saved credentials and no pending claim: open setup.
-    UNCLAIMED
+    UNCLAIMED,
+    // admitPendingClaim(): a pending claim made for another claim service could not be discarded.
+    PENDING_DISCARD_FAILED
 };
 
 // Operations: loadCliStaged(), finishCliStage(), loadCredentials(), protocolStateReady(),
@@ -54,6 +56,21 @@ Start decide(Operations &operations)
         return RESUME_CLAIM;
     }
     return hasCredentials ? SAVED_CREDENTIALS : UNCLAIMED;
+}
+
+// After decide(): a pending claim is continued only with the claim service it was made for. One
+// made for another (the unit was flashed over USB with another environment's image) or recorded
+// without its claim service (older firmware) is discarded unsent, so its claim code and proposed
+// credential never reach this image's service; the unit then starts as it would without it.
+// Operations: pendingMadeForThisImage() and clearPending() return bool, forgetPending() empties
+// the attempt in memory, credentialsLoaded is what loadCredentials() returned.
+template <typename Operations>
+Start admitPendingClaim(Start start, Operations &operations)
+{
+    if (start != RESUME_CLAIM || operations.pendingMadeForThisImage()) return start;
+    operations.forgetPending();
+    if (!operations.clearPending()) return PENDING_DISCARD_FAILED;
+    return operations.credentialsLoaded ? SAVED_CREDENTIALS : UNCLAIMED;
 }
 } // namespace NivaloProvisioningBoot
 

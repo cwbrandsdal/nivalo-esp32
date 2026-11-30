@@ -20,6 +20,9 @@ struct NivaloPendingClaimAttempt
 {
     String wifiSsid, wifiPassword, claimCode, attemptId, nonce;
     String publicKeyPem, privateKeyPem, mqttCredential, credentialSha256, signatureBase64;
+    // The claim service the attempt was made for, as claimOrigin() gives it. Empty in a record
+    // written by older firmware, which belongs to no claim service (pendingMadeFor()).
+    String claimOrigin;
     bool valid() const;
 };
 
@@ -33,6 +36,11 @@ String serializePending(const NivaloPendingClaimAttempt &a);
 bool parsePending(const String &json, NivaloPendingClaimAttempt &a);
 bool pendingIdentityWasCommitted(const NivaloRuntimeCredentials &credentials,
                                  const NivaloPendingClaimAttempt &attempt);
+// The origin of an HTTPS claim URL as "https://<lowercase host>:<port>"; false for anything else.
+bool claimOrigin(const char *claimUrl, String &origin);
+// The attempt was made for the claim service at claimUrl. Its claim code and proposed credential
+// may go to that service only: never to another environment's after a USB reflash.
+bool pendingMadeFor(const NivaloPendingClaimAttempt &attempt, const char *claimUrl);
 } // namespace NivaloCredentialRecords
 
 #endif

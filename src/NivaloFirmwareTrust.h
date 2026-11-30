@@ -16,6 +16,15 @@
 // move the old one to PREVIOUS. Release firmware with that SDK, signed with the still-trusted old
 // key, and switch the platform's signer to the new key once that firmware is on the fleet. Drop
 // PREVIOUS in a later release. Updating the SDK alone changes no flashed board.
+//
+// The table is the SDK's alone: a project header or build flag that defines any of these names
+// fails the build, so no build can add a key to an environment's trust.
+#if defined(NIVALO_TRUST_PRODUCTION_CURRENT_KEY_ID) || defined(NIVALO_TRUST_PRODUCTION_CURRENT_PUBLIC_KEY_PEM) || \
+    defined(NIVALO_TRUST_PRODUCTION_PREVIOUS_KEY_ID) || defined(NIVALO_TRUST_PRODUCTION_PREVIOUS_PUBLIC_KEY_PEM) || \
+    defined(NIVALO_TRUST_STAGING_CURRENT_KEY_ID) || defined(NIVALO_TRUST_STAGING_CURRENT_PUBLIC_KEY_PEM) ||       \
+    defined(NIVALO_TRUST_STAGING_PREVIOUS_KEY_ID) || defined(NIVALO_TRUST_STAGING_PREVIOUS_PUBLIC_KEY_PEM)
+#error "Firmware trust anchors are the SDK's (NivaloFirmwareTrust.h): remove the NIVALO_TRUST_* definitions from the project and its build flags"
+#endif
 
 // --- Production (https://iot-api.nivalo.io) ----------------------------------------------------
 #define NIVALO_TRUST_PRODUCTION_CURRENT_KEY_ID "nivalo-prod-2026-11"

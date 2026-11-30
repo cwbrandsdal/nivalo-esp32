@@ -203,9 +203,17 @@ target_link_libraries(nivalo_build_config_tests PRIVATE nivalo_v11)
 nivalo_warnings(nivalo_build_config_tests)
 add_test(NAME nivalo_build_config_tests COMMAND nivalo_build_config_tests)
 
+# Every firmware trust anchor the SDK ships is an ECDSA P-256 public key the device's mbedtls parses.
+add_executable(nivalo_firmware_trust_tests test_firmware_trust.cpp)
+target_include_directories(nivalo_firmware_trust_tests PRIVATE ../../src)
+target_compile_features(nivalo_firmware_trust_tests PRIVATE cxx_std_11)
+target_link_libraries(nivalo_firmware_trust_tests PRIVATE nivalo_host_mbedtls)
+nivalo_warnings(nivalo_firmware_trust_tests)
+add_test(NAME nivalo_firmware_trust_tests COMMAND nivalo_firmware_trust_tests)
+
 # Build profile probes (build_config_probe.cpp), compiled as C++11 like Arduino-ESP32 2.0.17: each
 # valid profile resolves its environment, trust, identity and board as documented...
-foreach(probe DEFAULTS STAGING_FEATHER_USB_ONLY PRODUCTION_S3_BOUND STAGING_C3_BOUND_ROTATION)
+foreach(probe DEFAULTS GENERIC_AFTER_PIXEL_DEFAULTS STAGING_FEATHER_USB_ONLY PRODUCTION_S3_BOUND STAGING_C3_BOUND)
     string(TOLOWER "nivalo_build_config_accepts_${probe}" target)
     add_executable(${target} build_config_probe.cpp)
     target_include_directories(${target} PRIVATE ../../src)
@@ -215,7 +223,7 @@ foreach(probe DEFAULTS STAGING_FEATHER_USB_ONLY PRODUCTION_S3_BOUND STAGING_C3_B
     add_test(NAME ${target} COMMAND ${target})
 endforeach()
 
-# ...and each invalid input fails to compile with its own message.
+# ...and each invalid input fails to compile, with its own message as an error (compile_must_fail.cmake).
 if(NOT MSVC)
     set(NIVALO_BUILD_CONFIG_REJECTIONS
         "BOTH_ENVIRONMENTS=Select one environment"
@@ -224,10 +232,11 @@ if(NOT MSVC)
         "CUSTOM_ORIGIN=NIVALO_API_ORIGIN is not this build's environment"
         "CLAIM_URL_OF_OTHER_ENVIRONMENT=NIVALO_DEVICE_CLAIM_URL is not this build's environment"
         "LOCAL_KEY=Firmware signing keys come from the SDK"
-        "PREVIOUS_KEY_WITHOUT_PEM=a previous key needs both its key ID and its public key"
-        "PREVIOUS_KEY_DUPLICATE_ID=the production current and previous keys need different key IDs"
-        "PREVIOUS_KEY_TEST_ID=the staging previous key needs a release key ID"
-        "PREVIOUS_KEY_NOT_PEM=the staging previous key needs a release key ID"
+        "PROJECT_ROTATION_KEY=Firmware trust anchors are the SDK's"
+        "PROJECT_CURRENT_KEY=Firmware trust anchors are the SDK's"
+        "RESOLVED_PREVIOUS_KEY=NIVALO_BUILD_* values come from the build profile"
+        "RESOLVED_ORIGIN=NIVALO_BUILD_* values come from the build profile"
+        "RESOLVED_BOARD_PIN=come from the board profile"
         "PRODUCT_UPPERCASE=NIVALO_PRODUCT_ID must be the product's firmware product ID"
         "PRODUCT_ZERO=NIVALO_PRODUCT_ID must be the product's firmware product ID"
         "PRODUCT_NOT_UUID=NIVALO_PRODUCT_ID must be the product's firmware product ID"
@@ -254,9 +263,9 @@ if(NOT MSVC)
         string(SUBSTRING "${rejection}" ${start} -1 message)
         string(TOLOWER "nivalo_build_config_rejects_${probe}" name)
         add_test(NAME ${name}
-            COMMAND ${CMAKE_CXX_COMPILER} -std=c++11 -fsyntax-only "-I${CMAKE_CURRENT_SOURCE_DIR}/../../src"
-                -DNIVALO_PROBE_REJECT_${probe} "${CMAKE_CURRENT_SOURCE_DIR}/build_config_probe.cpp")
-        set_tests_properties(${name} PROPERTIES PASS_REGULAR_EXPRESSION "${message}")
+            COMMAND ${CMAKE_COMMAND} "-DCOMPILER=${CMAKE_CXX_COMPILER}" "-DINCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/../../src"
+                "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/build_config_probe.cpp" "-DPROBE=NIVALO_PROBE_REJECT_${probe}"
+                "-DMESSAGE=${message}" -P "${CMAKE_CURRENT_SOURCE_DIR}/compile_must_fail.cmake")
     endforeach()
 endif()
 
