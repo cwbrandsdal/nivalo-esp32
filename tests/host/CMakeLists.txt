@@ -133,6 +133,7 @@ add_library(nivalo_v11 STATIC
     ../../src/NivaloClaimResponse.cpp
     ../../src/NivaloSession.cpp
     ../../src/NivaloInvocation.cpp
+    ../../src/NivaloUrlHost.cpp
 )
 target_include_directories(nivalo_v11 PUBLIC ../../src "${NIVALO_HOST_INCLUDE}")
 target_compile_features(nivalo_v11 PUBLIC cxx_std_11)
@@ -171,7 +172,6 @@ add_executable(nivalo_provisioning_store_tests
     test_provisioning_store.cpp
     ../../src/NivaloCredentials.cpp
     ../../src/NivaloDeviceStore.cpp
-    ../../src/NivaloUrlHost.cpp
 )
 target_include_directories(nivalo_provisioning_store_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
 target_link_libraries(nivalo_provisioning_store_tests PRIVATE nivalo_v11)

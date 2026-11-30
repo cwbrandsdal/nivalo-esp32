@@ -410,6 +410,8 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     _ota.runningSecurityVersion = running.securityVersion;
     _ota.maxImageBytes = inactive == NULL ? 0U : inactive->size;
     _ota.apiOrigin = config.apiOrigin == NULL ? NULL : _apiOrigin.c_str();
+    // A staging or production build downloads updates only from its own environment's API.
+    _ota.environmentOrigin = nivaloBuildIsReleaseProfile() ? nivaloBuildApiOrigin() : NULL;
 
     // Reconcile a claimed operation before connecting (section 11.4 step 4). The executor reads
     // the committed floor and the pending record itself; a pending record is cleared only once no

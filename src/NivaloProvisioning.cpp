@@ -89,6 +89,9 @@ NivaloProvisioning::~NivaloProvisioning() { delete[] _cliLine; }
 bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
 {
     _config = config;
+    // Scheme and host lower-cased once here, so admission, attempts and the claim exchange agree.
+    _claimUrl = NivaloCredentialRecords::normalizedClaimUrl(config.claimUrl);
+    if (config.claimUrl != NULL) _config.claimUrl = _claimUrl.c_str();
     _log.configure(_config.log);
     _store.setConsole(&_log);
     _cliSerial = _config.enableCliSerial ? (_config.cliSerial == NULL ? &Serial : _config.cliSerial) : NULL;

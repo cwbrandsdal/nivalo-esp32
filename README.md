@@ -331,6 +331,18 @@ claim is still finished. The claim exchange checks the same before it sends
 anything, so the image's own logic never sends a claim code or proposed
 credential to another environment.
 
+`NivaloProvisioning` lower-cases the scheme and host of its `claimUrl` once,
+when it starts, and uses that form throughout, so a URL written in capitals is
+admitted, recorded and sent alike.
+
+After a USB downgrade across this change (to an SDK before the build profile),
+claim the unit again. Older firmware never reads `pendingV2`, and the USB stage
+only supersedes the key the running firmware uses, so an attempt from before a
+downgrade-and-return could look pending again. It can't complete: a claim code
+is valid for 10 minutes and single-use, so the service refuses it once the code
+has expired or been used. A USB downgrade across SDK versions is a deliberate
+developer action, not a supported path.
+
 A claim code typed again for a unit that was just reflashed is a new request
 from a person or the CLI and goes to the image's own claim service. A code is
 single-use and valid only in its own environment's database, so the other
@@ -1006,7 +1018,11 @@ P-256 signature over
 the product ID equals this image's, the security version is above
 `max(running image's security version, committed floor)`, the size fits the
 inactive slot, and the URL's origin equals `apiOrigin` (scheme, host, effective
-port).
+port). In a staging or production build the URL's origin must also be that
+environment's API origin (scheme and host in any letter case, the same port),
+whatever `apiOrigin` the sketch configured: the download URL is not covered by
+the signature. Otherwise the job is refused before any download
+(`ota_rejected`, and the console names the environment's host).
 
 The image then streams over certificate-validating HTTPS without redirects
 straight into the inactive slot; exactly `sizeBytes` bytes (an exact
@@ -1105,7 +1121,9 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   deadline, clock validity, fingerprints, OTA install and boot reconciliation,
   power loss) through the real parser and executor;
 - `nivalo_v11_ota_tests`: `vectors/ota.json` (canonical bytes, signatures and
-  mutations, prechecks), the image descriptor and the record encodings;
+  mutations, prechecks), the image descriptor and the record encodings, and the
+  build environment's download origin (a release build refuses a download on
+  another environment or port, in any letter case; a developer build has none);
 - `nivalo_v11_catalog_tests`: a port of the reference merge proven against
   `vectors/capability-merge.json`, then fed the firmware's own refresh packets
   across releases (unchanged, changed, removed, renamed);
@@ -1131,8 +1149,9 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   another port) or recorded without one (older firmware's `pending` key) is
   discarded at boot, in memory and in NVS, while one made for this image's
   service is continued and a committed one is still finished, that a new
-  attempt is never written where older firmware reads, and that claim origins
-  compare scheme and host in any letter case;
+  attempt is never written where older firmware reads, that claim origins
+  compare scheme and host in any letter case, and that a claim URL written in
+  capitals, once normalized, passes every check the claim exchange makes;
 - `nivalo_console_cli_tests`: the console and CLI responses on one shared,
   backpressured port (128 and 256 bytes of room): every console write is one
   whole line of at most 128 bytes, no console byte precedes a response on its

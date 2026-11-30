@@ -7,6 +7,7 @@
 #include "NivaloOtaPolicy.h"
 #include "v11_test_support.h"
 
+#include <cctype>
 #include <cstring>
 #include <map>
 #include <vector>
@@ -86,6 +87,7 @@ const char *precheckName(NivaloOtaPrecheck result)
     case NIVALO_OTA_PRECHECK_SECURITY_VERSION: return "security-version";
     case NIVALO_OTA_PRECHECK_SIZE: return "size";
     case NIVALO_OTA_PRECHECK_ORIGIN: return "origin";
+    case NIVALO_OTA_PRECHECK_ENVIRONMENT: return "environment";
     }
     return "?";
 }
@@ -265,6 +267,49 @@ int floorCases(JsonObjectConst root)
     return checked;
 }
 
+// A staging or production build takes a download only from its own environment's API: the URL is
+// not covered by the manifest signature, and the device's configured apiOrigin is the sketch's. A
+// sketch that configures another environment's origin cannot make a release image fetch from it.
+int environmentCases(JsonObjectConst root)
+{
+    int checked = 0;
+    JsonObjectConst mock = root["mockImage"].as<JsonObjectConst>();
+    NivaloOperation operation;
+    Device device(root["device"].as<JsonObjectConst>(), JsonObjectConst());
+    V11_CHECK(parseOta(mock["payload"], &operation), "mock job parses");
+    NivaloOrigin download;
+    V11_CHECK(nivaloParseHttpsOrigin(operation.url, true, &download), "mock download origin");
+    const std::string own = std::string("https://") + download.host + ":" + std::to_string(download.port);
+    std::string upper = own;
+    for (char &c : upper) c = (char)std::toupper((unsigned char)c);
+    const std::string otherPort = std::string("https://") + download.host + ":" + std::to_string(download.port + 1U);
+
+    struct Case
+    {
+        const char *name;
+        const char *environment;
+        NivaloOtaPrecheck expect;
+    };
+    const Case cases[] = {
+        {"developer build: no environment origin", NULL, NIVALO_OTA_PRECHECK_OK},
+        {"download on the build's environment", own.c_str(), NIVALO_OTA_PRECHECK_OK},
+        {"environment origin in capitals", upper.c_str(), NIVALO_OTA_PRECHECK_OK},
+        // The sketch configured this other API as apiOrigin, and the job's URL is on it.
+        {"download on another environment", "https://iot-api-staging.nivalo.io", NIVALO_OTA_PRECHECK_ENVIRONMENT},
+        {"download on another port", otherPort.c_str(), NIVALO_OTA_PRECHECK_ENVIRONMENT},
+        {"environment origin that is not an HTTPS origin", "http://iot-api.nivalo.io", NIVALO_OTA_PRECHECK_ENVIRONMENT},
+    };
+    for (const Case &c : cases)
+    {
+        context() = std::string("environment origin: ") + c.name;
+        device.ota.environmentOrigin = c.environment;
+        const NivaloOtaPrecheck result = nivaloOtaPrecheck(device.ota, operation);
+        V11_CHECK(result == c.expect, precheckName(result) << " expected " << precheckName(c.expect));
+        checked++;
+    }
+    return checked;
+}
+
 int recordCases()
 {
     int checked = 0;
@@ -340,6 +385,7 @@ int main()
     checked += precheckCases(root);
     checked += descriptorCases();
     checked += floorCases(root);
+    checked += environmentCases(root);
     checked += recordCases();
     return finish("OTA vectors", checked);
 }

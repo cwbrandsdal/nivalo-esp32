@@ -24,5 +24,7 @@ static const size_t NivaloUrlOriginCapacity = 8U + 253U + 6U + 1U;
 // (no user information); a path, if any, starts with '/' and is not part of the origin. False, with
 // "" written, for anything else.
 bool nivaloUrlOrigin(const char *url, char *output, size_t capacity);
+// The length of url's "scheme://host" when nivaloUrlOrigin() accepts url, else 0.
+size_t nivaloUrlOriginPrefixLength(const char *url);
 
 #endif

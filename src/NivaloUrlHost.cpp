@@ -179,3 +179,15 @@ bool nivaloUrlOrigin(const char *url, char *output, size_t capacity)
     }
     return true;
 }
+
+size_t nivaloUrlOriginPrefixLength(const char *url)
+{
+    char origin[NivaloUrlOriginCapacity];
+    if (!nivaloUrlOrigin(url, origin, sizeof(origin)))
+    {
+        return 0U;
+    }
+    // "https://" and the host, up to the port, the path or the end.
+    const size_t schemeLength = 8U;
+    return schemeLength + strcspn(url + schemeLength, ":/");
+}

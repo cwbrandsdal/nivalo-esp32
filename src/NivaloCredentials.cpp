@@ -83,6 +83,17 @@ bool claimOrigin(const char *claimUrl, String &origin)
     return true;
 }
 
+String normalizedClaimUrl(const char *claimUrl)
+{
+    if (claimUrl == NULL) return String();
+    const size_t prefix = nivaloUrlOriginPrefixLength(claimUrl);
+    char head[NivaloUrlOriginCapacity];
+    for (size_t i = 0U; i < prefix; ++i) head[i] = (char)tolower((unsigned char)claimUrl[i]);
+    head[prefix] = '\0';
+    String url = head;
+    url += claimUrl + prefix;
+    return url;
+}
 bool pendingMadeFor(const NivaloPendingClaimAttempt &attempt, const char *claimUrl)
 {
     String origin;

@@ -42,6 +42,10 @@ bool claimOrigin(const char *claimUrl, String &origin);
 // The attempt was made for the claim service at claimUrl. Its claim code and proposed credential
 // may go to that service only: never to another environment's after a USB reflash.
 bool pendingMadeFor(const NivaloPendingClaimAttempt &attempt, const char *claimUrl);
+// claimUrl with its scheme and host lower-cased and the rest (port, path, query) exactly as given,
+// or unchanged when it is not an HTTPS URL nivaloUrlOrigin() accepts. NivaloProvisioning uses it
+// for its claim URL, so admission, attempts and the claim exchange all see the same URL.
+String normalizedClaimUrl(const char *claimUrl);
 } // namespace NivaloCredentialRecords
 
 #endif

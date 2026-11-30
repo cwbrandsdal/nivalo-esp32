@@ -643,7 +643,22 @@ void pendingClaimService()
                 !NivaloCredentialRecords::claimOrigin("https://iot-api.nivalo.io?x=1", origin) &&
                 !NivaloCredentialRecords::claimOrigin("https://", origin) && !NivaloCredentialRecords::claimOrigin(NULL, origin),
             "a claim URL that is not plain HTTPS has an origin");
-    NivaloPendingClaimAttempt parsed;
+    // NivaloProvisioning normalizes its claim URL once: scheme and host lower-cased, the rest exact.
+    // An attempt admitted for a URL written in capitals then passes every check the claim exchange
+    // makes (an https:// URL, a claim service this build may use, the attempt's own service).
+    const String configured = "HTTPS://IoT-API.Nivalo.IO:443/v1/Device-Claims/Exchange";
+    const String normalized = NivaloCredentialRecords::normalizedClaimUrl(configured.c_str());
+    require(normalized == "https://iot-api.nivalo.io:443/v1/Device-Claims/Exchange", "claim URL normalization");
+    NivaloPendingClaimAttempt admitted;
+    require(NivaloCredentialRecords::parsePending(pendingText('n', "ABCD2345", configured.c_str()).c_str(), admitted) &&
+                std::strncmp(normalized.c_str(), "https://", 8U) == 0 && NivaloBuild::claimUrlAllowed(normalized.c_str()) &&
+                NivaloCredentialRecords::pendingMadeFor(admitted, normalized.c_str()) &&
+                NivaloCredentialRecords::pendingMadeFor(admitted, configured.c_str()),
+            "admission and the claim exchange disagree on a claim URL in capitals");
+    require(NivaloCredentialRecords::normalizedClaimUrl("http://Example.COM/x") == "http://Example.COM/x" &&
+                NivaloCredentialRecords::normalizedClaimUrl(NULL) == "" &&
+                NivaloCredentialRecords::normalizedClaimUrl(ClaimUrl) == ClaimUrl,
+            "a claim URL changed that needs no normalizing");    NivaloPendingClaimAttempt parsed;
     require(NivaloCredentialRecords::parsePending(here.c_str(), parsed) && NivaloCredentialRecords::pendingMadeFor(parsed, ClaimUrl) &&
                 NivaloCredentialRecords::pendingMadeFor(parsed, "https://IOT-API.NIVALO.IO/v1/device-claims/exchange") &&
                 !NivaloCredentialRecords::pendingMadeFor(parsed, OtherClaimUrl) &&

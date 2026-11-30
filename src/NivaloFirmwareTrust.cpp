@@ -92,6 +92,11 @@ bool nivaloBuildIsProduction()
 #endif
 }
 
+const char *nivaloBuildApiOrigin()
+{
+    return NIVALO_BUILD_API_ORIGIN;
+}
+
 const NivaloFirmwareSigningKey *nivaloBuildFirmwareTrust(size_t *count)
 {
     return nivaloFirmwareTrust(nivaloBuildIsProduction(), count);

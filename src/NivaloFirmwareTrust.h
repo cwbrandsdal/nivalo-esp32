@@ -26,6 +26,8 @@ const NivaloFirmwareSigningKey *nivaloFirmwareTrust(bool production, size_t *cou
 // This build's environment (NIVALO_ENVIRONMENT_STAGING or NIVALO_ENVIRONMENT_PRODUCTION; staging
 // without either) and its release keys.
 bool nivaloBuildIsProduction();
+// The environment's API origin, https://iot-api.nivalo.io or https://iot-api-staging.nivalo.io.
+const char *nivaloBuildApiOrigin();
 const NivaloFirmwareSigningKey *nivaloBuildFirmwareTrust(size_t *count);
 
 // A release profile names its environment with a build flag. Its NivaloDevice trusts only that

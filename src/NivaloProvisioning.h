@@ -165,6 +165,8 @@ private:
     void reportWifiFailure();
 
     NivaloProvisioningConfig _config;
+    // _config.claimUrl's storage: the configured URL, scheme and host lower-cased.
+    String _claimUrl;
     NivaloConsole _log;
     // The network of the current join attempt, and why the setup access point is not running.
     String _joiningSsid;

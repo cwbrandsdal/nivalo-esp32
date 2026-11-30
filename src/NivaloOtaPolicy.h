@@ -29,6 +29,10 @@ struct NivaloOtaDevice
     uint32_t maxImageBytes = 0U;
     // https://host[:port]; OTA downloads must come from this origin.
     const char *apiOrigin = NULL;
+    // A staging or production build's own API origin (nivaloBuildApiOrigin()), NULL in a developer
+    // build. The download URL is not covered by the manifest signature, so a release image takes a
+    // download only from its environment (scheme and host in any letter case, the same port).
+    const char *environmentOrigin = NULL;
 };
 
 enum NivaloOtaPrecheck
@@ -39,10 +43,12 @@ enum NivaloOtaPrecheck
     NIVALO_OTA_PRECHECK_PRODUCT,
     NIVALO_OTA_PRECHECK_SECURITY_VERSION,
     NIVALO_OTA_PRECHECK_SIZE,
-    NIVALO_OTA_PRECHECK_ORIGIN
+    NIVALO_OTA_PRECHECK_ORIGIN,
+    // The download is not on the build environment's origin (NivaloOtaDevice::environmentOrigin).
+    NIVALO_OTA_PRECHECK_ENVIRONMENT
 };
 
-// Prechecks in the spec's order, before any download.
+// Prechecks in the spec's order, then the build environment's origin, before any download.
 NivaloOtaPrecheck nivaloOtaPrecheck(const NivaloOtaDevice &device, const NivaloOperation &operation);
 
 // NIVALO-FIRMWARE-SIGNATURE-V2\n{target}\n{productId}\n{securityVersion}\n{sizeBytes}\n{sha256}\n
