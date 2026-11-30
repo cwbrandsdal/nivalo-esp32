@@ -29,15 +29,17 @@ bool parseNumber(const char *text, double *value)
 bool NivaloDevice::publishEnvelope(const char *topic, const char *payload, size_t length, const char *correlationId,
                                    const NivaloFirmwareInfo *firmware, bool retained)
 {
-    // Without a valid clock there is no honest sentAt, so nothing is sent (section 3).
-    if (!_connection.connected() || !clockValid() || topic == NULL)
+    // Without a valid clock there is no honest sentAt, so nothing is sent (section 3). One reading
+    // checks the clock and stamps the envelope.
+    const NivaloClockReading now = nivaloReadSystemClock();
+    if (!_connection.connected() || !now.valid || topic == NULL)
     {
         return false;
     }
     char messageId[37];
     nextMessageId(messageId);
-    const size_t envelope = nivaloBuildEnvelope(_deviceId.c_str(), messageId, _clock.read(monotonicUs()).utcMs,
-                                                correlationId, firmware, payload, length, _envelope, sizeof(_envelope));
+    const size_t envelope = nivaloBuildEnvelope(_deviceId.c_str(), messageId, now.utcMs, correlationId, firmware,
+                                                payload, length, _envelope, sizeof(_envelope));
     // Each write can block up to the socket timeout; the loop's watchdog is fed before each one.
     feedWatchdog();
     return envelope > 0U && _connection.publish(topic, _envelope, retained);
@@ -49,7 +51,10 @@ bool NivaloDevice::publishAck(const NivaloAck &ack, const char *message, char *b
                               uint16_t *length)
 {
     char topic[128];
-    if (!_connection.connected() || !clockValid() || !_topics.ack(ack.operationClass, ack.id, topic, sizeof(topic)))
+    // One reading checks the clock and stamps the envelope; a deferred result (clock_unsynced) waits
+    // in the queue until it is valid.
+    const NivaloClockReading now = nivaloReadSystemClock();
+    if (!_connection.connected() || !now.valid || !_topics.ack(ack.operationClass, ack.id, topic, sizeof(topic)))
     {
         return false;
     }
@@ -63,8 +68,8 @@ bool NivaloDevice::publishAck(const NivaloAck &ack, const char *message, char *b
         nextMessageId(messageId);
         const size_t envelope =
             payloadLength == 0U ? 0U
-                                : nivaloBuildEnvelope(_deviceId.c_str(), messageId, _clock.read(monotonicUs()).utcMs,
-                                                      ack.id, NULL, payload, payloadLength, bytes, capacity);
+                                : nivaloBuildEnvelope(_deviceId.c_str(), messageId, now.utcMs, ack.id, NULL, payload,
+                                                      payloadLength, bytes, capacity);
         if (envelope == 0U)
         {
             return false;
@@ -77,55 +82,24 @@ bool NivaloDevice::publishAck(const NivaloAck &ack, const char *message, char *b
 
 void NivaloDevice::queueAck(const NivaloAck &ack, const char *message, const char *bytes, uint16_t length)
 {
-    for (size_t i = 0U; i < _ackQueueCount; i++)
-    {
-        const NivaloAck &queued = _ackQueue[i].ack;
-        if (queued.seq == ack.seq && queued.operationClass == ack.operationClass &&
-            queued.result.status == ack.result.status && queued.result.code == ack.result.code &&
-            strcmp(queued.id, ack.id) == 0)
-        {
-            return;
-        }
-    }
-    if (_ackQueueCount == AckQueueCapacity)
-    {
-        // A dropped terminal ACK is repeated from the journal with the next birth or heartbeat.
-        for (size_t i = 1U; i < AckQueueCapacity; i++)
-        {
-            _ackQueue[i - 1U] = _ackQueue[i];
-        }
-        _ackQueueCount--;
-    }
-    QueuedAck &entry = _ackQueue[_ackQueueCount++];
-    entry.ack = ack;
-    entry.message[0] = '\0';
-    if (message != NULL && strlen(message) < sizeof(entry.message))
-    {
-        memcpy(entry.message, message, strlen(message) + 1U);
-    }
-    entry.length = length < sizeof(entry.bytes) ? length : 0U;
-    if (entry.length > 0U)
-    {
-        memcpy(entry.bytes, bytes, entry.length);
-        entry.bytes[entry.length] = '\0';
-    }
+    // Nothing queued is ever pushed out (NivaloAckQueue). While an operation is active, its result
+    // is owed: the executor clears busy() before it ACKs that result, so the last free slot is kept
+    // for it and anything else that does not fit is dropped (a repeat is answered again).
+    (void)_acks.keep(ack, message, bytes, length, _executor.busy());
 }
 
 void NivaloDevice::drainAcks()
 {
-    while (_ackQueueCount > 0U && _connection.connected() && clockValid())
+    // publishAck() decides on the clock.
+    while (_acks.count() > 0U && _connection.connected())
     {
-        QueuedAck &head = _ackQueue[0];
+        NivaloAckQueue::Entry &head = _acks.front();
         if (!publishAck(head.ack, head.message[0] != '\0' ? head.message : NULL, head.bytes, sizeof(head.bytes),
                         &head.length))
         {
             return;
         }
-        for (size_t i = 1U; i < _ackQueueCount; i++)
-        {
-            _ackQueue[i - 1U] = _ackQueue[i];
-        }
-        _ackQueueCount--;
+        _acks.popFront();
     }
 }
 
@@ -180,7 +154,9 @@ bool NivaloDevice::publishBatch()
     bool published = false;
     if (payload != NULL)
     {
-        if (!clockValid())
+        // One reading checks the clock and stamps the envelope.
+        const NivaloClockReading now = nivaloReadSystemClock();
+        if (!now.valid)
         {
             _droppedBatches++;
         }
@@ -188,8 +164,8 @@ bool NivaloDevice::publishBatch()
         {
             char messageId[37];
             nextMessageId(messageId);
-            const size_t envelope = nivaloBuildEnvelope(_deviceId.c_str(), messageId, _clock.read(monotonicUs()).utcMs,
-                                                        NULL, NULL, payload, length, _envelope, sizeof(_envelope));
+            const size_t envelope = nivaloBuildEnvelope(_deviceId.c_str(), messageId, now.utcMs, NULL, NULL, payload,
+                                                        length, _envelope, sizeof(_envelope));
             if (envelope == 0U)
             {
                 _droppedBatches++;
@@ -211,7 +187,9 @@ bool NivaloDevice::publishBatch()
 
 bool NivaloDevice::openSample()
 {
-    if (!clockValid())
+    // One reading checks the clock and stamps the sample.
+    const NivaloClockReading reading = nivaloReadSystemClock();
+    if (!reading.valid)
     {
         return false;
     }
@@ -219,7 +197,7 @@ bool NivaloDevice::openSample()
     {
         return true;
     }
-    const int64_t now = _clock.read(monotonicUs()).utcMs;
+    const int64_t now = reading.utcMs;
     if (!_batch.beginSample(now))
     {
         // Eight samples already, or a second sample in the same millisecond: start a new batch.

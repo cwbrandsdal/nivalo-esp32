@@ -57,8 +57,9 @@ void NivaloExecutor::begin(const char *deviceId, const NivaloJournal *journal, N
     _ota = ota;
     _runningImage = runningImage;
     _busy = false;
+    _offered = false;
     _token = 0U;
-    _deadline.stop();
+    stopDeadline();
     _reconcile = RECONCILE_NONE;
     _imageVerdict = IMAGE_UNCHECKED;
     readFloor();
@@ -233,9 +234,17 @@ void NivaloExecutor::republishResult()
     }
 }
 
-void NivaloExecutor::onTrustedSync(int64_t utcMs, int64_t monotonicUs)
+void NivaloExecutor::onClockSample(int64_t utcUs, int64_t monotonicUs)
 {
-    _deadline.observe(utcMs, monotonicUs);
+    // The platform passes it on with the clock lock held.
+    _deadline.observe(utcUs, monotonicUs);
+}
+
+void NivaloExecutor::stopDeadline()
+{
+    _platform.lockClock();
+    _deadline.stop();
+    _platform.unlockClock();
 }
 
 void NivaloExecutor::deliver(const NivaloOperation &operation)
@@ -268,6 +277,11 @@ void NivaloExecutor::deliver(const NivaloOperation &operation)
     if (_busy)
     {
         // Not consumed; the server redelivers once this operation has ended.
+        return;
+    }
+    if (!_platform.roomForResults())
+    {
+        // Not consumed either: the server redelivers once earlier results have been sent.
         return;
     }
     execute(operation);
@@ -305,7 +319,20 @@ void NivaloExecutor::execute(const NivaloOperation &operation)
 {
     const bool generic = operation.operationClass == NIVALO_OPERATION_COMMAND &&
                          strcmp(operation.command, "requestDefinitions") != 0;
+    // expiresAt becomes a monotonic deadline from the clock's anchor at the claim reading, in the
+    // same step, so every SNTP sample after that reading can only shorten it. It is stopped again
+    // below unless the operation is claimed.
+    _platform.lockClock();
     const NivaloClockReading claimReading = _platform.readClock();
+    if (claimReading.valid)
+    {
+        _deadline.start(operation.expiresAtMs, claimReading);
+    }
+    else
+    {
+        _deadline.stop();
+    }
+    _platform.unlockClock();
     NivaloAckCode failure = validate(operation);
     bool deferred = false;
     if (failure == NIVALO_CODE_NONE)
@@ -336,6 +363,7 @@ void NivaloExecutor::execute(const NivaloOperation &operation)
 
     if (failure != NIVALO_CODE_NONE)
     {
+        stopDeadline();
         if (generic)
         {
             _platform.releasePrepared();
@@ -353,6 +381,7 @@ void NivaloExecutor::execute(const NivaloOperation &operation)
     record.phase = NIVALO_PHASE_CLAIMED;
     if (!persist(record))
     {
+        stopDeadline();
         if (generic)
         {
             _platform.releasePrepared();
@@ -362,7 +391,6 @@ void NivaloExecutor::execute(const NivaloOperation &operation)
     _busy = true;
     _token = nextToken();
     _manifest = operation.manifest;
-    _deadline.start(operation.expiresAtMs, claimReading);
     ack(operation.operationClass, operation.id, operation.seq, nivaloResult(NIVALO_ACK_ACCEPTED));
 
     if (operation.operationClass == NIVALO_OPERATION_OTA)
@@ -399,6 +427,15 @@ void NivaloExecutor::execute(const NivaloOperation &operation)
         (void)finish(functionResult(NIVALO_FUNCTION_FAILED));
         return;
     }
+    if (_offeredCallback != NULL)
+    {
+        // The final reading and the handler call run together on the handler's task
+        // (checkOffered(), invokeOffered()); resolveOffered() then takes the steps that follow
+        // them below.
+        _offered = true;
+        _offeredCallback(_offeredContext);
+        return;
+    }
     if (!recheck(&rejected, &rejectedDeferred))
     {
         _platform.disarmPrepared();
@@ -416,10 +453,15 @@ void NivaloExecutor::execute(const NivaloOperation &operation)
 
 bool NivaloExecutor::recheck(NivaloResult *result, bool *deferred)
 {
-    // A fresh reading immediately before the effect; one taken earlier never counts.
-    const NivaloClockReading reading = _platform.readClock();
+    // A fresh reading immediately before the effect; one taken earlier never counts. Folding what is
+    // queued, reading the time and deciding are one step: no synchronisation made before the reading
+    // is left out of the deadline it is judged against.
     bool clockInvalid = false;
-    if (_deadline.permits(reading, &clockInvalid))
+    _platform.lockClock();
+    const NivaloClockReading reading = _platform.readClock();
+    const bool permitted = _deadline.permits(reading, &clockInvalid);
+    _platform.unlockClock();
+    if (permitted)
     {
         return true;
     }
@@ -430,12 +472,19 @@ bool NivaloExecutor::recheck(NivaloResult *result, bool *deferred)
 
 bool NivaloExecutor::deadlinePermits()
 {
-    if (!_busy || !_deadline.active())
+    if (!_busy)
     {
         return false;
     }
     bool clockInvalid = false;
-    return _deadline.permits(_platform.readClock(), &clockInvalid);
+    bool permitted = false;
+    _platform.lockClock();
+    if (_deadline.active())
+    {
+        permitted = _deadline.permits(_platform.readClock(), &clockInvalid);
+    }
+    _platform.unlockClock();
+    return permitted;
 }
 
 bool NivaloExecutor::finish(const NivaloResult &result, bool deferred)
@@ -451,7 +500,7 @@ bool NivaloExecutor::finish(const NivaloResult &result, bool deferred)
     }
     _busy = false;
     _token = 0U;
-    _deadline.stop();
+    stopDeadline();
     ack((NivaloOperationClass)done.operationClass, done.commandId, done.seq, done.result, deferred);
     return true;
 }
@@ -468,12 +517,48 @@ void NivaloExecutor::finishOta(const NivaloResult &result, bool deferred)
 
 bool NivaloExecutor::completeFunction(uint32_t token, NivaloFunctionOutcome outcome)
 {
-    if (_blocked || !_busy || token == 0U || token != _token ||
+    if (_blocked || !_busy || _offered || token == 0U || token != _token ||
         _journal.operationClass != NIVALO_OPERATION_COMMAND || outcome == NIVALO_FUNCTION_PENDING)
     {
         return false;
     }
     return finish(functionResult(outcome));
+}
+
+bool NivaloExecutor::checkOffered(NivaloResult *refusal, bool *deferred)
+{
+    // The same check as the inline path's, on whichever task asks.
+    return _offered && recheck(refusal, deferred);
+}
+
+NivaloFunctionOutcome NivaloExecutor::invokeOffered()
+{
+    // The handler call is the first thing here: it directly follows checkOffered().
+    return _platform.invokePrepared();
+}
+
+void NivaloExecutor::resolveOffered(bool invoked, NivaloFunctionOutcome outcome, const NivaloResult &refusal,
+                                    bool deferred)
+{
+    if (!_offered)
+    {
+        return;
+    }
+    _offered = false;
+    // The same steps as the inline path in execute(), after the reading and the handler call.
+    if (!invoked)
+    {
+        _platform.disarmPrepared();
+        _platform.releasePrepared();
+        (void)finish(refusal, deferred);
+        return;
+    }
+    _platform.recordInvocation(outcome);
+    _platform.releasePrepared();
+    if (outcome != NIVALO_FUNCTION_PENDING)
+    {
+        (void)finish(functionResult(outcome));
+    }
 }
 
 bool NivaloExecutor::completeDownload(uint32_t token, NivaloDownloadOutcome outcome)

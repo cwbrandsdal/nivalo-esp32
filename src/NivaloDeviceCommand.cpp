@@ -86,22 +86,54 @@ NivaloStoreRead NivaloDevice::Platform::readFloor(uint32_t *floor)
     return _device._store.loadFloor(_device._ota.productId, floor);
 }
 
+void NivaloDevice::Platform::lockClock()
+{
+    nivaloLockSystemClock();
+}
+
+void NivaloDevice::Platform::unlockClock()
+{
+    nivaloUnlockSystemClock();
+}
+
 NivaloClockReading NivaloDevice::Platform::readClock()
 {
-    _device.pumpClock();
-    return _device._clock.read(_device.monotonicUs());
+    // The executor holds the clock lock: every sample stamped before now has been handled. Not
+    // valid unless this device holds the clock's observer (after shutdown(), until a full start).
+    return nivaloReadSystemClockLocked(&_device);
 }
 
 void NivaloDevice::Platform::publishAck(const NivaloAck &ack)
 {
     _device.reportOtaAck(ack);
-    char bytes[AckEnvelopeCapacity];
-    uint16_t length = 0U;
     // The handler's message is decided now, with the result, and travels with a queued ACK.
     const char *message = _device._invocation.messageFor(ack);
+    // One already queued (a result republished, as after every birth, before the drain sent it)
+    // is sent once, by the drain: checked before the drain, which would empty the queue.
+    if (_device._acks.holds(ack))
+    {
+        _device.drainAcks();
+        return;
+    }
+    // Queued ones go first.
+    _device.drainAcks();
+    if (_device._acks.count() > 0U)
+    {
+        // Behind the ones that could not be sent: built when it is its turn.
+        _device.queueAck(ack, message, NULL, 0U);
+        return;
+    }
+    char bytes[AckEnvelopeCapacity];
+    uint16_t length = 0U;
     if (!_device.publishAck(ack, message, bytes, sizeof(bytes), &length))
     {
         // Built but not sent: the retry sends the same bytes. Not built (no clock): built later.
         _device.queueAck(ack, message, bytes, length);
     }
+}
+
+bool NivaloDevice::Platform::roomForResults()
+{
+    // An operation's accepted ACK and its result.
+    return _device._acks.roomForOperation();
 }

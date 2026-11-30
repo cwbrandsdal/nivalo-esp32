@@ -16,8 +16,24 @@ public:
     String &operator=(const String &) = default;
     String &operator=(const char *text)
     {
+        // As on the device, a copy that cannot be allocated leaves the string empty.
+        int &remaining = assignmentsBeforeFailure();
+        if (remaining == 0)
+        {
+            remaining = -1;
+            _value.clear();
+            return *this;
+        }
+        if (remaining > 0) --remaining;
         _value = text == NULL ? "" : text;
         return *this;
+    }
+    // Tests make a later assignment from text fail: assignmentsBeforeFailure() successful ones
+    // first, then one failure; -1 never fails.
+    static int &assignmentsBeforeFailure()
+    {
+        static int count = -1;
+        return count;
     }
 
     unsigned int length() const { return static_cast<unsigned int>(_value.size()); }

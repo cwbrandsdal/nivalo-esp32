@@ -18,6 +18,7 @@
 #include "NivaloDeviceStore.h"
 #include "NivaloDownlink.h"
 #include "NivaloExecutor.h"
+#include "NivaloHandoff.h"
 #include "NivaloInvocation.h"
 #include "NivaloLinkManager.h"
 #include "NivaloLinkSpiTransport.h"
@@ -26,6 +27,7 @@
 #include "NivaloSdkRegistry.h"
 #include "NivaloSession.h"
 #include "NivaloStatusPixel.h"
+#include "NivaloAckQueue.h"
 #include "NivaloSystemClock.h"
 #include "NivaloUplink.h"
 #include "NivaloWire.h"
@@ -136,6 +138,8 @@ class NivaloDevice
 {
 public:
     NivaloDevice();
+    // Stops SNTP samples reaching this device before anything is freed.
+    ~NivaloDevice();
 
     boolean begin(unsigned long baud = 115200);
     boolean begin(HardwareSerial &hardSerial, unsigned long baud = 115200);
@@ -172,6 +176,14 @@ public:
     // Register before the first connection; the catalog is sealed once it has been reported.
     bool function(const char *name, NivaloFunctionHandler handler);
     bool function(const char *name, NivaloFunctionHandler handler, const NivaloFunctionMetadata &metadata);
+    // The starter API's (Nivalo.h): a handler of its own, called by adapter, on the task that runs
+    // handOffInvocations()'s handoff.
+    bool function(const char *name, NivaloSketchAdapter adapter, NivaloSketchHandler handler,
+                  const NivaloFunctionMetadata &metadata);
+    // The starter API's, before begin(): every generic invocation is handed off through handoff
+    // (NivaloHandoff.h) instead of run inside loop(). Its final clock reading and handler call then
+    // run on the task that calls handoff.runOffered(), never inside loop().
+    void handOffInvocations(NivaloHandoff &handoff);
     bool variable(const char *name, int *reference, const char *unit = NULL);
     bool variable(const char *name, unsigned int *reference, const char *unit = NULL);
     bool variable(const char *name, long *reference, const char *unit = NULL);
@@ -241,6 +253,7 @@ private:
         NivaloStoreRead readFloor(uint32_t *floor) override;
         NivaloClockReading readClock() override;
         void publishAck(const NivaloAck &ack) override;
+        bool roomForResults() override;
         bool hasFunction(const char *name) override;
         bool prepareFunction(const NivaloOperation &operation) override;
         bool armPrepared(uint32_t token) override;
@@ -253,6 +266,9 @@ private:
         bool hashRunningSlot(uint32_t sizeBytes, char sha256Hex[65]) override;
         void restart() override;
         void otaPhase(NivaloOtaPhase phase) override;
+        void lockClock() override;
+        void unlockClock() override;
+        void recordInvocation(NivaloFunctionOutcome outcome) override;
 
     private:
         NivaloDevice &_device;
@@ -260,7 +276,7 @@ private:
     friend class Platform;
 
     static const char *buildWill(void *context);
-    static void onTrustedSync(void *context, int64_t utcMs, int64_t monotonicUs);
+    static void onClockSample(void *context, int64_t utcUs, int64_t monotonicUs);
     void feedWatchdog();
     void serviceCompletion();
     void serviceReconciliation();
@@ -271,7 +287,7 @@ private:
     void serviceHeartbeat();
     void serviceWhileBusy();
     void processInbox();
-    void pumpClock();
+
     int64_t monotonicUs() const;
     bool nextMessageId(char output[37]);
     bool publishEnvelope(const char *topic, const char *payload, size_t length, const char *correlationId,
@@ -280,6 +296,7 @@ private:
     // stays in bytes for a retry.
     bool publishAck(const NivaloAck &ack, const char *message, char *bytes, size_t capacity, uint16_t *length);
     void queueAck(const NivaloAck &ack, const char *message, const char *bytes, uint16_t length);
+
     void drainAcks();
     bool publishBatch();
     void bufferTelemetry(const char *envelope, size_t length);
@@ -315,8 +332,6 @@ private:
     NivaloFirmwareInfo _firmware;
 
     NivaloTopics _topics;
-    // The process-wide clock (NivaloSystemClock.h), shared with provisioning.
-    NivaloClock &_clock;
     NivaloDeviceStore _store;
     Platform _platform;
     NivaloExecutor _executor;
@@ -339,9 +354,16 @@ private:
     // before the claim.
     NivaloPreparedArguments _prepared;
     const NivaloRegisteredFunction *_preparedFunction = NULL;
-    // Resolved by armPrepared(), so the handler call needs nothing else.
+    // Resolved by armPrepared(), so the handler call needs nothing else: a handler, or a
+    // starter-API handler and its adapter.
     NivaloFunctionHandler _armedHandler = NULL;
+    NivaloSketchAdapter _armedAdapter = NULL;
+    NivaloSketchHandler _armedSketchHandler = NULL;
     JsonObjectConst _armedArguments;
+    // handOffInvocations(): the handler runs on the handoff's task, which keeps its reply message
+    // here; the executor's task records it in the invocation (recordInvocation()).
+    bool _handsOff = false;
+    char _handedOffMessage[NivaloV11::MaxAckMessageBytes + 1U] = {0};
     // Next retry of a boot reconciliation that could not read its evidence.
     int64_t _reconcileRetryAtUs = 0;
     // The asynchronous completion mailbox (written by any task, drained by loop()).
@@ -356,6 +378,8 @@ private:
 
     // Session epoch (section 8.1).
     bool _sessionReady = false;
+    // shutdown() ended the session; cleared by a start.
+    bool _shutDown = false;
     NivaloEpoch _epoch;
     uint32_t _heartbeatSeq = 0U;
     int64_t _nextHeartbeatUs = 0;
@@ -380,22 +404,12 @@ private:
     bool _inboxFull = false;
     bool _executorBusyLoop = false;
 
-    // ACKs waiting for a connection and a valid clock. An ACK whose publish was attempted keeps its
-    // envelope, so a retry sends identical bytes (section 3); a deferred one is built when the
-    // clock is valid.
-    static constexpr size_t AckQueueCapacity = 6U;
+    // ACKs waiting for a connection and a valid clock (NivaloAckQueue.h). An ACK whose publish was
+    // attempted keeps its envelope, so a retry sends identical bytes (section 3); a deferred one is
+    // built when the clock is valid.
     // Room for an optional message (spec 10.5, up to 95 bytes before JSON escaping).
     static constexpr size_t AckEnvelopeCapacity = NivaloAckEnvelopeCapacity;
-    struct QueuedAck
-    {
-        NivaloAck ack;
-        // The message chosen when the ACK was queued, for an envelope built later.
-        char message[NivaloV11::MaxAckMessageBytes + 1U] = {0};
-        uint16_t length = 0U;
-        char bytes[AckEnvelopeCapacity] = {0};
-    };
-    QueuedAck _ackQueue[AckQueueCapacity];
-    size_t _ackQueueCount = 0U;
+    NivaloAckQueue _acks;
 
     NivaloTelemetryBatch _batch;
     bool _newSample = true;

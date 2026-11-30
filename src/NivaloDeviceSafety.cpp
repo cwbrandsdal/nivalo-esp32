@@ -27,7 +27,7 @@ bool NivaloDevice::probeBroker(uint16_t intervalSeconds)
 
 bool NivaloDevice::utcNowMs(int64_t *utcMs) const
 {
-    const NivaloClockReading reading = _clock.read(monotonicUs());
+    const NivaloClockReading reading = nivaloReadSystemClock();
     if (!reading.valid || utcMs == NULL)
     {
         return false;
@@ -46,9 +46,8 @@ void NivaloDevice::serviceSession()
 {
     // After serviceConnection(): a connection that is up here has its birth published, since
     // onConnected() drops it when the birth fails. Downlinks of this pass are handled after it.
-    const int64_t now = monotonicUs();
-    const NivaloClockReading reading = _clock.read(now);
-    const int64_t nowMs = now / 1000LL;
+    const NivaloClockReading reading = nivaloReadSystemClock();
+    const int64_t nowMs = reading.monotonicUs / 1000LL;
     _sessionMonitor.update(_sessionReady && _connection.connected(), _epoch.boot, _epoch.connection, reading.valid,
                            reading.utcMs, nowMs, _connection.lastInboundMs(), _connection.subscribedAtMs());
     if (_sessionMonitor.probeDue(nowMs))

@@ -34,6 +34,9 @@ src/
   NivaloFirmwareTrust.*  release firmware-signing public keys per environment
   NivaloServicePolicy.h  when the starter API's service starts its device or restarts the board
   NivaloMailbox.h     bounded mailbox between the sketch's task and the service
+  NivaloHandoff.*     one-slot handoff of a claimed invocation to the sketch's task
+  NivaloAckQueue.*    ACKs waiting to be sent, none ever pushed out
+  NivaloSketchFunctions.*  the starter API's arguments, replies and handler adapter
   -- Arduino --
   NivaloBuildProfile.*  the build profile as provisioning and MQTT settings
   NivaloLink*, NivaloOta.*, NivaloStatusPixel.*  bridge transport, pins, status LED
@@ -203,9 +206,9 @@ access point), comes online, reconnects and reports its health in the free
 availability heartbeat. It sends no billed messages. The console banner says
 where the credentials are: in encrypted NVS, in plain NVS, or not stored
 because the build requires encrypted NVS. In that last case a claim is refused,
-and USB identification still answers. Functions, variables, readings, events
-and OTA hooks are not in `Nivalo.h` yet. A sketch that needs them uses
-`NivaloDevice` directly.
+and USB identification still answers. Variables, readings, events and OTA
+hooks are not in `Nivalo.h` yet. A sketch that needs them uses `NivaloDevice`
+directly.
 
 - **`begin()`** starts `Serial` at 115200 (the CLI's rate) and one FreeRTOS
   task, `nivalo`, with 24 KB of stack, at priority 1 like the Arduino loop
@@ -225,9 +228,10 @@ and OTA hooks are not in `Nivalo.h` yet. A sketch that needs them uses
   the service task, about a second after a console line says so. The SDK
   avoids hangs with a generous watchdog, and it never corrupts or crosses a
   device identity.
-- **`loop()`** returns at once. Call it on every pass of the sketch's
-  `loop()`. The sketch's task never waits for the network, the USB host, flash
-  or the service.
+- **`loop()`** runs at most one function handler (see Functions) and
+  otherwise returns at once. Call it on every pass of the sketch's `loop()`.
+  The sketch's task never waits for the network, the USB host, flash or the
+  service.
 - **`connected()`** is what the service saw on its last pass: a confirmed MQTT
   session with a valid clock. Use it for display or sampling, never as
   permission to switch an output, because the session can end the moment
@@ -293,6 +297,124 @@ A request from the CLI silences the console on that port until the board
 restarts, and a USB claim does not restart it. After a claim over USB, reset
 the board to see the line on the next boot's first connection. That figure
 doesn't include the claim's own HTTPS exchange.
+
+### Functions
+
+A function is something the console can ask the device to do, for example
+switch an LED wired to GPIO4:
+
+```cpp
+#include <Nivalo.h>
+
+constexpr int ledPin = 4;
+
+NivaloReply setLight(NivaloArgs args) {
+    bool on;
+    if (!args.getBool("on", on)) return NivaloReply::fail("Expected on to be true or false");
+    digitalWrite(ledPin, on ? HIGH : LOW);
+    return NivaloReply::ok(on ? "Light on" : "Light off");
+}
+
+void setup() {
+    digitalWrite(ledPin, LOW);
+    pinMode(ledPin, OUTPUT);
+    Nivalo.function("setLight", setLight, {"Set light", NivaloDanger::Operational, R"({"on":true})"});
+    Nivalo.begin();
+}
+
+void loop() { Nivalo.loop(); }
+```
+
+- **Registering.** Call `Nivalo.function(name, handler, options)` before
+  `begin()`. The rules are `NivaloDevice::function()`'s:
+  - a function name, unique ignoring case, and at most 8 functions;
+  - a display name of 1-128 bytes of text;
+  - an argument example that is a JSON object of at most 256 bytes.
+
+  The values are copied, and a copy that can't be allocated refuses the
+  registration. `NivaloDanger` becomes the catalog's danger level.
+  `false` means the definition was refused. `begin()` then names the function
+  on the console and returns `false` without starting anything, so the
+  application's catalog is never published without a function the sketch
+  registered. After `begin()`, registrations are refused.
+- **Arguments.** `NivaloArgs` reads top-level fields with exact,
+  case-sensitive keys. It takes only an actual JSON value of the requested
+  type:
+  - `"false"`, `0` or a missing field is never a boolean;
+  - `3.0` is not an integer, and an integer outside `int32_t` fails;
+  - numbers are finite, because the command's arguments refuse anything else
+    before the claim.
+
+  A required getter that fails leaves its output unchanged. An optional one
+  takes `ifMissing` only when the key is absent, and a wrong type still fails.
+  Strings live through the handler call only, so copy what later work needs.
+  Check every value and local limit before touching hardware. A refusal,
+  `NivaloReply::fail(...)`, is reported as `handler_failed`. `JsonObjectConst`
+  handlers, validators and nested arguments remain available through
+  `NivaloDevice::function()`.
+- **Replies.** `ok`, `fail`, `unknown` and `pending` become succeeded, failed
+  (`handler_failed`), indeterminate (`execution_unknown`) and an open
+  invocation. A message accompanies the terminal ACK when it is 1-95 bytes of
+  protocol text. Otherwise (an empty string too) it's left out with a console
+  line, and the outcome stands. Without a message (`nullptr`), nothing is
+  said.
+- **Where a handler runs.** A handler runs on the sketch's task, inside
+  `Nivalo.loop()`, at most one per pass. Each command goes through these steps:
+  1. The service checks the command, prepares its arguments, journals the
+     claim, arms the invocation and offers it (`NivaloHandoff.h`). The sketch
+     can take the offer at any moment with one compare-and-swap, and the
+     service never holds it. The service goes on with its normal work: the MQTT
+     loop and keepalive, USB identification and CLI replies. It starts no other
+     command meanwhile. The claim, the prepared arguments and the armed handler
+     stay as they were offered.
+  2. `Nivalo.loop()` takes it and makes the final check in one critical
+     section, the clock lock: it reads the time and decides. Then it leaves the
+     critical section and calls the handler, with nothing in between. The
+     command's deadline is monotonic and kept in microseconds: `expiresAt`
+     converted from the clock's anchor at the claim. Each SNTP sample is handled
+     completely under the same lock the moment it arrives, in arrival order: it
+     shortens the deadline at once, trusted or not (a sample that puts UTC
+     later moves it earlier, and none moves it later), and the trust rules judge
+     it. Nothing is queued, so no sample is ever dropped. An expired deadline
+     (`expired`) or an untrusted clock (`clock_unsynced`) means the handler is
+     never called.
+  3. The sketch keeps what the handler returns. A handler must return quickly,
+     and work that takes longer returns `pending()`. Taking the invocation
+     starts a one-shot 30 s timer, which stops as soon as the handler returns
+     (`pending()` included). If it fires first, its callback, on the esp_timer
+     task and independent of the service, prints one line and restarts the
+     board, because the output would otherwise stay as the handler set it.
+     `setup()` then brings the outputs up safe, and the command reads "may have
+     run".
+  4. The service records the result in the invocation and the journal, and
+     sends it.
+
+  The service withdraws an offer only once its deadline has passed, again with
+  one compare-and-swap. That loses cleanly to a take: once the sketch has the
+  invocation, it's never timed out or run twice. A duplicate delivery is
+  answered `running`, or from the journal, and never runs again.
+
+  New credentials over USB (a provision or a claim) never replace the
+  identity under an invocation. An offer is withdrawn first (`failed`,
+  `handler_failed`: it never ran), and a running handler is waited for. The
+  CLI's request is answered once the credentials are stored, and the board
+  then restarts.
+- **Work that takes longer.** In the handler:
+  1. Save `Nivalo.functionToken()`, which is nonzero only during the handler
+     call.
+  2. Copy the validated inputs.
+  3. Start the work and return `NivaloReply::pending()`.
+
+  Later, from `loop()`, call `Nivalo.complete(token, NivaloReply::ok("Blink
+  finished"))` once, with outcome and message as one record. A zero, stale or
+  repeated token is refused, and so is a pending reply. A completion made
+  inside the handler before it returns `pending()` waits for that, and
+  `functionToken()` keeps its value until the handler returns. One made by a
+  handler that then returns a result is dropped. The device takes no other
+  command until the completion is journaled. Give the physical action a time
+  limit of its own: a reset after the claim reports "may have run" and never
+  starts the action again.
+
 ## Configuration
 
 Copy the example config in an example project:
@@ -777,6 +899,8 @@ a non-retained `heartbeat` every 600 ± 30 s with uptime, heap, RSSI and dropped
 telemetry batches. `device.shutdown()` publishes the retained `end`/`shutdown`
 and then sends DISCONNECT; if that end message could not be published it closes
 the connection without DISCONNECT, so the broker publishes the Will instead.
+After `shutdown()` the device stops observing the clock and takes no command
+until it is started again: any deadline check refuses.
 Heartbeats are free; a device needs no runtime telemetry for health. The Will
 is built in the device's own buffer, and the MQTT packet buffer (4 KiB) and
 every copied setting are checked before the boot counter advances, so a start
@@ -923,15 +1047,20 @@ downlink while PubSubClient's buffer is intact.
 | sequence below the high-water mark | `indeterminate` / `replay_suppressed` |
 | same sequence, ID, class and payload bytes | `running` while busy, else the journaled result |
 | same sequence, anything different | `failed` / `id_conflict` |
-| higher sequence while busy | dropped, not consumed |
+| higher sequence while busy, or without room for its ACKs | dropped, not consumed |
 | higher sequence | validate, check the clock, journal `claimed`, ACK `accepted`, re-check the clock and the monotonic deadline, run once, journal and ACK the result |
 
-The deadline is derived at the claim from `expiresAt` and only ever made earlier
-by later trusted synchronisations; expiry is checked on a fresh reading right
-before the effect. A `claimed` generic record found at boot becomes
-`indeterminate` / `execution_unknown`. The last terminal ACK is repeated after
-every birth and with every heartbeat from RAM (no NVS write per heartbeat). If
-the journal is missing, corrupt or cannot be written, the device accepts no
+The deadline is derived at the claim from `expiresAt` (in microseconds, from the
+clock's anchor) and only ever made earlier, by every SNTP sample as it arrives;
+expiry is checked on a fresh reading right before the effect. A `claimed`
+generic record found at boot becomes `indeterminate` / `execution_unknown`. The
+last terminal ACK is repeated after every birth and with every heartbeat from
+RAM (no NVS write per heartbeat). ACKs that can't be sent yet wait in a queue of
+six, in order (`NivaloAckQueue.h`). A full queue never pushes one out: a new
+command is consumed only while there is room for its two ACKs, the last free
+slot is kept for the active command's result, and a repeat of a queued ACK is
+sent once, by the queue. If the journal is missing, corrupt or cannot be
+written, the device accepts no
 downlinks until it is re-claimed (`device.needsReclaim()`). Envelope `firmware`
 metadata on an operation route is `invalid_command` (firmware placement).
 
@@ -1307,6 +1436,51 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
 - `nivalo_firmware_trust_tests`: every key in `src/NivaloFirmwareTrust.cpp`,
   current and previous, is an ECDSA P-256 public key the device's mbedtls
   parses, with a unique key ID;
+- `nivalo_handoff_tests`: the starter API's functions on the real executor,
+  prepared arguments, invocation, handoff, handler adapter and sampled clock,
+  against a fake platform with a durable journal, a settable clock under one
+  lock, a handler timer on a clock the test moves and a GPIO that counts its
+  writes. They check:
+  - the sketch's pass takes the final clock reading under the lock and then
+    calls the handler, after a sample that arrived after the offer shortened
+    the deadline;
+  - an expired deadline (UTC or monotonic) or an untrusted clock never calls
+    the handler;
+  - a duplicate while offered, held or done, a replay, a reset after the
+    handler ran or while offered, and stale, repeated, early or speculative
+    completions each apply the effect at most once, with each message on its
+    own invocation;
+  - the service keeps its MQTT and USB work going while an offer waits longer
+    than the keepalive, and the sketch can take the offer while the service is
+    inside that work;
+  - an offer is withdrawn only once its deadline has passed. A take that lands
+    between the service's check and its withdrawal wins, and its result stands.
+    On two threads: a forced pickup and a forced withdrawal, a take racing a
+    withdrawal at the deadline (2,000 rounds, exactly one wins each time), and
+    3,000 free-running commands that each get exactly one result and run
+    exactly when they succeed;
+  - the handler timer restarts the board at 30 s while the service is blocked
+    in a 45 s pass; `pending()` stops it; each invocation is timed from its own
+    take, and a late callback of an earlier start does nothing;
+  - a sample made while the check reads the time waits for the lock, so it's
+    stamped after that reading, never left out of it; samples are judged in
+    arrival order, so a step back after a sample near the deadline keeps the
+    clock untrusted until UTC reaches that sample again; a sample that puts UTC
+    past `expiresAt` expires the command at once; a 1 ms backward step can't
+    revive a command whose deadline a millisecond reading would have
+    stretched; and an early completion arriving between the service's step and
+    its drain stays queued and applies;
+  - an identity change withdraws an offer (never taken, `handler_failed`) and
+    waits while a handler runs;
+  - a command isn't consumed while there is no room for its ACKs (a repeat is
+    still answered), and the last free ACK slot is kept for the active
+    command's result; after shutdown a command is refused until a full start;
+    a device that failed to start and was destroyed is never reached by a
+    later sample, and an old owner's removal keeps a newer one's observer;
+  - a registration whose string copy can't be allocated is refused;
+  - arguments of the wrong type, missing, out of range or with a wrong key
+    case never reach the output;
+  - reply messages are kept or left out by the protocol's text rule;
 - `nivalo_service_tests`: when the starter API's service starts its device (not
   before provisioning is ready, never twice, temporary failures again after
   30 s across the `millis()` wrap, permanent ones only with other credentials,

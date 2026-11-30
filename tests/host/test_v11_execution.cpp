@@ -50,6 +50,7 @@ NivaloClockReading reading(JsonVariantConst spec, bool defaultValid = true)
     NivaloClockReading result;
     result.valid = spec["valid"].isNull() ? defaultValid : spec["valid"].as<bool>();
     result.utcMs = spec["now"].isNull() ? 0 : utc(spec["now"]);
+    result.utcUs = result.utcMs * 1000LL;
     result.monotonicUs = spec["elapsed"].isNull() ? MonotonicBaseUs : monotonic(spec["elapsed"]);
     return result;
 }
@@ -277,7 +278,7 @@ public:
         calls.push_back("clock");
         for (size_t i = 0; i < syncs.size(); i++)
         {
-            executor->onTrustedSync(syncs[i].first, syncs[i].second);
+            executor->onClockSample(syncs[i].first * 1000LL, syncs[i].second);
         }
         syncs.clear();
         NivaloClockReading claim = reading(clock);

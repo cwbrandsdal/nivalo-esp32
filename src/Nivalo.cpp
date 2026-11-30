@@ -4,11 +4,16 @@
 // its whole download, a CLI reply until the port takes it. So it runs on one FreeRTOS task of its
 // own, never on the sketch's: that task owns NivaloProvisioning, NivaloDevice, the serial port's
 // reads and the console, every network and flash operation and every journal write. The sketch's
-// task only reads what the service publishes.
+// task reads what the service publishes, and runs function handlers: the service hands each claimed
+// invocation over (NivaloHandoff.h), and the sketch's Nivalo.loop() takes its final clock reading
+// and calls its handler, back to back, while the service goes on with its own work. A handler that
+// does not return within its budget restarts the board from an esp_timer, whatever the service is
+// doing.
 
 #include "Nivalo.h"
 
 #include <esp_task_wdt.h>
+#include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
@@ -16,7 +21,9 @@
 #include <new>
 
 #include "NivaloBuildProfile.h"
+#include "NivaloHandoff.h"
 #include "NivaloServicePolicy.h"
+#include "NivaloSketchFunctions.h"
 
 class NivaloFacadeKey
 {
@@ -42,21 +49,62 @@ const uint16_t ServiceWatchdogSeconds = 120U;
 // The CLI's rate.
 const unsigned long SerialBaud = 115200UL;
 
+// The handoff's handler timer: one esp_timer, made once. Its callback runs on the esp_timer task.
+class HandlerTimer : public NivaloHandoffTimer
+{
+public:
+    // Only a service that never started is deleted; its timer never ran.
+    ~HandlerTimer() override
+    {
+        if (_timer != NULL) (void)esp_timer_delete(_timer);
+    }
+    bool create(esp_timer_cb_t callback, void *argument)
+    {
+        esp_timer_create_args_t args = {};
+        args.callback = callback;
+        args.arg = argument;
+        args.dispatch_method = ESP_TIMER_TASK;
+        args.name = "nivalo-handler";
+        return esp_timer_create(&args, &_timer) == ESP_OK;
+    }
+    void start(uint32_t ms) override
+    {
+        (void)esp_timer_stop(_timer);
+        (void)esp_timer_start_once(_timer, (uint64_t)ms * 1000ULL);
+    }
+    void stop() override { (void)esp_timer_stop(_timer); }
+    uint32_t nowMs() override { return (uint32_t)(esp_timer_get_time() / 1000LL); }
+
+private:
+    esp_timer_handle_t _timer = NULL;
+};
+
 class Service
 {
 public:
+    // Before the task starts: the functions registered before begin() (NULL: none), the handoff
+    // and its handler timer. False when the device could not copy them.
+    bool adopt(const NivaloSdkRegistry *functions);
+    // Before the task starts: false when the handler timer could not be made.
+    bool startHandlerTimer();
     void run();
     bool connected() const { return _connected.load(std::memory_order_acquire); }
+    NivaloHandoff &handoff() { return _handoff; }
 
 private:
+    static void onHandlerTimer(void *argument);
+    static bool identityMayChange(void *argument);
     void watch();
     void startDevice();
     void restartBoard();
     void restartAfter(uint32_t ms);
+    void applyCompletions();
     void publish();
 
     NivaloProvisioning _provisioning;
     NivaloDevice _device;
+    NivaloHandoff _handoff;
+    HandlerTimer _handlerTimer;
     // The identity of the last device start. The device keeps pointers into it (its CA text) for
     // the whole session, so this is the service's own copy, which provisioning never changes.
     NivaloRuntimeCredentials _identity;
@@ -69,6 +117,64 @@ private:
 // Set once the service task exists. Read and written on the sketch's task only.
 Service *service = NULL;
 bool serialStarted = false;
+// Functions registered before begin(), checked by the registry's own rules and kept until begin()
+// hands them to the device. Made by the first registration, freed once they are handed over.
+NivaloSdkRegistry *staged = NULL;
+// The first registration refused: begin() says which and starts nothing.
+bool registrationRefused = false;
+char refusedName[48] = {0};
+
+bool Service::adopt(const NivaloSdkRegistry *functions)
+{
+    _device.handOffInvocations(_handoff);
+    for (size_t index = 0U; functions != NULL && index < functions->functionCount(); ++index)
+    {
+        const NivaloRegisteredFunction &function = functions->functionAt(index);
+        NivaloFunctionMetadata metadata;
+        metadata.displayName = function.displayName.length() > 0U ? function.displayName.c_str() : NULL;
+        metadata.argumentExample = function.argumentExample.length() > 0U ? function.argumentExample.c_str() : NULL;
+        metadata.dangerLevel = function.dangerLevel.c_str();
+        metadata.sortOrder = function.sortOrder;
+        if (!_device.function(function.name.c_str(), function.adapter, function.sketchHandler, metadata))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Service::startHandlerTimer()
+{
+    if (!_handlerTimer.create(&Service::onHandlerTimer, this)) return false;
+    _handoff.useTimer(_handlerTimer);
+    return true;
+}
+
+// The esp_timer task, whatever the service's task is doing (a connect can block it for about 45 s).
+// A handler that has not returned keeps its output as it set it, so the board restarts, and
+// setup() brings the outputs up safe; the claimed command then reads "may have run". The console's
+// queue is the service task's, so the one line goes straight to the port.
+void Service::onHandlerTimer(void *argument)
+{
+    if (!static_cast<Service *>(argument)->_handoff.handlerOverdue()) return;
+    static const char Line[] = "Nivalo function: a handler ran past 30 s (handlers must return quickly; longer work "
+                               "returns pending()); restarting\r\n";
+    // Nothing here waits on the port, which a USB host may not be reading: the line is written only
+    // if the port takes it whole now, and gets a moment to leave.
+    const size_t length = sizeof(Line) - 1U;
+    if (Serial.availableForWrite() >= (int)length) (void)Serial.write(reinterpret_cast<const uint8_t *>(Line), length);
+    vTaskDelay(pdMS_TO_TICKS(50));
+    esp_restart();
+}
+
+// Provisioning's identity gate, on this task: USB provisioning replaces the device's identity only
+// once no invocation is offered or running. An offered one is withdrawn first; a running handler
+// returns, or its timer restarts the board. Nothing is offered between this and the commit, which
+// follow each other on this task, and the restart comes in the same pass.
+bool Service::identityMayChange(void *argument)
+{
+    return static_cast<Service *>(argument)->_handoff.readyForIdentityChange();
+}
 
 void runService(void *argument)
 {
@@ -93,11 +199,19 @@ void Service::run()
     watch();
     NivaloProvisioningConfig config;
     nivaloApplyBuildProfile(config);
+    _provisioning.setIdentityGate(&Service::identityMayChange, this);
     // A refusal (credentials need encrypted NVS, an unreadable record) is on the console. The loop
     // still answers the CLI over USB, so the board can be identified.
     (void)_provisioning.begin(config);
     for (;;)
     {
+        // Never waits: records what the sketch returned, or withdraws an offer whose deadline has
+        // passed. An offer stays takeable through everything below; what the sketch's step reads
+        // stays as it was offered (NivaloHandoff.h).
+        _handoff.service();
+        if (nivaloTakeOmittedReplyMessage())
+            _log.line(NIVALO_LOG_WARNING,
+                      "function: a reply's message was left out (it must be 1-95 bytes of text); the outcome stands");
         (void)esp_task_wdt_reset();
         _provisioning.loop();
         switch (_policy.next(_provisioning.ready(),
@@ -113,7 +227,11 @@ void Service::run()
         case NivaloServicePolicy::WAIT:
             break;
         }
-        if (_policy.running()) _device.loop();
+        if (_policy.running())
+        {
+            applyCompletions();
+            _device.loop();
+        }
         publish();
         // Blocks until the next tick, so the idle task (watched on the ESP32 and S3) and, on the C3,
         // the sketch's task run in between.
@@ -165,6 +283,19 @@ void Service::restartAfter(uint32_t ms)
     ESP.restart();
 }
 
+// What the sketch's Nivalo.complete() queued: applied only to its own invocation, still PENDING,
+// with its message first. The device's completion mailbox takes it, and loop() journals it.
+void Service::applyCompletions()
+{
+    NivaloHandoffCompletion completion;
+    while (_handoff.takeCompletion(&completion))
+    {
+        if (!_handoff.completionApplies(completion)) continue;
+        if (completion.message[0] != '\0') (void)_device.setFunctionMessage(completion.message);
+        (void)_device.completeFunction(completion.token, completion.outcome);
+    }
+}
+
 void Service::publish()
 {
     const bool connected = _policy.running() && _device.session().confirmed && _device.clockValid();
@@ -188,7 +319,38 @@ void reportStartFailure(const char *what)
     console.line(NIVALO_LOG_ERROR, "start: %s; nothing was started, and Nivalo.begin() can be called again", what);
     console.service();
 }
+
+void reportRefusedFunction()
+{
+    NivaloConsole console;
+    console.configure(NivaloLogConfig());
+    console.line(NIVALO_LOG_ERROR,
+                 "start: function \"%s\" was refused (its name, display name, example or danger level is not valid, "
+                 "the name is taken, or there are more than 8 functions); nothing was started",
+                 refusedName);
+    console.service();
+}
 } // namespace
+
+bool NivaloClass::function(const char *name, NivaloHandler handler, NivaloFunctionOptions options)
+{
+    // Registrations are frozen once the service runs.
+    if (service != NULL) return false;
+    if (staged == NULL) staged = new (std::nothrow) NivaloSdkRegistry();
+    NivaloFunctionMetadata metadata;
+    metadata.displayName = options.displayName;
+    metadata.argumentExample = options.argumentExample;
+    metadata.dangerLevel = nivaloDangerLevel(options.danger);
+    const bool added = staged != NULL && handler != NULL &&
+                       staged->addSketchFunction(name, nivaloCallSketchHandler, NivaloSketchAccess::opaque(handler),
+                                                 metadata);
+    if (!added && !registrationRefused)
+    {
+        registrationRefused = true;
+        snprintf(refusedName, sizeof(refusedName), "%s", name != NULL ? name : "(no name)");
+    }
+    return added;
+}
 
 bool NivaloClass::begin()
 {
@@ -198,6 +360,12 @@ bool NivaloClass::begin()
         Serial.begin(SerialBaud);
         serialStarted = true;
     }
+    // The application's catalog is never published without a function the sketch registered.
+    if (registrationRefused)
+    {
+        reportRefusedFunction();
+        return false;
+    }
     // The service's own block is checked. A member's allocation that fails while it is built
     // (WiFiClientSecure's TLS context uses a throwing new) restarts the board, which is the
     // recovery for a resource failure at boot (README, "Starter API").
@@ -205,6 +373,19 @@ bool NivaloClass::begin()
     if (created == NULL)
     {
         reportStartFailure("not enough memory for the service");
+        return false;
+    }
+    if (!created->adopt(staged))
+    {
+        delete created;
+        reportStartFailure("not enough memory for the functions");
+        return false;
+    }
+    // Made once and never deleted, like the service itself.
+    if (!created->startHandlerTimer())
+    {
+        delete created;
+        reportStartFailure("not enough memory for the handler timer");
         return false;
     }
     TaskHandle_t task = NULL;
@@ -216,12 +397,27 @@ bool NivaloClass::begin()
         return false;
     }
     service = created;
+    delete staged;
+    staged = NULL;
     return true;
 }
 
 void NivaloClass::loop()
 {
-    // Nothing reaches the sketch from the service yet: its work runs on its own task.
+    // At most one handler call per pass; nothing here waits for the service.
+    if (service != NULL) (void)service->handoff().runOffered();
+}
+
+uint32_t NivaloClass::functionToken() const
+{
+    return service != NULL ? service->handoff().callToken() : 0U;
+}
+
+bool NivaloClass::complete(uint32_t token, NivaloReply reply)
+{
+    if (service == NULL) return false;
+    if (NivaloSketchAccess::messageOmitted(reply)) nivaloNoteOmittedReplyMessage();
+    return service->handoff().complete(token, NivaloSketchAccess::outcome(reply), NivaloSketchAccess::message(reply));
 }
 
 bool NivaloClass::connected() const

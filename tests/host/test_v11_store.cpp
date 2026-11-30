@@ -42,6 +42,7 @@ public:
         NivaloClockReading reading;
         reading.valid = true;
         nivaloParseUtc("2026-11-24T12:00:30Z", &reading.utcMs);
+        reading.utcUs = reading.utcMs * 1000LL;
         reading.monotonicUs = 5000000000LL;
         return reading;
     }
