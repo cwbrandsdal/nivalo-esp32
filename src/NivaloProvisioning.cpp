@@ -832,8 +832,7 @@ void NivaloProvisioning::sendCliResponse(const char *schema, const String &reque
             response["hardwareId"] = hardwareId();
         }
     }
-    serializeJson(response, *_cliSerial);
-    _cliSerial->write('\n');
+    writeCliReply(response);
 }
 
 void NivaloProvisioning::sendCliClaimResponse(const String &requestId, bool ok)
@@ -858,9 +857,17 @@ void NivaloProvisioning::sendCliClaimResponse(const String &requestId, bool ok)
             response["deviceId"] = _credentials.deviceId;
         }
     }
-    serializeJson(response, *_cliSerial);
-    _cliSerial->write('\n');
+    writeCliReply(response);
     _cliSerial->flush();
+}
+
+void NivaloProvisioning::writeCliReply(JsonVariantConst response)
+{
+    // Every reply answers a request, so the console already writes nothing to this port
+    // (NivaloConsoleQueue.h); said once more here, as a cut reply leaves the line open for the next.
+    nivaloConsoleCliStarted(_cliSerial);
+    if (!_cliReplies.write(*_cliSerial, response))
+        _log.line(NIVALO_LOG_WARNING, "USB: a reply to the CLI was cut short; the next one starts on a new line");
 }
 
 void NivaloProvisioning::failCliClaim()
