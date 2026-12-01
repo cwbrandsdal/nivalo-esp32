@@ -117,15 +117,35 @@ static bool constantTimeEqual(const String &left, const String &right)
     return difference == 0U;
 }
 
-// The reads are main's (NivaloProvisioningStoreCore.h); the console reports only the flags they
-// set, and what follows is decided as before.
+// The reads are main's but for the selection rule (NivaloProvisioningStoreCore.h); the console
+// reports only the flags they set, one line at most.
 bool NivaloProvisioningStore::load(NivaloRuntimeCredentials &credentials)
 {
     const bool loaded = _core.load(credentials);
-    if (_core._loadedUnparsed && _console != NULL)
+    if (_console == NULL) return loaded;
+    if (_core._loadedUnparsed)
         _console->line(NIVALO_LOG_ERROR, "storage: the saved credentials (%s) could not be parsed, so this start has none",
                        _core._loadedSlot);
+    // Each line fits one console line (126 bytes with its prefix).
+    else if (_core._unusedSlots == NivaloProvisioningStoreCore<Preferences>::SELECTOR_MISSING)
+        _console->line(NIVALO_LOG_ERROR,
+                       "storage: saved credentials unused: slot selector missing or unreadable; claim again or provision "
+                       "over USB");
+    else if (_core._unusedSlots == NivaloProvisioningStoreCore<Preferences>::SELECTOR_INVALID)
+        _console->line(NIVALO_LOG_ERROR,
+                       "storage: saved credentials unused: slot selector is not A or B; claim again or provision over USB");
+    else if (_core._unusedSlots == NivaloProvisioningStoreCore<Preferences>::SELECTED_SLOT_MISSING)
+        _console->line(NIVALO_LOG_ERROR,
+                       "storage: no credentials: selected %s is missing or unreadable; claim again or provision over USB",
+                       _core._loadedSlot);
     return loaded;
+}
+bool NivaloProvisioningStore::commit(const NivaloRuntimeCredentials &credentials)
+{
+    const bool committed = _core.commit(credentials);
+    if (_core._commitSelectorUnreadable && _console != NULL)
+        _console->line(NIVALO_LOG_ERROR, "storage: slot selector unreadable, so the new credentials were not written");
+    return committed;
 }
 bool NivaloProvisioningStore::loadCliStaged(NivaloRuntimeCredentials &credentials)
 {

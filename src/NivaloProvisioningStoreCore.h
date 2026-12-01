@@ -2,10 +2,12 @@
 #define NIVALO_PROVISIONING_STORE_CORE_H
 
 // What NivaloProvisioning reads and writes in NVS, and the operations begin() and USB
-// provisioning recovery run on it: the code of nivalo-esp32 main at 15a7fbd, unchanged, as
-// templates over the Preferences type. The device instantiates them with Arduino Preferences; the
-// host tests instantiate the same code with a model of it and compare it, NVS call for NVS call,
-// with a copy of main (tests/host/main_15a7fbd_provisioning.h).
+// provisioning recovery run on it: the code of nivalo-esp32 main at 15a7fbd, as templates over the
+// Preferences type. The device instantiates them with Arduino Preferences; the host tests
+// instantiate the same code with a model of it and compare it, NVS call for NVS call, with a copy
+// of main (tests/host/main_15a7fbd_provisioning.h). Deliberate changes (issue #44): load() uses a
+// saved slot only when the selector names it, never slot A by default, and commit() writes no slot
+// when the selector is there but can't be read (see both).
 
 #include <new>
 #include <nvs.h>
@@ -28,6 +30,9 @@
 #include "NivaloSessionEnvironment.h"
 
 static const char NivaloCliStageTombstone[] = "superseded";
+// The default commit() reads the selector with: never a stored selector (commit() writes only A or
+// B), so getting it back means the read returned nothing.
+static const char NivaloSelectorUnread[] = "<unread>";
 static const char NivaloPendingClaimTombstone[] = "superseded";
 // The device's pending claim key. Firmware before it used "pending" and never reads this one, so it
 // cannot resend an attempt made for another environment after a downgrade.
@@ -64,6 +69,24 @@ inline NivaloStoreRead nivaloReadNvsString(const char *space, const char *key, S
     return result;
 }
 
+// Whether key holds a non-empty string, without copying it out (a credential slot's text is
+// secret): OK when it does; MISSING when it holds nothing, which is also how NVS reads an entry it
+// erased after a failed CRC check; UNREADABLE when the namespace or the lookup fails. Native, so a
+// missing key logs nothing.
+inline NivaloStoreRead nivaloNvsStringPresent(const char *space, const char *key)
+{
+    nvs_handle_t handle = 0;
+    const esp_err_t opened = nvs_open(space, NVS_READONLY, &handle);
+    if (opened != ESP_OK) return opened == ESP_ERR_NVS_NOT_FOUND ? NIVALO_STORE_MISSING : NIVALO_STORE_UNREADABLE;
+    size_t length = 0U;
+    const esp_err_t lookup = nvs_get_str(handle, key, NULL, &length);
+    nvs_close(handle);
+    if (lookup == ESP_ERR_NVS_NOT_FOUND) return NIVALO_STORE_MISSING;
+    if (lookup != ESP_OK) return NIVALO_STORE_UNREADABLE;
+    // The length counts the terminating NUL.
+    return length > 1U ? NIVALO_STORE_OK : NIVALO_STORE_MISSING;
+}
+
 // Whether Preferences actually writes encrypted NVS. The flash-encryption eFuse alone says
 // nothing about it: NVS is never flash-encrypted, it needs NVS encryption with an nvs_keys
 // partition, which the Arduino-ESP32 2.0.17 prebuilt SDK does not enable.
@@ -95,28 +118,78 @@ public:
     }
     bool storageProtected() const { return _protected; }
 
+    // Why the last load() used no saved credentials although some are saved, for reporting only.
+    enum UnusedSlots
+    {
+        SLOTS_USED_OR_NONE_SAVED = 0,
+        // A slot holds something, but the selector is missing (or empty, or unreadable).
+        SELECTOR_MISSING,
+        // A slot holds something, but the selector is neither A nor B.
+        SELECTOR_INVALID,
+        // The selector names a slot that holds nothing or can't be read.
+        SELECTED_SLOT_MISSING
+    };
+
     // For reporting only, set from what the last load() and loadCliStaged() already hold (no
     // copy, no second read): the slot load() read and whether it held text that did not parse,
-    // and whether the USB stage held text that is neither a stage nor its tombstone.
+    // why it used no slot, and whether the USB stage held text that is neither a stage nor its
+    // tombstone.
     const char *_loadedSlot = "slotA";
     bool _loadedUnparsed = false;
+    UnusedSlots _unusedSlots = SLOTS_USED_OR_NONE_SAVED;
     bool _cliStageUnparsed = false;
+    // The last commit() wrote nothing because the selector is there but couldn't be read.
+    bool _commitSelectorUnreadable = false;
 
+    // The selector is the commit point: commit() switches it only once the new slot reads back, so
+    // the slot it names is the current one, and only that slot is used. Without a selector this
+    // start can read as A or B (missing, which is also how NVS reads an entry it erased after a
+    // failed CRC check; unreadable; or another value) neither slot is proven current: the other
+    // could be older, or newer and never committed. So neither is used, whatever they hold, and the
+    // board starts as one without credentials (a pending claim continues; otherwise setup opens)
+    // rather than connecting with credentials that may be stale. Nothing is erased: a claim or a
+    // USB provision commits again and writes a selector. (main 15a7fbd read slot A then.)
     bool load(NivaloRuntimeCredentials &credentials)
     {
         _loadedUnparsed = false;
+        _unusedSlots = SLOTS_USED_OR_NONE_SAVED;
         if (!_opened) return false;
-        String active = _preferences.getString("active", "A");
-        String value = _preferences.getString(active == "B" ? "slotB" : "slotA", "");
-        const bool loaded = value.length() > 0U && NivaloCredentialRecords::parseCredentials(value, credentials);
+        const String active = _preferences.getString("active", "");
+        if (active != "A" && active != "B")
+        {
+            // A fresh or erased board has neither slot: nothing to report.
+            const bool saved = nivaloNvsStringPresent("nivalo-prov", "slotA") != NIVALO_STORE_MISSING ||
+                               nivaloNvsStringPresent("nivalo-prov", "slotB") != NIVALO_STORE_MISSING;
+            if (saved) _unusedSlots = active.length() == 0U ? SELECTOR_MISSING : SELECTOR_INVALID;
+            return false;
+        }
         _loadedSlot = active == "B" ? "slotB" : "slotA";
+        String value = _preferences.getString(_loadedSlot, "");
+        const bool loaded = value.length() > 0U && NivaloCredentialRecords::parseCredentials(value, credentials);
         _loadedUnparsed = !loaded && value.length() > 0U;
+        if (value.length() == 0U) _unusedSlots = SELECTED_SLOT_MISSING;
         return loaded;
     }
+    // main's commit: the slot the selector doesn't name is written and read back, then the selector
+    // switches to it. One change: a selector that is there but can't be read may name either slot,
+    // so writing "the other one" could overwrite the live credentials, and a reset before the
+    // selector write would leave the replacement looking committed. Then nothing is written and the
+    // commit fails. A missing selector (a fresh or erased board, or an entry NVS erased after a failed
+    // CRC check) is main's A, as before.
     bool commit(const NivaloRuntimeCredentials &credentials)
     {
+        _commitSelectorUnreadable = false;
         if (!_opened || !credentials.valid()) return false;
-        String current = _preferences.getString("active", "A");
+        String current = _preferences.getString("active", NivaloSelectorUnread);
+        if (current == NivaloSelectorUnread)
+        {
+            if (nivaloNvsStringPresent("nivalo-prov", "active") != NIVALO_STORE_MISSING)
+            {
+                _commitSelectorUnreadable = true;
+                return false;
+            }
+            current = "A";
+        }
         const char *next = current == "A" ? "B" : "A";
         const char *key = next[0] == 'B' ? "slotB" : "slotA";
         String encoded = NivaloCredentialRecords::serializeCredentials(credentials);
