@@ -20,7 +20,10 @@ from board_pack import (  # noqa: E402
     COMPONENTS,
     DESCRIPTOR_FILE,
     EXTENSION_MAGIC,
+    PROFILES,
     BoardPackError,
+    check_ota_selector,
+    check_partition_table,
     compose_bytes,
     descriptor_for,
     encode_descriptor,
@@ -28,7 +31,8 @@ from board_pack import (  # noqa: E402
 )
 from inspect_firmware_image import DESCRIPTOR_MAGIC, fnv1a  # noqa: E402
 
-PACK = ROOT / "board-packs" / "featheresp32-r1"
+FEATHER_ID = "featheresp32-r1"
+PACK = ROOT / "board-packs" / FEATHER_ID
 PRODUCT = b"00000000-0000-4000-8000-000000000001"
 ENVIRONMENT_CODES = {"developer": 0, "staging": 1, "production": 2}
 
@@ -90,15 +94,15 @@ class BoardPackTest(unittest.TestCase):
 
         file = dict(COMPONENTS)[name]
         (pack / file).write_bytes(data)
-        descriptor, components, _ = load_pack(PACK)
+        descriptor, components, _ = load_pack(PACK, FEATHER_ID)
         components[name] = data
         (pack / DESCRIPTOR_FILE).write_bytes(encode_descriptor(descriptor_for(components, descriptor["source"])))
 
     def test_composes_the_exact_app_with_everything_else_erased(self) -> None:
         for environment in ("staging", "production"):
             app = app_for(environment)
-            merged, summary = compose_bytes(PACK, app, environment)
-            _, components, _ = load_pack(PACK)
+            merged, summary = compose_bytes(PACK, app, environment, pack_id=FEATHER_ID)
+            _, components, _ = load_pack(PACK, FEATHER_ID)
             self.assertEqual(merged[0x10000:], app)
             self.assertEqual(merged[0x1000 : 0x1000 + len(components["bootloader"])], components["bootloader"])
             self.assertEqual(merged[0x8000:0x8C00], components["partition-table"])
@@ -112,7 +116,7 @@ class BoardPackTest(unittest.TestCase):
     def test_refuses_an_app_for_the_other_environment(self) -> None:
         for built, target in (("staging", "production"), ("production", "staging")):
             with self.assertRaisesRegex(BoardPackError, f"built for {built}, not {target}"):
-                compose_bytes(PACK, app_for(built), target)
+                compose_bytes(PACK, app_for(built), target, pack_id=FEATHER_ID)
 
     def test_refuses_sketch_data_that_spoofs_an_environment(self) -> None:
         # The environment comes only from the SDK's one descriptor, never from other bytes: not from
@@ -124,21 +128,21 @@ class BoardPackTest(unittest.TestCase):
             (make_app(image_descriptor() + image_descriptor(environment="production")), "magic 2 times"),
         ):
             with self.assertRaisesRegex(BoardPackError, reason):
-                compose_bytes(PACK, app, "production")
+                compose_bytes(PACK, app, "production", pack_id=FEATHER_ID)
 
     def test_refuses_a_developer_profile_app(self) -> None:
         with self.assertRaisesRegex(BoardPackError, "developer profile"):
-            compose_bytes(PACK, app_for("developer"), "staging")
+            compose_bytes(PACK, app_for("developer"), "staging", pack_id=FEATHER_ID)
 
     def test_refuses_an_app_for_another_board_profile(self) -> None:
         # nodemcu-32s: the Feather's chip, product and layout, but no board profile.
         for board, shown in ((b"", "(none)"), (b"esp32-s3-devkitc-1", "esp32-s3-devkitc-1"), (b"featheresp32x", "featheresp32x")):
             with self.assertRaisesRegex(BoardPackError, f"board profile {re.escape(shown)}, not featheresp32"):
-                compose_bytes(PACK, app_for("staging", board=board), "staging")
+                compose_bytes(PACK, app_for("staging", board=board), "staging", pack_id=FEATHER_ID)
 
     def test_refuses_the_browser_evaluation_app(self) -> None:
         with self.assertRaisesRegex(BoardPackError, "browser-evaluation image"):
-            compose_bytes(PACK, app_for("staging", kind=1), "staging")
+            compose_bytes(PACK, app_for("staging", kind=1), "staging", pack_id=FEATHER_ID)
 
     def test_refuses_an_invalid_descriptor_extension(self) -> None:
         valid = image_descriptor()
@@ -152,11 +156,11 @@ class BoardPackTest(unittest.TestCase):
             (image_descriptor(board=b"Feather ESP32"), "invalid field"),
         ):
             with self.assertRaisesRegex(BoardPackError, reason):
-                compose_bytes(PACK, make_app(descriptor), "staging")
+                compose_bytes(PACK, make_app(descriptor), "staging", pack_id=FEATHER_ID)
 
     def test_refuses_a_usb_only_app(self) -> None:
         with self.assertRaisesRegex(BoardPackError, "USB-only"):
-            compose_bytes(PACK, app_for("staging", product=b"", security_version=0), "staging")
+            compose_bytes(PACK, app_for("staging", product=b"", security_version=0), "staging", pack_id=FEATHER_ID)
 
     def test_refuses_an_app_for_another_chip_flash_size_or_slot(self) -> None:
         for app, reason in (
@@ -165,7 +169,24 @@ class BoardPackTest(unittest.TestCase):
             (make_app(image_descriptor() + bytes(0x140000)), "OTA slot"),
         ):
             with self.assertRaisesRegex(BoardPackError, reason):
-                compose_bytes(PACK, app, "staging")
+                compose_bytes(PACK, app, "staging", pack_id=FEATHER_ID)
+
+    def test_refuses_a_pack_under_another_packs_name(self) -> None:
+        # The C3 pack copied to the S3 pack's path: the caller expects the S3 pack, so it is refused
+        # before anything in it is used, and a C3 app never composes there.
+        swapped = Path(tempfile.mkdtemp(dir=self.work)) / "esp32-s3-devkitc-1-r1"
+        shutil.copytree(ROOT / "board-packs" / "esp32-c3-devkitm-1-r1", swapped)
+        app = app_for("staging", chip_id=0x0005, size_byte=0x2F, board=b"esp32-c3-devkitm-1")
+        for expected in ("esp32-s3-devkitc-1-r1", FEATHER_ID):
+            with self.assertRaisesRegex(BoardPackError, "pinned"):
+                compose_bytes(swapped, app, "staging", pack_id=expected)
+        # The real pack under the wrong expectation, and an unknown pack ID, are refused too.
+        with self.assertRaisesRegex(BoardPackError, "pinned"):
+            load_pack(PACK, "esp32-c3-devkitm-1-r1")
+        with self.assertRaisesRegex(BoardPackError, "not a released board pack"):
+            load_pack(PACK, "featheresp32-r2")
+        # The same copy under its own expectation composes: the bytes are the C3 pack's.
+        compose_bytes(swapped, app, "staging", pack_id="esp32-c3-devkitm-1-r1")
 
     def test_refuses_a_component_that_does_not_match_its_hash(self) -> None:
         pack = self.copy_pack()
@@ -173,7 +194,7 @@ class BoardPackTest(unittest.TestCase):
         bootloader[100] ^= 1
         (pack / "bootloader.bin").write_bytes(bytes(bootloader))
         with self.assertRaisesRegex(BoardPackError, "descriptor"):
-            load_pack(pack)
+            load_pack(pack, FEATHER_ID)
 
     def test_refuses_a_descriptor_that_widens_the_reviewed_profile(self) -> None:
         original = (PACK / DESCRIPTOR_FILE).read_text(encoding="ascii")
@@ -182,7 +203,7 @@ class BoardPackTest(unittest.TestCase):
             self.assertIn(old, original)
             (pack / DESCRIPTOR_FILE).write_text(original.replace(old, new, 1), encoding="ascii", newline="\n")
             with self.assertRaises(BoardPackError):
-                load_pack(pack)
+                load_pack(pack, FEATHER_ID)
 
     def test_refuses_a_rehashed_partition_table_with_another_layout(self) -> None:
         pack = self.copy_pack()
@@ -190,8 +211,10 @@ class BoardPackTest(unittest.TestCase):
         table[0x48:0x4C] = (0x180000).to_bytes(4, "little")  # app0, the third entry, grows past app1
         table[0xD0:0xE0] = hashlib.md5(bytes(table[:0xC0])).digest()
         self.rewrite(pack, "partition-table", bytes(table))
+        with self.assertRaisesRegex(BoardPackError, "pinned"):
+            load_pack(pack, FEATHER_ID)
         with self.assertRaisesRegex(BoardPackError, "reviewed layout"):
-            load_pack(pack)
+            check_partition_table(bytes(table), PROFILES[FEATHER_ID])
 
     def test_refuses_a_rehashed_ota_selector_that_boots_the_second_slot(self) -> None:
         pack = self.copy_pack()
@@ -199,8 +222,10 @@ class BoardPackTest(unittest.TestCase):
         selector[0:4] = (2).to_bytes(4, "little")
         selector[28:32] = zlib.crc32(bytes(selector[0:4]), 0xFFFFFFFF).to_bytes(4, "little")
         self.rewrite(pack, "ota-selector", bytes(selector))
+        with self.assertRaisesRegex(BoardPackError, "pinned"):
+            load_pack(pack, FEATHER_ID)
         with self.assertRaisesRegex(BoardPackError, "first slot"):
-            load_pack(pack)
+            check_ota_selector(bytes(selector), PROFILES[FEATHER_ID])
 
 
 # The S3 and C3 packs: their own chip, flash size, slot and board profile, and the bootloader at 0x0.
@@ -217,8 +242,8 @@ class KitPackTest(unittest.TestCase):
             pack = ROOT / "board-packs" / pack_id
             for environment in ("staging", "production"):
                 app = app_for(environment, chip_id=chip, size_byte=size, board=board)
-                merged, _ = compose_bytes(pack, app, environment)
-                _, components, _ = load_pack(pack)
+                merged, _ = compose_bytes(pack, app, environment, pack_id=pack_id)
+                _, components, _ = load_pack(pack, pack_id)
                 bootloader = components["bootloader"]
                 self.assertEqual(merged[: len(bootloader)], bootloader, pack_id)
                 self.assertEqual(set(merged[len(bootloader) : 0x8000]), {0xFF}, pack_id)
@@ -238,16 +263,30 @@ class KitPackTest(unittest.TestCase):
                 (app_for("staging", chip_id=chip, size_byte=size, board=b""), r"board profile \(none\)"),
             ):
                 with self.assertRaisesRegex(BoardPackError, reason, msg=pack_id):
-                    compose_bytes(pack, app, "staging")
+                    compose_bytes(pack, app, "staging", pack_id=pack_id)
 
     def test_takes_an_app_up_to_its_own_slot_only(self) -> None:
         for pack_id, chip, size, board, slot in KITS:
             pack = ROOT / "board-packs" / pack_id
-            fits = make_app(image_descriptor(board=board) + bytes(slot - 4096), chip_id=chip, size_byte=size)
-            compose_bytes(pack, fits, "staging")
-            too_big = make_app(image_descriptor(board=board) + bytes(slot), chip_id=chip, size_byte=size)
+            # An image that fills the slot exactly composes; 16 bytes more (the next valid image
+            # length) is refused.
+            exact = app_of_length(slot, chip, size, board)
+            merged, summary = compose_bytes(pack, exact, "staging", pack_id=pack_id)
+            self.assertEqual((len(exact), summary["applicationLength"], len(merged)), (slot, slot, 0x10000 + slot), pack_id)
+            over = app_of_length(slot + 16, chip, size, board)
             with self.assertRaisesRegex(BoardPackError, "OTA slot", msg=pack_id):
-                compose_bytes(pack, too_big, "staging")
+                compose_bytes(pack, over, "staging", pack_id=pack_id)
+
+
+def app_of_length(length: int, chip: int, size: int, board: bytes) -> bytes:
+    """A one-segment staging application of exactly length bytes (a multiple of 16): 24 header bytes,
+    8 for the segment header, the payload, 15 padding bytes, the checksum and the SHA-256 take 80
+    bytes besides a payload whose length is a multiple of 16."""
+
+    descriptor = image_descriptor(board=board)
+    app = make_app(descriptor + bytes(length - 80 - len(descriptor)), chip_id=chip, size_byte=size)
+    assert len(app) == length, (len(app), length)
+    return app
 
 
 if __name__ == "__main__":

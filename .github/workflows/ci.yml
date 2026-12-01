@@ -114,7 +114,7 @@ jobs:
         run: |
           framework="$HOME/.platformio/packages/framework-arduinoespressif32"
           refused() {
-            if output="$(python scripts/board_pack.py verify "$1" --build "$2" --environment "$3" 2>&1)"; then return 1; fi
+            if output="$(python scripts/board_pack.py verify "$1" --pack-id "$(basename "$1")" --build "$2" --environment "$3" 2>&1)"; then return 1; fi
             grep -qF "$4" <<<"$output"
           }
           pack=board-packs/featheresp32-r1
@@ -127,8 +127,8 @@ jobs:
           python scripts/board_pack.py create --pack featheresp32-r1 --build "$production" --framework "$framework" \
             --output "$RUNNER_TEMP/featheresp32-r1"
           diff -r "$pack" "$RUNNER_TEMP/featheresp32-r1"
-          python scripts/board_pack.py verify "$pack" --build "$production" --environment production
-          python scripts/board_pack.py verify "$pack" --build "$staging" --environment staging
+          python scripts/board_pack.py verify "$pack" --pack-id featheresp32-r1 --build "$production" --environment production
+          python scripts/board_pack.py verify "$pack" --pack-id featheresp32-r1 --build "$staging" --environment staging
           refused "$pack" "$production" staging "was built for production, not staging"
           refused "$pack" "$staging" production "was built for staging, not production"
           refused "$pack" examples/Esp32Only/.pio/build/featheresp32-production production "board profile (none), not featheresp32"
@@ -141,6 +141,6 @@ jobs:
             python scripts/render_template.py --output "$project" --sdk-path "$GITHUB_WORKSPACE" --board "$board" \
               --environment production --product-id 00000000-0000-4000-8000-000000000003 --security-version 1 --firmware-version 1.0.0
             pio run --project-dir "$project"
-            python scripts/board_pack.py verify "$pack" --build "$project/.pio/build/$board" --environment production
+            python scripts/board_pack.py verify "$pack" --pack-id "$board-r1" --build "$project/.pio/build/$board" --environment production
             refused "$pack" "$project/.pio/build/$board" staging "was built for production, not staging"
           done

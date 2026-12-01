@@ -8,8 +8,8 @@ platform composes a USB install image from the pack and the exact signed OTA app
 no PlatformIO or Python of its own; `compose` here is the reference for that composition.
 
   python scripts/board_pack.py create --pack featheresp32-r1 --build <.pio/build/featheresp32> --framework <framework dir> --output <dir>
-  python scripts/board_pack.py verify board-packs/featheresp32-r1 [--build <.pio/build/env> | --app firmware.bin] [--environment staging]
-  python scripts/board_pack.py compose board-packs/featheresp32-r1 --app firmware.bin --environment staging --output merged.bin
+  python scripts/board_pack.py verify board-packs/featheresp32-r1 --pack-id featheresp32-r1 [--build <.pio/build/env> | --app firmware.bin] [--environment staging]
+  python scripts/board_pack.py compose board-packs/featheresp32-r1 --pack-id featheresp32-r1 --app firmware.bin --environment staging --output merged.bin
 
 This tool never signs, uploads or writes to a device.
 """
@@ -61,8 +61,6 @@ EXTENSION_KINDS = {0: "application", 1: "browser-evaluation"}
 # sourcePartitions and templateEnvironment say which template build makes the pack (create).
 FEATHER = {
     "packId": "featheresp32-r1",
-    # The released pack: a pack ID's bytes never change (docs/board-packs.md, "Releases").
-    "descriptorSha256": "206ac52e2b3f678ce01cbf75f84c181fe810cd3199ccf498d7f6a81d55a24938",
     "board": {"id": "featheresp32", "description": "Adafruit HUZZAH32 ESP32 Feather, original ESP32, 4 MiB flash"},
     "chip": {"family": "ESP32", "imageChipId": 0, "variants": ["ESP32-D0WD", "ESP32-D0WDQ6", "ESP32-D0WD-V3"]},
     "flash": {"sizeBytes": 4 * 1024 * 1024, "imageSizeCode": 2},
@@ -100,7 +98,6 @@ FEATHER = {
 # headers don't enforce them, so the installer checks the revision the chip reports.
 ESP32_S3_DEVKITC_1 = {
     "packId": "esp32-s3-devkitc-1-r1",
-    "descriptorSha256": "412b24e26b1fc4af372cfad3d2a6a830a5adea4af9e4d225b20bdb699b0887e2",
     "board": {
         "id": "esp32-s3-devkitc-1",
         "description": "Espressif ESP32-S3-DevKitC-1-N8, ESP32-S3-WROOM-1-N8 module, 8 MiB flash, no PSRAM",
@@ -144,7 +141,6 @@ ESP32_S3_DEVKITC_1 = {
 # REV_MAX_FULL 199), which the image headers don't enforce: the installer checks it.
 ESP32_C3_DEVKITM_1 = {
     "packId": "esp32-c3-devkitm-1-r1",
-    "descriptorSha256": "4116a11db5831150f239b9f8d2d42081372205461bd85cf8f04406bd5c09ce48",
     "board": {
         "id": "esp32-c3-devkitm-1",
         "description": "Espressif ESP32-C3-DevKitM-1, ESP32-C3-MINI-1 module (ESP32-C3FN4), 4 MiB in-package flash",
@@ -184,6 +180,14 @@ ESP32_C3_DEVKITM_1 = {
     "templateEnvironment": "esp32-c3-devkitm-1",
 }
 PROFILES = {profile["packId"]: profile for profile in (FEATHER, ESP32_S3_DEVKITC_1, ESP32_C3_DEVKITM_1)}
+# The released packs: each pack ID and the SHA-256 of its board-pack.json, which pins every
+# component (docs/board-packs.md, "Releases"). A caller names the pack it expects, and only a
+# descriptor with exactly that pack's digest is read: never one that names itself.
+PINNED_PACKS = {
+    "featheresp32-r1": "206ac52e2b3f678ce01cbf75f84c181fe810cd3199ccf498d7f6a81d55a24938",
+    "esp32-s3-devkitc-1-r1": "412b24e26b1fc4af372cfad3d2a6a830a5adea4af9e4d225b20bdb699b0887e2",
+    "esp32-c3-devkitm-1-r1": "4116a11db5831150f239b9f8d2d42081372205461bd85cf8f04406bd5c09ce48",
+}
 COMPONENTS = (("bootloader", "bootloader.bin"), ("partition-table", "partitions.bin"), ("ota-selector", "otadata.bin"))
 SOURCE_KEYS = ["framework", "partitions", "platform", "template"]
 
@@ -327,14 +331,21 @@ def encode_descriptor(descriptor: dict[str, Any]) -> bytes:
     return (json.dumps(descriptor, indent=2, ensure_ascii=True) + "\n").encode("ascii")
 
 
-def load_pack(directory: Path) -> tuple[dict[str, Any], dict[str, bytes], str]:
-    """The pack's descriptor and components, each checked against the reviewed profile and its hash."""
+def load_pack(directory: Path, pack_id: str) -> tuple[dict[str, Any], dict[str, bytes], str]:
+    """The pack the caller expects (pack_id), from directory: its descriptor's digest must be that
+    pack's pinned one before anything else is read; then its components and structure are checked
+    against the pack's reviewed profile."""
 
+    pinned = PINNED_PACKS.get(pack_id)
+    if pinned is None:
+        raise BoardPackError(f"{pack_id} is not a released board pack")
     raw = (directory / DESCRIPTOR_FILE).read_bytes()
+    if sha256_hex(raw) != pinned:
+        raise BoardPackError(f"{directory} does not hold {pack_id}: its descriptor is not that pack's pinned one")
     descriptor = json.loads(raw)
-    profile = PROFILES.get(descriptor.get("packId") if isinstance(descriptor, dict) else None)
-    if profile is None:
-        raise BoardPackError("the descriptor names no reviewed board pack")
+    profile = PROFILES[pack_id]
+    if not isinstance(descriptor, dict) or descriptor.get("packId") != pack_id:
+        raise BoardPackError(f"{directory} does not hold {pack_id}")
     source = descriptor.get("source")
     if not isinstance(source, dict) or sorted(source) != SOURCE_KEYS or not all(isinstance(v, str) for v in source.values()):
         raise BoardPackError("the descriptor's source is not the four provenance strings")
@@ -347,9 +358,7 @@ def load_pack(directory: Path) -> tuple[dict[str, Any], dict[str, bytes], str]:
     check_bootloader(components["bootloader"], profile)
     check_partition_table(components["partition-table"], profile)
     check_ota_selector(components["ota-selector"], profile)
-    if sha256_hex(raw) != profile["descriptorSha256"]:
-        raise BoardPackError(f"{profile['packId']} is released: its bytes never change, so make a new pack ID")
-    return descriptor, components, sha256_hex(raw)
+    return descriptor, components, pinned
 
 
 # --- Composition ---------------------------------------------------------------------------------
@@ -433,8 +442,8 @@ def check_application_for(app: bytes, environment: str, descriptor: dict[str, An
     return product, version
 
 
-def compose_bytes(directory: Path, app: bytes, environment: str) -> tuple[bytes, dict[str, Any]]:
-    descriptor, components, pack_sha256 = load_pack(directory)
+def compose_bytes(directory: Path, app: bytes, environment: str, *, pack_id: str) -> tuple[bytes, dict[str, Any]]:
+    descriptor, components, pack_sha256 = load_pack(directory, pack_id)
     product, version = check_application_for(app, environment, descriptor)
     base = descriptor["application"]["offset"]
     image = bytearray([ERASED]) * (base + len(app))
@@ -530,12 +539,14 @@ def main() -> int:
     make.add_argument("--platform", default="espressif32@7.0.1", help="the template's pinned platform, recorded in the pack")
     check = commands.add_parser("verify", help="check a pack, and optionally compose it with an application")
     check.add_argument("pack", type=Path)
+    check.add_argument("--pack-id", choices=sorted(PINNED_PACKS), required=True, help="the pack this directory must hold")
     source = check.add_mutually_exclusive_group()
     source.add_argument("--app", type=Path, help="an application image, as OTA delivers it")
     source.add_argument("--build", type=Path, help="a PlatformIO build directory: its partitions.bin must be the pack's")
     check.add_argument("--environment", choices=ENVIRONMENTS)
     merge = commands.add_parser("compose", help="write the factory image of a pack and an application")
     merge.add_argument("pack", type=Path)
+    merge.add_argument("--pack-id", choices=sorted(PINNED_PACKS), required=True, help="the pack this directory must hold")
     merge.add_argument("--app", type=Path, required=True)
     merge.add_argument("--environment", choices=ENVIRONMENTS, required=True)
     merge.add_argument("--output", type=Path, required=True)
@@ -545,7 +556,7 @@ def main() -> int:
             digest = create(arguments.pack, arguments.build, arguments.framework, arguments.output, arguments.platform)
             print(f"wrote {arguments.output} ({DESCRIPTOR_FILE} sha256 {digest})")
         elif arguments.command == "verify":
-            descriptor, components, digest = load_pack(arguments.pack)
+            descriptor, components, digest = load_pack(arguments.pack, arguments.pack_id)
             print(f"{descriptor['packId']}: valid ({DESCRIPTOR_FILE} sha256 {digest})")
             app = arguments.app
             if arguments.build is not None:
@@ -555,10 +566,12 @@ def main() -> int:
             if app is not None:
                 if arguments.environment is None:
                     parser.error("--app and --build need --environment")
-                _, summary = compose_bytes(arguments.pack, app.read_bytes(), arguments.environment)
+                _, summary = compose_bytes(arguments.pack, app.read_bytes(), arguments.environment, pack_id=arguments.pack_id)
                 print(json.dumps(summary, indent=2))
         else:
-            merged, summary = compose_bytes(arguments.pack, arguments.app.read_bytes(), arguments.environment)
+            merged, summary = compose_bytes(
+                arguments.pack, arguments.app.read_bytes(), arguments.environment, pack_id=arguments.pack_id
+            )
             arguments.output.write_bytes(merged)
             print(json.dumps(summary, indent=2))
     except (BoardPackError, OSError, json.JSONDecodeError, KeyError) as error:

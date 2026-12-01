@@ -103,18 +103,24 @@ What the browser install (#522) has to handle:
   doesn't re-enumerate. The C3's own USB-Serial/JTAG (GPIO18 and GPIO19) is
   only on the pin headers, so a C3 reached that way needs the same re-select
   as the S3's `USB` port.
-- **RAM:** the static figures come from the starter template's
-  production-bound build at this commit (Hello, starter API). The heap during
-  TLS is a bench check, since the SDK prints its low-water mark once the claim
-  and broker TLS handshakes have run (README, "Starter API").
+- **RAM and slot headroom:** from the starter template's production-bound
+  build at this commit (Hello, starter API). The application column is the
+  whole `firmware.bin` OTA delivers (headers, padding, checksum and SHA-256
+  included) against its slot, which is what has to fit. PlatformIO's "Flash"
+  figure counts only the sections and reads lower. The heap during TLS is a
+  bench check, since the SDK prints its low-water mark once the claim and
+  broker TLS handshakes have run (README, "Starter API").
 
-  | Kit | Static RAM | Application in `app0` |
-  | --- | --- | --- |
-  | ESP32-S3 | 50,352 of 327,680 bytes (15.4 %) | 1,072,433 of 3,342,336 bytes (32 %) |
-  | ESP32-C3 | 44,492 of 327,680 bytes (13.6 %) | 1,102,918 of 1,310,720 bytes (84 %) |
+  | Kit | Static RAM | `firmware.bin` in `app0` | Free in the slot |
+  | --- | --- | --- | --- |
+  | Feather (original ESP32) | 51,392 of 327,680 bytes (15.7 %) | 1,122,112 of 1,310,720 bytes (85.6 %) | 188,608 bytes |
+  | ESP32-S3 | 50,352 of 327,680 bytes (15.4 %) | 1,072,800 of 3,342,336 bytes (32.1 %) | 2,269,536 bytes |
+  | ESP32-C3 | 44,492 of 327,680 bytes (13.6 %) | 1,165,728 of 1,310,720 bytes (88.9 %) | 144,992 bytes |
 
-  The C3's slot is the tight one, with about 200 KB of room for a sketch,
-  since its 4 MiB flash keeps the Feather's layout.
+  The C3's slot is the tight one, with about 142 KiB left for a sketch, since
+  its 4 MiB flash keeps the Feather's layout and its RISC-V code is larger. A
+  different C3 layout has to change the pack, the SDK template and the
+  platform's renderer together, so it's a separate decision.
 
 ## Security and storage
 
@@ -175,9 +181,15 @@ A composition names its environment. It's refused unless:
 The platform composes and checks a factory image like this, failing closed
 on any mismatch:
 
-1. **Pack.** Read the four files at the pinned commit. The SHA-256 of
-   `board-pack.json` must equal the pinned digest. Each component's length and
-   SHA-256 must equal the descriptor's.
+1. **Pack.** The caller names the pack it expects, and the composer pins each
+   pack ID to the SHA-256 of its `board-pack.json` in its own code (the
+   script's `PINNED_PACKS`). Before anything else is read, the descriptor's
+   digest must be the expected pack's pinned one, and its `packId` that pack.
+   A descriptor never selects its own pin, so a pack copied to another pack's
+   path (the C3 pack where the S3 pack belongs) is refused. The platform's
+   composer (#521) must pin the same way. Then read the four files at the
+   pinned commit; each component's length and SHA-256 must equal the
+   descriptor's.
 2. **Application.** The signed OTA image bytes, unchanged:
    - an Espressif image whose chip ID is `chip.imageChipId`, whose flash size
      code (header byte 3, high nibble) is `flash.imageSizeCode`, and whose
@@ -206,7 +218,7 @@ image's SHA-256 and lengths, for the platform to compare against its own
 result:
 
 ```powershell
-python scripts/board_pack.py compose board-packs/featheresp32-r1 `
+python scripts/board_pack.py compose board-packs/featheresp32-r1 --pack-id featheresp32-r1 `
   --app firmware.bin --environment production --output factory.bin
 ```
 
@@ -241,8 +253,8 @@ component's hash. The platform consumes it as a pinned file, the four files
 read at that commit (the repository is public), and checks the digest before
 use. There is no separate release asset.
 
-A released pack's bytes never change: the script pins each pack's digest,
-and `verify` fails if the files differ. If the toolchain, bootloader or layout
+A released pack's bytes never change: the script pins each pack's digest
+(`PINNED_PACKS`), and `verify --pack-id <id>` fails if the files differ. If the toolchain, bootloader or layout
 changes, make a new pack ID (`featheresp32-r2`) with its own profile, and keep
 the old one. CI's regeneration fails when the pinned toolchain no longer
 produces a pack's bytes.
