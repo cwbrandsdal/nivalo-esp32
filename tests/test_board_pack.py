@@ -203,5 +203,52 @@ class BoardPackTest(unittest.TestCase):
             load_pack(pack)
 
 
+# The S3 and C3 packs: their own chip, flash size, slot and board profile, and the bootloader at 0x0.
+KITS = (
+    # pack, image chip ID, header size byte (flash size code << 4 | 80 MHz), board profile, slot
+    ("esp32-s3-devkitc-1-r1", 0x0009, 0x3F, b"esp32-s3-devkitc-1", 0x330000),
+    ("esp32-c3-devkitm-1-r1", 0x0005, 0x2F, b"esp32-c3-devkitm-1", 0x140000),
+)
+
+
+class KitPackTest(unittest.TestCase):
+    def test_composes_with_the_bootloader_at_zero_and_nvs_erased(self) -> None:
+        for pack_id, chip, size, board, _ in KITS:
+            pack = ROOT / "board-packs" / pack_id
+            for environment in ("staging", "production"):
+                app = app_for(environment, chip_id=chip, size_byte=size, board=board)
+                merged, _ = compose_bytes(pack, app, environment)
+                _, components, _ = load_pack(pack)
+                bootloader = components["bootloader"]
+                self.assertEqual(merged[: len(bootloader)], bootloader, pack_id)
+                self.assertEqual(set(merged[len(bootloader) : 0x8000]), {0xFF}, pack_id)
+                self.assertEqual(merged[0x8000:0x8C00], components["partition-table"], pack_id)
+                self.assertEqual(set(merged[0x8C00:0xE000]), {0xFF}, f"{pack_id}: the credential region must be erased")
+                self.assertEqual(merged[0xE000:0x10000], components["ota-selector"], pack_id)
+                self.assertEqual(merged[0x10000:], app, pack_id)
+
+    def test_refuses_another_kit_chip_flash_size_or_board(self) -> None:
+        for pack_id, chip, size, board, _ in KITS:
+            pack = ROOT / "board-packs" / pack_id
+            for app, reason in (
+                (app_for("staging", chip_id=0x0000, size_byte=size, board=board), "chip ID 0x0000"),
+                (app_for("staging", chip_id=chip ^ 0x000C, size_byte=size, board=board), "chip ID"),
+                (app_for("staging", chip_id=chip, size_byte=size ^ 0x10, board=board), "another flash size"),
+                (app_for("staging", chip_id=chip, size_byte=size, board=b"featheresp32"), "board profile featheresp32"),
+                (app_for("staging", chip_id=chip, size_byte=size, board=b""), r"board profile \(none\)"),
+            ):
+                with self.assertRaisesRegex(BoardPackError, reason, msg=pack_id):
+                    compose_bytes(pack, app, "staging")
+
+    def test_takes_an_app_up_to_its_own_slot_only(self) -> None:
+        for pack_id, chip, size, board, slot in KITS:
+            pack = ROOT / "board-packs" / pack_id
+            fits = make_app(image_descriptor(board=board) + bytes(slot - 4096), chip_id=chip, size_byte=size)
+            compose_bytes(pack, fits, "staging")
+            too_big = make_app(image_descriptor(board=board) + bytes(slot), chip_id=chip, size_byte=size)
+            with self.assertRaisesRegex(BoardPackError, "OTA slot", msg=pack_id):
+                compose_bytes(pack, too_big, "staging")
+
+
 if __name__ == "__main__":
     unittest.main()

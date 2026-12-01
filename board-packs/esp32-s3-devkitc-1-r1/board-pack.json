@@ -1,0 +1,92 @@
+{
+  "schema": "nivalo.board-pack.v1",
+  "packId": "esp32-s3-devkitc-1-r1",
+  "board": {
+    "id": "esp32-s3-devkitc-1",
+    "description": "Espressif ESP32-S3-DevKitC-1-N8, ESP32-S3-WROOM-1-N8 module, 8 MiB flash, no PSRAM"
+  },
+  "chip": {
+    "family": "ESP32-S3",
+    "imageChipId": 9,
+    "variants": [
+      "ESP32-S3 (QFN56)"
+    ],
+    "revisions": {
+      "minimum": "v0.0",
+      "maximum": "v0.99"
+    }
+  },
+  "flash": {
+    "sizeBytes": 8388608,
+    "imageSizeCode": 3
+  },
+  "security": {
+    "flashEncryption": "must-be-disabled",
+    "secureBoot": "must-be-disabled",
+    "efuseWrites": "never"
+  },
+  "storage": {
+    "credentials": "plaintext-nvs",
+    "productionEligible": true
+  },
+  "environments": [
+    "staging",
+    "production"
+  ],
+  "application": {
+    "offset": 65536,
+    "maximumLength": 3342336,
+    "imageDescriptor": {
+      "extension": 1,
+      "kind": "application",
+      "boardProfile": "esp32-s3-devkitc-1"
+    }
+  },
+  "components": [
+    {
+      "name": "bootloader",
+      "file": "bootloader.bin",
+      "offset": 0,
+      "length": 15104,
+      "sha256": "1776e4dd896a69d0a5c2e79957b0e2a88aa4129b1381d6478683515a1f6af343"
+    },
+    {
+      "name": "partition-table",
+      "file": "partitions.bin",
+      "offset": 32768,
+      "length": 3072,
+      "sha256": "1d9cca96de0fe07ad7fc0648b9878ddecd9ce565e38b589ad20fea698ed4c80c"
+    },
+    {
+      "name": "ota-selector",
+      "file": "otadata.bin",
+      "offset": 57344,
+      "length": 8192,
+      "sha256": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0"
+    }
+  ],
+  "credentialRegion": {
+    "name": "nvs",
+    "offset": 36864,
+    "length": 20480
+  },
+  "otaSlots": [
+    {
+      "name": "app0",
+      "offset": 65536,
+      "size": 3342336
+    },
+    {
+      "name": "app1",
+      "offset": 3407872,
+      "size": 3342336
+    }
+  ],
+  "erased": "every byte of the composed image that no component, header or application covers",
+  "source": {
+    "platform": "espressif32@7.0.1",
+    "framework": "framework-arduinoespressif32@3.20017.241212+sha.dcc1105b",
+    "partitions": "default_8MB.csv",
+    "template": "templates/platformio, environment esp32-s3-devkitc-1"
+  }
+}
