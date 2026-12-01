@@ -12,12 +12,18 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from pack_registry_archive import STAGE_MARKER  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -270,16 +276,84 @@ def export_tree(commit: str, destination: Path) -> Path:
     return destination
 
 
+def stage_marker(package: str) -> bytes:
+    return f"nivalo registry stage v1: {package}\n".encode("ascii")
+
+
+def is_link(path: Path) -> bool:
+    """A symlink, or on Windows a directory junction (which `is_symlink()` doesn't report)."""
+
+    return path.is_symlink() or os.path.isjunction(path)
+
+
+def ensure_replaceable(destination: Path, package: str) -> None:
+    """Only a real directory this script staged for the same package is ever replaced or removed."""
+
+    if not is_link(destination) and not destination.exists():
+        return
+    marker = destination / STAGE_MARKER
+    if (
+        is_link(destination)
+        or not destination.is_dir()
+        or is_link(marker)
+        or not marker.is_file()
+        or marker.read_bytes() != stage_marker(package)
+    ):
+        raise ValueError(
+            f"{destination} exists and is not a {package} package this script staged: move it away and stage again"
+        )
+
+
 def stage_package(
     package: str, tag: str, output: Path, release_commit: str, dap_owner: str | None = None
 ) -> Path:
+    """Build the package in a new directory inside `output`, verify it, then swap it into place.
+
+    Any failure removes only that new directory, so a previously staged package stays as it was.
+    """
+
     if package == "device" and dap_owner is None:
         raise ValueError("--dap-owner is required when staging the device package")
+    if is_link(output):
+        raise ValueError(f"the stage output {output} is a symlink or junction: name a real directory")
     destination = output / package
-    if destination.exists():
-        shutil.rmtree(destination)
-    destination.mkdir(parents=True)
+    ensure_replaceable(destination, package)
+    output.mkdir(parents=True, exist_ok=True)
+    building = Path(tempfile.mkdtemp(prefix=f".{package}-new-", dir=output))
+    try:
+        build_package(package, tag, building, release_commit, dap_owner)
+        ensure_safe_stage(building)
+        (building / STAGE_MARKER).write_bytes(stage_marker(package))
+        ensure_replaceable(destination, package)
+        previous = swap_into_place(building, destination)
+    except BaseException:
+        shutil.rmtree(building, ignore_errors=True)
+        raise
+    if previous is not None:
+        shutil.rmtree(previous)
+    return destination
 
+
+def swap_into_place(building: Path, destination: Path) -> Path | None:
+    """Rename the new package to `destination`; return the directory holding the previous one."""
+
+    if not destination.exists():
+        building.rename(destination)
+        return None
+    aside = Path(tempfile.mkdtemp(prefix=f".{destination.name}-old-", dir=destination.parent))
+    destination.rename(aside / destination.name)
+    try:
+        building.rename(destination)
+    except BaseException:
+        (aside / destination.name).rename(destination)
+        aside.rmdir()
+        raise
+    return aside
+
+
+def build_package(
+    package: str, tag: str, destination: Path, release_commit: str, dap_owner: str | None
+) -> None:
     with tempfile.TemporaryDirectory(prefix="nivalo-release-tree-") as temporary:
         # Every staged file, the manifests that decide the bridge's DAP dependency included, comes
         # from the release commit's tree.
@@ -314,9 +388,6 @@ def stage_package(
                 target = destination / path.name
                 shutil.copytree(path, target) if path.is_dir() else shutil.copy2(path, target)
 
-    ensure_safe_stage(destination)
-    return destination
-
 def git(*arguments: str) -> str:
     return subprocess.run(
         ["git", "-C", str(ROOT), *arguments], check=True, capture_output=True, text=True
@@ -347,8 +418,12 @@ def main() -> None:
     head = git("rev-parse", "HEAD")
     if args.release_commit != head:
         parser.error(f"--release-commit must be this checkout's HEAD ({head})")
+    # Absolute, but not resolved: resolving would follow a linked --output before stage_package can refuse it.
+    # No "..": after a linked component it names a different directory than abspath() would.
+    if ".." in args.output.parts:
+        parser.error("--output must not contain '..': name the directory directly")
     stage = stage_package(
-        args.package, args.tag, args.output.resolve(), args.release_commit, dap_owner=args.dap_owner
+        args.package, args.tag, Path(os.path.abspath(args.output)), args.release_commit, dap_owner=args.dap_owner
     )
     print(stage)
 
