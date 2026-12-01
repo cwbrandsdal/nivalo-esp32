@@ -1328,11 +1328,12 @@ previous version without its slots.
 `nvs_get_str len fail: cliStage NOT_FOUND` and the like for optional keys that
 are not there (the USB stage, the selector, a slot, the setup code). The store
 reads them through `NivaloQuietPreferences`: the same `nvs_get_str()` calls as
-Arduino's `Preferences::getString()`, in the same order on its own handle, with
-the same result and fallback for every error, and only the line for a missing
-key left out. Every other read failure is still logged. The host test holds
-the calls and outcomes to the previous version's, and its logged errors to the
-previous version's less those lines.
+Arduino's `Preferences::getString()`, in the same order on its own handle, into
+the same stack buffer, with the same result and fallback for every error, and
+only the line for a missing key left out, whether the key is missing at the
+length lookup or gone by the read. Every other read failure is still logged.
+The host test holds the calls and outcomes to the previous version's, and its
+logged lines, key by key and in order, to the previous version's less those.
 
 ## MQTT session (protocol v1.1)
 

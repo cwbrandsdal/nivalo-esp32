@@ -50,6 +50,9 @@ struct FakeNvs
     std::map<std::string, esp_err_t> lookupErrors;
     // Keys whose data read fails after a successful lookup.
     std::set<std::string> unreadable;
+    // Keys whose string data read, after a successful length lookup, fails with this error: with
+    // ESP_ERR_NVS_NOT_FOUND, a key erased between the two calls.
+    std::map<std::string, esp_err_t> readErrors;
     // Namespaces whose open fails with this error.
     std::map<std::string, esp_err_t> openErrors;
     // Keys whose string write (nvs_set_str) fails with this error, writing nothing.
@@ -225,6 +228,11 @@ inline esp_err_t fakeNvsGetStr(nvs_handle_t handle, const char *key, char *out, 
     if (nvs.unreadable.count(where) > 0U)
     {
         return ESP_FAIL;
+    }
+    const std::map<std::string, esp_err_t>::const_iterator readError = nvs.readErrors.find(where);
+    if (readError != nvs.readErrors.end())
+    {
+        return readError->second;
     }
     if (*length < entry->bytes.size())
     {

@@ -1,6 +1,7 @@
 // A model of Arduino-ESP32 2.0.17 Preferences (libraries/Preferences/src/Preferences.cpp) on the
 // NVS stand-in, for the calls the provisioning store makes: begin, end, clear, getString (both
-// forms) and putString. Each log_e() of the original counts in errors().
+// forms) and putString. Each log_e() of the original counts in errors() and is kept, in order, in
+// log() as the key ("nvs_open <namespace>" for begin()) and the error it names.
 #ifndef NIVALO_HOST_PREFERENCES_MODEL_H
 #define NIVALO_HOST_PREFERENCES_MODEL_H
 
@@ -10,6 +11,7 @@
 
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 class PreferencesModel
@@ -26,6 +28,26 @@ public:
     {
         static int count = 0;
         return count;
+    }
+    typedef std::vector<std::pair<std::string, esp_err_t> > Log;
+    static Log &log()
+    {
+        static Log lines;
+        return lines;
+    }
+    // One logged line: the original's log_e(), or NivaloQuietPreferences' Traits::readFailed(). A
+    // read's NOT_FOUND line counts in notFound(); begin()'s doesn't, as the quiet reads leave it as it is.
+    static void logged(const std::string &key, esp_err_t error, bool read = true)
+    {
+        errors()++;
+        if (read && error == ESP_ERR_NVS_NOT_FOUND) notFound()++;
+        log().push_back(std::make_pair(key, error));
+    }
+    static void reset()
+    {
+        errors() = 0;
+        notFound() = 0;
+        log().clear();
     }
     // The String a read returns, as on the device, where its allocation can fail after a good read:
     // an empty, invalid String (copiesBeforeFailure()).
@@ -49,9 +71,10 @@ public:
         (void)partition;
         if (_started) return false;
         _readOnly = readOnly;
-        if (nvs_open(name, readOnly ? NVS_READONLY : NVS_READWRITE, &_handle) != ESP_OK)
+        const esp_err_t opened = nvs_open(name, readOnly ? NVS_READONLY : NVS_READWRITE, &_handle);
+        if (opened != ESP_OK)
         {
-            errors()++;
+            logged(std::string("nvs_open ") + name, opened, false);
             return false;
         }
         _space = name;
@@ -87,14 +110,14 @@ public:
         const esp_err_t lookup = nvs_get_str(_handle, key, NULL, &len);
         if (lookup != ESP_OK)
         {
-            errors()++;
-            if (lookup == ESP_ERR_NVS_NOT_FOUND) notFound()++;
+            logged(key, lookup);
             return String(defaultValue);
         }
         std::vector<char> buf(len > 0U ? len : 1U, '\0');
-        if (nvs_get_str(_handle, key, buf.data(), &len) != ESP_OK)
+        const esp_err_t read = nvs_get_str(_handle, key, buf.data(), &len);
+        if (read != ESP_OK)
         {
-            errors()++;
+            logged(key, read);
             return String(defaultValue);
         }
         // As on the device, a copy that cannot be allocated after a good read: an empty, invalid String.
@@ -114,18 +137,18 @@ public:
         const esp_err_t lookup = nvs_get_str(_handle, key, NULL, &len);
         if (lookup != ESP_OK)
         {
-            errors()++;
-            if (lookup == ESP_ERR_NVS_NOT_FOUND) notFound()++;
+            logged(key, lookup);
             return 0U;
         }
         if (len > maxLen)
         {
-            errors()++;
+            logged(key, ESP_ERR_NVS_INVALID_LENGTH);
             return 0U;
         }
-        if (nvs_get_str(_handle, key, value, &len) != ESP_OK)
+        const esp_err_t read = nvs_get_str(_handle, key, value, &len);
+        if (read != ESP_OK)
         {
-            errors()++;
+            logged(key, read);
             return 0U;
         }
         return len;
@@ -133,14 +156,16 @@ public:
     size_t putString(const char *key, const char *value)
     {
         if (!_started || !key || !value || _readOnly) return 0U;
-        if (nvs_set_str(_handle, key, value) != ESP_OK)
+        const esp_err_t written = nvs_set_str(_handle, key, value);
+        if (written != ESP_OK)
         {
-            errors()++;
+            logged(key, written);
             return 0U;
         }
-        if (nvs_commit(_handle) != ESP_OK)
+        const esp_err_t committed = nvs_commit(_handle);
+        if (committed != ESP_OK)
         {
-            errors()++;
+            logged(key, committed);
             return 0U;
         }
         return strlen(value);
