@@ -28,6 +28,7 @@
 #include "NivaloSession.h"
 #include "NivaloStatusPixel.h"
 #include "NivaloAckQueue.h"
+#include "NivaloReporter.h"
 #include "NivaloSystemClock.h"
 #include "NivaloUplink.h"
 #include "NivaloWire.h"
@@ -192,6 +193,13 @@ public:
     bool variable(const char *name, double *reference, const char *unit = NULL);
     bool variable(const char *name, bool *reference, const char *unit = NULL);
     bool variable(const char *name, String *reference, const char *unit = NULL);
+    // The starter API's: a variable for the catalog only. Its values come from the sketch's task
+    // (NivaloReporter.h, publishUplink()), never from here.
+    bool variableDefinition(const char *name, NivaloVariableType type, const char *unit);
+    // The starter API's: a payload built on the sketch's task with the uplink builders, published on
+    // its route now. Telemetry goes as any batch (buffered while the device cannot send it); events
+    // and state only while connected. True when published (or, for telemetry, buffered).
+    bool publishUplink(NivaloUplinkKind kind, const char *payload, size_t length);
     // A handler that will return NIVALO_FUNCTION_PENDING reads its invocation token while it runs
     // (0 outside a handler call) and later reports the outcome with it, from any task:
     // completeFunction() only queues it; device.loop() journals it on the executor. Returns false

@@ -159,6 +159,8 @@ public:
     bool runOffered();
     // The invocation's token while its handler runs; 0 otherwise.
     uint32_t callToken() const { return _inCall ? _callToken : 0U; }
+    // A handler or OTA callback is running (a nested Nivalo.loop() does nothing).
+    bool insideCallback() const { return _inCallback; }
     // The terminal outcome of invocation token, whose handler is returning or has returned PENDING:
     // once, and only for the last invocation this task ran. message is NULL or 1-95 bytes of text
     // (anything else is left out). False for 0, a stale or repeated token, PENDING, or a full

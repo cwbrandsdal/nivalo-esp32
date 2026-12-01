@@ -91,6 +91,9 @@ public:
     bool addSketchFunction(const char *name, NivaloSketchAdapter adapter, NivaloSketchHandler handler,
                            const NivaloFunctionMetadata &metadata);
     bool addVariable(const char *name, void *reference, NivaloVariableType type, const char *unit);
+    // The same rules, for the catalog only (the starter API's: only the sketch's task reads the
+    // sketch's variables, NivaloReporter.h). It has no value here: readVariable() is false for it.
+    bool addVariableDefinition(const char *name, NivaloVariableType type, const char *unit);
     // After the catalog is published, registrations are refused so the reported catalog and its
     // revision stay consistent for the whole run.
     void seal() { _sealed = true; }
@@ -113,6 +116,7 @@ public:
 
 private:
     bool nameTaken(NivaloCapabilityKind kind, const char *name) const;
+    bool addVariableEntry(const char *name, void *reference, NivaloVariableType type, const char *unit);
     bool add(const char *name, NivaloFunctionHandler handler, NivaloSketchAdapter adapter, NivaloSketchHandler sketchHandler,
              const NivaloFunctionMetadata &metadata);
     NivaloRegisteredFunction _functions[NIVALO_MAX_REGISTERED_FUNCTIONS];

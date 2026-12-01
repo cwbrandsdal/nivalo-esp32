@@ -76,6 +76,11 @@ NIVALO_VARIABLE_OVERLOAD(String, NIVALO_VARIABLE_STRING)
 
 #undef NIVALO_VARIABLE_OVERLOAD
 
+bool NivaloDevice::variableDefinition(const char *name, NivaloVariableType type, const char *unit)
+{
+    return _sdkRegistry.addVariableDefinition(name, type, unit);
+}
+
 // --- Asynchronous completion ---------------------------------------------------------------------
 
 uint32_t NivaloDevice::functionToken() const
