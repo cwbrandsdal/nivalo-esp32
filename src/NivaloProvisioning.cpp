@@ -1438,7 +1438,10 @@ void NivaloProvisioning::checkClaimGuard()
     }
     _log.line(NIVALO_LOG_INFO, "storage: the credential store reads again; restarting to finish the claim");
     _log.service();
+    // What is queued goes out first, the restart would drop it: the console's lines, and on the CLI's
+    // port (when it isn't Serial) a reply just written, such as a refused claim's.
     Serial.flush();
+    if (_cliSerial != NULL && _cliSerial != &Serial) _cliSerial->flush();
     ESP.restart();
 }
 

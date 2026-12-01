@@ -577,11 +577,83 @@ void checkValue()
             "a frame isn't \"\\n\", JSON, \"*\", its check and \"\\n\": " + port.wire);
 }
 
+// length hex digits and nothing more, upper or lower case.
+bool hexDigits(const std::string &text, size_t length, bool upper)
+{
+    if (text.size() != length) return false;
+    for (char digit : text)
+        if (!((digit >= '0' && digit <= '9') || (digit >= (upper ? 'A' : 'a') && digit <= (upper ? 'F' : 'f')))) return false;
+    return true;
+}
+
+// "24:6F:28:AB:CD:EF".
+bool macAddress(const std::string &text)
+{
+    if (text.size() != 17U) return false;
+    for (size_t group = 0U; group < 6U; ++group)
+        if (!hexDigits(text.substr(group * 3U, 2U), 2U, true) || (group < 5U && text[group * 3U + 2U] != ':')) return false;
+    return true;
+}
+
+bool oneOf(const std::string &text, std::initializer_list<const char *> values)
+{
+    for (const char *value : values)
+        if (text == value) return true;
+    return false;
+}
+
+// A model of the CLI's field checks on a reply to the request sent (sentJson): the schema and
+// request ID it waits for, a boolean ok, the members it knows, each in its format, and no other. A
+// successful identify reply has its MAC, and may have the hardware ID, environment, session, guard
+// and device (older firmware sends fewer); a successful claim has its hardware ID and device ID;
+// any other reply has nothing more.
+bool fieldsAccept(const std::string &json, const std::string &sentJson)
+{
+    StaticJsonDocument<512> document, sentDocument;
+    if (deserializeJson(document, json.data(), json.size()) != DeserializationError::Ok || !document.is<JsonObject>() ||
+        deserializeJson(sentDocument, sentJson.data(), sentJson.size()) != DeserializationError::Ok)
+        return false;
+    const JsonObjectConst reply = document.as<JsonObjectConst>(), sent = sentDocument.as<JsonObjectConst>();
+    const std::string schema = sent["schema"] | "";
+    if (!reply["schema"].is<const char *>() || schema != (reply["schema"] | "") || !reply["requestId"].is<const char *>() ||
+        strcmp(reply["requestId"] | "", sent["requestId"] | "") != 0 || !reply["ok"].is<bool>())
+        return false;
+    std::vector<std::string> required, optional;
+    if (reply["ok"].as<bool>() && schema == NivaloCliIdentifySchema)
+    {
+        required = {"macAddress"};
+        optional = {"hardwareId", "environment", "session", "guard", "device"};
+    }
+    else if (reply["ok"].as<bool>() && schema == NivaloCliClaimSchema)
+        required = {"hardwareId", "deviceId"};
+    for (const std::string &name : required)
+        if (!reply.containsKey(name)) return false;
+    for (JsonObjectConst::iterator member = reply.begin(); member != reply.end(); ++member)
+    {
+        const std::string name = member->key().c_str();
+        if (name == "schema" || name == "requestId" || name == "ok") continue;
+        if (std::find(required.begin(), required.end(), name) == required.end() &&
+            std::find(optional.begin(), optional.end(), name) == optional.end())
+            return false;
+        if (!member->value().is<const char *>()) return false;
+        const std::string value = member->value().as<const char *>();
+        char prefix[9];
+        if ((name == "macAddress" && !macAddress(value)) ||
+            (name == "hardwareId" && !(value.compare(0U, 6U, "esp32-") == 0 && hexDigits(value.substr(6U), 12U, false))) ||
+            (name == "environment" && !oneOf(value, {"staging", "production", "developer"})) ||
+            (name == "session" && !oneOf(value, {"ok", "none", "other-environment", "unknown-environment"})) ||
+            (name == "guard" && value.empty()) || (name == "device" && !hexDigits(value, 8U, false)) ||
+            (name == "deviceId" && !nivaloCliDevicePrefix(value.c_str(), prefix)))
+            return false;
+    }
+    return true;
+}
+
 // #49: a reply that loses a piece of its middle can still be JSON with the right request ID and the
 // right members, one of them with a wrong value: a MAC without some of its digits, say. Before #49
 // only the CLI's field checks stood in the way. Now, whatever piece of a line is lost, the check
-// refuses every such line of these replies. (Any damaged line gets past a CRC-16 with a chance of
-// about 2^-16; those that do here are no reply's shape, and the CLI's field checks refuse them.)
+// refuses every such line of these replies. Any damaged line gets past a CRC-16 with a chance of
+// about 2^-16: the CLI's field checks refuse each one that does here.
 void middleLossFailsTheCheck()
 {
     unsigned stillJson = 0U, wrongValues = 0U, passedTheCheck = 0U;
@@ -597,7 +669,13 @@ void middleLossFailsTheCheck()
                 if (json == reply.json || !parses(json)) continue;
                 ++stillJson;
                 const bool verified = verifies(damaged);
-                if (verified) ++passedTheCheck;
+                if (verified)
+                {
+                    ++passedTheCheck;
+                    require(!fieldsAccept(json, reply.json), "reply " + std::to_string(kind) + " without bytes " +
+                                                                 std::to_string(start) + " to " + std::to_string(end) +
+                                                                 " passes the check and the field checks: " + damaged);
+                }
                 if (!sameShape(json, reply.json)) continue;
                 ++wrongValues;
                 require(!verified, "reply " + std::to_string(kind) + " without bytes " + std::to_string(start) + " to " +
@@ -605,9 +683,11 @@ void middleLossFailsTheCheck()
             }
     }
     require(wrongValues >= 100U, "test setup: too few damaged replies with a wrong value");
+    require(fieldsAccept(Reply(0, 9U).json, Reply(0, 9U).json) && fieldsAccept(Reply(1, 9U).json, Reply(1, 9U).json),
+            "test setup: the field checks refuse a reply as sent");
     std::cout << "middle losses: " << stillJson << " damaged replies still JSON, " << wrongValues
               << " of them with the right members and a wrong value, every one refused by its check; " << passedTheCheck
-              << " of another shape passed the check\n";
+              << " of another shape passed the check, and the field checks refused it\n";
 }
 
 // One reply written as the board writes it: the frame's length, which must be one whole write
@@ -644,8 +724,9 @@ void worstCaseFrames()
         {
             NivaloClaimGuard guard;
             guard.engage(cause, record);
-            char text[64];
-            require(guard.describe(text, sizeof(text)) != NULL && strlen(text) < NivaloClaimGuard::DescribeCapacity,
+            char text[64] = {0};
+            const char *described = guard.describe(text, sizeof(text));
+            require(described != NULL && strlen(text) < NivaloClaimGuard::DescribeCapacity,
                     std::string("a guard doesn't fit DescribeCapacity: ") + text);
             guards.push_back(text);
         }
@@ -687,8 +768,8 @@ void worstCaseFrames()
 int main()
 {
     checkValue();
-    middleLossFailsTheCheck();
     worstCaseFrames();
+    middleLossFailsTheCheck();
     acceptedTailLost();
     cutAtEveryByte();
     hostStillNotReading();

@@ -1937,7 +1937,8 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   that the CLI verifies, and every line it verifies is a response exactly as
   sent. With nothing lost, the bytes are each response's frame. The check is
   CRC-16/CCITT-FALSE. Every piece lost from the middle of a response that
-  leaves its members with a wrong value fails the check. Every response type
+  leaves its members with a wrong value fails the check, and a damaged line
+  that passes it by chance fails a model of the CLI's field checks. Every response type
   at its longest is one frame within 256 bytes, built by the members the
   board sends, so a new member that doesn't fit fails the test;
 - `nivalo_v11_claim_tests`: claim exchange responses through
