@@ -237,6 +237,11 @@ because the build requires encrypted NVS. In that last case a claim is refused,
 and USB identification still answers. Functions, update hooks, variables,
 readings, events and state follow below.
 
+To move a claimed board between staging and production, erase it first
+(`pio run -e <environment> -t erase`), then upload and claim it again. An
+upload alone keeps the saved credentials, broker and claim receipt, so the
+board keeps connecting to the environment that claimed it.
+
 - **`begin()`** starts `Serial` at 115200 (the CLI's rate) and one FreeRTOS
   task, `nivalo`, with 24 KB of stack, at priority 1 like the Arduino loop
   task, on either core. The task runs `NivaloProvisioning` and `NivaloDevice`
