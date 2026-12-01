@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -18,6 +19,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from board_pack import (  # noqa: E402
     COMPONENTS,
     DESCRIPTOR_FILE,
+    EXTENSION_MAGIC,
     BoardPackError,
     compose_bytes,
     descriptor_for,
@@ -28,11 +30,23 @@ from inspect_firmware_image import DESCRIPTOR_MAGIC, fnv1a  # noqa: E402
 
 PACK = ROOT / "board-packs" / "featheresp32-r1"
 PRODUCT = b"00000000-0000-4000-8000-000000000001"
+ENVIRONMENT_CODES = {"developer": 0, "staging": 1, "production": 2}
 
 
-def image_descriptor(product: bytes = PRODUCT, security_version: int = 1) -> bytes:
+def image_descriptor(
+    product: bytes = PRODUCT,
+    security_version: int = 1,
+    environment: str = "staging",
+    kind: int = 0,
+    board: bytes = b"featheresp32",
+    fields: bytes | None = None,
+) -> bytes:
+    """The SDK's image descriptor with extension 1 (src/NivaloImageIdentity.cpp)."""
+
     body = DESCRIPTOR_MAGIC + product.ljust(40, b"\0") + security_version.to_bytes(4, "little")
-    return body + fnv1a(body).to_bytes(4, "little")
+    head = body + fnv1a(body).to_bytes(4, "little")
+    extension = EXTENSION_MAGIC + (fields or bytes([1, ENVIRONMENT_CODES[environment], kind, 0])) + board.ljust(32, b"\0")
+    return head + extension + fnv1a(head + extension).to_bytes(4, "little")
 
 
 def make_app(payload: bytes, chip_id: int = 0, size_byte: int = 0x20) -> bytes:
@@ -53,9 +67,12 @@ def make_app(payload: bytes, chip_id: int = 0, size_byte: int = 0x20) -> bytes:
     return image + hashlib.sha256(image).digest()
 
 
-def app_for(environment: str, **options: object) -> bytes:
-    marker = b"NIVALO-BUILD-ENVIRONMENT-V1:" + environment.encode() + b"\0"
-    return make_app(image_descriptor() + b"code" + marker, **options)  # type: ignore[arg-type]
+def app_for(environment: str, chip_id: int = 0, size_byte: int = 0x20, **descriptor: object) -> bytes:
+    return make_app(
+        b"code" + image_descriptor(environment=environment, **descriptor) + b"data",  # type: ignore[arg-type]
+        chip_id=chip_id,
+        size_byte=size_byte,
+    )
 
 
 class BoardPackTest(unittest.TestCase):
@@ -97,26 +114,55 @@ class BoardPackTest(unittest.TestCase):
             with self.assertRaisesRegex(BoardPackError, f"built for {built}, not {target}"):
                 compose_bytes(PACK, app_for(built), target)
 
-    def test_refuses_an_app_without_exactly_one_known_environment_marker(self) -> None:
-        marker = b"NIVALO-BUILD-ENVIRONMENT-V1:"
-        for payload in (
-            image_descriptor() + b"no marker",
-            image_descriptor() + marker + b"staging\0" + marker + b"staging\0",
-            image_descriptor() + marker + b"development\0",
+    def test_refuses_sketch_data_that_spoofs_an_environment(self) -> None:
+        # The environment comes only from the SDK's one descriptor, never from other bytes: not from
+        # a marker-like string, not from a descriptor without an extension, not from a second one.
+        head = image_descriptor()[:64]
+        for app, reason in (
+            (make_app(image_descriptor() + b"NIVALO-BUILD-ENVIRONMENT-V1:production\0"), "built for staging"),
+            (make_app(head + b"NIVALO-BUILD-ENVIRONMENT-V1:production\0" + bytes(44)), "no extension"),
+            (make_app(image_descriptor() + image_descriptor(environment="production")), "magic 2 times"),
         ):
-            with self.assertRaises(BoardPackError):
-                compose_bytes(PACK, make_app(payload), "staging")
+            with self.assertRaisesRegex(BoardPackError, reason):
+                compose_bytes(PACK, app, "production")
+
+    def test_refuses_a_developer_profile_app(self) -> None:
+        with self.assertRaisesRegex(BoardPackError, "developer profile"):
+            compose_bytes(PACK, app_for("developer"), "staging")
+
+    def test_refuses_an_app_for_another_board_profile(self) -> None:
+        # nodemcu-32s: the Feather's chip, product and layout, but no board profile.
+        for board, shown in ((b"", "(none)"), (b"esp32-s3-devkitc-1", "esp32-s3-devkitc-1"), (b"featheresp32x", "featheresp32x")):
+            with self.assertRaisesRegex(BoardPackError, f"board profile {re.escape(shown)}, not featheresp32"):
+                compose_bytes(PACK, app_for("staging", board=board), "staging")
+
+    def test_refuses_the_browser_evaluation_app(self) -> None:
+        with self.assertRaisesRegex(BoardPackError, "browser-evaluation image"):
+            compose_bytes(PACK, app_for("staging", kind=1), "staging")
+
+    def test_refuses_an_invalid_descriptor_extension(self) -> None:
+        valid = image_descriptor()
+        tampered = bytearray(valid)
+        tampered[73] = 2  # production, without updating the check value
+        for descriptor, reason in (
+            (bytes(tampered), "check value"),
+            (image_descriptor(fields=bytes([2, 1, 0, 0])), "unknown version 2"),
+            (image_descriptor(fields=bytes([1, 3, 0, 0])), "invalid field"),
+            (image_descriptor(fields=bytes([1, 1, 0, 1])), "invalid field"),
+            (image_descriptor(board=b"Feather ESP32"), "invalid field"),
+        ):
+            with self.assertRaisesRegex(BoardPackError, reason):
+                compose_bytes(PACK, make_app(descriptor), "staging")
 
     def test_refuses_a_usb_only_app(self) -> None:
-        app = make_app(image_descriptor(b"", 0) + b"NIVALO-BUILD-ENVIRONMENT-V1:staging\0")
         with self.assertRaisesRegex(BoardPackError, "USB-only"):
-            compose_bytes(PACK, app, "staging")
+            compose_bytes(PACK, app_for("staging", product=b"", security_version=0), "staging")
 
     def test_refuses_an_app_for_another_chip_flash_size_or_slot(self) -> None:
         for app, reason in (
             (app_for("staging", chip_id=0x0009), "chip ID 0x0009"),
             (app_for("staging", size_byte=0x30), "another flash size"),
-            (make_app(image_descriptor() + b"NIVALO-BUILD-ENVIRONMENT-V1:staging\0" + bytes(0x140000)), "OTA slot"),
+            (make_app(image_descriptor() + bytes(0x140000)), "OTA slot"),
         ):
             with self.assertRaisesRegex(BoardPackError, reason):
                 compose_bytes(PACK, app, "staging")

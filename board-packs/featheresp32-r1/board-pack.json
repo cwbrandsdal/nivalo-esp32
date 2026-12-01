@@ -34,7 +34,11 @@
   "application": {
     "offset": 65536,
     "maximumLength": 1310720,
-    "environmentMarker": "NIVALO-BUILD-ENVIRONMENT-V1:<environment>"
+    "imageDescriptor": {
+      "extension": 1,
+      "kind": "application",
+      "boardProfile": "featheresp32"
+    }
   },
   "components": [
     {

@@ -50,23 +50,46 @@ evaluation artifact (`docs/browser-flash-artifact.md`).
   every organization. The console warns before it erases a board. What
   plaintext NVS means is in the README, "Credential storage".
 
-## Environments
+## Environment and board: the image descriptor
 
 Origin and trust live only in the application, in its build profile
 (README, "Build profile"). The pack doesn't repeat them, so there's no second
-place where they could disagree. Instead:
+place where they could disagree. The application states its build profile in
+its image descriptor, the one structured identity block the SDK writes
+(`src/NivaloImageIdentity.cpp`), which the device and the platform already
+find exactly once in an image.
 
-- The pack lists the environments it may serve: `featheresp32-r1` serves
-  `staging` and `production`.
-- Every release-profile image carries exactly one
-  `NIVALO-BUILD-ENVIRONMENT-V1:<environment>` marker, NUL-terminated, written
-  from the same `NIVALO_BUILD_ENVIRONMENT` that selects the image's origin and
-  firmware trust anchor (`src/NivaloImageIdentity.cpp`). A build without an
-  environment has no marker.
-- A composition names its environment. It's refused unless the pack serves
-  that environment and the application's single marker names that same one.
-  A staging application never composes into a production install, and a
-  production application never into a staging one.
+**Extension 1** follows the descriptor's 64 bytes, in the same object. It's
+additive: a reader of the original descriptor (the device's OTA checks, the
+platform's signer) stops at byte 64 and is unaffected.
+
+| Offset | Bytes | Field |
+| --- | --- | --- |
+| 0 | 64 | the descriptor: magic, product ID, security version, FNV-1a-32 of bytes 0–59 |
+| 64 | 8 | extension magic `4E 56 4C 58 8E 31 C7 5A` |
+| 72 | 1 | extension version, `1` |
+| 73 | 1 | environment: `0` none (a developer profile: its origin and keys may be its own), `1` staging, `2` production |
+| 74 | 1 | kind: `0` application, `1` browser evaluation artifact (`NIVALO_BROWSER_FLASH_ARTIFACT`) |
+| 75 | 1 | reserved, `0` |
+| 76 | 32 | board profile ID (`NivaloBoard.h`: `featheresp32`, `esp32-s3-devkitc-1`, `esp32-c3-devkitm-1`), NUL padded; empty without a board profile |
+| 108 | 4 | FNV-1a-32, little endian, of bytes 0–107 |
+
+The environment is a release profile's, which also fixes its origin and
+firmware keys at build time (a release profile can't name another origin). An
+image built before the extension has none, and no pack accepts it.
+
+A composition names its environment. It's refused unless:
+
+- the pack serves that environment (`featheresp32-r1` serves `staging` and
+  `production`);
+- the descriptor's environment is that same one, so a staging application
+  never composes into a production install or the reverse, and a developer
+  build never composes at all;
+- the kind is `application`: the browser evaluation artifact keeps its own
+  path (`docs/browser-flash-artifact.md`);
+- the board profile is exactly the pack's (`featheresp32`). An application
+  built without the Feather's profile, such as the `nodemcu-32s` build of the
+  same sketch, is refused even though it has the same chip and layout.
 
 ## Composition
 
@@ -83,8 +106,10 @@ on any mismatch:
    - a product image (a firmware product ID in its image descriptor, not
      USB-only);
    - no longer than `application.maximumLength`;
-   - exactly one environment marker, naming the composing environment, which
-     is in `environments`.
+   - exactly one image descriptor, followed in the same segment by a valid
+     extension 1 whose environment is the composing environment (one of
+     `environments`), whose kind is `application.imageDescriptor.kind` and
+     whose board profile is `application.imageDescriptor.boardProfile`.
 3. **Image.** Allocate `application.offset + application length` bytes of
    `0xff`. Write the compatibility header (`bootloader.bin[0:16]`) at `0x0`,
    each component at its offset, and the application at
@@ -141,7 +166,7 @@ produces a pack's bytes.
 
 | Pack | Descriptor SHA-256 |
 | --- | --- |
-| `featheresp32-r1` | `71873cdcef73161d5fcd4f4426a3621d0cbcac7de6a8d5d5352123d51b46ae74` |
+| `featheresp32-r1` | `206ac52e2b3f678ce01cbf75f84c181fe810cd3199ccf498d7f6a81d55a24938` |
 
 ## The evaluation artifact stays separate
 

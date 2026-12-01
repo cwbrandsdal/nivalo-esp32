@@ -35,7 +35,7 @@ src/
   NivaloExecutor.*    the single executor and its journal transitions
   NivaloJournal.*     journal, pending and floor records and their blob encodings
   NivaloOtaPolicy.*   manifest signature, prechecks, image descriptor, reconciliation
-  NivaloImageIdentity.cpp  this image's product ID, security version and build environment
+  NivaloImageIdentity.cpp  this image's descriptor: product ID, security version, environment, board profile
   NivaloCatalog.*     capability revision, tombstones and refresh packets
   NivaloUplink.*      envelope, availability, ACK, telemetry batch, event, state builders
   NivaloBuildConfig.h, NivaloBoard.h  the build profile: environment, identity, board (checked while building)
@@ -118,6 +118,12 @@ constructed, so its default GPIO27 is never touched. The board's own LEDs are th
 application's. The S3 kit's RGB LED moved between board revisions (GPIO48,
 GPIO38), so no profile assumes it. A sketch that uses `NivaloDevice` directly
 keeps the old default (`statusPixel = true`, GPIO27 without a profile).
+
+The image descriptor records the profile, in its extension after the original
+64 bytes: the environment (none for a build without an environment flag), the
+kind (application or browser evaluation artifact) and the board profile ID
+(empty without one). A factory board pack composes only an application whose
+environment and board profile are its own (`docs/board-packs.md`).
 
 These checks catch **misconfiguration**: the wrong environment, test keys in a
 release, mismatched or partial values, a template copied with stale settings.
@@ -1777,18 +1783,19 @@ DAP provenance checks, the Python tooling tests, Arduino Lint (specification),
 and cached PlatformIO builds of the standalone example (Hello on the Feather,
 `featheresp32`, and production Hello on the three kits, each inspected as a
 USB-only image; the advanced sketch's
-`featheresp32-staging` and `featheresp32-production`, the latter inspected with
-its product identity, and its ESP32-S3
+`featheresp32-production`, inspected with its product identity, and its ESP32-S3
 staging build `esp32-s3-devkitc-1-staging`), of the bridge
 (`featheresp32`) and of the starter template, rendered by
 `scripts/render_template.py` with this checkout as the SDK (the Feather
 product-bound for production, the S3 and C3 kits USB-only, each image inspected
 with `scripts/inspect_firmware_image.py`). It then regenerates the Feather
-board pack from the template build, compares it with the committed one, and
-composes the staging and production Feather images with it, each refused for
-the other environment (`docs/board-packs.md`). The PlatformIO cache also keeps
+board pack from the template build and compares it with the committed one. It
+composes the product-bound Feather template for staging and for production,
+each refused for the other environment, and refuses the advanced sketch's
+`featheresp32-production`, which has no board profile (`docs/board-packs.md`).
+The PlatformIO cache also keeps
 PlatformIO's build cache, so unchanged objects are not compiled again. Every other example environment
-(the browser-provisioning, other staging and NodeMCU builds), the Arduino-sketch build,
+(the browser-provisioning, staging and NodeMCU builds), the Arduino-sketch build,
 the factory-image inspection and the clean-cache registry archive builds,
 including the archived starter template built from GitHub at its stamped release
 commit, run in the `Registry release` workflow (see `docs/registry-release.md`).

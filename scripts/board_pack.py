@@ -20,13 +20,22 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import sys
 from typing import Any
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from inspect_firmware_image import CHIP_IDS, ImageError, check_application, read_descriptor  # noqa: E402
+from inspect_firmware_image import (  # noqa: E402
+    CHIP_IDS,
+    DESCRIPTOR_BYTES,
+    DESCRIPTOR_MAGIC,
+    ImageError,
+    check_application,
+    fnv1a,
+    read_descriptor,
+)
 
 
 class BoardPackError(ValueError):
@@ -35,9 +44,14 @@ class BoardPackError(ValueError):
 
 SCHEMA = "nivalo.board-pack.v1"
 DESCRIPTOR_FILE = "board-pack.json"
-ENVIRONMENT_MARKER = b"NIVALO-BUILD-ENVIRONMENT-V1:"
 ENVIRONMENTS = ("staging", "production")
 ERASED = 0xFF
+
+# Extension 1 of the image descriptor (src/NivaloImageIdentity.cpp), right after its 64 bytes.
+EXTENSION_MAGIC = bytes([0x4E, 0x56, 0x4C, 0x58, 0x8E, 0x31, 0xC7, 0x5A])
+EXTENSION_BYTES = 48
+EXTENSION_ENVIRONMENTS = {0: None, 1: "staging", 2: "production"}
+EXTENSION_KINDS = {0: "application", 1: "browser-evaluation"}
 
 # The reviewed profile of the original-ESP32 Feather pack: everything the descriptor asserts that is
 # not a measured hash or provenance. A pack is valid only when its descriptor is exactly this profile
@@ -46,7 +60,7 @@ ERASED = 0xFF
 FEATHER = {
     "packId": "featheresp32-r1",
     # The released pack: a pack ID's bytes never change (docs/board-packs.md, "Releases").
-    "descriptorSha256": "71873cdcef73161d5fcd4f4426a3621d0cbcac7de6a8d5d5352123d51b46ae74",
+    "descriptorSha256": "206ac52e2b3f678ce01cbf75f84c181fe810cd3199ccf498d7f6a81d55a24938",
     "board": {"id": "featheresp32", "description": "Adafruit HUZZAH32 ESP32 Feather, original ESP32, 4 MiB flash"},
     "chip": {"family": "ESP32", "imageChipId": 0, "variants": ["ESP32-D0WD", "ESP32-D0WDQ6", "ESP32-D0WD-V3"]},
     "flash": {"sizeBytes": 4 * 1024 * 1024, "imageSizeCode": 2},
@@ -58,7 +72,11 @@ FEATHER = {
     "partitionTable": {"offset": 0x8000, "length": 0xC00},
     "otaSelector": {"offset": 0xE000, "length": 0x2000},
     "credentialRegion": {"name": "nvs", "offset": 0x9000, "length": 0x5000},
-    "application": {"offset": 0x10000, "maximumLength": 0x140000},
+    "application": {
+        "offset": 0x10000,
+        "maximumLength": 0x140000,
+        "imageDescriptor": {"extension": 1, "kind": "application", "boardProfile": "featheresp32"},
+    },
     "otaSlots": [
         {"name": "app0", "offset": 0x10000, "size": 0x140000},
         {"name": "app1", "offset": 0x150000, "size": 0x140000},
@@ -199,11 +217,7 @@ def descriptor_for(components: dict[str, bytes], source: dict[str, str], profile
         "security": profile["security"],
         "storage": profile["storage"],
         "environments": profile["environments"],
-        "application": {
-            "offset": profile["application"]["offset"],
-            "maximumLength": profile["application"]["maximumLength"],
-            "environmentMarker": ENVIRONMENT_MARKER.decode("ascii") + "<environment>",
-        },
+        "application": profile["application"],
         "components": entries,
         "compatibilityHeader": profile["compatibilityHeader"],
         "credentialRegion": profile["credentialRegion"],
@@ -245,15 +259,46 @@ def load_pack(directory: Path) -> tuple[dict[str, Any], dict[str, bytes], str]:
 # --- Composition ---------------------------------------------------------------------------------
 
 
-def application_environment(app: bytes) -> str:
-    start = app.find(ENVIRONMENT_MARKER)
-    if start < 0 or app.find(ENVIRONMENT_MARKER, start + 1) >= 0:
-        raise BoardPackError("the application must carry exactly one build-environment marker")
-    end = app.find(b"\0", start)
-    value = app[start + len(ENVIRONMENT_MARKER) : end].decode("ascii", "replace") if end > 0 else ""
-    if value not in ENVIRONMENTS:
-        raise BoardPackError(f"the application's build environment {value!r} is not staging or production")
-    return value
+def segment_ranges(app: bytes) -> list[tuple[int, int]]:
+    """The file offsets of each segment's data in an application image check_application accepted."""
+
+    cursor, ranges = 24, []
+    for _ in range(app[1]):
+        size = int.from_bytes(app[cursor + 4 : cursor + 8], "little")
+        cursor += 8
+        ranges.append((cursor, cursor + size))
+        cursor += size
+    return ranges
+
+
+def image_profile(app: bytes) -> dict[str, Any]:
+    """Extension 1 of the application's one image descriptor (src/NivaloImageIdentity.cpp): the build
+    profile's environment, the image kind and the board profile. Call after read_descriptor."""
+
+    start = app.find(DESCRIPTOR_MAGIC)
+    end = start + DESCRIPTOR_BYTES + EXTENSION_BYTES
+    if not any(first <= start and end <= last for first, last in segment_ranges(app)):
+        raise BoardPackError("the image descriptor and its extension do not lie inside one segment")
+    extension = app[start + DESCRIPTOR_BYTES : end]
+    if extension[:8] != EXTENSION_MAGIC:
+        raise BoardPackError("the image descriptor has no extension: the SDK that built the application predates it")
+    if int.from_bytes(app[end - 4 : end], "little") != fnv1a(app[start : end - 4]):
+        raise BoardPackError("the image descriptor extension's check value is wrong")
+    if extension[8] != 1:
+        raise BoardPackError(f"the image descriptor extension has unknown version {extension[8]}")
+    board = extension[12:44].rstrip(b"\0")
+    if (
+        extension[9] not in EXTENSION_ENVIRONMENTS
+        or extension[10] not in EXTENSION_KINDS
+        or extension[11] != 0
+        or not re.fullmatch(rb"[a-z0-9-]*", board)
+    ):
+        raise BoardPackError("the image descriptor extension has an invalid field")
+    return {
+        "environment": EXTENSION_ENVIRONMENTS[extension[9]],
+        "kind": EXTENSION_KINDS[extension[10]],
+        "boardProfile": board.decode("ascii"),
+    }
 
 
 def check_application_for(app: bytes, environment: str, descriptor: dict[str, Any]) -> tuple[str, int]:
@@ -276,9 +321,19 @@ def check_application_for(app: bytes, environment: str, descriptor: dict[str, An
         raise BoardPackError("the application declares another flash size")
     if len(app) > descriptor["application"]["maximumLength"]:
         raise BoardPackError("the application does not fit an OTA slot")
-    built = application_environment(app)
-    if built != environment:
-        raise BoardPackError(f"the application was built for {built}, not {environment}")
+    built = image_profile(app)
+    required = descriptor["application"]["imageDescriptor"]
+    if built["kind"] != required["kind"]:
+        raise BoardPackError(f"the application is a {built['kind']} image, which keeps its own install path")
+    if built["environment"] is None:
+        raise BoardPackError("the application has a developer profile: no environment, and its origin may be its own")
+    if built["environment"] != environment:
+        raise BoardPackError(f"the application was built for {built['environment']}, not {environment}")
+    if built["boardProfile"] != required["boardProfile"]:
+        raise BoardPackError(
+            f"the application was built for board profile {built['boardProfile'] or '(none)'}, "
+            f"not {required['boardProfile']}"
+        )
     return product, version
 
 
