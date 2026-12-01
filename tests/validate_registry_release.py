@@ -190,6 +190,15 @@ def main() -> None:
                 capture_output=True, text=True,
             )
             assert cli.returncode != 0 and "symlink" in cli.stderr, cli.stderr
+            # Nor an --output with "..", which after a link names another directory than abspath() would.
+            dotted = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/prepare_registry_release.py"), "--package", "dap",
+                 "--tag", dap_identity["tag"], "--release-commit", RELEASE_COMMIT,
+                 "--output", str(linked_output / ".." / "out")],
+                capture_output=True, text=True,
+            )
+            assert dotted.returncode != 0 and "'..'" in dotted.stderr, dotted.stderr
+            assert not (output / "out").exists()
             assert sorted(path.name for path in real.iterdir()) == ["keep.txt"]
             assert snapshot(device) == before["device"]
             assert_no_temporaries(linked_destination)

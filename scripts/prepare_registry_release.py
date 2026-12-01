@@ -419,6 +419,9 @@ def main() -> None:
     if args.release_commit != head:
         parser.error(f"--release-commit must be this checkout's HEAD ({head})")
     # Absolute, but not resolved: resolving would follow a linked --output before stage_package can refuse it.
+    # No "..": after a linked component it names a different directory than abspath() would.
+    if ".." in args.output.parts:
+        parser.error("--output must not contain '..': name the directory directly")
     stage = stage_package(
         args.package, args.tag, Path(os.path.abspath(args.output)), args.release_commit, dap_owner=args.dap_owner
     )
