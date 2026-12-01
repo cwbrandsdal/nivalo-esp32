@@ -15,7 +15,7 @@ PRODUCT = "0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c"
 
 
 class RenderedIdentityTests(unittest.TestCase):
-    """The rendered src/nivalo_build_identity.cpp holds the render's own identity and nothing else (#80):
+    """The rendered src/nivalo_build_identity.cpp holds the render's own environment (#95) and identity, and nothing else (#80):
     a template whose copy already names a product (a project rendered into, say) never passes its
     values on to a render that names another or none."""
 
@@ -42,12 +42,15 @@ class RenderedIdentityTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            self.assertEqual(self.render(root), {}, "a USB-only render kept another product's identity")
+            staging = {"NIVALO_IDENTITY_ENVIRONMENT_STAGING": "1"}
+            self.assertEqual(self.render(root), staging, "a USB-only render kept another product's identity")
             self.assertEqual(
                 self.render(root, "--board", "featheresp32", "--product-id", PRODUCT, "--security-version", "3"),
-                {"NIVALO_PRODUCT_ID": f'"{PRODUCT}"', "NIVALO_SECURITY_VERSION": "3"},
+                {**staging, "NIVALO_PRODUCT_ID": f'"{PRODUCT}"', "NIVALO_SECURITY_VERSION": "3"},
             )
-            self.assertEqual(self.render(root, "--firmware-version", "1.2.0"), {"NIVALO_IOT_FIRMWARE_VERSION": '"1.2.0"'})
+            self.assertEqual(self.render(root, "--firmware-version", "1.2.0"), {**staging, "NIVALO_IOT_FIRMWARE_VERSION": '"1.2.0"'})
+            # #95: the file names the environment it was rendered for, and only that one.
+            self.assertEqual(self.render(root, "--environment", "production"), {"NIVALO_IDENTITY_ENVIRONMENT_PRODUCTION": "1"})
 
 
 if __name__ == "__main__":

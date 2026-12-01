@@ -272,6 +272,12 @@ inline bool claimUrlAllowed(const char *claimUrl)
     (defined(NIVALO_PRODUCT_ID) || defined(NIVALO_SECURITY_VERSION) || defined(NIVALO_IOT_FIRMWARE_VERSION))
 #error "With NIVALO_IDENTITY_SOURCE=1 this build's identity comes from src/nivalo_build_identity.cpp only: remove NIVALO_PRODUCT_ID, NIVALO_SECURITY_VERSION and NIVALO_IOT_FIRMWARE_VERSION from the build flags and the sketch"
 #endif
+// The identity file's environment (#95) comes from that file alone: a project-wide marker would stand
+// in for a file that names none, or another environment's.
+#if defined(NIVALO_IDENTITY_SOURCE) && !defined(NIVALO_IDENTITY_TRANSLATION_UNIT) && \
+    (defined(NIVALO_IDENTITY_ENVIRONMENT_PRODUCTION) || defined(NIVALO_IDENTITY_ENVIRONMENT_STAGING))
+#error "NIVALO_IDENTITY_ENVIRONMENT_* may come only from src/nivalo_build_identity.cpp: remove it from the build flags and the sketch"
+#endif
 
 // The identity's values: everywhere from the build flags, or with NIVALO_IDENTITY_SOURCE=1 in the identity's
 // own file only (NIVALO_IDENTITY_TRANSLATION_UNIT selects what that file defines, nothing else).

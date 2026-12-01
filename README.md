@@ -189,11 +189,19 @@ from one source file of the project instead of the build flags,
 `src/nivalo_build_identity.cpp`, which the template's renderers write:
 
 ```cpp
+#define NIVALO_IDENTITY_ENVIRONMENT_PRODUCTION 1
 #define NIVALO_PRODUCT_ID "<firmware product ID>"
 #define NIVALO_SECURITY_VERSION <1..2147483647>
 #define NIVALO_IOT_FIRMWARE_VERSION "1.2.0"
 #include <NivaloBuildIdentity.h>
 ```
+
+The first line names the environment the file was rendered for
+(`NIVALO_IDENTITY_ENVIRONMENT_STAGING` or `_PRODUCTION`). It must be the
+project's own environment flag: a file rendered for the other environment, or
+for none, fails to compile, so a production identity copied into a staging
+project never builds an image that names staging and claims there with
+production's product.
 
 `NivaloBuildIdentity.h` checks them by the flags' rules and defines the image
 descriptor and the version label there. No other file sees them, so the build
