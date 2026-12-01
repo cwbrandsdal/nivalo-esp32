@@ -142,6 +142,25 @@
 #define NIVALO_IDENTITY_SOURCE 1
 #define NIVALO_ENVIRONMENT_STAGING 1
 #define NIVALO_IDENTITY_ENVIRONMENT_STAGING 2
+// A value that is 1 only when compared unparenthesised.
+#elif defined(NIVALO_PROBE_REJECT_IDENTITY_FILE_ENVIRONMENT_EXPRESSION)
+#define NIVALO_PROBE_IDENTITY_FILE 1
+#define NIVALO_IDENTITY_SOURCE 1
+#define NIVALO_ENVIRONMENT_STAGING 1
+#define NIVALO_IDENTITY_ENVIRONMENT_STAGING 0 && 1
+// #96 review: a project-wide marker standing in for an identity file that names none (an older
+// production one in a staging project): every other translation unit refuses it.
+#elif defined(NIVALO_PROBE_REJECT_IDENTITY_ENVIRONMENT_PROJECT_WIDE)
+#define NIVALO_IDENTITY_SOURCE 1
+#define NIVALO_ENVIRONMENT_STAGING 1
+#define NIVALO_IDENTITY_ENVIRONMENT_STAGING 1
+// ...and the identity marker set project-wide, which would let every unit pass for the identity's.
+#elif defined(NIVALO_PROBE_REJECT_IDENTITY_FILE_MARKER_PROJECT_WIDE)
+#define NIVALO_PROBE_IDENTITY_FILE 1
+#define NIVALO_IDENTITY_SOURCE 1
+#define NIVALO_ENVIRONMENT_STAGING 1
+#define NIVALO_IDENTITY_TRANSLATION_UNIT 1
+#define NIVALO_IDENTITY_ENVIRONMENT_STAGING 1
 
 // --- Accepted ----------------------------------------------------------------------------------
 #elif defined(NIVALO_PROBE_ACCEPT_DEFAULTS)

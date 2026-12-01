@@ -46,13 +46,21 @@
 #error "src/nivalo_build_identity.cpp defines this build's identity only with -DNIVALO_IDENTITY_SOURCE=1 in build_flags, as the starter template sets it"
 #endif
 
-// The identity file names the environment it was rendered for (#95), and it must be the build's: a
-// production identity copied into a staging project (or the other way round) would otherwise name
-// the build's environment in its descriptor, and claim there, with the other environment's product.
-#if defined(NIVALO_IDENTITY_ENVIRONMENT_PRODUCTION) && NIVALO_IDENTITY_ENVIRONMENT_PRODUCTION != 1
+// This header marks the one translation unit that defines the identity; a marker from anywhere else
+// (a project-wide flag) would let other units pass for it.
+#if defined(NIVALO_IDENTITY_TRANSLATION_UNIT)
+#error "NIVALO_IDENTITY_TRANSLATION_UNIT is NivaloBuildIdentity.h's own: remove it from the build flags and the project"
+#endif
+
+// With NIVALO_IDENTITY_SOURCE=1 the identity file names the environment it was rendered for (#95), and
+// it must be the build's: a production identity copied into a staging project (or the other way
+// round) would otherwise name the build's environment in its descriptor, and claim there, with the
+// other environment's product. NivaloBuildConfig.h refuses the marker in every other translation unit,
+// so it comes from the file alone (a project-wide flag can't stand in for a file that names none).
+#if defined(NIVALO_IDENTITY_SOURCE) && defined(NIVALO_IDENTITY_ENVIRONMENT_PRODUCTION) && (NIVALO_IDENTITY_ENVIRONMENT_PRODUCTION) != 1
 #error "NIVALO_IDENTITY_ENVIRONMENT_PRODUCTION names the identity's environment: set it to 1 or remove it"
 #endif
-#if defined(NIVALO_IDENTITY_ENVIRONMENT_STAGING) && NIVALO_IDENTITY_ENVIRONMENT_STAGING != 1
+#if defined(NIVALO_IDENTITY_SOURCE) && defined(NIVALO_IDENTITY_ENVIRONMENT_STAGING) && (NIVALO_IDENTITY_ENVIRONMENT_STAGING) != 1
 #error "NIVALO_IDENTITY_ENVIRONMENT_STAGING names the identity's environment: set it to 1 or remove it"
 #endif
 #if defined(NIVALO_IDENTITY_SOURCE) && (defined(NIVALO_IDENTITY_ENVIRONMENT_PRODUCTION) != defined(NIVALO_ENVIRONMENT_PRODUCTION) || \
