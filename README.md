@@ -214,7 +214,9 @@ identity to it. The SDK's files ask the identity for the version label and,
 before a claim, for itself, under the name of the environment they were
 compiled for (`nivalo_build_identity_production`, `_staging` or `_developer`).
 The claim check has one definition, in the SDK's `NivaloBuildConfig.cpp`, so a
-sketch file compiled with other flags can't bring its own. The identity's file
+sketch file compiled with other flags can't bring its own, and
+`NivaloProvisioning` binds the claim path as well, so a project file that
+defines the check itself doesn't unbind it. The identity's file
 answers only to the environment its descriptor names, and no macro a project
 sets removes the SDK's references. So these fail to link instead of claiming
 through one environment while the descriptor names another:

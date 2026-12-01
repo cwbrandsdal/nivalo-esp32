@@ -293,22 +293,29 @@ target_compile_definitions(nivalo_build_identity_source_tests PRIVATE NIVALO_IDE
 # environment does (link_must_fail.cmake). The starter template's --require-defined=nivalo_build_identity
 # (REQUIRED) makes an image without the identity fail to link even when its sketch never reaches the SDK.
 # Each case: name, the identity's defines, the SDK's defines (- for none), how many identities, the
-# message its link must fail with (- for a link that must succeed), and whether it links as the
-# template does (REQUIRED) or not (-).
+# message its link must fail with (- for a link that must succeed), whether it links as the
+# template does (REQUIRED) or not (-), whether a project file defines the claim check itself (PROJECT, the
+# provisioning path binds the claim all the same), and whether it compiles and links with LTO and
+# --gc-sections (LTO).
 if(NOT MSVC)
     set(NIVALO_IDENTITY_LINKS
-        "AGREE_STAGING|NIVALO_ENVIRONMENT_STAGING=1|NIVALO_ENVIRONMENT_STAGING=1|1|-|REQUIRED"
-        "AGREE_PRODUCTION_CLAIM|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_PRODUCTION=1,NIVALO_PROBE_CLAIM_ONLY=1|1|-|REQUIRED"
-        "PRODUCTION_IDENTITY_STAGING_SDK|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_STAGING=1|1|nivalo_build_identity_staging|-"
-        "PRODUCTION_IDENTITY_STAGING_CLAIM|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_STAGING=1,NIVALO_PROBE_CLAIM_ONLY=1|1|nivalo_build_identity_staging|-"
-        "STAGING_IDENTITY_PRODUCTION_SDK|NIVALO_ENVIRONMENT_STAGING=1|NIVALO_ENVIRONMENT_PRODUCTION=1|1|nivalo_build_identity_production|-"
-        "ENVIRONMENT_ONLY_FOR_THE_IDENTITY|NIVALO_ENVIRONMENT_PRODUCTION=1|-|1|nivalo_build_identity_developer|-"
-        "MARKER_PROJECT_WIDE|NIVALO_ENVIRONMENT_PRODUCTION=1,NIVALO_IDENTITY_TRANSLATION_UNIT=1|NIVALO_ENVIRONMENT_STAGING=1,NIVALO_IDENTITY_TRANSLATION_UNIT=1|1|nivalo_build_identity_staging|-"
-        "MARKER_PROJECT_WIDE_CLAIM|NIVALO_ENVIRONMENT_PRODUCTION=1,NIVALO_IDENTITY_TRANSLATION_UNIT=1|NIVALO_ENVIRONMENT_STAGING=1,NIVALO_IDENTITY_TRANSLATION_UNIT=1,NIVALO_PROBE_CLAIM_ONLY=1|1|nivalo_build_identity_staging|-"
-        "NO_IDENTITY|NIVALO_ENVIRONMENT_STAGING=1|NIVALO_ENVIRONMENT_STAGING=1|0|nivalo_build_identity_staging|-"
-        "TWO_IDENTITIES|NIVALO_ENVIRONMENT_STAGING=1|NIVALO_ENVIRONMENT_STAGING=1|2|multiple definition|-"
-        "EMPTY_SKETCH_WITH_IDENTITY|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_PRODUCTION=1,NIVALO_PROBE_EMPTY=1|1|-|REQUIRED"
-        "EMPTY_SKETCH_WITHOUT_IDENTITY|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_PRODUCTION=1,NIVALO_PROBE_EMPTY=1|0|nivalo_build_identity|REQUIRED")
+        "AGREE_STAGING|NIVALO_ENVIRONMENT_STAGING=1|NIVALO_ENVIRONMENT_STAGING=1|1|-|REQUIRED|-|-"
+        "AGREE_PRODUCTION_CLAIM|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_PRODUCTION=1,NIVALO_PROBE_CLAIM_ONLY=1|1|-|REQUIRED|-|-"
+        "AGREE_PRODUCTION_CLAIM_LTO|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_PRODUCTION=1,NIVALO_PROBE_CLAIM_ONLY=1|1|-|REQUIRED|-|LTO"
+        "PRODUCTION_IDENTITY_STAGING_SDK|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_STAGING=1|1|nivalo_build_identity_staging|-|-|-"
+        "PRODUCTION_IDENTITY_STAGING_CLAIM|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_STAGING=1,NIVALO_PROBE_CLAIM_ONLY=1|1|nivalo_build_identity_staging|-|-|-"
+        "PRODUCTION_IDENTITY_STAGING_CLAIM_LTO|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_STAGING=1,NIVALO_PROBE_CLAIM_ONLY=1|1|nivalo_build_identity_staging|-|-|LTO"
+        "STAGING_IDENTITY_PRODUCTION_SDK|NIVALO_ENVIRONMENT_STAGING=1|NIVALO_ENVIRONMENT_PRODUCTION=1|1|nivalo_build_identity_production|-|-|-"
+        "ENVIRONMENT_ONLY_FOR_THE_IDENTITY|NIVALO_ENVIRONMENT_PRODUCTION=1|-|1|nivalo_build_identity_developer|-|-|-"
+        "MARKER_PROJECT_WIDE|NIVALO_ENVIRONMENT_PRODUCTION=1,NIVALO_IDENTITY_TRANSLATION_UNIT=1|NIVALO_ENVIRONMENT_STAGING=1,NIVALO_IDENTITY_TRANSLATION_UNIT=1|1|nivalo_build_identity_staging|-|-|-"
+        "MARKER_PROJECT_WIDE_CLAIM|NIVALO_ENVIRONMENT_PRODUCTION=1,NIVALO_IDENTITY_TRANSLATION_UNIT=1|NIVALO_ENVIRONMENT_STAGING=1,NIVALO_IDENTITY_TRANSLATION_UNIT=1,NIVALO_PROBE_CLAIM_ONLY=1|1|nivalo_build_identity_staging|-|-|-"
+        "PROJECT_CLAIM_CHECK|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_STAGING=1,NIVALO_PROBE_PROVISIONING=1|1|nivalo_build_identity_staging|-|PROJECT|-"
+        "PROJECT_CLAIM_CHECK_LTO|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_STAGING=1,NIVALO_PROBE_PROVISIONING=1|1|nivalo_build_identity_staging|-|PROJECT|LTO"
+        "PROJECT_CLAIM_CHECK_AGREE_LTO|NIVALO_ENVIRONMENT_STAGING=1|NIVALO_ENVIRONMENT_STAGING=1,NIVALO_PROBE_PROVISIONING=1|1|-|REQUIRED|PROJECT|LTO"
+        "NO_IDENTITY|NIVALO_ENVIRONMENT_STAGING=1|NIVALO_ENVIRONMENT_STAGING=1|0|nivalo_build_identity_staging|-|-|-"
+        "TWO_IDENTITIES|NIVALO_ENVIRONMENT_STAGING=1|NIVALO_ENVIRONMENT_STAGING=1|2|multiple definition|-|-|-"
+        "EMPTY_SKETCH_WITH_IDENTITY|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_PRODUCTION=1,NIVALO_PROBE_EMPTY=1|1|-|REQUIRED|-|-"
+        "EMPTY_SKETCH_WITHOUT_IDENTITY|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_PRODUCTION=1,NIVALO_PROBE_EMPTY=1|0|nivalo_build_identity|REQUIRED|-|-")
     foreach(case IN LISTS NIVALO_IDENTITY_LINKS)
         string(REPLACE "|" ";" fields "${case}")
         list(GET fields 0 probe)
@@ -317,6 +324,16 @@ if(NOT MSVC)
         list(GET fields 3 count)
         list(GET fields 4 message)
         list(GET fields 5 required)
+        list(GET fields 6 own_claim_check)
+        list(GET fields 7 lto)
+        set(project_source "")
+        if(own_claim_check STREQUAL "PROJECT")
+            set(project_source "${CMAKE_CURRENT_SOURCE_DIR}/build_identity_project_claim_check.cpp")
+        endif()
+        set(lto_flag OFF)
+        if(lto STREQUAL "LTO")
+            set(lto_flag ON)
+        endif()
         set(link_flags "")
         if(required STREQUAL "REQUIRED")
             set(link_flags "-Wl,--require-defined=nivalo_build_identity")
@@ -337,6 +354,7 @@ if(NOT MSVC)
                 "-DSDK_DEFINES=${sdk_defines}" "-DLINK_FLAGS=${link_flags}"
                 "-DIDENTITY_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/build_identity_source.cpp"
                 "-DIDENTITY_DEFINES=NIVALO_IDENTITY_SOURCE=1,${identity}" "-DIDENTITY_COUNT=${count}"
+                "-DPROJECT_SOURCE=${project_source}" "-DLTO=${lto_flag}"
                 "-DMESSAGE=${message}" -P "${CMAKE_CURRENT_SOURCE_DIR}/link_must_fail.cmake")
     endforeach()
 endif()

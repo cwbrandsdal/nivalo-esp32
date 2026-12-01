@@ -226,20 +226,15 @@ namespace NivaloBuild
 // have its environment's origin (scheme and host in any letter case, same port); a developer build
 // may use any HTTPS claim service. NivaloProvisioning checks this before it accepts a claim.
 //
-// With NIVALO_IDENTITY_SOURCE=1 it has one definition, in the SDK's NivaloBuildConfig.cpp, which also
-// binds the claim path to the identity (NIVALO_BUILD_IDENTITY_FUNCTION): a translation unit compiled with
-// other flags (a sketch file with build_src_flags) calls that definition rather than its own copy.
-#if defined(NIVALO_IDENTITY_SOURCE) && !defined(NIVALO_CLAIM_CHECK_DEFINITION)
+// With NIVALO_IDENTITY_SOURCE=1 this header only declares it: its one definition is in the SDK's
+// NivaloBuildConfig.cpp, which also binds the claim path to the identity (NIVALO_BUILD_IDENTITY_FUNCTION),
+// so a translation unit compiled with other flags (a sketch file with build_src_flags) has no copy of its
+// own. NivaloProvisioning::begin() binds the claim path as well, whichever definition an image links.
+#if defined(NIVALO_IDENTITY_SOURCE)
 bool claimUrlAllowed(const char *claimUrl);
 #else
-#if !defined(NIVALO_IDENTITY_SOURCE)
-inline
-#endif
-bool claimUrlAllowed(const char *claimUrl)
+inline bool claimUrlAllowed(const char *claimUrl)
 {
-#if defined(NIVALO_IDENTITY_SOURCE)
-    (void)NIVALO_BUILD_IDENTITY_FUNCTION();
-#endif
     char origin[NivaloUrlOriginCapacity];
     char expected[NivaloUrlOriginCapacity];
     if (!nivaloUrlOrigin(claimUrl, origin, sizeof(origin))) return false;

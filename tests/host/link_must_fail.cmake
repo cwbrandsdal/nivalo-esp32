@@ -2,8 +2,9 @@
 # link (NivaloBuildConfig.h, NIVALO_BUILD_IDENTITY_FUNCTION). COMPILER compiles SDK_SOURCE and each of
 # SUPPORT_SOURCES with SDK_DEFINES (ARCHIVER puts the latter in a library, as PlatformIO archives the SDK, so
 # the link takes only what is referenced), and IDENTITY_SOURCE with IDENTITY_DEFINES (IDENTITY_COUNT times: 0, 1
-# or 2), then links the objects in WORK with LINK_FLAGS, one flag as it is (its commas are the driver's). Every
-# other list is comma-separated. With MESSAGE the link has to fail with MESSAGE in its output (a compile that fails, or a link that fails without it, does not
+# or 2), and PROJECT_SOURCE (a sketch file, optional) with IDENTITY_DEFINES, then links the objects in WORK with
+# LINK_FLAGS, one flag as it is (its commas are the driver's). With LTO=ON every file compiles and links with
+# -flto, and the link drops unused sections (--gc-sections). Every other list is comma-separated. With MESSAGE the link has to fail with MESSAGE in its output (a compile that fails, or a link that fails without it, does not
 # count); without, it has to succeed: the same files link when they agree. Run with cmake -P from
 # tests/host/CMakeLists.txt.
 file(REMOVE_RECURSE "${WORK}")
@@ -15,6 +16,9 @@ function(compile source defines object)
     foreach(define IN LISTS defines)
         list(APPEND flags "-D${define}")
     endforeach()
+    if(LTO)
+        list(APPEND flags -flto -ffunction-sections -fdata-sections)
+    endif()
     execute_process(
         COMMAND "${COMPILER}" -std=c++11 -c "-I${INCLUDE}" ${flags} "${source}" -o "${object}"
         RESULT_VARIABLE result
@@ -35,6 +39,14 @@ foreach(source IN LISTS support)
     compile("${source}" "${SDK_DEFINES}" "${WORK}/support${index}.o")
     list(APPEND archived "${WORK}/support${index}.o")
 endforeach()
+if(LTO)
+    # The archive index must name LTO objects' symbols: gcc-ar's plugin writes it.
+    get_filename_component(compiler_dir "${COMPILER}" DIRECTORY)
+    find_program(lto_archiver NAMES gcc-ar HINTS "${compiler_dir}" NO_DEFAULT_PATH)
+    if(lto_archiver)
+        set(ARCHIVER "${lto_archiver}")
+    endif()
+endif()
 execute_process(COMMAND "${ARCHIVER}" rcs "${WORK}/libsdk.a" ${archived} RESULT_VARIABLE result)
 if(NOT result EQUAL 0)
     message(FATAL_ERROR "the SDK's archive could not be made")
@@ -42,6 +54,13 @@ endif()
 set(link_flags)
 if(NOT "${LINK_FLAGS}" STREQUAL "")
     set(link_flags "${LINK_FLAGS}")
+endif()
+if(LTO)
+    list(APPEND link_flags -flto -Wl,--gc-sections)
+endif()
+if(DEFINED PROJECT_SOURCE AND NOT PROJECT_SOURCE STREQUAL "")
+    compile("${PROJECT_SOURCE}" "${IDENTITY_DEFINES}" "${WORK}/project.o")
+    list(APPEND objects "${WORK}/project.o")
 endif()
 if(IDENTITY_COUNT GREATER 0)
     foreach(index RANGE 1 ${IDENTITY_COUNT})

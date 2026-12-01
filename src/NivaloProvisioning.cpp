@@ -180,6 +180,11 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
         return false;
     }
     if (config.claimUrl != NULL) _config.claimUrl = _claimUrl.c_str();
+#if defined(NIVALO_IDENTITY_SOURCE)
+    // The claim path links only with an identity of this build's environment (NivaloBuildConfig.h,
+    // NIVALO_BUILD_IDENTITY_FUNCTION), whichever claim check the image links.
+    (void)NIVALO_BUILD_IDENTITY_FUNCTION();
+#endif
     _store.setConsole(&_log);
     _cliSerial = _config.enableCliSerial ? (_config.cliSerial == NULL ? &Serial : _config.cliSerial) : NULL;
     if (_cliSerial != NULL && _cliLine == NULL)
