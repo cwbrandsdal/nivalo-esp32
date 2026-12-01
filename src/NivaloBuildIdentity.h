@@ -177,12 +177,18 @@ const uint8_t *nivaloRunningImageDescriptorBytes()
 // with an identity of their own environment.
 extern "C" const char *NIVALO_BUILD_IDENTITY_FUNCTION(void)
 {
-    return NIVALO_BUILD_FIRMWARE_VERSION;
+    return NIVALO_BUILD_IDENTITY_LABEL;
 }
 
-// The descriptor is in every image that links this file, also one whose sketch never reaches the SDK
-// (an empty setup() and loop()): this constructor refers to it, and the linker keeps every
-// constructor. It does nothing when it runs.
+// The identity's presence, whatever the environment: the starter template links with
+// -Wl,--require-defined=nivalo_build_identity, so an image without this file (left out by a
+// build_src_filter, say) fails to link, and the linker keeps it and the descriptor it points to, also
+// when the sketch never reaches the SDK.
+extern "C" const void *const nivalo_build_identity;
+extern "C" __attribute__((used)) const void *const nivalo_build_identity = &nivaloImageDescriptor;
+
+// Without that flag (a project of one's own), this constructor keeps the descriptor all the same: the
+// linker keeps every constructor. It does nothing when it runs.
 __attribute__((constructor)) static void nivaloKeepImageDescriptor()
 {
     __asm__ __volatile__("" : : "r"(&nivaloImageDescriptor) : "memory");

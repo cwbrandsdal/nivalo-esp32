@@ -1,8 +1,9 @@
 # An image whose identity and SDK disagree on the environment, or that has no identity or two, must not
-# link (NivaloBuildConfig.h, NIVALO_BUILD_IDENTITY_FUNCTION). COMPILER compiles SDK_SOURCE and
-# SUPPORT_SOURCE with SDK_DEFINES, and IDENTITY_SOURCE with IDENTITY_DEFINES (IDENTITY_COUNT times: 0, 1
-# or 2), each define list comma-separated, then links the objects in WORK. With MESSAGE the link has to
-# fail with MESSAGE in its output (a compile that fails, or a link that fails without it, does not
+# link (NivaloBuildConfig.h, NIVALO_BUILD_IDENTITY_FUNCTION). COMPILER compiles SDK_SOURCE and each of
+# SUPPORT_SOURCES with SDK_DEFINES (ARCHIVER puts the latter in a library, as PlatformIO archives the SDK, so
+# the link takes only what is referenced), and IDENTITY_SOURCE with IDENTITY_DEFINES (IDENTITY_COUNT times: 0, 1
+# or 2), then links the objects in WORK with LINK_FLAGS, one flag as it is (its commas are the driver's). Every
+# other list is comma-separated. With MESSAGE the link has to fail with MESSAGE in its output (a compile that fails, or a link that fails without it, does not
 # count); without, it has to succeed: the same files link when they agree. Run with cmake -P from
 # tests/host/CMakeLists.txt.
 file(REMOVE_RECURSE "${WORK}")
@@ -25,8 +26,23 @@ function(compile source defines object)
 endfunction()
 
 compile("${SDK_SOURCE}" "${SDK_DEFINES}" "${WORK}/sdk.o")
-compile("${SUPPORT_SOURCE}" "${SDK_DEFINES}" "${WORK}/support.o")
-set(objects "${WORK}/sdk.o" "${WORK}/support.o")
+set(objects "${WORK}/sdk.o")
+string(REPLACE "," ";" support "${SUPPORT_SOURCES}")
+set(index 0)
+set(archived)
+foreach(source IN LISTS support)
+    math(EXPR index "${index} + 1")
+    compile("${source}" "${SDK_DEFINES}" "${WORK}/support${index}.o")
+    list(APPEND archived "${WORK}/support${index}.o")
+endforeach()
+execute_process(COMMAND "${ARCHIVER}" rcs "${WORK}/libsdk.a" ${archived} RESULT_VARIABLE result)
+if(NOT result EQUAL 0)
+    message(FATAL_ERROR "the SDK's archive could not be made")
+endif()
+set(link_flags)
+if(NOT "${LINK_FLAGS}" STREQUAL "")
+    set(link_flags "${LINK_FLAGS}")
+endif()
 if(IDENTITY_COUNT GREATER 0)
     foreach(index RANGE 1 ${IDENTITY_COUNT})
         compile("${IDENTITY_SOURCE}" "${IDENTITY_DEFINES}" "${WORK}/identity${index}.o")
@@ -34,7 +50,7 @@ if(IDENTITY_COUNT GREATER 0)
     endforeach()
 endif()
 execute_process(
-    COMMAND "${COMPILER}" ${objects} -o "${WORK}/image"
+    COMMAND "${COMPILER}" ${objects} "${WORK}/libsdk.a" ${link_flags} -o "${WORK}/image"
     RESULT_VARIABLE result
     OUTPUT_VARIABLE output
     ERROR_VARIABLE output)

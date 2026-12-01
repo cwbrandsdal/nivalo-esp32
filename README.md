@@ -201,16 +201,23 @@ flags, and with them the Arduino core's, the libraries' and the SDK's objects,
 stay the same from one release to the next: a build cache (PlatformIO's
 `build_cache_dir`, or the ccache Nivalo Build compiles with) keeps them, and
 only that file compiles again. Without values the file builds an image that
-installs over USB only, as version `0.0.0-dev`. The descriptor is in the image
-even when the sketch never calls the SDK.
+installs over USB only, as version `0.0.0-dev`.
+
+The template also links with `-Wl,--require-defined=nivalo_build_identity`, a
+symbol the file defines that points to the descriptor. So the descriptor is in
+the image even when the sketch never calls the SDK, and a project that leaves
+the file out of its build (a `build_src_filter`, say) fails to link instead of
+building an image without one.
 
 The environment stays a build flag that every file sees, and the link binds the
 identity to it. The SDK's files ask the identity for the version label and,
 before a claim, for itself, under the name of the environment they were
 compiled for (`nivalo_build_identity_production`, `_staging` or `_developer`).
-The identity's file answers only to the environment its descriptor names. So
-these fail to link instead of claiming through one environment while the
-descriptor names another:
+The claim check has one definition, in the SDK's `NivaloBuildConfig.cpp`, so a
+sketch file compiled with other flags can't bring its own. The identity's file
+answers only to the environment its descriptor names, and no macro a project
+sets removes the SDK's references. So these fail to link instead of claiming
+through one environment while the descriptor names another:
 
 - an identity compiled for another environment than the SDK, for example with
   the environment flag in `build_src_flags`;
