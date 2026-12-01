@@ -76,13 +76,24 @@ void wipeCredentials(NivaloRuntimeCredentials &credentials)
 }
 
 
+// This build's environment, "staging" or "production"; NULL for a developer build (no environment
+// flag), which uses any stored session as before (NivaloSessionEnvironment.h).
+const char *buildEnvironment()
+{
+#if NIVALO_BUILD_RELEASE_PROFILE
+    return NIVALO_BUILD_ENVIRONMENT;
+#else
+    return NULL;
+#endif
+}
+
 // What a manual provision sets, compared after a copy (Arduino leaves a String it could not
 // allocate empty).
 bool sameManualCredentials(const NivaloRuntimeCredentials &a, const NivaloRuntimeCredentials &b)
 {
     return a.wifiSsid == b.wifiSsid && a.wifiPassword == b.wifiPassword && a.deviceId == b.deviceId &&
            a.mqttHost == b.mqttHost && a.mqttPort == b.mqttPort && a.mqttClientId == b.mqttClientId &&
-           a.mqttUsername == b.mqttUsername && a.mqttPassword == b.mqttPassword;
+           a.mqttUsername == b.mqttUsername && a.mqttPassword == b.mqttPassword && a.environment == b.environment;
 }
 } // namespace
 
@@ -191,11 +202,14 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
     NivaloBootOperations<NivaloProvisioningStore> operations = {_store,         _deviceState, _credentials, _claimAttempt,
                                                                  NivaloRuntimeCredentials(), _config.claimUrl, false};
     const NivaloProvisioningBoot::Start decided = NivaloProvisioningBoot::decide(operations);
-    const NivaloProvisioningBoot::Start start = NivaloProvisioningBoot::admitPendingClaim(decided, operations);
-    if (decided == NivaloProvisioningBoot::RESUME_CLAIM && start != NivaloProvisioningBoot::RESUME_CLAIM)
+    const NivaloProvisioningBoot::Start admitted = NivaloProvisioningBoot::admitPendingClaim(decided, operations);
+    if (decided == NivaloProvisioningBoot::RESUME_CLAIM && admitted != NivaloProvisioningBoot::RESUME_CLAIM)
         _log.line(NIVALO_LOG_WARNING,
                   "claim: the unfinished claim was made for another Nivalo environment, or by older firmware; "
                   "it was discarded unsent. Claim the device again");
+    // A saved session of another environment is never used: not connected to, and its claim
+    // receipt never acknowledged.
+    const NivaloProvisioningBoot::Start start = admitStoredSession(admitted);
     switch (start)
     {
     case NivaloProvisioningBoot::PENDING_DISCARD_FAILED:
@@ -233,6 +247,55 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
     }
     return true;
 }
+NivaloProvisioningBoot::Start NivaloProvisioning::admitStoredSession(NivaloProvisioningBoot::Start start)
+{
+    if (!_credentials.valid()) return start;
+    const char *build = buildEnvironment();
+    _storedSession = NivaloSessionEnvironment::decide(build, _credentials.environment.c_str(), _credentials.mqttHost.c_str());
+    if (_storedSession == NivaloSessionEnvironment::USE) return start;
+    // Said once per start, and nothing is deleted: a claim replaces the session, or the board is
+    // erased. Until then the board starts as an unclaimed one and the session stays in NVS, unused.
+    if (_storedSession == NivaloSessionEnvironment::REFUSE_OTHER_ENVIRONMENT)
+        _log.line(NIVALO_LOG_ERROR,
+                  "claim: device %s is saved for another Nivalo environment (%s, broker %s); this image is built "
+                  "for %s, so it does not use it",
+                  _credentials.deviceId.c_str(),
+                  _credentials.environment.length() > 0U ? _credentials.environment.c_str() : "not recorded",
+                  _credentials.mqttHost.c_str(), build);
+    else
+        _log.line(NIVALO_LOG_ERROR,
+                  "claim: device %s was saved by older firmware for broker %s, which is neither environment's; "
+                  "this %s image does not use it",
+                  _credentials.deviceId.c_str(), _credentials.mqttHost.c_str(), build);
+    _log.line(NIVALO_LOG_ERROR,
+              "claim: nothing is sent to it. Claim the board again (that replaces it), or erase the board first: "
+              "pio run -e <environment> -t erase");
+    wipeCredentials(_credentials);
+    switch (start)
+    {
+    case NivaloProvisioningBoot::SAVED_CREDENTIALS:
+    case NivaloProvisioningBoot::CLAIM_FINISHED:
+    case NivaloProvisioningBoot::USB_RECOVERED:
+        return NivaloProvisioningBoot::UNCLAIMED;
+    default:
+        // A pending claim for this image's service continues, and its commit replaces the session.
+        return start;
+    }
+}
+
+bool NivaloProvisioning::stampEnvironment(NivaloRuntimeCredentials &credentials, const char *source)
+{
+    // A developer build records no environment of its own and keeps what a Wi-Fi change copied.
+    const char *build = buildEnvironment();
+    if (build != NULL) credentials.environment = build;
+    if (NivaloSessionEnvironment::decide(build, credentials.environment.c_str(), credentials.mqttHost.c_str()) ==
+        NivaloSessionEnvironment::USE)
+        return true;
+    _log.line(NIVALO_LOG_ERROR, "%s: broker %s belongs to another Nivalo environment; this %s image refuses it", source,
+              credentials.mqttHost.c_str(), build);
+    return false;
+}
+
 void NivaloProvisioning::startWifi(const String &ssid, const String &password)
 {
     _outagePortal = false;
@@ -277,10 +340,12 @@ void NivaloProvisioning::continueAfterTimeSync()
         // A claim receipt authenticates only the exact Wi-Fi request that was
         // durably acknowledged. Any later credential mutation invalidates it.
         _pending.claimCodeSha256 = "";
+        // The session this start accepted, so a release build records its own environment.
+        _pending.environment = _credentials.environment;
         // The new network is connected and the clock is valid. The identity is checked by the
         // device's own counted MQTT session: a separate probe with the same client ID would
         // displace that session.
-        if (_store.commit(_pending))
+        if (stampEnvironment(_pending, "Wi-Fi") && _store.commit(_pending))
         {
             _credentials = _pending; _state = NIVALO_PROVISIONING_READY;
             _log.line(NIVALO_LOG_INFO, "Wi-Fi: \"%s\" saved; the device keeps its identity", _credentials.wifiSsid.c_str());
@@ -448,6 +513,8 @@ void NivaloProvisioning::loop()
         if (claimed)
         {
             _credentials = _pending;
+            // The claim replaced any session begin() set aside.
+            _storedSession = NivaloSessionEnvironment::USE;
             // A newly claimed device ID starts with highWater 0 and a boot counter. The pending
             // claim stays until that state is durable too; begin() finishes an interrupted commit.
             const bool prepared = prepareClaimedState(_credentials.deviceId);
@@ -785,7 +852,8 @@ bool NivaloProvisioning::parseCliProvision(JsonObject root, NivaloRuntimeCredent
 {
     // The fields are read and checked at their decoded length (NivaloCredentials.cpp), then admitted.
     return _cliProvisioningAllowed && _cliClaimRequestId.length() == 0U &&
-           NivaloCredentialRecords::parseManualProvision(root, replacement) && admitCliProvision(replacement);
+           NivaloCredentialRecords::parseManualProvision(root, replacement) &&
+           stampEnvironment(replacement, "USB provision") && admitCliProvision(replacement);
 }
 bool NivaloProvisioning::admitCliProvision(const NivaloRuntimeCredentials &replacement)
 {
@@ -922,6 +990,17 @@ void NivaloProvisioning::sendCliResponse(const char *schema, const String &reque
                      mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
             response["macAddress"] = macAddress;
             response["hardwareId"] = hardwareId();
+            // Optional members (older CLIs ignore them): the environment this image is built for,
+            // and whether a saved session is in use or set aside (another environment's, or one
+            // of no environment it can tell). Within the 256-byte reply at their longest.
+            const char *build = buildEnvironment();
+            response["environment"] = build == NULL ? "developer" : build;
+            response["session"] = _credentials.valid() ? "ok"
+                                  : _storedSession == NivaloSessionEnvironment::REFUSE_OTHER_ENVIRONMENT
+                                      ? "other-environment"
+                                  : _storedSession == NivaloSessionEnvironment::REFUSE_UNKNOWN_ENVIRONMENT
+                                      ? "unknown-environment"
+                                      : "none";
         }
     }
     writeCliReply(response);
@@ -1350,6 +1429,10 @@ bool NivaloProvisioning::exchangeClaim()
     }
     // The same canonical device ID check the runtime applies, before any probe or promotion.
     if (!_pending.valid() || !nivaloIsUuid(_pending.deviceId.c_str())) { _lastError="Claim response identity invalid"; return false; }
+    // The new session records this build's environment; one whose broker is the other
+    // environment's is never probed or stored.
+    _pending.environment = "";
+    if (!stampEnvironment(_pending, "claim")) { _lastError="Claim response names another environment's broker"; return false; }
     return true;
 }
 

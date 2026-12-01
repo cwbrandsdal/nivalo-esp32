@@ -94,6 +94,12 @@ target_compile_features(nivalo_cli_transaction_tests PRIVATE cxx_std_11)
 nivalo_warnings(nivalo_cli_transaction_tests)
 add_test(NAME nivalo_cli_transaction_tests COMMAND nivalo_cli_transaction_tests)
 
+add_executable(nivalo_session_environment_tests test_session_environment.cpp)
+target_include_directories(nivalo_session_environment_tests PRIVATE ../../src)
+target_compile_features(nivalo_session_environment_tests PRIVATE cxx_std_11)
+nivalo_warnings(nivalo_session_environment_tests)
+add_test(NAME nivalo_session_environment_tests COMMAND nivalo_session_environment_tests)
+
 add_executable(nivalo_provisioning_time_policy_tests test_provisioning_time_policy.cpp)
 target_include_directories(nivalo_provisioning_time_policy_tests PRIVATE ../../src)
 target_compile_features(nivalo_provisioning_time_policy_tests PRIVATE cxx_std_11)

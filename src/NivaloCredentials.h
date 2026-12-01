@@ -13,6 +13,10 @@ struct NivaloRuntimeCredentials
     String deviceId, mqttHost, mqttClientId, mqttUsername, mqttPassword, mqttCaCertificate;
     uint16_t mqttPort = 8883;
     String devicePrivateKeyPem, claimCodeSha256;
+    // The environment of the release build that stored the session, "staging" or "production"
+    // (NivaloSessionEnvironment.h). Empty in a record from older firmware or a developer build;
+    // written only when set, so such a record keeps its bytes.
+    String environment;
     bool valid() const;
 };
 
