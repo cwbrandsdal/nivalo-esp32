@@ -15,7 +15,7 @@ on:
           - device
           - dap
       release_ref:
-        description: Existing immutable tag ref, for example refs/tags/v0.2.0
+        description: Existing immutable tag ref, for example refs/tags/v1.0.0
         required: true
         type: string
       publish:
@@ -80,6 +80,9 @@ jobs:
           INPUT_RELEASE_REF: ${{ inputs.release_ref }}
           INPUT_PUBLISH: ${{ inputs.publish }}
           INPUT_CONFIRMATION: ${{ inputs.confirmation }}
+          # Publishing stays impossible until the owner decides to publish and sets this repository
+          # variable to true (docs/registry-release.md, "Publication switch").
+          PUBLISH_ENABLED: ${{ vars.NIVALO_REGISTRY_PUBLISH_ENABLED }}
         run: |
           set -euo pipefail
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
@@ -89,6 +92,10 @@ jobs:
             package="$INPUT_PACKAGE"
             publish="$INPUT_PUBLISH"
             if [[ "$publish" == "true" ]]; then
+              if [[ "$PUBLISH_ENABLED" != "true" ]]; then
+                echo "::error::Registry publication is switched off (NIVALO_REGISTRY_PUBLISH_ENABLED is not true)"
+                exit 1
+              fi
               [[ "$INPUT_CONFIRMATION" == "PUBLISH $package $tag" ]]
             fi
           else
@@ -142,11 +149,18 @@ jobs:
           python -m unittest discover -s tests -p 'test_*.py'
           device_tag="$(python scripts/prepare_registry_release.py --package device --identity-field tag)"
           dap_tag="$(python scripts/prepare_registry_release.py --package dap --identity-field tag)"
-          python scripts/prepare_registry_release.py --package device --tag "$device_tag" --dap-owner "$DAP_OWNER" --output .release-stage
-          python scripts/prepare_registry_release.py --package dap --tag "$dap_tag" --output .release-stage
+          # Both packages come from this commit's Git tree; the device's template names it as its SDK.
+          python scripts/prepare_registry_release.py --package device --tag "$device_tag" --dap-owner "$DAP_OWNER" \
+            --release-commit "$(git rev-parse HEAD)" --output .release-stage
+          python scripts/prepare_registry_release.py --package dap --tag "$dap_tag" \
+            --release-commit "$(git rev-parse HEAD)" --output .release-stage
       - name: Build repository examples
         run: |
-          pio run --project-dir examples/Esp32Only
+          # Every environment, Hello and the advanced sketch's (default_envs selects Hello only).
+          pio run --project-dir examples/Esp32Only \
+            --environment featheresp32 --environment esp32-s3-devkitc-1 --environment esp32-c3-devkitm-1 \
+            --environment featheresp32-staging --environment featheresp32-production \
+            --environment esp32-s3-devkitc-1-staging --environment nodemcu-32s
           pio run --project-dir examples/Esp32Only --environment featheresp32-browser-provisioning
           python tests/validate_browser_flash_artifact.py
           pio run --project-dir examples/Esp32Stm32Bridge
@@ -184,7 +198,8 @@ jobs:
 
   publish-platformio:
     needs: prepare
-    if: needs.prepare.outputs.publish == 'true'
+    # Both: a dispatch that asks to publish, and the owner's publication switch.
+    if: needs.prepare.outputs.publish == 'true' && vars.NIVALO_REGISTRY_PUBLISH_ENABLED == 'true'
     runs-on: ubuntu-latest
     environment: registry-publication
     steps:
@@ -223,8 +238,10 @@ jobs:
           PLATFORMIO_AUTH_TOKEN: ${{ secrets.NIVALO_DEVICE_PLATFORMIO_AUTH_TOKEN }}
           PACKAGE_OWNER: ${{ vars.NIVALO_DEVICE_PLATFORMIO_OWNER }}
           DAP_OWNER: ${{ vars.NIVALO_DAP_PLATFORMIO_OWNER }}
+          PUBLISH_ENABLED: ${{ vars.NIVALO_REGISTRY_PUBLISH_ENABLED }}
         run: |
           set -euo pipefail
+          [[ "$PUBLISH_ENABLED" == "true" ]]
           [[ -n "$DAP_OWNER" ]]
           [[ -n "$PLATFORMIO_AUTH_TOKEN" ]]
           [[ -n "$PACKAGE_OWNER" ]]
@@ -237,8 +254,10 @@ jobs:
           RELEASE_ARCHIVE: ${{ needs.prepare.outputs.archive }}
           PLATFORMIO_AUTH_TOKEN: ${{ secrets.NIVALO_DAP_PLATFORMIO_AUTH_TOKEN }}
           PACKAGE_OWNER: ${{ vars.NIVALO_DAP_PLATFORMIO_OWNER }}
+          PUBLISH_ENABLED: ${{ vars.NIVALO_REGISTRY_PUBLISH_ENABLED }}
         run: |
           set -euo pipefail
+          [[ "$PUBLISH_ENABLED" == "true" ]]
           [[ -n "$PLATFORMIO_AUTH_TOKEN" ]]
           [[ -n "$PACKAGE_OWNER" ]]
           pio pkg publish "dist/$RELEASE_ARCHIVE" --owner "$PACKAGE_OWNER" --type library --no-interactive --no-notify

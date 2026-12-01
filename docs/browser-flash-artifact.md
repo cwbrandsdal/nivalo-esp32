@@ -7,8 +7,9 @@ flasher. It targets an original Adafruit Feather ESP32 with an
 ESP32 silicon variant, another carrier board, or another flash size requires a
 separate reviewed descriptor and artifact; do not broaden this build.
 
-The regular `featheresp32`, direct-flash `nodemcu-32s`, and bridge
-environments do not define `NIVALO_BROWSER_FLASH_ARTIFACT`, do not embed the
+The regular `featheresp32-staging` and `featheresp32-production` builds of the
+same sketch, Hello's `featheresp32`, the direct-flash `nodemcu-32s`, and the
+bridge environments do not define `NIVALO_BROWSER_FLASH_ARTIFACT`, do not embed the
 descriptor, and remain application-only PlatformIO outputs. In particular,
 the NodeMCU build must never be offered through the browser-flash trust
 map as if it were the separately described Feather artifact.
@@ -49,8 +50,11 @@ does not burn them automatically.
 The pinned PlatformIO environment creates the unsigned application and then a
 complete factory image automatically:
 
+The browser build is the example's advanced sketch (`src/advanced/`), and the
+validator compares it with the same sketch's ordinary staging build:
+
 ```powershell
-pio run --project-dir examples/Esp32Only --environment featheresp32
+pio run --project-dir examples/Esp32Only --environment featheresp32-staging
 pio run --project-dir examples/Esp32Only --environment featheresp32-browser-provisioning
 python tests/validate_browser_flash_artifact.py
 python scripts/browser_flash_artifact.py inspect `

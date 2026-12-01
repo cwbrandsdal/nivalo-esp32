@@ -20,7 +20,8 @@ from browser_flash_artifact import (  # noqa: E402
 
 
 BUILD_ROOT = ROOT / "examples" / "Esp32Only" / ".pio" / "build"
-NORMAL_APPLICATION = BUILD_ROOT / "featheresp32" / "firmware.bin"
+# The same advanced sketch built without the browser profile.
+NORMAL_APPLICATION = BUILD_ROOT / "featheresp32-staging" / "firmware.bin"
 BROWSER_BUILD = BUILD_ROOT / "featheresp32-browser-provisioning"
 BROWSER_APPLICATION = BROWSER_BUILD / "firmware.bin"
 MERGED_ARTIFACT = BROWSER_BUILD / "nivalo-provisioning.merged.bin"
@@ -47,7 +48,7 @@ def main() -> int:
     browser = BROWSER_APPLICATION.read_bytes()
     require(
         normal.count(DESCRIPTOR_PREFIX) == 0,
-        "ordinary featheresp32 firmware is incorrectly labeled for browser flashing",
+        "ordinary featheresp32-staging firmware is incorrectly labeled for browser flashing",
     )
     require(
         browser.count(DESCRIPTOR_PREFIX) == 1,

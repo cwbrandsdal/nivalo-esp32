@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
 """Validate release metadata and create a minimal registry staging tree.
 
-This script performs no network operations. Publishing is deliberately left to
-the guarded GitHub Actions workflow.
+A package is staged from the release commit's Git tree (git archive), never from the working
+directory, so an ignored, untracked or changed file can never enter a release archive. This script
+performs no network operations. Publishing is deliberately left to the guarded GitHub Actions
+workflow.
 """
 
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import re
 import shutil
+import subprocess
+import tarfile
+import tempfile
 from pathlib import Path
 
 
@@ -19,7 +25,15 @@ PACKAGES = ("device", "dap")
 DEVICE_RELEASE_SCRIPTS = (
     "browser_flash_artifact.py",
     "browser_flash_platformio.py",
+    "inspect_firmware_image.py",
+    "render_template.py",
 )
+# The starter template's reference kits (templates/platformio, README "Starter template"). The
+# repository's copy names the SDK by a placeholder; the release archive's names the release commit.
+TEMPLATE_KITS = ("featheresp32", "esp32-s3-devkitc-1", "esp32-c3-devkitm-1")
+TEMPLATE_REPOSITORY = "https://github.com/cwbrandsdal/nivalo-esp32.git"
+TEMPLATE_PLACEHOLDER = "@NIVALO_SDK_COMMIT@"
+COMMIT = re.compile(r"[0-9a-f]{40}")
 DAP_LOCAL_SOURCE = "../../third_party/adafruit-dap-nivalo/source"
 LOCAL_PORT_KEYS = {"upload_port", "monitor_port"}
 
@@ -37,10 +51,10 @@ def expected_tag(package: str, version: str) -> str:
     return f"v{version}" if package == "device" else f"dap-v{version}"
 
 
-def dap_registry_dependency(owner: str) -> str:
+def dap_registry_dependency(owner: str, tree: Path = ROOT) -> str:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", owner):
         raise ValueError("DAP PlatformIO owner is required and has an invalid format")
-    source = ROOT / "third_party/adafruit-dap-nivalo/source"
+    source = tree / "third_party/adafruit-dap-nivalo/source"
     manifest = json.loads((source / "library.json").read_text(encoding="utf-8"))
     fork = json.loads((source.parent / "fork-manifest.json").read_text(encoding="utf-8"))
     name = manifest.get("name")
@@ -57,24 +71,32 @@ def dap_registry_dependency(owner: str) -> str:
     return f"{owner}/{name}@{version}"
 
 
-def validate(package: str, tag: str) -> str:
+def validate(package: str, tag: str, tree: Path = ROOT) -> str:
     if package not in PACKAGES:
         raise ValueError(f"unsupported package: {package}")
 
     if package == "device":
-        manifest_path = ROOT / "library.json"
-        properties_path = ROOT / "library.properties"
+        manifest_path = tree / "library.json"
+        properties_path = tree / "library.properties"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         metadata = properties(properties_path)
         if manifest["name"] != "NivaloDevice" or metadata["name"] != "NivaloDevice":
             raise ValueError("device package name mismatch")
         if manifest["version"] != metadata["version"]:
             raise ValueError("device version mismatch")
-        if manifest["license"] != "MIT" or not (ROOT / "LICENSE").is_file():
+        if manifest["license"] != "MIT" or not (tree / "LICENSE").is_file():
             raise ValueError("device MIT license metadata/file mismatch")
         version = manifest["version"]
+        # The version every boot banner prints.
+        banner = re.findall(
+            r'^#define NIVALO_LIBRARY_VERSION "([^"]*)"$',
+            (tree / "src/NivaloConsole.h").read_text(encoding="utf-8"),
+            flags=re.MULTILINE,
+        )
+        if banner != [version]:
+            raise ValueError("device version mismatch: src/NivaloConsole.h NIVALO_LIBRARY_VERSION")
     else:
-        source = ROOT / "third_party/adafruit-dap-nivalo/source"
+        source = tree / "third_party/adafruit-dap-nivalo/source"
         manifest = json.loads((source / "library.json").read_text(encoding="utf-8"))
         metadata = properties(source / "library.properties")
         fork = json.loads((source.parent / "fork-manifest.json").read_text(encoding="utf-8"))
@@ -135,10 +157,10 @@ def ensure_safe_stage(stage: Path) -> None:
                 raise ValueError(f"private key material in release: {path.relative_to(stage)}")
 
 
-def normalize_registry_bridge_config(path: Path, dap_owner: str) -> None:
+def normalize_registry_bridge_config(path: Path, dap_owner: str, tree: Path = ROOT) -> None:
     """Remove workstation-only settings and select the exact registry DAP package."""
 
-    dependency = dap_registry_dependency(dap_owner)
+    dependency = dap_registry_dependency(dap_owner, tree)
     source = path.read_text(encoding="utf-8")
     normalized_lines: list[str] = []
     for line in source.splitlines():
@@ -158,7 +180,7 @@ def normalize_registry_bridge_config(path: Path, dap_owner: str) -> None:
     path.write_text(normalized, encoding="utf-8", newline="\n")
 
 
-def ensure_device_stage(stage: Path, dap_owner: str) -> None:
+def ensure_device_stage(stage: Path, dap_owner: str, sdk_commit: str, tree: Path = ROOT) -> None:
     browser_project = stage / "examples/Esp32Only"
     browser_config = browser_project / "platformio.ini"
     bridge_config = stage / "examples/Esp32Stm32Bridge/platformio.ini"
@@ -187,15 +209,70 @@ def ensure_device_stage(stage: Path, dap_owner: str) -> None:
         key = line.strip().partition("=")[0].strip().lower()
         if key in LOCAL_PORT_KEYS:
             raise ValueError("registry bridge example retains a workstation serial port")
-    dependency = dap_registry_dependency(dap_owner)
+    dependency = dap_registry_dependency(dap_owner, tree)
     if sum(line.strip() == dependency for line in bridge.splitlines()) != 1:
         raise ValueError("registry bridge example must select the exact DAP package once")
+    ensure_template_stage(stage, sdk_commit)
+
+
+def template_sdk_lines(config: str) -> list[str]:
+    return [line.strip() for line in config.splitlines() if line.strip().startswith("sdk")]
+
+
+def stamp_template(stage: Path, sdk_commit: str) -> None:
+    """Name the release commit as the archived template's SDK, in place of the placeholder."""
+
+    path = stage / "templates/platformio/platformio.ini"
+    config = path.read_text(encoding="utf-8")
+    placeholder = f"sdk = {TEMPLATE_REPOSITORY}#{TEMPLATE_PLACEHOLDER}"
+    if template_sdk_lines(config) != [placeholder] or config.count(placeholder) != 1:
+        raise ValueError("the repository's template must name the SDK only as the commit placeholder")
+    path.write_text(
+        config.replace(placeholder, f"sdk = {TEMPLATE_REPOSITORY}#{sdk_commit}"), encoding="utf-8", newline="\n"
+    )
+
+
+def ensure_template_stage(stage: Path, sdk_commit: str) -> None:
+    """The packaged starter template: every reference kit, Hello, and the release commit as its SDK."""
+
+    template = stage / "templates/platformio"
+    for name in ("platformio.ini", "nivalo.json", "src/main.cpp"):
+        if not (template / name).is_file():
+            raise ValueError(f"device stage is missing templates/platformio/{name}")
+    for name in ("render_template.py", "inspect_firmware_image.py"):
+        if not (stage / "scripts" / name).is_file():
+            raise ValueError(f"device stage is missing scripts/{name}")
+    config = (template / "platformio.ini").read_text(encoding="utf-8")
+    # Exactly the release commit: never the placeholder, a local path, a branch or another commit,
+    # so the shipped template builds against the commit the archive was made from and nothing else.
+    if template_sdk_lines(config) != [f"sdk = {TEMPLATE_REPOSITORY}#{sdk_commit}"]:
+        raise ValueError("packaged template must name the SDK as exactly the release commit")
+    for kit in TEMPLATE_KITS:
+        if f"[env:{kit}]" not in config.splitlines():
+            raise ValueError(f"packaged template is missing the {kit} environment")
+    manifest = json.loads((template / "nivalo.json").read_text(encoding="utf-8"))
+    if manifest.get("board") not in TEMPLATE_KITS or manifest.get("libraries") != []:
+        raise ValueError("packaged template nivalo.json must name a reference kit and no libraries")
+
+
+def export_tree(commit: str, destination: Path) -> Path:
+    """The release commit's files exactly as committed (git archive), and nothing else."""
+
+    if not COMMIT.fullmatch(commit):
+        raise ValueError("the release commit must be a full 40-character commit SHA")
+    archive = subprocess.run(
+        ["git", "-C", str(ROOT), "archive", "--format=tar", commit],
+        check=True,
+        capture_output=True,
+    ).stdout
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tree:
+        tree.extractall(destination, filter="data")
+    return destination
 
 
 def stage_package(
-    package: str, tag: str, output: Path, dap_owner: str | None = None
+    package: str, tag: str, output: Path, release_commit: str, dap_owner: str | None = None
 ) -> Path:
-    validate(package, tag)
     if package == "device" and dap_owner is None:
         raise ValueError("--dap-owner is required when staging the device package")
     destination = output / package
@@ -203,31 +280,47 @@ def stage_package(
         shutil.rmtree(destination)
     destination.mkdir(parents=True)
 
-    if package == "device":
-        for name in ("library.json", "library.properties", "README.md", "LICENSE"):
-            shutil.copy2(ROOT / name, destination / name)
-        shutil.copytree(ROOT / "src", destination / "src")
-        shutil.copytree(
-            ROOT / "examples",
-            destination / "examples",
-            ignore=shutil.ignore_patterns(".pio", "nivalo_config.h"),
-        )
-        scripts = destination / "scripts"
-        scripts.mkdir()
-        for name in DEVICE_RELEASE_SCRIPTS:
-            shutil.copy2(ROOT / "scripts" / name, scripts / name)
-        normalize_registry_bridge_config(
-            destination / "examples/Esp32Stm32Bridge/platformio.ini", dap_owner
-        )
-        ensure_device_stage(destination, dap_owner)
-    else:
-        source = ROOT / "third_party/adafruit-dap-nivalo/source"
-        for path in source.iterdir():
-            target = destination / path.name
-            shutil.copytree(path, target) if path.is_dir() else shutil.copy2(path, target)
+    with tempfile.TemporaryDirectory(prefix="nivalo-release-tree-") as temporary:
+        # Every staged file, the manifests that decide the bridge's DAP dependency included, comes
+        # from the release commit's tree.
+        tree = export_tree(release_commit, Path(temporary))
+        validate(package, tag, tree)
+        if package == "device":
+            for name in ("library.json", "library.properties", "README.md", "LICENSE"):
+                shutil.copy2(tree / name, destination / name)
+            shutil.copytree(tree / "src", destination / "src")
+            shutil.copytree(
+                tree / "examples",
+                destination / "examples",
+                ignore=shutil.ignore_patterns(".pio", "nivalo_config.h"),
+            )
+            shutil.copytree(
+                tree / "templates",
+                destination / "templates",
+                ignore=shutil.ignore_patterns(".pio"),
+            )
+            stamp_template(destination, release_commit)
+            scripts = destination / "scripts"
+            scripts.mkdir()
+            for name in DEVICE_RELEASE_SCRIPTS:
+                shutil.copy2(tree / "scripts" / name, scripts / name)
+            normalize_registry_bridge_config(
+                destination / "examples/Esp32Stm32Bridge/platformio.ini", dap_owner, tree
+            )
+            ensure_device_stage(destination, dap_owner, release_commit, tree)
+        else:
+            source = tree / "third_party/adafruit-dap-nivalo/source"
+            for path in source.iterdir():
+                target = destination / path.name
+                shutil.copytree(path, target) if path.is_dir() else shutil.copy2(path, target)
 
     ensure_safe_stage(destination)
     return destination
+
+def git(*arguments: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(ROOT), *arguments], check=True, capture_output=True, text=True
+    ).stdout.strip()
 
 
 def main() -> None:
@@ -235,6 +328,11 @@ def main() -> None:
     parser.add_argument("--package", choices=PACKAGES, required=True)
     parser.add_argument("--tag")
     parser.add_argument("--dap-owner")
+    parser.add_argument(
+        "--release-commit",
+        help="the release commit, whose Git tree is staged (and, for the device package, stamped into its "
+        "template); must be this checkout's HEAD",
+    )
     parser.add_argument("--identity-field", choices=("version", "tag", "archive"))
     parser.add_argument("--output", type=Path, default=ROOT / "dist/registry-stage")
     args = parser.parse_args()
@@ -245,8 +343,12 @@ def main() -> None:
         return
     if not args.tag:
         parser.error("--tag is required when staging a package")
+    # The commit the rest of a release run checked out and built: never another one.
+    head = git("rev-parse", "HEAD")
+    if args.release_commit != head:
+        parser.error(f"--release-commit must be this checkout's HEAD ({head})")
     stage = stage_package(
-        args.package, args.tag, args.output.resolve(), dap_owner=args.dap_owner
+        args.package, args.tag, args.output.resolve(), args.release_commit, dap_owner=args.dap_owner
     )
     print(stage)
 

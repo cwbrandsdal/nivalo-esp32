@@ -78,8 +78,12 @@ jobs:
             platformio-6.1.19-${{ runner.os }}-
       - name: Share compiled objects between PlatformIO builds
         run: echo "PLATFORMIO_BUILD_CACHE_DIR=$HOME/.platformio/build-cache" >> "$GITHUB_ENV"
-      - name: Build standalone example (Feather staging and production, ESP32-S3 dev kit staging)
-        run: pio run --project-dir examples/Esp32Only --environment featheresp32 --environment featheresp32-production --environment esp32-s3-devkitc-1
+      - name: Build standalone example (Hello on the Feather, the advanced sketch's Feather production and ESP32-S3 staging)
+        run: |
+          pio run --project-dir examples/Esp32Only --environment featheresp32 --environment featheresp32-production --environment esp32-s3-devkitc-1-staging
+          python scripts/inspect_firmware_image.py examples/Esp32Only/.pio/build/featheresp32 --chip esp32
+          python scripts/inspect_firmware_image.py examples/Esp32Only/.pio/build/featheresp32-production --chip esp32 \
+            --product-id 66f13a6e-6d3c-48ef-845c-86f18297e55b --security-version 2
       - name: Build ESP32-STM32 bridge example
         run: pio run --project-dir examples/Esp32Stm32Bridge --environment featheresp32
       # Rendered as a user's project would be, with this checkout as the SDK instead of a commit.

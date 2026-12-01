@@ -375,6 +375,9 @@ void NivaloTelemetryBatch::dropEmptySample()
         _length -= 3U;
         _sampleMetrics = _sampleCounts[_samples - 1U];
     }
+    // The open sample is the newest with metrics again (or none is open): its time with it, so a
+    // later metric neither takes nor leaves behind the dropped sample's time.
+    _openAtMs = _lastAtMs;
     _buffer[_length] = '\0';
 }
 

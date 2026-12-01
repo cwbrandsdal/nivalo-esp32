@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -15,6 +17,17 @@ SPEC = importlib.util.spec_from_file_location("prepare_registry_release", SCRIPT
 assert SPEC and SPEC.loader
 release = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(release)
+# Staging exports this commit's tree and stamps it into the archived template.
+RELEASE_COMMIT = subprocess.run(
+    ["git", "-C", str(ROOT), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+).stdout.strip()
+# Files in the working directory that are not the commit's: an ignored build output and an
+# untracked source, in the device template and in the DAP source. None may enter an archive.
+STRAYS = (
+    ROOT / "templates/platformio/src/build/local.cpp",
+    ROOT / "src/stray_untracked.cpp",
+    ROOT / "third_party/adafruit-dap-nivalo/source/build/stray.cpp",
+)
 
 
 def expect_rejected(package: str, tag: str) -> None:
@@ -27,7 +40,7 @@ def expect_rejected(package: str, tag: str) -> None:
 
 def expect_stage_rejected(stage: Path) -> None:
     try:
-        release.ensure_device_stage(stage, "nivalo-ci")
+        release.ensure_device_stage(stage, "nivalo-ci", RELEASE_COMMIT)
     except ValueError:
         return
     raise AssertionError("unsafe device stage unexpectedly passed structural validation")
@@ -43,10 +56,34 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory() as temporary:
         output = Path(temporary)
-        device = release.stage_package(
-            "device", device_identity["tag"], output, dap_owner="nivalo-ci"
-        )
-        dap = release.stage_package("dap", dap_identity["tag"], output)
+        try:
+            release.stage_package("device", device_identity["tag"], output / "unpinned", "main", dap_owner="nivalo-ci")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("a device package was staged without a full release commit")
+        created = []
+        try:
+            for stray in STRAYS:
+                for directory in reversed(stray.relative_to(ROOT).parents):
+                    if not (ROOT / directory).exists():
+                        (ROOT / directory).mkdir()
+                        created.append(ROOT / directory)
+                stray.write_text("#error stray file in a release\n", encoding="utf-8")
+                created.append(stray)
+            device = release.stage_package(
+                "device", device_identity["tag"], output, RELEASE_COMMIT, dap_owner="nivalo-ci"
+            )
+            dap = release.stage_package("dap", dap_identity["tag"], output, RELEASE_COMMIT)
+        finally:
+            for path in reversed(created):
+                path.unlink() if path.is_file() else path.rmdir()
+        for staged in (
+            device / "templates/platformio/src/build",
+            device / "src/stray_untracked.cpp",
+            dap / "build",
+        ):
+            assert not staged.exists(), f"a file outside the release commit was staged: {staged}"
 
         assert (device / "LICENSE").is_file()
         assert (device / "src/NivaloDevice.h").is_file()
@@ -66,6 +103,48 @@ def main() -> None:
         )
         expect_stage_rejected(device)
         bridge_path.write_text(bridge, encoding="utf-8")
+
+        assert (device / "templates/platformio/src/main.cpp").is_file()
+        assert (device / "scripts/render_template.py").is_file()
+        # The archived template names exactly the release commit; the repository's keeps the
+        # placeholder.
+        template_path = device / "templates/platformio/platformio.ini"
+        template = template_path.read_text(encoding="utf-8")
+        assert release.template_sdk_lines(template) == [
+            f"sdk = {release.TEMPLATE_REPOSITORY}#{RELEASE_COMMIT}"
+        ]
+        assert release.template_sdk_lines(
+            (ROOT / "templates/platformio/platformio.ini").read_text(encoding="utf-8")
+        ) == [f"sdk = {release.TEMPLATE_REPOSITORY}#{release.TEMPLATE_PLACEHOLDER}"]
+        # A template that would build against the placeholder, another commit, a floating branch,
+        # or without a kit never ships.
+        for tampered in (
+            template.replace(RELEASE_COMMIT, release.TEMPLATE_PLACEHOLDER),
+            template.replace(RELEASE_COMMIT, "f" * 40),
+            template.replace(RELEASE_COMMIT, "main"),
+            template.replace("[env:esp32-c3-devkitm-1]", "[env:esp32-c3-other]"),
+        ):
+            template_path.write_text(tampered, encoding="utf-8")
+            expect_stage_rejected(device)
+        template_path.write_text(template, encoding="utf-8")
+        release.ensure_device_stage(device, "nivalo-ci", RELEASE_COMMIT)
+
+        # The archived renderer keeps the archive's commit and refuses any other SDK.
+        render = device / "scripts/render_template.py"
+        rendered = output / "rendered"
+        subprocess.run(
+            [sys.executable, str(render), "--output", str(rendered), "--board", "featheresp32"],
+            check=True,
+            capture_output=True,
+        )
+        assert f"#{RELEASE_COMMIT}\n" in (rendered / "platformio.ini").read_text(encoding="utf-8")
+        for other in (["--sdk-commit", "f" * 40], ["--sdk-path", str(ROOT)]):
+            refused = subprocess.run(
+                [sys.executable, str(render), "--output", str(output / "other"), *other],
+                capture_output=True,
+                text=True,
+            )
+            assert refused.returncode != 0 and "belongs to SDK commit" in refused.stderr, refused.stderr
 
         (device / "scripts/browser_flash_platformio.py").unlink()
         expect_stage_rejected(device)

@@ -8,7 +8,12 @@ The explicit original-ESP32 browser-provisioning artifact build and its
 independent partition fingerprint procedure are documented in
 [`docs/browser-flash-artifact.md`](docs/browser-flash-artifact.md).
 
-`NivaloDevice` is the primary API for both standalone ESP32 devices and ESP32 devices that bridge to a secondary MCU. Secondary MCU support is enabled at build time with `NIVALO_HAS_SECONDARY_MCU=1`.
+Release 1.0.0 is the facade release. A standalone sketch uses the starter API,
+`Nivalo.h` (Starter API): one global `Nivalo` object that claims the board,
+keeps it online and runs its functions, variables, readings, events and update
+hooks. `NivaloDevice.h` remains the full API, for sketches that run the device
+themselves and for ESP32 devices that bridge to a secondary MCU. Secondary MCU
+support is enabled at build time with `NIVALO_HAS_SECONDARY_MCU=1`.
 
 ## Layout
 
@@ -41,7 +46,8 @@ src/
   NivaloBuildProfile.*  the build profile as provisioning and MQTT settings
   NivaloLink*, NivaloOta.*, NivaloStatusPixel.*  bridge transport, pins, status LED
 examples/
-  Esp32Only/
+  Esp32Only/           Hello (src/main.cpp, the default) on the reference kits, and the
+                       advanced sketch (src/advanced/) with its release and browser targets
   Esp32Stm32Bridge/
   NivaloRuntimeProvisioning/
 templates/
@@ -57,13 +63,19 @@ lib_deps =
   symlink://../..
 ```
 
-From GitHub, consumers pin the full commit SHA of the release they use, never a
-branch:
+The library is not in the PlatformIO Registry yet. A project takes a release
+from this public repository, pinned to the full commit SHA of that release,
+never a branch or a tag name:
 
 ```ini
 lib_deps =
   https://github.com/cwbrandsdal/nivalo-esp32.git#<full commit SHA>
 ```
+
+A release's commit is the one its tag names (`git rev-parse 'v1.0.0^{commit}'`).
+The starter template, the console's product snippet and Nivalo Build pin it the
+same way (Starter template). Once a release is in the registry, its exact
+`<owner>/NivaloDevice@<version>` can replace the URL.
 
 ## Build profile
 
@@ -170,10 +182,21 @@ that was never rendered fails to resolve the SDK rather than building against a
 local checkout or a moving branch, and the renderer refuses a template whose
 `sdk` is anything else. **The SHA on release:** whoever renders the template
 fills in the full commit of the SDK release they ship. For a release that is
-the commit its tag names (`git rev-parse v<version>^{commit}`); the release
-packaging, the console's snippet and Nivalo Build each pin it with the SDK
-release they use. Nothing in this repository needs updating for a new commit.
-CI renders the template with `--sdk-path` (this checkout) instead.
+the commit its tag names (`git rev-parse 'v<version>^{commit}'`); the console's
+snippet and Nivalo Build each pin it with the SDK release they use. Nothing in
+this repository needs updating for a new commit. CI renders the template with
+`--sdk-path` (this checkout) instead.
+
+**The released template.** The release package carries the template with
+`scripts/render_template.py` and `scripts/inspect_firmware_image.py`, and its
+`sdk` already names the release commit: staging stamps it in, so a project
+copied from the package builds against exactly that release. Rendering that
+copy keeps its commit; the renderer refuses another commit or a local checkout
+for it. The `Registry release` workflow builds the archived template exactly as
+shipped, from an empty PlatformIO cache, on each reference kit. Every build must
+resolve exactly the stamped commit from GitHub and the release's version, and
+produce a USB-only image for its chip that fits both OTA slots
+(`docs/registry-release.md`).
 
 A product-bound render needs `--board`: a firmware identity belongs to one board
 and its wiring. Left empty, `identity_flags` builds an image that installs over
@@ -192,7 +215,10 @@ each fit the image.
 ## Starter API (`Nivalo.h`)
 
 A standalone sketch on a build profile needs only the global `Nivalo` object.
-The starter template's `src/main.cpp` is this sketch, Hello:
+The starter template's `src/main.cpp` is this sketch, Hello, and so is
+`examples/Esp32Only/src/main.cpp`, the example's default (`pio run -e
+featheresp32`, or the S3 and C3 kits' environments, with the template's
+profile):
 
 ```cpp
 #include <Nivalo.h>
@@ -633,17 +659,20 @@ build_flags =
     -DNIVALO_API_ORIGIN=\"https://iot-api.nivalo.io\"
 ```
 
-The `Esp32Only` sketch reads `NIVALO_API_ORIGIN`; whenever it is set, it must be
-the environment's origin (Build profile).
+The `Esp32Only` example's advanced sketch (`src/advanced/main.cpp`) reads
+`NIVALO_API_ORIGIN`; whenever it is set, it must be the environment's origin
+(Build profile).
 
 Staging and production use **different product IDs**, so an image signed for one
-environment never installs on a device of the other. The `Esp32Only` example
-builds staging in `featheresp32` (product `064c6fb6-a7f6-4646-87e3-5df87e8634f1`,
-`https://iot-api-staging.nivalo.io`) and production in `featheresp32-production`
-(product `66f13a6e-6d3c-48ef-845c-86f18297e55b`, `https://iot-api.nivalo.io`).
-`esp32-s3-devkitc-1` builds a staging image for an Espressif
+environment never installs on a device of the other. The advanced sketch
+builds staging in `featheresp32-staging` (product
+`064c6fb6-a7f6-4646-87e3-5df87e8634f1`, `https://iot-api-staging.nivalo.io`;
+`featheresp32` before release 1.0.0, which made that name Hello's) and
+production in `featheresp32-production` (product
+`66f13a6e-6d3c-48ef-845c-86f18297e55b`, `https://iot-api.nivalo.io`).
+`esp32-s3-devkitc-1-staging` builds a staging image for an Espressif
 ESP32-S3-DevKitC-1 with 8 MB quad flash. It is a USB and CI build only, not for
-OTA releases: it shares `featheresp32`'s firmware product ID and security
+OTA releases: it shares `featheresp32-staging`'s firmware product ID and security
 version, and the signer accepts one binary per product and version. Flash and
 monitor it on the port marked USB (the S3's native USB-Serial/JTAG port, which
 also carries `Serial`). `setLed` drives the kit's RGB LED through
@@ -825,7 +854,7 @@ encryption eFuse alone does not count), unless `allowPlaintextNvs` is set.
 
 **The example's boards use plain NVS.** Stock original ESP32 Feathers and the
 ESP32-S3-DevKitC-1 run without flash encryption, and the
-Arduino-ESP32 2.0.17 prebuilt SDK cannot encrypt NVS at all, so the `Esp32Only` staging and production environments
+Arduino-ESP32 2.0.17 prebuilt SDK cannot encrypt NVS at all, so every `Esp32Only` environment
 and the starter template build with `NIVALO_ALLOW_PLAINTEXT_NVS=1`. Anyone with physical access to a unit
 can read the Wi-Fi password, the MQTT credentials and the claim proof key from
 its flash. Recovery from a lost or tampered unit: revoke (retire) the device in
@@ -946,7 +975,7 @@ boot, one line each time the phase changes, and the next step whenever a person
 has to act. A fresh board claimed over USB, then an OTA update:
 
 ```text
-Nivalo library 0.2.0 | firmware 0.3.1 | esp32-standalone | ESP32-D0WDQ6 | production
+Nivalo library 1.0.0 | firmware 0.3.1 | esp32-standalone | ESP32-D0WDQ6 | production
 Nivalo product 66f13a6e-6d3c-48ef-845c-86f18297e55b | security version 2 | credentials in plain NVS (readable with physical access)
 Nivalo setup: not claimed, and no setup code is stored, so the setup Wi-Fi is off. Next: nivalo device setup-code --port <port>, or claim over USB: nivalo device claim --port <port>
 Nivalo claim: claim request received over USB
@@ -1025,8 +1054,8 @@ deviceConfig.log.sink = consoleLine;
 `NivaloDevice::startResult()` says whether a failed `begin()` may succeed later
 (`NIVALO_START_RETRY`, for example out of memory) or not
 (`NIVALO_START_PERMANENT`: invalid configuration, or a device that must be
-claimed again); `Esp32Only` retries only the first. The console line says
-which.
+claimed again); the advanced `Esp32Only` sketch and the starter API's service
+retry only the first. The console line says which.
 
 Storage is not touched by the console: the credential records
 (`NivaloCredentials.cpp`), the store, the USB provisioning commit and the
@@ -1489,8 +1518,8 @@ carries the release public key of each environment in
 `src/NivaloFirmwareTrust.cpp` (production `nivalo-prod-2026-11`, staging
 `staging-d364850176bd64cd`), with a slot for the previous key during a rotation.
 The build profile and the starter template trust the selected environment's
-keys (Build profile), and so does the `Esp32Only` example in its staging and
-production builds (`nivaloBuildFirmwareTrust()`, environment chosen by
+keys (Build profile), and so do the `Esp32Only` example's Hello and its
+advanced sketch's staging and production builds (`nivaloBuildFirmwareTrust()`, environment chosen by
 `NIVALO_ENVIRONMENT_STAGING` or `NIVALO_ENVIRONMENT_PRODUCTION` in
 `platformio.ini`). Such a build with a key slot defined anywhere else
 (`nivalo_config.h`, a build flag) fails to compile; a developer build without an
@@ -1733,16 +1762,19 @@ Python with `jsonschema==4.25.1` and `rfc3339-validator==0.1.4`.
 CI is one Linux job for pull requests and pushes to `main`: the host CTest
 suite against the pinned protocol commit (`NIVALO_PROTOCOL_REF`), the claim and
 DAP provenance checks, the Python tooling tests, Arduino Lint (specification),
-and cached PlatformIO builds of the standalone example (`featheresp32` staging
-and `featheresp32-production`, each with its trust anchor, and the ESP32-S3
-staging build `esp32-s3-devkitc-1`), of the bridge
+and cached PlatformIO builds of the standalone example (Hello on the Feather,
+`featheresp32`, inspected as a USB-only image; the advanced sketch's
+`featheresp32-production`, inspected with its product identity, and its ESP32-S3
+staging build `esp32-s3-devkitc-1-staging`), of the bridge
 (`featheresp32`) and of the starter template, rendered by
 `scripts/render_template.py` with this checkout as the SDK (the Feather
 product-bound for production, the S3 and C3 kits USB-only, each image inspected
 with `scripts/inspect_firmware_image.py`). The PlatformIO cache also keeps
-PlatformIO's build cache, so unchanged objects are not compiled again. The browser-provisioning, NodeMCU and Arduino-sketch builds, the factory-image inspection and the
-clean-cache registry archive builds run in the `Registry release` workflow (see
-`docs/registry-release.md`).
+PlatformIO's build cache, so unchanged objects are not compiled again. Every other example environment
+(the browser-provisioning, staging and NodeMCU builds), the Arduino-sketch build,
+the factory-image inspection and the clean-cache registry archive builds,
+including the archived starter template built from GitHub at its stamped release
+commit, run in the `Registry release` workflow (see `docs/registry-release.md`).
 
 Repository builds pin Espressif32 7.0.1 and every external Arduino dependency
 to an exact version; the framework-provided `SD` library remains local to the
@@ -1752,7 +1784,10 @@ builds against one immutable ESP32 commit, avoiding a circular CI dependency.
 ## Registry metadata
 
 `library.json` (PlatformIO) and `library.properties` (Arduino Library Manager)
-describe release 0.2.0 and its dependencies. They are ready for a later reviewed
-publication workflow; this repository change does not publish externally. See
+describe release 1.0.0 and its dependencies; the boot banner's
+`NIVALO_LIBRARY_VERSION` (`src/NivaloConsole.h`) must match them. They are ready
+for a later reviewed publication workflow; this repository change does not
+publish externally, and until then a release is taken from GitHub at its commit
+(PlatformIO Dependency). See
 `docs/registry-release.md` for immutable tag rules, dry-run packaging, named
 Actions credentials, Arduino readiness gates, and rollback/deprecation steps.

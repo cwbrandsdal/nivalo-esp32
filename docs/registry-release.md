@@ -2,18 +2,25 @@
 
 This repository contains publication preparation only. Adding this workflow does
 not publish a package, create a tag or release, create a repository or remote,
-or change source visibility.
+or change source visibility. Publishing is switched off until the owner turns it
+on (Publication switch).
 
 ## Package identities
 
 | Package | PlatformIO name | Source metadata version | Release tag |
 |---|---|---|---|
-| Device library | `NivaloDevice` | `0.2.0` | `v0.2.0` |
+| Device library | `NivaloDevice` | `1.0.0` | `v1.0.0` |
 | Maintained DAP fork | `Nivalo Adafruit DAP` | `1.8.3-nivalo.1` | `dap-v1.8.3-nivalo.1` |
 
 Tags are immutable release identities. Never move or reuse one. Version changes
-must update both `library.json` and `library.properties`; DAP changes must also
-update `fork-manifest.json`. The release validator rejects mismatches.
+must update `library.json`, `library.properties` and the boot banner's
+`NIVALO_LIBRARY_VERSION` in `src/NivaloConsole.h`; DAP changes must also update
+`fork-manifest.json`. The release validator rejects mismatches.
+
+`1.0.0` is the facade release (`Nivalo.h`, the starter template, Hello as the
+`Esp32Only` default). It is not published to the PlatformIO Registry yet (owner
+decision); until it is, a release is taken from GitHub at its commit (Release
+from GitHub).
 
 The device package intentionally does not declare DAP as an unconditional
 dependency because standalone devices do not compile the bridge. Registry users
@@ -40,6 +47,15 @@ Do not add Arduino, GitHub, or PlatformIO credentials to source, workflow inputs
 release archives, or logs. The workflow maps the selected named token to
 `PLATFORMIO_AUTH_TOKEN` only inside the publish step.
 
+### Publication switch
+
+The repository variable `NIVALO_REGISTRY_PUBLISH_ENABLED` is **not set**, so
+nothing can be published to the PlatformIO Registry: a dispatch with
+`publish=true` fails at once, the publish job runs only when the variable is
+`true`, and each publish step checks it again. Only the owner sets it to `true`,
+when they decide to publish, and removes it again after the publication.
+Validation runs (tag pushes, dispatches with `publish=false`) don't need it.
+
 Before changing repository visibility or publishing a tag, scan the complete
 Git history with Gitleaks. The repository configuration extends the default
 rules and permits only two exact synthetic values extracted from deterministic
@@ -56,12 +72,14 @@ Before creating a tag, run locally:
 
 ```sh
 python tests/validate_registry_release.py
-python scripts/prepare_registry_release.py --package device --tag v0.2.0 --dap-owner <approved-owner> --output .release-stage
-python scripts/prepare_registry_release.py --package dap --tag dap-v1.8.3-nivalo.1 --output .release-stage
-python scripts/pack_registry_archive.py .release-stage/device --output dist/device-0.2.0.tar.gz
+python scripts/prepare_registry_release.py --package device --tag v1.0.0 --dap-owner <approved-owner> \
+  --release-commit "$(git rev-parse HEAD)" --output .release-stage
+python scripts/prepare_registry_release.py --package dap --tag dap-v1.8.3-nivalo.1 \
+  --release-commit "$(git rev-parse HEAD)" --output .release-stage
+python scripts/pack_registry_archive.py .release-stage/device --output dist/device-1.0.0.tar.gz
 python scripts/pack_registry_archive.py .release-stage/dap --output dist/dap-1.8.3-nivalo.1.tar.gz
 python scripts/verify_registry_archives.py \
-  --device dist/device-0.2.0.tar.gz \
+  --device dist/device-1.0.0.tar.gz \
   --dap dist/dap-1.8.3-nivalo.1.tar.gz \
   --fresh-core-dir <empty-platformio-core>
 ```
@@ -70,6 +88,24 @@ Use `dap` and `dap-v1.8.3-nivalo.1` for the fork. Inspect the archive file list
 and SHA-256. The staging script excludes tests, repository metadata, build
 outputs, the vendored DAP tree from the device archive, ignored developer
 configuration, symlinks, and private-key PEM material.
+
+Both packages are staged from the release commit's **Git tree** (`git archive`),
+never from the working directory: an ignored, untracked or changed file there
+(a local build output, a stray source) cannot enter an archive. That includes
+the DAP manifests that decide the archived bridge's dependency.
+`--release-commit` must be the checkout's `HEAD`, the commit the rest of the
+run built; check out the release commit, pushed to GitHub, to stage it.
+
+The device package carries the starter template for the three reference kits
+(`templates/platformio`) with `scripts/render_template.py` and
+`scripts/inspect_firmware_image.py`. Staging **stamps the release commit** into
+the archived template: its `sdk` is
+`https://github.com/cwbrandsdal/nivalo-esp32.git#<release commit>`, so a project
+copied from the archive builds against exactly that release. The repository's
+own copy keeps the `@NIVALO_SDK_COMMIT@` placeholder. Staging fails if the
+archived template names any other SDK (the placeholder, another commit, a
+branch) or lacks a reference kit, and the archived renderer renders it only with
+its own commit, never another commit or a local checkout.
 
 The staged device package retains the browser-provisioning post-build script and
 its artifact helper at the exact path used by the packaged example. Its bridge
@@ -83,10 +119,14 @@ validation fails closed if any of these packaged-tree invariants drift.
 
 Pull-request CI runs the registry staging validator and the packer/verifier
 unit tests but does not build archives. The release workflow packs both release
-candidates and builds three clean consumers from those exact archives: the
-browser-provisioning artifact, a standalone device, and a bridge with the
-maintained DAP package. The verifier inspects the packaged browser build's
-merged binary directly. The release workflow also builds every repository
+candidates and builds clean consumers from those exact archives: the
+browser-provisioning artifact, the standalone example's default (Hello), the
+archived starter template exactly as shipped on each reference kit, and a bridge
+with the maintained DAP package. The verifier inspects the packaged browser
+build's merged binary directly. The archived template resolves its SDK from
+GitHub at the stamped commit; every kit's build must have resolved exactly that
+commit (PlatformIO's record and the clone it built, unchanged) and the archive's
+version, and each image is inspected by the archived inspector. The release workflow also builds every repository
 example environment and inspects the repository browser artifact before it
 retains the selected package. Both workflows run the official Arduino Lint
 1.3.0 binary after verifying its published SHA-256; normal CI uses
@@ -113,8 +153,8 @@ output path for a second comparison. Release CI builds the exact archives with a
 empty `PLATFORMIO_CORE_DIR`; this proves that success does not depend on a
 developer's cached platform, framework, toolchain, or library packages. The
 verifier installs the exact pinned platform into that empty directory before
-compilation, then installs all library dependencies while building the three
-fresh consumers. Archive-consumer builds use one compiler job so a first-use
+compilation, then installs all library dependencies while building the fresh
+consumers. Archive-consumer builds use one compiler job so a first-use
 toolchain extraction is not coupled to workstation CPU/process limits. On
 Windows it also compiles a throwaway object with the newly extracted toolchain,
 using a bounded three-attempt readiness probe before any package build; CI no
@@ -128,10 +168,40 @@ The protected publish job checks out the reviewed commit SHA, proves the tag
 still identifies it, downloads that same archive, and verifies its recorded
 SHA-256 instead of rebuilding a potentially different tarball.
 
+## Release from GitHub
+
+Until the registry has it, a device release reaches projects as
+`https://github.com/cwbrandsdal/nivalo-esp32.git#<full commit SHA>`: the
+archived starter template names that commit, and the console's product snippet
+and Nivalo Build pin it too, never a branch or tag name.
+
+1. Merge the release change; the release commit is its commit on `main`.
+2. After approval, create the immutable tag (`v1.0.0`) on that commit outside
+   any workflow. The tag push runs this workflow in validation mode: the release
+   archive's template is stamped with the tagged commit and built from GitHub,
+   exactly as shipped, on every reference kit from an empty cache.
+3. Or run the same check locally (Dry run), from a clean checkout of the tag.
+   In PowerShell, quote the revision:
+
+   ```powershell
+   git checkout --detach 'v1.0.0^{commit}'
+   python scripts/prepare_registry_release.py --package device --tag v1.0.0 --dap-owner <approved-owner> `
+     --release-commit (git rev-parse 'v1.0.0^{commit}') --output .release-stage
+   python scripts/prepare_registry_release.py --package dap --tag dap-v1.8.3-nivalo.1 `
+     --release-commit (git rev-parse 'v1.0.0^{commit}') --output .release-stage
+   ```
+
+   then pack both archives and run `scripts/verify_registry_archives.py` with an
+   empty core directory, as in Dry run (keep its path short on Windows).
+4. Give the commit SHA to the platform (the product snippet's SDK pin). Publish
+   a public reference to the release only once this check has passed.
+
 ## PlatformIO publication
 
 1. Confirm the repository visibility and package owner are approved. The
-   workflow makes no assumption that either is public.
+   workflow makes no assumption that either is public. The owner sets
+   `NIVALO_REGISTRY_PUBLISH_ENABLED` to `true` (Publication switch); without it
+   nothing below can publish.
 2. Audit the exact commit, dependency graph, upstream DAP provenance and license.
 3. Create a signed, immutable tag outside this workflow only after approval.
 4. Prefer a manual dry run against that tag.
@@ -140,9 +210,10 @@ SHA-256 instead of rebuilding a potentially different tarball.
 6. Publish the device package. Confirm a fresh standalone install and a bridge
    install that explicitly includes the DAP package.
 
-A matching tag push is validation-only. Publication requires a manual dispatch
-against the exact immutable `refs/tags/...` ref with `publish=true`, the exact
-confirmation `PUBLISH <package> <tag>`, and approval in the protected
+A matching tag push is validation-only. Publication requires the owner's
+publication switch, a manual dispatch against the exact immutable
+`refs/tags/...` ref with `publish=true`, the exact confirmation
+`PUBLISH <package> <tag>`, and approval in the protected
 `registry-publication` environment. Device publication also verifies that the
 exact reviewed DAP version already resolves under its configured PlatformIO
 owner. The workflow never creates GitHub releases.
@@ -150,7 +221,7 @@ owner. The workflow never creates GitHub releases.
 ## Arduino Library Manager readiness
 
 `NivaloDevice` now has root metadata, an MIT license file, examples, and a
-SemVer-compatible `v0.2.0` tag convention. Arduino submission still requires
+SemVer-compatible `v1.0.0` tag convention. Arduino submission still requires
 an explicitly approved public GitHub repository, an immutable release tag, a
 release validation run, and a deliberate submission to the official Arduino
 Library Registry. Do not submit a private or unreviewed repository.
