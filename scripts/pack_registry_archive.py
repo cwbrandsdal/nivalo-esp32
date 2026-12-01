@@ -13,6 +13,9 @@ import tempfile
 from pathlib import Path
 
 
+# The file prepare_registry_release.py writes at the top of a package it staged, so it replaces only
+# its own stages. It is staging bookkeeping, never part of an archive.
+STAGE_MARKER = ".nivalo-registry-stage"
 FILE_MODE = 0o644
 DIRECTORY_MODE = 0o755
 REPRODUCIBLE_MTIME = 0
@@ -44,7 +47,8 @@ def archive_members(stage: Path) -> list[Path]:
         raise ValueError("package stage has an invalid library identity")
 
     members = sorted(
-        stage.rglob("*"), key=lambda path: path.relative_to(stage).as_posix()
+        (path for path in stage.rglob("*") if path != stage / STAGE_MARKER),
+        key=lambda path: path.relative_to(stage).as_posix(),
     )
     for path in members:
         resolved = path.resolve()

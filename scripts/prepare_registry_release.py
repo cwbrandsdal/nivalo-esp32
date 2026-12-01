@@ -15,9 +15,14 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from pack_registry_archive import STAGE_MARKER  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -270,22 +275,83 @@ def export_tree(commit: str, destination: Path) -> Path:
     return destination
 
 
+def stage_marker(package: str) -> bytes:
+    return f"nivalo registry stage v1: {package}\n".encode("ascii")
+
+
+def ensure_replaceable(destination: Path, package: str) -> None:
+    """Only a real directory this script staged for the same package is ever replaced or removed."""
+
+    if not destination.is_symlink() and not destination.exists():
+        return
+    marker = destination / STAGE_MARKER
+    if (
+        destination.is_symlink()
+        or not destination.is_dir()
+        or marker.is_symlink()
+        or not marker.is_file()
+        or marker.read_bytes() != stage_marker(package)
+    ):
+        raise ValueError(
+            f"{destination} exists and is not a {package} package this script staged: move it away and stage again"
+        )
+
+
 def stage_package(
     package: str, tag: str, output: Path, release_commit: str, dap_owner: str | None = None
 ) -> Path:
+    """Build the package in a new directory inside `output`, verify it, then swap it into place.
+
+    Any failure removes only that new directory, so a previously staged package stays as it was.
+    """
+
     if package == "device" and dap_owner is None:
         raise ValueError("--dap-owner is required when staging the device package")
+    if output.is_symlink():
+        raise ValueError(f"the stage output {output} is a symlink: name a real directory")
     destination = output / package
+    ensure_replaceable(destination, package)
+    output.mkdir(parents=True, exist_ok=True)
+    building = Path(tempfile.mkdtemp(prefix=f".{package}-new-", dir=output))
+    try:
+        build_package(package, tag, building, release_commit, dap_owner)
+        ensure_safe_stage(building)
+        (building / STAGE_MARKER).write_bytes(stage_marker(package))
+        ensure_replaceable(destination, package)
+        previous = swap_into_place(building, destination)
+    except BaseException:
+        shutil.rmtree(building, ignore_errors=True)
+        raise
+    if previous is not None:
+        shutil.rmtree(previous)
+    return destination
 
+
+def swap_into_place(building: Path, destination: Path) -> Path | None:
+    """Rename the new package to `destination`; return the directory holding the previous one."""
+
+    if not destination.exists():
+        building.rename(destination)
+        return None
+    aside = Path(tempfile.mkdtemp(prefix=f".{destination.name}-old-", dir=destination.parent))
+    destination.rename(aside / destination.name)
+    try:
+        building.rename(destination)
+    except BaseException:
+        (aside / destination.name).rename(destination)
+        aside.rmdir()
+        raise
+    return aside
+
+
+def build_package(
+    package: str, tag: str, destination: Path, release_commit: str, dap_owner: str | None
+) -> None:
     with tempfile.TemporaryDirectory(prefix="nivalo-release-tree-") as temporary:
         # Every staged file, the manifests that decide the bridge's DAP dependency included, comes
         # from the release commit's tree.
         tree = export_tree(release_commit, Path(temporary))
         validate(package, tag, tree)
-        # Only a valid commit and tag replace a previously staged package.
-        if destination.exists():
-            shutil.rmtree(destination)
-        destination.mkdir(parents=True)
         if package == "device":
             for name in ("library.json", "library.properties", "README.md", "LICENSE"):
                 shutil.copy2(tree / name, destination / name)
@@ -314,9 +380,6 @@ def stage_package(
             for path in source.iterdir():
                 target = destination / path.name
                 shutil.copytree(path, target) if path.is_dir() else shutil.copy2(path, target)
-
-    ensure_safe_stage(destination)
-    return destination
 
 def git(*arguments: str) -> str:
     return subprocess.run(
