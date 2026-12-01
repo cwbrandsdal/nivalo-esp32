@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -27,6 +28,102 @@ TEMPLATE_KITS = (
     ("esp32-s3-devkitc-1", "esp32s3"),
     ("esp32-c3-devkitm-1", "esp32c3"),
 )
+TEMPLATE_REPOSITORY = "https://github.com/cwbrandsdal/nivalo-esp32.git"
+TEMPLATE_SDK = re.compile(rf"^sdk = {re.escape(TEMPLATE_REPOSITORY)}#([0-9a-f]{{40}})$")
+
+
+def git(directory: Path, *arguments: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(directory), *arguments], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def archived_template_commit(template: Path) -> str:
+    """The release commit the archived template names as its SDK: exactly one, never a placeholder."""
+
+    lines = [line.strip() for line in (template / "platformio.ini").read_text(encoding="utf-8").splitlines()]
+    commits = [match.group(1) for match in map(TEMPLATE_SDK.match, lines) if match]
+    if len(commits) != 1 or sum(line.startswith("sdk") for line in lines) != 1:
+        raise ValueError("the archived template does not name exactly one release commit as its SDK")
+    return commits[0]
+
+
+def resolved_sdk(project: Path, environment: str) -> dict[str, str]:
+    """The NivaloDevice package PlatformIO installed for environment: its record, version and clone."""
+
+    found = []
+    libraries = project / ".pio/libdeps" / environment
+    # A registry package keeps its record in <package>/.piopm; a git one keeps its clone and puts
+    # the record in <package>/.git/.piopm.
+    for metadata in [*libraries.glob("*/.piopm"), *libraries.glob("*/.git/.piopm")]:
+        package = json.loads(metadata.read_text(encoding="utf-8"))
+        if package.get("name") != "NivaloDevice":
+            continue
+        directory = metadata.parent.parent if metadata.parent.name == ".git" else metadata.parent
+        manifest = json.loads((directory / "library.json").read_text(encoding="utf-8"))
+        clone = (directory / ".git").is_dir()
+        found.append(
+            {
+                "uri": package.get("spec", {}).get("uri") or "",
+                "installed": package.get("version") or "",
+                "version": manifest.get("version") or "",
+                "head": git(directory, "rev-parse", "HEAD") if clone else "",
+                "changes": git(directory, "status", "--porcelain", "--untracked-files=no") if clone else "",
+            }
+        )
+    if len(found) != 1:
+        raise ValueError(f"{environment}: expected one NivaloDevice package, found {len(found)}")
+    return found[0]
+
+
+def check_resolution(sdk: dict[str, str], commit: str, version: str, environment: str) -> None:
+    # PlatformIO records a git package's source as git+<url>#<ref> and its version as
+    # <library.json version>+sha.<short commit>; the clone it built must be at that commit, unchanged.
+    if sdk["uri"] != f"git+{TEMPLATE_REPOSITORY}#{commit}":
+        raise ValueError(f"{environment}: the SDK came from {sdk['uri']!r}, not {TEMPLATE_REPOSITORY}#{commit}")
+    if sdk["head"] != commit or sdk["changes"]:
+        raise ValueError(f"{environment}: the SDK's clone is at {sdk['head'] or 'no commit'}, not {commit} unchanged")
+    if sdk["version"] != version:
+        raise ValueError(f"{environment}: the SDK's library.json says {sdk['version']}, not {version}")
+    if not sdk["installed"].startswith(f"{version}+sha.") or not commit.startswith(sdk["installed"].split("+sha.", 1)[1]):
+        raise ValueError(f"{environment}: PlatformIO installed {sdk['installed']!r}, not {version} at {commit}")
+
+
+def build_archived_template(
+    extracted: Path, root: Path, pio: str, environment: dict[str, str] | None
+) -> str:
+    """Build the archived template exactly as shipped, on every reference kit.
+
+    Its SDK is the release commit it names, from GitHub: each build must resolve exactly that
+    commit and the archive's version, and produce a USB-only image for its chip that fits both OTA
+    slots (checked by the archived inspector). Returns the commit.
+    """
+
+    template = extracted / "templates/platformio"
+    commit = archived_template_commit(template)
+    version = json.loads((extracted / "library.json").read_text(encoding="utf-8"))["version"]
+    project = root / "template-consumer"
+    shutil.copytree(template, project)
+    run(
+        pio,
+        "run",
+        "--project-dir",
+        str(project),
+        *[option for kit, _ in TEMPLATE_KITS for option in ("--environment", kit)],
+        "--jobs",
+        "1",
+        environment=environment,
+    )
+    for kit, chip in TEMPLATE_KITS:
+        check_resolution(resolved_sdk(project, kit), commit, version, kit)
+        run(
+            sys.executable,
+            str(extracted / "scripts/inspect_firmware_image.py"),
+            str(project / ".pio/build" / kit),
+            "--chip",
+            chip,
+        )
+    return commit
 
 
 def extract_archive(archive: Path, destination: Path) -> None:
@@ -199,35 +296,9 @@ def build_archives(
             environment=environment,
         )
 
-        # The packaged starter template, rendered by the packaged renderer against the package
-        # itself, on every reference kit, each image inspected by the packaged inspector.
-        template = root / "template-consumer"
-        run(
-            sys.executable,
-            str(extracted / "scripts/render_template.py"),
-            "--output",
-            str(template),
-            "--sdk-path",
-            str(extracted),
-        )
-        run(
-            pio,
-            "run",
-            "--project-dir",
-            str(template),
-            *[option for kit, _ in TEMPLATE_KITS for option in ("--environment", kit)],
-            "--jobs",
-            "1",
-            environment=environment,
-        )
-        for kit, chip in TEMPLATE_KITS:
-            run(
-                sys.executable,
-                str(extracted / "scripts/inspect_firmware_image.py"),
-                str(template / ".pio/build" / kit),
-                "--chip",
-                chip,
-            )
+        # The starter template exactly as the archive ships it, against the release commit it names.
+        commit = build_archived_template(extracted, root, pio, environment)
+        print(f"built the archived starter template on {len(TEMPLATE_KITS)} kits from {TEMPLATE_REPOSITORY}#{commit}")
 
         bridge = root / "bridge-consumer"
         shutil.copytree(extracted / "examples/Esp32Stm32Bridge", bridge)
@@ -274,7 +345,7 @@ def main() -> None:
     )
     args = parser.parse_args()
     build_archives(args.device, args.dap, fresh_core_dir=args.fresh_core_dir)
-    print("verified browser, standalone, template (three kits), and bridge builds from exact registry archives")
+    print("verified browser, standalone, archived template (three kits), and bridge builds from exact registry archives")
 
 
 if __name__ == "__main__":

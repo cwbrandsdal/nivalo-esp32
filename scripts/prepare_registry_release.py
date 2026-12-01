@@ -11,6 +11,7 @@ import argparse
 import json
 import re
 import shutil
+import subprocess
 from pathlib import Path
 
 
@@ -22,9 +23,15 @@ DEVICE_RELEASE_SCRIPTS = (
     "inspect_firmware_image.py",
     "render_template.py",
 )
-# The starter template's reference kits (templates/platformio, README "Starter template").
+# The starter template's reference kits (templates/platformio, README "Starter template"). The
+# repository's copy names the SDK by a placeholder; the release archive's names the release commit.
 TEMPLATE_KITS = ("featheresp32", "esp32-s3-devkitc-1", "esp32-c3-devkitm-1")
-TEMPLATE_SDK = "sdk = https://github.com/cwbrandsdal/nivalo-esp32.git#@NIVALO_SDK_COMMIT@"
+TEMPLATE_REPOSITORY = "https://github.com/cwbrandsdal/nivalo-esp32.git"
+TEMPLATE_PLACEHOLDER = "@NIVALO_SDK_COMMIT@"
+COMMIT = re.compile(r"[0-9a-f]{40}")
+# What the release archive holds, besides the selected scripts: the files the stamped commit must
+# hold too.
+DEVICE_RELEASE_PATHS = ("library.json", "library.properties", "README.md", "LICENSE", "src", "examples", "templates")
 DAP_LOCAL_SOURCE = "../../third_party/adafruit-dap-nivalo/source"
 LOCAL_PORT_KEYS = {"upload_port", "monitor_port"}
 
@@ -171,7 +178,7 @@ def normalize_registry_bridge_config(path: Path, dap_owner: str) -> None:
     path.write_text(normalized, encoding="utf-8", newline="\n")
 
 
-def ensure_device_stage(stage: Path, dap_owner: str) -> None:
+def ensure_device_stage(stage: Path, dap_owner: str, sdk_commit: str) -> None:
     browser_project = stage / "examples/Esp32Only"
     browser_config = browser_project / "platformio.ini"
     bridge_config = stage / "examples/Esp32Stm32Bridge/platformio.ini"
@@ -203,11 +210,28 @@ def ensure_device_stage(stage: Path, dap_owner: str) -> None:
     dependency = dap_registry_dependency(dap_owner)
     if sum(line.strip() == dependency for line in bridge.splitlines()) != 1:
         raise ValueError("registry bridge example must select the exact DAP package once")
-    ensure_template_stage(stage)
+    ensure_template_stage(stage, sdk_commit)
 
 
-def ensure_template_stage(stage: Path) -> None:
-    """The packaged starter template: every reference kit, Hello, and an SDK that only a render pins."""
+def template_sdk_lines(config: str) -> list[str]:
+    return [line.strip() for line in config.splitlines() if line.strip().startswith("sdk")]
+
+
+def stamp_template(stage: Path, sdk_commit: str) -> None:
+    """Name the release commit as the archived template's SDK, in place of the placeholder."""
+
+    path = stage / "templates/platformio/platformio.ini"
+    config = path.read_text(encoding="utf-8")
+    placeholder = f"sdk = {TEMPLATE_REPOSITORY}#{TEMPLATE_PLACEHOLDER}"
+    if template_sdk_lines(config) != [placeholder] or config.count(placeholder) != 1:
+        raise ValueError("the repository's template must name the SDK only as the commit placeholder")
+    path.write_text(
+        config.replace(placeholder, f"sdk = {TEMPLATE_REPOSITORY}#{sdk_commit}"), encoding="utf-8", newline="\n"
+    )
+
+
+def ensure_template_stage(stage: Path, sdk_commit: str) -> None:
+    """The packaged starter template: every reference kit, Hello, and the release commit as its SDK."""
 
     template = stage / "templates/platformio"
     for name in ("platformio.ini", "nivalo.json", "src/main.cpp"):
@@ -217,10 +241,10 @@ def ensure_template_stage(stage: Path) -> None:
         if not (stage / "scripts" / name).is_file():
             raise ValueError(f"device stage is missing scripts/{name}")
     config = (template / "platformio.ini").read_text(encoding="utf-8")
-    # Never a local path, a branch or a commit of its own: a copy that was never rendered must fail
-    # to resolve the SDK rather than build against another one.
-    if [line.strip() for line in config.splitlines() if line.strip().startswith("sdk")] != [TEMPLATE_SDK]:
-        raise ValueError("packaged template must name the SDK only as the unrendered commit placeholder")
+    # Exactly the release commit: never the placeholder, a local path, a branch or another commit,
+    # so the shipped template builds against the commit the archive was made from and nothing else.
+    if template_sdk_lines(config) != [f"sdk = {TEMPLATE_REPOSITORY}#{sdk_commit}"]:
+        raise ValueError("packaged template must name the SDK as exactly the release commit")
     for kit in TEMPLATE_KITS:
         if f"[env:{kit}]" not in config.splitlines():
             raise ValueError(f"packaged template is missing the {kit} environment")
@@ -230,11 +254,13 @@ def ensure_template_stage(stage: Path) -> None:
 
 
 def stage_package(
-    package: str, tag: str, output: Path, dap_owner: str | None = None
+    package: str, tag: str, output: Path, dap_owner: str | None = None, sdk_commit: str | None = None
 ) -> Path:
     validate(package, tag)
     if package == "device" and dap_owner is None:
         raise ValueError("--dap-owner is required when staging the device package")
+    if package == "device" and (sdk_commit is None or not COMMIT.fullmatch(sdk_commit)):
+        raise ValueError("--sdk-commit, the full commit SHA of the release, is required for the device package")
     destination = output / package
     if destination.exists():
         shutil.rmtree(destination)
@@ -254,6 +280,7 @@ def stage_package(
             destination / "templates",
             ignore=shutil.ignore_patterns(".pio"),
         )
+        stamp_template(destination, sdk_commit)
         scripts = destination / "scripts"
         scripts.mkdir()
         for name in DEVICE_RELEASE_SCRIPTS:
@@ -261,7 +288,7 @@ def stage_package(
         normalize_registry_bridge_config(
             destination / "examples/Esp32Stm32Bridge/platformio.ini", dap_owner
         )
-        ensure_device_stage(destination, dap_owner)
+        ensure_device_stage(destination, dap_owner, sdk_commit)
     else:
         source = ROOT / "third_party/adafruit-dap-nivalo/source"
         for path in source.iterdir():
@@ -272,11 +299,21 @@ def stage_package(
     return destination
 
 
+def git(*arguments: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(ROOT), *arguments], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--package", choices=PACKAGES, required=True)
     parser.add_argument("--tag")
     parser.add_argument("--dap-owner")
+    parser.add_argument(
+        "--sdk-commit",
+        help="device package: the release commit, stamped into its template; must be this checkout's HEAD, unchanged",
+    )
     parser.add_argument("--identity-field", choices=("version", "tag", "archive"))
     parser.add_argument("--output", type=Path, default=ROOT / "dist/registry-stage")
     args = parser.parse_args()
@@ -287,8 +324,15 @@ def main() -> None:
         return
     if not args.tag:
         parser.error("--tag is required when staging a package")
+    if args.package == "device":
+        # The archive's files are the stamped commit's: that commit checked out, with nothing changed.
+        head = git("rev-parse", "HEAD")
+        if args.sdk_commit != head:
+            parser.error(f"--sdk-commit must be this checkout's HEAD ({head})")
+        if git("status", "--porcelain", "--", *DEVICE_RELEASE_PATHS, "scripts"):
+            parser.error("the release files differ from HEAD: stage a clean checkout of the release commit")
     stage = stage_package(
-        args.package, args.tag, args.output.resolve(), dap_owner=args.dap_owner
+        args.package, args.tag, args.output.resolve(), dap_owner=args.dap_owner, sdk_commit=args.sdk_commit
     )
     print(stage)
 

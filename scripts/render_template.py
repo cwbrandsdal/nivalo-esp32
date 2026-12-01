@@ -7,6 +7,10 @@ the product's firmware identity. Optionally keeps only one board's environment. 
 checks every value while it builds (src/NivaloBuildConfig.h); this script only refuses values it
 could not write into platformio.ini safely.
 
+The repository's template names its SDK by a placeholder. A release archive's template already
+names its release commit; it renders only with that commit (--sdk-commit may be left out), never
+with another commit or a local checkout.
+
   python scripts/render_template.py --output my-project --sdk-commit <40-character SHA> \
       --environment production --product-id <firmware product ID> --security-version 3 \
       --firmware-version 1.2.0 --board esp32-c3-devkitm-1
@@ -70,11 +74,29 @@ def keep_board(text: str, board: str) -> str:
     return re.sub(r"^default_envs = .*$", f"default_envs = {board}", rendered, count=1, flags=re.MULTILINE)
 
 
+def template_commit(text: str) -> str | None:
+    """None for the repository's template (the placeholder), or the release commit it names."""
+
+    sdk_lines = [line for line in text.splitlines() if line.startswith("sdk =")]
+    if sdk_lines == [f"sdk = {REPOSITORY}#{PLACEHOLDER}"]:
+        return None
+    if len(sdk_lines) == 1 and sdk_lines[0].startswith(f"sdk = {REPOSITORY}#") and SHA.match(sdk_lines[0].rsplit("#", 1)[1]):
+        return sdk_lines[0].rsplit("#", 1)[1]
+    raise RenderError(
+        f"the template's sdk must be {REPOSITORY}#{PLACEHOLDER} or a release commit, never a local or floating reference"
+    )
+
+
 def render(arguments: argparse.Namespace) -> str:
     text = (TEMPLATE / "platformio.ini").read_text(encoding="utf-8")
-    sdk_lines = [line for line in text.splitlines() if line.startswith("sdk =")]
-    if sdk_lines != [f"sdk = {REPOSITORY}#{PLACEHOLDER}"]:
-        raise RenderError(f"the template's sdk must be {REPOSITORY}#{PLACEHOLDER}, never a local or floating reference")
+    released = template_commit(text)
+    if released is not None:
+        # A release's template builds against its own commit only.
+        if arguments.sdk_path is not None or arguments.sdk_commit not in (None, released):
+            raise RenderError(f"this template belongs to SDK commit {released}: render it with that commit only")
+        arguments.sdk_commit = released
+    elif arguments.sdk_commit is None and arguments.sdk_path is None:
+        raise RenderError("give --sdk-commit (the release's full commit SHA) or --sdk-path (a local checkout)")
     if arguments.sdk_commit is not None:
         if not SHA.match(arguments.sdk_commit):
             raise RenderError("--sdk-commit must be a full 40-character lowercase commit SHA")
@@ -112,7 +134,7 @@ def render(arguments: argparse.Namespace) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--output", type=Path, required=True, help="new project directory (must not exist)")
-    sdk = parser.add_mutually_exclusive_group(required=True)
+    sdk = parser.add_mutually_exclusive_group()
     sdk.add_argument("--sdk-commit", help="full commit SHA of the SDK release")
     sdk.add_argument("--sdk-path", help="local SDK checkout, for CI and development")
     parser.add_argument("--environment", choices=("staging", "production"), default="staging")

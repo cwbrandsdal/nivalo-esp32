@@ -80,6 +80,9 @@ jobs:
           INPUT_RELEASE_REF: ${{ inputs.release_ref }}
           INPUT_PUBLISH: ${{ inputs.publish }}
           INPUT_CONFIRMATION: ${{ inputs.confirmation }}
+          # Publishing stays impossible until the owner decides to publish and sets this repository
+          # variable to true (docs/registry-release.md, "Publication switch").
+          PUBLISH_ENABLED: ${{ vars.NIVALO_REGISTRY_PUBLISH_ENABLED }}
         run: |
           set -euo pipefail
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
@@ -89,6 +92,10 @@ jobs:
             package="$INPUT_PACKAGE"
             publish="$INPUT_PUBLISH"
             if [[ "$publish" == "true" ]]; then
+              if [[ "$PUBLISH_ENABLED" != "true" ]]; then
+                echo "::error::Registry publication is switched off (NIVALO_REGISTRY_PUBLISH_ENABLED is not true)"
+                exit 1
+              fi
               [[ "$INPUT_CONFIRMATION" == "PUBLISH $package $tag" ]]
             fi
           else
@@ -142,7 +149,9 @@ jobs:
           python -m unittest discover -s tests -p 'test_*.py'
           device_tag="$(python scripts/prepare_registry_release.py --package device --identity-field tag)"
           dap_tag="$(python scripts/prepare_registry_release.py --package dap --identity-field tag)"
-          python scripts/prepare_registry_release.py --package device --tag "$device_tag" --dap-owner "$DAP_OWNER" --output .release-stage
+          # The archived template names this commit as its SDK.
+          python scripts/prepare_registry_release.py --package device --tag "$device_tag" --dap-owner "$DAP_OWNER" \
+            --sdk-commit "$(git rev-parse HEAD)" --output .release-stage
           python scripts/prepare_registry_release.py --package dap --tag "$dap_tag" --output .release-stage
       - name: Build repository examples
         run: |
@@ -178,15 +187,6 @@ jobs:
             --fresh-core-dir "$RUNNER_TEMP/nivalo-registry-platformio-core"
           checksum="$(sha256sum "dist/$RELEASE_ARCHIVE" | cut -d ' ' -f 1)"
           echo "checksum=$checksum" >> "$GITHUB_OUTPUT"
-      # The release as a project names it until it is in the registry: the starter template pinned to
-      # this commit on GitHub, every reference kit built from an empty PlatformIO cache.
-      - name: Build the starter template from GitHub at the release commit
-        if: steps.release.outputs.package == 'device'
-        env:
-          RELEASE_SHA: ${{ steps.release.outputs.sha }}
-        run: |
-          python scripts/verify_template_release.py --sdk-commit "$RELEASE_SHA" \
-            --fresh-core-dir "$RUNNER_TEMP/nivalo-template-platformio-core"
       - name: Retain exact reviewed archive for the guarded publish job
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -197,7 +197,8 @@ jobs:
 
   publish-platformio:
     needs: prepare
-    if: needs.prepare.outputs.publish == 'true'
+    # Both: a dispatch that asks to publish, and the owner's publication switch.
+    if: needs.prepare.outputs.publish == 'true' && vars.NIVALO_REGISTRY_PUBLISH_ENABLED == 'true'
     runs-on: ubuntu-latest
     environment: registry-publication
     steps:
@@ -236,8 +237,10 @@ jobs:
           PLATFORMIO_AUTH_TOKEN: ${{ secrets.NIVALO_DEVICE_PLATFORMIO_AUTH_TOKEN }}
           PACKAGE_OWNER: ${{ vars.NIVALO_DEVICE_PLATFORMIO_OWNER }}
           DAP_OWNER: ${{ vars.NIVALO_DAP_PLATFORMIO_OWNER }}
+          PUBLISH_ENABLED: ${{ vars.NIVALO_REGISTRY_PUBLISH_ENABLED }}
         run: |
           set -euo pipefail
+          [[ "$PUBLISH_ENABLED" == "true" ]]
           [[ -n "$DAP_OWNER" ]]
           [[ -n "$PLATFORMIO_AUTH_TOKEN" ]]
           [[ -n "$PACKAGE_OWNER" ]]
@@ -250,8 +253,10 @@ jobs:
           RELEASE_ARCHIVE: ${{ needs.prepare.outputs.archive }}
           PLATFORMIO_AUTH_TOKEN: ${{ secrets.NIVALO_DAP_PLATFORMIO_AUTH_TOKEN }}
           PACKAGE_OWNER: ${{ vars.NIVALO_DAP_PLATFORMIO_OWNER }}
+          PUBLISH_ENABLED: ${{ vars.NIVALO_REGISTRY_PUBLISH_ENABLED }}
         run: |
           set -euo pipefail
+          [[ "$PUBLISH_ENABLED" == "true" ]]
           [[ -n "$PLATFORMIO_AUTH_TOKEN" ]]
           [[ -n "$PACKAGE_OWNER" ]]
           pio pkg publish "dist/$RELEASE_ARCHIVE" --owner "$PACKAGE_OWNER" --type library --no-interactive --no-notify

@@ -72,7 +72,7 @@ lib_deps =
   https://github.com/cwbrandsdal/nivalo-esp32.git#<full commit SHA>
 ```
 
-A release's commit is the one its tag names (`git rev-parse v1.0.0^{commit}`).
+A release's commit is the one its tag names (`git rev-parse 'v1.0.0^{commit}'`).
 The starter template, the console's product snippet and Nivalo Build pin it the
 same way (Starter template). Once a release is in the registry, its exact
 `<owner>/NivaloDevice@<version>` can replace the URL.
@@ -182,24 +182,21 @@ that was never rendered fails to resolve the SDK rather than building against a
 local checkout or a moving branch, and the renderer refuses a template whose
 `sdk` is anything else. **The SHA on release:** whoever renders the template
 fills in the full commit of the SDK release they ship. For a release that is
-the commit its tag names (`git rev-parse v<version>^{commit}`); the release
-packaging, the console's snippet and Nivalo Build each pin it with the SDK
-release they use. Nothing in this repository needs updating for a new commit.
-CI renders the template with `--sdk-path` (this checkout) instead.
+the commit its tag names (`git rev-parse 'v<version>^{commit}'`); the console's
+snippet and Nivalo Build each pin it with the SDK release they use. Nothing in
+this repository needs updating for a new commit. CI renders the template with
+`--sdk-path` (this checkout) instead.
 
-**Checking a release as a project uses it.** From an empty PlatformIO cache,
-`scripts/verify_template_release.py` renders the template pinned to a commit on
-GitHub, installs the pinned platform, and builds each reference kit. Every build
-must resolve exactly that commit and the version its `library.json` promises,
-and produce a USB-only image for its chip that fits both OTA slots:
-
-```sh
-python scripts/verify_template_release.py --sdk-commit <full commit SHA> --fresh-core-dir C:\pio-empty
-```
-
-The `Registry release` workflow runs it at the release commit. The release
-package also carries the template, with `scripts/render_template.py` and
-`scripts/inspect_firmware_image.py` (`docs/registry-release.md`).
+**The released template.** The release package carries the template with
+`scripts/render_template.py` and `scripts/inspect_firmware_image.py`, and its
+`sdk` already names the release commit: staging stamps it in, so a project
+copied from the package builds against exactly that release. Rendering that
+copy keeps its commit; the renderer refuses another commit or a local checkout
+for it. The `Registry release` workflow builds the archived template exactly as
+shipped, from an empty PlatformIO cache, on each reference kit. Every build must
+resolve exactly the stamped commit from GitHub and the release's version, and
+produce a USB-only image for its chip that fits both OTA slots
+(`docs/registry-release.md`).
 
 A product-bound render needs `--board`: a firmware identity belongs to one board
 and its wiring. Left empty, `identity_flags` builds an image that installs over
@@ -1775,9 +1772,9 @@ product-bound for production, the S3 and C3 kits USB-only, each image inspected
 with `scripts/inspect_firmware_image.py`). The PlatformIO cache also keeps
 PlatformIO's build cache, so unchanged objects are not compiled again. Every other example environment
 (the browser-provisioning, staging and NodeMCU builds), the Arduino-sketch build,
-the factory-image inspection, the clean-cache registry archive builds and the
-starter template built from GitHub at the release commit run in the `Registry
-release` workflow (see `docs/registry-release.md`).
+the factory-image inspection and the clean-cache registry archive builds,
+including the archived starter template built from GitHub at its stamped release
+commit, run in the `Registry release` workflow (see `docs/registry-release.md`).
 
 Repository builds pin Espressif32 7.0.1 and every external Arduino dependency
 to an exact version; the framework-provided `SD` library remains local to the
