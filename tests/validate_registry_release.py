@@ -67,6 +67,22 @@ def main() -> None:
         expect_stage_rejected(device)
         bridge_path.write_text(bridge, encoding="utf-8")
 
+        assert (device / "templates/platformio/src/main.cpp").is_file()
+        assert (device / "scripts/render_template.py").is_file()
+        template_path = device / "templates/platformio/platformio.ini"
+        template = template_path.read_text(encoding="utf-8")
+        # A template that would build against a floating branch, or without a kit, never ships.
+        template_path.write_text(
+            template.replace("#@NIVALO_SDK_COMMIT@", "#main"), encoding="utf-8"
+        )
+        expect_stage_rejected(device)
+        template_path.write_text(
+            template.replace("[env:esp32-c3-devkitm-1]", "[env:esp32-c3-other]"), encoding="utf-8"
+        )
+        expect_stage_rejected(device)
+        template_path.write_text(template, encoding="utf-8")
+        release.ensure_device_stage(device, "nivalo-ci")
+
         (device / "scripts/browser_flash_platformio.py").unlink()
         expect_stage_rejected(device)
 

@@ -15,7 +15,7 @@ on:
           - device
           - dap
       release_ref:
-        description: Existing immutable tag ref, for example refs/tags/v0.2.0
+        description: Existing immutable tag ref, for example refs/tags/v1.0.0
         required: true
         type: string
       publish:
@@ -146,7 +146,11 @@ jobs:
           python scripts/prepare_registry_release.py --package dap --tag "$dap_tag" --output .release-stage
       - name: Build repository examples
         run: |
-          pio run --project-dir examples/Esp32Only
+          # Every environment, Hello and the advanced sketch's (default_envs selects Hello only).
+          pio run --project-dir examples/Esp32Only \
+            --environment featheresp32 --environment esp32-s3-devkitc-1 --environment esp32-c3-devkitm-1 \
+            --environment featheresp32-staging --environment featheresp32-production \
+            --environment esp32-s3-devkitc-1-staging --environment nodemcu-32s
           pio run --project-dir examples/Esp32Only --environment featheresp32-browser-provisioning
           python tests/validate_browser_flash_artifact.py
           pio run --project-dir examples/Esp32Stm32Bridge
@@ -174,6 +178,15 @@ jobs:
             --fresh-core-dir "$RUNNER_TEMP/nivalo-registry-platformio-core"
           checksum="$(sha256sum "dist/$RELEASE_ARCHIVE" | cut -d ' ' -f 1)"
           echo "checksum=$checksum" >> "$GITHUB_OUTPUT"
+      # The release as a project names it until it is in the registry: the starter template pinned to
+      # this commit on GitHub, every reference kit built from an empty PlatformIO cache.
+      - name: Build the starter template from GitHub at the release commit
+        if: steps.release.outputs.package == 'device'
+        env:
+          RELEASE_SHA: ${{ steps.release.outputs.sha }}
+        run: |
+          python scripts/verify_template_release.py --sdk-commit "$RELEASE_SHA" \
+            --fresh-core-dir "$RUNNER_TEMP/nivalo-template-platformio-core"
       - name: Retain exact reviewed archive for the guarded publish job
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

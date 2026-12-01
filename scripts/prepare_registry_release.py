@@ -19,7 +19,12 @@ PACKAGES = ("device", "dap")
 DEVICE_RELEASE_SCRIPTS = (
     "browser_flash_artifact.py",
     "browser_flash_platformio.py",
+    "inspect_firmware_image.py",
+    "render_template.py",
 )
+# The starter template's reference kits (templates/platformio, README "Starter template").
+TEMPLATE_KITS = ("featheresp32", "esp32-s3-devkitc-1", "esp32-c3-devkitm-1")
+TEMPLATE_SDK = "sdk = https://github.com/cwbrandsdal/nivalo-esp32.git#@NIVALO_SDK_COMMIT@"
 DAP_LOCAL_SOURCE = "../../third_party/adafruit-dap-nivalo/source"
 LOCAL_PORT_KEYS = {"upload_port", "monitor_port"}
 
@@ -73,6 +78,14 @@ def validate(package: str, tag: str) -> str:
         if manifest["license"] != "MIT" or not (ROOT / "LICENSE").is_file():
             raise ValueError("device MIT license metadata/file mismatch")
         version = manifest["version"]
+        # The version every boot banner prints.
+        banner = re.findall(
+            r'^#define NIVALO_LIBRARY_VERSION "([^"]*)"$',
+            (ROOT / "src/NivaloConsole.h").read_text(encoding="utf-8"),
+            flags=re.MULTILINE,
+        )
+        if banner != [version]:
+            raise ValueError("device version mismatch: src/NivaloConsole.h NIVALO_LIBRARY_VERSION")
     else:
         source = ROOT / "third_party/adafruit-dap-nivalo/source"
         manifest = json.loads((source / "library.json").read_text(encoding="utf-8"))
@@ -190,6 +203,30 @@ def ensure_device_stage(stage: Path, dap_owner: str) -> None:
     dependency = dap_registry_dependency(dap_owner)
     if sum(line.strip() == dependency for line in bridge.splitlines()) != 1:
         raise ValueError("registry bridge example must select the exact DAP package once")
+    ensure_template_stage(stage)
+
+
+def ensure_template_stage(stage: Path) -> None:
+    """The packaged starter template: every reference kit, Hello, and an SDK that only a render pins."""
+
+    template = stage / "templates/platformio"
+    for name in ("platformio.ini", "nivalo.json", "src/main.cpp"):
+        if not (template / name).is_file():
+            raise ValueError(f"device stage is missing templates/platformio/{name}")
+    for name in ("render_template.py", "inspect_firmware_image.py"):
+        if not (stage / "scripts" / name).is_file():
+            raise ValueError(f"device stage is missing scripts/{name}")
+    config = (template / "platformio.ini").read_text(encoding="utf-8")
+    # Never a local path, a branch or a commit of its own: a copy that was never rendered must fail
+    # to resolve the SDK rather than build against another one.
+    if [line.strip() for line in config.splitlines() if line.strip().startswith("sdk")] != [TEMPLATE_SDK]:
+        raise ValueError("packaged template must name the SDK only as the unrendered commit placeholder")
+    for kit in TEMPLATE_KITS:
+        if f"[env:{kit}]" not in config.splitlines():
+            raise ValueError(f"packaged template is missing the {kit} environment")
+    manifest = json.loads((template / "nivalo.json").read_text(encoding="utf-8"))
+    if manifest.get("board") not in TEMPLATE_KITS or manifest.get("libraries") != []:
+        raise ValueError("packaged template nivalo.json must name a reference kit and no libraries")
 
 
 def stage_package(
@@ -211,6 +248,11 @@ def stage_package(
             ROOT / "examples",
             destination / "examples",
             ignore=shutil.ignore_patterns(".pio", "nivalo_config.h"),
+        )
+        shutil.copytree(
+            ROOT / "templates",
+            destination / "templates",
+            ignore=shutil.ignore_patterns(".pio"),
         )
         scripts = destination / "scripts"
         scripts.mkdir()

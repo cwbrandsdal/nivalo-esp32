@@ -21,6 +21,12 @@ from browser_flash_artifact import inspect_artifact  # noqa: E402
 
 DEVICE_LOCAL_DEPENDENCY = "symlink://../.."
 PINNED_PLATFORM = "espressif32@7.0.1"
+# The packaged starter template's reference kits and the chip each builds for.
+TEMPLATE_KITS = (
+    ("featheresp32", "esp32"),
+    ("esp32-s3-devkitc-1", "esp32s3"),
+    ("esp32-c3-devkitm-1", "esp32c3"),
+)
 
 
 def extract_archive(archive: Path, destination: Path) -> None:
@@ -180,6 +186,7 @@ def build_archives(
             DEVICE_LOCAL_DEPENDENCY,
             platformio_file_uri(device_archive),
         )
+        # The default standalone consumer: Hello (Nivalo.h) on the Feather.
         run(
             pio,
             "run",
@@ -191,6 +198,36 @@ def build_archives(
             "1",
             environment=environment,
         )
+
+        # The packaged starter template, rendered by the packaged renderer against the package
+        # itself, on every reference kit, each image inspected by the packaged inspector.
+        template = root / "template-consumer"
+        run(
+            sys.executable,
+            str(extracted / "scripts/render_template.py"),
+            "--output",
+            str(template),
+            "--sdk-path",
+            str(extracted),
+        )
+        run(
+            pio,
+            "run",
+            "--project-dir",
+            str(template),
+            *[option for kit, _ in TEMPLATE_KITS for option in ("--environment", kit)],
+            "--jobs",
+            "1",
+            environment=environment,
+        )
+        for kit, chip in TEMPLATE_KITS:
+            run(
+                sys.executable,
+                str(extracted / "scripts/inspect_firmware_image.py"),
+                str(template / ".pio/build" / kit),
+                "--chip",
+                chip,
+            )
 
         bridge = root / "bridge-consumer"
         shutil.copytree(extracted / "examples/Esp32Stm32Bridge", bridge)
@@ -237,7 +274,7 @@ def main() -> None:
     )
     args = parser.parse_args()
     build_archives(args.device, args.dap, fresh_core_dir=args.fresh_core_dir)
-    print("verified browser, standalone, and bridge builds from exact registry archives")
+    print("verified browser, standalone, template (three kits), and bridge builds from exact registry archives")
 
 
 if __name__ == "__main__":
