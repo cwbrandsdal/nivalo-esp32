@@ -456,7 +456,8 @@ void setup() {
     Nivalo.begin();
 }
 
-void loop() { Nivalo.loop(); }```
+void loop() { Nivalo.loop(); }
+```
 
 - `NIVALO_OTA_PHASE_STARTING`: latch the outputs safe. Nothing is downloaded
   until this has returned. Meanwhile the service keeps its session, answers
