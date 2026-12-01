@@ -276,15 +276,16 @@ def stage_package(
     if package == "device" and dap_owner is None:
         raise ValueError("--dap-owner is required when staging the device package")
     destination = output / package
-    if destination.exists():
-        shutil.rmtree(destination)
-    destination.mkdir(parents=True)
 
     with tempfile.TemporaryDirectory(prefix="nivalo-release-tree-") as temporary:
         # Every staged file, the manifests that decide the bridge's DAP dependency included, comes
         # from the release commit's tree.
         tree = export_tree(release_commit, Path(temporary))
         validate(package, tag, tree)
+        # Only a valid commit and tag replace a previously staged package.
+        if destination.exists():
+            shutil.rmtree(destination)
+        destination.mkdir(parents=True)
         if package == "device":
             for name in ("library.json", "library.properties", "README.md", "LICENSE"):
                 shutil.copy2(tree / name, destination / name)

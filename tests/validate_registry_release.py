@@ -62,28 +62,46 @@ def main() -> None:
             pass
         else:
             raise AssertionError("a device package was staged without a full release commit")
-        created = []
+        # Only what this run created is removed afterwards: a directory it made, and a stray file it
+        # created exclusively. An existing file at a stray path stops the run and is left alone.
+        created: list[tuple[Path, bool]] = []
         try:
             for stray in STRAYS:
                 for directory in reversed(stray.relative_to(ROOT).parents):
                     if not (ROOT / directory).exists():
                         (ROOT / directory).mkdir()
-                        created.append(ROOT / directory)
-                stray.write_text("#error stray file in a release\n", encoding="utf-8")
-                created.append(stray)
+                        created.append((ROOT / directory, True))
+                try:
+                    handle = stray.open("x", encoding="utf-8")
+                except FileExistsError:
+                    raise AssertionError(f"{stray} already exists; move it away and run again") from None
+                created.append((stray, False))
+                with handle:
+                    handle.write("#error stray file in a release\n")
             device = release.stage_package(
                 "device", device_identity["tag"], output, RELEASE_COMMIT, dap_owner="nivalo-ci"
             )
             dap = release.stage_package("dap", dap_identity["tag"], output, RELEASE_COMMIT)
         finally:
-            for path in reversed(created):
-                path.unlink() if path.is_file() else path.rmdir()
+            for path, directory in reversed(created):
+                path.rmdir() if directory else path.unlink()
         for staged in (
             device / "templates/platformio/src/build",
             device / "src/stray_untracked.cpp",
             dap / "build",
         ):
             assert not staged.exists(), f"a file outside the release commit was staged: {staged}"
+
+        # An invalid tag is refused before anything is cleared: the staged package survives.
+        for package, identity, owner in (("device", device_identity, "nivalo-ci"), ("dap", dap_identity, None)):
+            try:
+                release.stage_package(package, f"{identity['tag']}.unexpected", output, RELEASE_COMMIT, dap_owner=owner)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"a {package} package was staged with an invalid tag")
+        assert (device / "LICENSE").is_file(), "an invalid tag erased the staged device package"
+        assert any(dap.iterdir()), "an invalid tag erased the staged DAP package"
 
         assert (device / "LICENSE").is_file()
         assert (device / "src/NivaloDevice.h").is_file()
