@@ -78,13 +78,23 @@ void wipeCredentials(NivaloRuntimeCredentials &credentials)
 
 // This build's environment, "staging" or "production"; NULL for a developer build (no environment
 // flag), which uses any stored session as before (NivaloSessionEnvironment.h).
-const char *buildEnvironment()
+const char *buildEnvironment() { return NivaloSessionEnvironment::buildEnvironment(); }
+
+// A broker for the console: "<host>:<port>" when host is a bare host name, else a placeholder, so
+// a saved value that is a URL (which could carry user information) is never printed.
+void describeBroker(const String &host, uint16_t port, char *out, size_t capacity)
 {
-#if NIVALO_BUILD_RELEASE_PROFILE
-    return NIVALO_BUILD_ENVIRONMENT;
-#else
-    return NULL;
-#endif
+    char normalized[254];
+    if (NivaloSessionEnvironment::normalizedHost(host.c_str(), normalized, sizeof(normalized)))
+        snprintf(out, capacity, "%s:%u", normalized, (unsigned)port);
+    else
+        snprintf(out, capacity, "(a value that is not a host name)");
+}
+
+// A saved device ID for the console: only a canonical UUID is printed.
+const char *describeDeviceId(const String &deviceId)
+{
+    return NivaloCredentialRecords::isCanonicalUuid(deviceId) ? deviceId.c_str() : "(not a device ID)";
 }
 
 // What a manual provision sets, compared after a copy (Arduino leaves a String it could not
@@ -170,6 +180,11 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
                      : _config.allowPlaintextNvs           ? "in plain NVS (readable with physical access)"
                                                            : "not stored: NVS is not encrypted";
     _log.banner(banner);
+    if (!NivaloSessionEnvironment::developerFixtureAllowed(buildEnvironment(), _config.localDeveloperFixture != NULL))
+    {
+        setError("A local developer fixture is a developer-build feature; this staging or production build refuses it");
+        return false;
+    }
     if (_config.localDeveloperFixture != NULL)
     {
         _credentials = *_config.localDeveloperFixture;
@@ -199,6 +214,22 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
     // read it (or the setup button, which starts over with a new claim).
     // A claim URL of another environment is reported once here, and every claim is refused.
     (void)claimServiceAllowed();
+    // An interrupted USB provision for a broker this build must not use is discarded first, so
+    // recovery never commits it or supersedes the pending claim; the saved session stays as it is.
+    switch (nivaloAdmitCliStage(_store, buildEnvironment()))
+    {
+    case NIVALO_CLI_STAGE_DISCARDED:
+        _log.line(NIVALO_LOG_WARNING,
+                  "USB: an interrupted USB provision for a broker outside this %s build was discarded; the saved "
+                  "session is unchanged",
+                  buildEnvironment());
+        break;
+    case NIVALO_CLI_STAGE_DISCARD_FAILED:
+        setError("An interrupted USB provision for another broker could not be discarded; restart the board");
+        return false;
+    default:
+        break;
+    }
     NivaloBootOperations<NivaloProvisioningStore> operations = {_store,         _deviceState, _credentials, _claimAttempt,
                                                                  NivaloRuntimeCredentials(), _config.claimUrl, false};
     const NivaloProvisioningBoot::Start decided = NivaloProvisioningBoot::decide(operations);
@@ -251,22 +282,26 @@ NivaloProvisioningBoot::Start NivaloProvisioning::admitStoredSession(NivaloProvi
 {
     if (!_credentials.valid()) return start;
     const char *build = buildEnvironment();
-    _storedSession = NivaloSessionEnvironment::decide(build, _credentials.environment.c_str(), _credentials.mqttHost.c_str());
+    _storedSession = NivaloSessionEnvironment::decide(build, _credentials.environment.c_str(), _credentials.mqttHost.c_str(),
+                                                      _credentials.mqttPort);
     if (_storedSession == NivaloSessionEnvironment::USE) return start;
     // Said once per start, and nothing is deleted: a claim replaces the session, or the board is
     // erased. Until then the board starts as an unclaimed one and the session stays in NVS, unused.
+    // Only the classified environment, a canonical device ID and a bare host name are printed.
     if (_storedSession == NivaloSessionEnvironment::REFUSE_OTHER_ENVIRONMENT)
-        _log.line(NIVALO_LOG_ERROR,
-                  "claim: device %s is saved for another Nivalo environment (%s, broker %s); this image is built "
-                  "for %s, so it does not use it",
-                  _credentials.deviceId.c_str(),
-                  _credentials.environment.length() > 0U ? _credentials.environment.c_str() : "not recorded",
-                  _credentials.mqttHost.c_str(), build);
+        _log.line(NIVALO_LOG_ERROR, "claim: device %s is saved for %s; this image is built for %s, so it does not use it",
+                  describeDeviceId(_credentials.deviceId),
+                  NivaloSessionEnvironment::name(NivaloSessionEnvironment::otherEnvironment(
+                      build, _credentials.environment.c_str(), _credentials.mqttHost.c_str(), _credentials.mqttPort)),
+                  build);
     else
+    {
+        char broker[272];
+        describeBroker(_credentials.mqttHost, _credentials.mqttPort, broker, sizeof(broker));
         _log.line(NIVALO_LOG_ERROR,
-                  "claim: device %s was saved by older firmware for broker %s, which is neither environment's; "
-                  "this %s image does not use it",
-                  _credentials.deviceId.c_str(), _credentials.mqttHost.c_str(), build);
+                  "claim: device %s is saved for broker %s, which is not %s's; this image does not use it",
+                  describeDeviceId(_credentials.deviceId), broker, build);
+    }
     _log.line(NIVALO_LOG_ERROR,
               "claim: nothing is sent to it. Claim the board again (that replaces it), or erase the board first: "
               "pio run -e <environment> -t erase");
@@ -288,11 +323,13 @@ bool NivaloProvisioning::stampEnvironment(NivaloRuntimeCredentials &credentials,
     // A developer build records no environment of its own and keeps what a Wi-Fi change copied.
     const char *build = buildEnvironment();
     if (build != NULL) credentials.environment = build;
-    if (NivaloSessionEnvironment::decide(build, credentials.environment.c_str(), credentials.mqttHost.c_str()) ==
-        NivaloSessionEnvironment::USE)
+    // Before anything probes, stores or connects to it: only this environment's exact endpoint.
+    if (NivaloSessionEnvironment::decide(build, credentials.environment.c_str(), credentials.mqttHost.c_str(),
+                                         credentials.mqttPort) == NivaloSessionEnvironment::USE)
         return true;
-    _log.line(NIVALO_LOG_ERROR, "%s: broker %s belongs to another Nivalo environment; this %s image refuses it", source,
-              credentials.mqttHost.c_str(), build);
+    char broker[272];
+    describeBroker(credentials.mqttHost, credentials.mqttPort, broker, sizeof(broker));
+    _log.line(NIVALO_LOG_ERROR, "%s: broker %s is not %s's; this image refuses it", source, broker, build);
     return false;
 }
 
@@ -1176,6 +1213,8 @@ bool NivaloProvisioning::factoryReset()
 {
     bool ok = _store.clear();
     _log.line(ok ? NIVALO_LOG_INFO : NIVALO_LOG_ERROR, ok ? "setup: credentials erased" : "setup: erasing the credentials failed");
+    // A session begin() set aside is gone with them, so USB identification no longer reports it.
+    if (ok) _storedSession = NivaloSessionEnvironment::USE;
     _credentials = NivaloRuntimeCredentials(); _outagePortal = false; _changingWifiOnly = false; startPortal(); return ok;
 }
 

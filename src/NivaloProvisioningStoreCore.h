@@ -25,6 +25,7 @@
 #include "NivaloCredentials.h"
 #include "NivaloDeviceStore.h"
 #include "NivaloJournal.h"
+#include "NivaloSessionEnvironment.h"
 
 static const char NivaloCliStageTombstone[] = "superseded";
 static const char NivaloPendingClaimTombstone[] = "superseded";
@@ -204,6 +205,31 @@ public:
                _preferences.getString("cliStage", "") == NivaloCliStageTombstone;
     }
 };
+
+// Before boot recovery (NivaloProvisioningBoot::decide()), which would commit an interrupted USB
+// provision and supersede the pending claim: a stage whose session this build must not use
+// (NivaloSessionEnvironment.h) is discarded instead, and the active credentials stay as they are.
+// A developer build reads nothing here, so its boot is main's.
+enum NivaloCliStageAdmission
+{
+    NIVALO_CLI_STAGE_NONE_OR_KEPT = 0,
+    NIVALO_CLI_STAGE_DISCARDED,
+    // The stage could not be discarded: boot must stop before recovery commits it.
+    NIVALO_CLI_STAGE_DISCARD_FAILED
+};
+
+template <typename Store>
+NivaloCliStageAdmission nivaloAdmitCliStage(Store &store, const char *buildEnvironment)
+{
+    if (buildEnvironment == NULL) return NIVALO_CLI_STAGE_NONE_OR_KEPT;
+    NivaloRuntimeCredentials staged;
+    if (!store.loadCliStaged(staged)) return NIVALO_CLI_STAGE_NONE_OR_KEPT;
+    const bool usable = NivaloSessionEnvironment::decide(buildEnvironment, staged.environment.c_str(), staged.mqttHost.c_str(),
+                                                         staged.mqttPort) == NivaloSessionEnvironment::USE;
+    staged = NivaloRuntimeCredentials();
+    if (usable) return NIVALO_CLI_STAGE_NONE_OR_KEPT;
+    return store.clearCliStaged() ? NIVALO_CLI_STAGE_DISCARDED : NIVALO_CLI_STAGE_DISCARD_FAILED;
+}
 
 // NivaloProvisioning::loadSetupCode() of main: the per-unit setup code from the factory namespace.
 template <typename Preferences>
