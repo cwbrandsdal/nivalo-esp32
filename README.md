@@ -57,6 +57,8 @@ templates/
   platformio/          starter template for the reference kits (Build profile)
 board-packs/
   featheresp32-r1/     factory board pack of the original-ESP32 Feather (docs/board-packs.md)
+  esp32-s3-devkitc-1-r1/  ... of the ESP32-S3-DevKitC-1-N8
+  esp32-c3-devkitm-1-r1/  ... of the ESP32-C3-DevKitM-1
 ```
 
 ## PlatformIO Dependency
@@ -1860,11 +1862,13 @@ staging build `esp32-s3-devkitc-1-staging`), of the bridge
 (`featheresp32`) and of the starter template, rendered by
 `scripts/render_template.py` with this checkout as the SDK (the Feather
 product-bound for production, the S3 and C3 kits USB-only, each image inspected
-with `scripts/inspect_firmware_image.py`). It then regenerates the Feather
-board pack from the template build and compares it with the committed one. It
-composes the product-bound Feather template for staging and for production,
+with `scripts/inspect_firmware_image.py`). It then regenerates the three
+board packs from the template builds and compares each with the committed one.
+It composes the product-bound Feather template for staging and for production,
 each refused for the other environment, and refuses the advanced sketch's
-`featheresp32-production`, which has no board profile (`docs/board-packs.md`).
+`featheresp32-production`, which has no board profile. It also composes a
+product-bound production template for the S3 and for the C3, each refused for
+staging (`docs/board-packs.md`).
 The PlatformIO cache also keeps
 PlatformIO's build cache, so unchanged objects are not compiled again. Every other example environment
 (the browser-provisioning, staging and NodeMCU builds), the Arduino-sketch build,

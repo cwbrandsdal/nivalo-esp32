@@ -13,14 +13,30 @@ uploads or writes to a device.
 
 ## Packs
 
-| Pack | Board | Chip | Flash |
-| --- | --- | --- | --- |
-| `featheresp32-r1` | Adafruit HUZZAH32 ESP32 Feather (`featheresp32`) | original ESP32: ESP32-D0WD, ESP32-D0WDQ6, ESP32-D0WD-V3 | 4 MiB |
+| Pack | Board | Chip | Revisions | Flash |
+| --- | --- | --- | --- | --- |
+| `featheresp32-r1` | Adafruit HUZZAH32 ESP32 Feather (`featheresp32`) | original ESP32: ESP32-D0WD, ESP32-D0WDQ6, ESP32-D0WD-V3 | (not declared) | 4 MiB |
+| `esp32-s3-devkitc-1-r1` | Espressif ESP32-S3-DevKitC-1-N8 (`esp32-s3-devkitc-1`): ESP32-S3-WROOM-1-N8, no PSRAM | `ESP32-S3 (QFN56)` | v0.0 to v0.99 | 8 MiB, quad, external |
+| `esp32-c3-devkitm-1-r1` | Espressif ESP32-C3-DevKitM-1 (`esp32-c3-devkitm-1`): ESP32-C3-MINI-1 | `ESP32-C3 (QFN32)`, the ESP32-C3FN4 | v0.3 to v1.99 | 4 MiB, in package |
 
 Each pack is a directory under `board-packs/` with four files:
 `board-pack.json` (the descriptor), `bootloader.bin`, `partitions.bin` and
-`otadata.bin`. The layout of `featheresp32-r1` is the starter template's
-Feather layout (`default.csv`):
+`otadata.bin`. Every layout is the starter template's for that kit, and every
+offset was read from the pinned toolchain (`espressif32@7.0.1`, framework
+`3.20017.241212`: the SDK's `CONFIG_BOOTLOADER_OFFSET_IN_FLASH` and
+`CONFIG_PARTITION_TABLE_OFFSET`, and the template's partition CSV), never
+carried over from another chip.
+
+The chip variants are the descriptions the pinned esptool reports
+(`get_chip_description()`, without the revision). Only those the kit is known
+to carry are listed. The revisions are the prebuilt SDK's
+(`CONFIG_ESP32S3_REV_MIN_FULL` 0 and `REV_MAX_FULL` 99;
+`CONFIG_ESP32C3_REV_MIN_FULL` 3 and `REV_MAX_FULL` 199). The image headers the
+toolchain writes don't enforce them (minimum 0, maximum 65535), so the
+installer must check the revision the chip reports: a C3 below v0.3 would run
+code built for v0.3. The Feather pack predates the `chip.revisions` member.
+
+### `featheresp32-r1` (`default.csv`)
 
 | Offset | Length | Content |
 | --- | --- | --- |
@@ -33,13 +49,78 @@ Feather layout (`default.csv`):
 | `0x150000` | `0x140000` | `app1`, the other OTA slot (not written) |
 | `0x290000`, `0x3f0000` | | `spiffs`, `coredump` (not written) |
 
-These offsets are for the original ESP32 only. An ESP32-S3 or ESP32-C3
-boots its bootloader at `0x0` and gets its own reviewed pack; never
-extrapolate this one.
-
 The original ESP32 boots the real bootloader at `0x1000`. The compatibility
 header fills only the otherwise unused start of the first sector, as in the
 evaluation artifact (`docs/browser-flash-artifact.md`).
+
+### `esp32-s3-devkitc-1-r1` (`default_8MB.csv`)
+
+| Offset | Length | Content |
+| --- | --- | --- |
+| `0x0` | 15,104 | second-stage bootloader (DIO, 80 MHz, 8 MiB in its header; must end before `0x8000`) |
+| `0x8000` | `0xc00` | partition table, ESP-IDF MD5 entry included |
+| `0x9000` | `0x5000` | `nvs`, the credential region: **always erased** |
+| `0xe000` | `0x2000` | `otadata`: boots `app0` |
+| `0x10000` | up to `0x330000` | `app0`: the application, exactly as OTA delivers it |
+| `0x340000` | `0x330000` | `app1` (not written) |
+| `0x670000`, `0x7f0000` | | `spiffs`, `coredump` (not written) |
+
+### `esp32-c3-devkitm-1-r1` (`default.csv`)
+
+| Offset | Length | Content |
+| --- | --- | --- |
+| `0x0` | 13,248 | second-stage bootloader (DIO, 80 MHz, 4 MiB in its header; must end before `0x8000`) |
+| `0x8000` | `0xc00` | partition table: the same bytes as the Feather's |
+| `0x9000` | `0x5000` | `nvs`, the credential region: **always erased** |
+| `0xe000` | `0x2000` | `otadata`: boots `app0` |
+| `0x10000` | up to `0x140000` | `app0`: the application, exactly as OTA delivers it |
+| `0x150000` | `0x140000` | `app1` (not written) |
+| `0x290000`, `0x3f0000` | | `spiffs`, `coredump` (not written) |
+
+The S3 and C3 packs have no compatibility header: their bootloader itself
+starts at `0x0`, so their descriptors have no `compatibilityHeader` member.
+
+## The kits: USB, reset and RAM
+
+What the browser install (#522) has to handle:
+
+- **ESP32-S3-DevKitC-1:** two USB ports.
+  - **`UART`:** a USB-to-UART bridge. The template uploads and talks
+    on this one: `Serial` is UART0, since the board defines
+    `ARDUINO_USB_MODE=1` and the template doesn't set
+    `ARDUINO_USB_CDC_ON_BOOT`. Download mode and reset use DTR/RTS, and the
+    port stays put across resets.
+  - **`USB`:** the S3's own USB-Serial/JTAG (`303a:1001`). It can flash too,
+    with esptool's USB-JTAG reset sequence. After the reset that ends an
+    install, the device re-enumerates, so a Web Serial port the page held is
+    gone and has to be chosen again. The template's `Serial`, and the CLI's
+    USB identify and claim, don't answer on this port.
+
+  The console should send people to `UART`, or tell them to move the cable
+  after an install over `USB`.
+- **ESP32-C3-DevKitM-1:** its one micro-USB port is a USB-to-UART bridge
+  (the template says so). Download mode and reset use DTR/RTS, and the port
+  doesn't re-enumerate. The C3's own USB-Serial/JTAG (GPIO18 and GPIO19) is
+  only on the pin headers, so a C3 reached that way needs the same re-select
+  as the S3's `USB` port.
+- **RAM and slot headroom:** from the starter template's production-bound
+  build at this commit (Hello, starter API). The application column is the
+  whole `firmware.bin` OTA delivers (headers, padding, checksum and SHA-256
+  included) against its slot, which is what has to fit. PlatformIO's "Flash"
+  figure counts only the sections and reads lower. The heap during TLS is a
+  bench check, since the SDK prints its low-water mark once the claim and
+  broker TLS handshakes have run (README, "Starter API").
+
+  | Kit | Static RAM | `firmware.bin` in `app0` | Free in the slot |
+  | --- | --- | --- | --- |
+  | Feather (original ESP32) | 51,392 of 327,680 bytes (15.7 %) | 1,122,112 of 1,310,720 bytes (85.6 %) | 188,608 bytes |
+  | ESP32-S3 | 50,352 of 327,680 bytes (15.4 %) | 1,072,800 of 3,342,336 bytes (32.1 %) | 2,269,536 bytes |
+  | ESP32-C3 | 44,492 of 327,680 bytes (13.6 %) | 1,165,728 of 1,310,720 bytes (88.9 %) | 144,992 bytes |
+
+  The C3's slot is the tight one, with about 142 KiB left for a sketch, since
+  its 4 MiB flash keeps the Feather's layout and its RISC-V code is larger. A
+  different C3 layout has to change the pack, the SDK template and the
+  platform's renderer together, so it's a separate decision.
 
 ## Security and storage
 
@@ -80,14 +161,15 @@ image built before the extension has none, and no pack accepts it.
 
 A composition names its environment. It's refused unless:
 
-- the pack serves that environment (`featheresp32-r1` serves `staging` and
+- the pack serves that environment (every pack serves `staging` and
   `production`);
 - the descriptor's environment is that same one, so a staging application
   never composes into a production install or the reverse, and a developer
   build never composes at all;
 - the kind is `application`: the browser evaluation artifact keeps its own
   path (`docs/browser-flash-artifact.md`);
-- the board profile is exactly the pack's (`featheresp32`). An application
+- the board profile is exactly the pack's (`featheresp32`,
+  `esp32-s3-devkitc-1` or `esp32-c3-devkitm-1`). An application
   built without the Feather's profile, such as the `nodemcu-32s` build of the
   same sketch, is refused even though it has the same chip and layout. The
   profile itself can't be wrong: a profile flag compiles only with its board's
@@ -99,9 +181,15 @@ A composition names its environment. It's refused unless:
 The platform composes and checks a factory image like this, failing closed
 on any mismatch:
 
-1. **Pack.** Read the four files at the pinned commit. The SHA-256 of
-   `board-pack.json` must equal the pinned digest. Each component's length and
-   SHA-256 must equal the descriptor's.
+1. **Pack.** The caller names the pack it expects, and the composer pins each
+   pack ID to the SHA-256 of its `board-pack.json` in its own code (the
+   script's `PINNED_PACKS`). Before anything else is read, the descriptor's
+   digest must be the expected pack's pinned one, and its `packId` that pack.
+   A descriptor never selects its own pin, so a pack copied to another pack's
+   path (the C3 pack where the S3 pack belongs) is refused. The platform's
+   composer (#521) must pin the same way. Then read the four files at the
+   pinned commit; each component's length and SHA-256 must equal the
+   descriptor's.
 2. **Application.** The signed OTA image bytes, unchanged:
    - an Espressif image whose chip ID is `chip.imageChipId`, whose flash size
      code (header byte 3, high nibble) is `flash.imageSizeCode`, and whose
@@ -114,21 +202,23 @@ on any mismatch:
      `environments`), whose kind is `application.imageDescriptor.kind` and
      whose board profile is `application.imageDescriptor.boardProfile`.
 3. **Image.** Allocate `application.offset + application length` bytes of
-   `0xff`. Write the compatibility header (`bootloader.bin[0:16]`) at `0x0`,
-   each component at its offset, and the application at
-   `application.offset`. Nothing else is written, so every other byte,
+   `0xff`. Write the compatibility header (`bootloader.bin[0:16]`) at its
+   offset when the descriptor has one, each component at its offset, and the
+   application at `application.offset`. Nothing else is written, so every other byte,
    including the whole credential region, stays erased.
-4. **Install.** Write the image at `0x0` unchanged: keep the flash mode,
-   frequency and size in the bootloader header. The image covers flash only
-   up to the end of the application; erase the board first so nothing
-   remains beyond it.
+4. **Install.** Check the chip first: its esptool description must be one
+   of `chip.variants`, its revision within `chip.revisions` when the
+   descriptor has it, and its flash `flash.sizeBytes`. Then write the image
+   at `0x0` unchanged: keep the flash mode, frequency and size in the
+   bootloader header. The image covers flash only up to the end of the
+   application, so erase the board first and nothing remains beyond it.
 
 `compose` prints the pack's digest, the application's and the merged
 image's SHA-256 and lengths, for the platform to compare against its own
 result:
 
 ```powershell
-python scripts/board_pack.py compose board-packs/featheresp32-r1 `
+python scripts/board_pack.py compose board-packs/featheresp32-r1 --pack-id featheresp32-r1 `
   --app firmware.bin --environment production --output factory.bin
 ```
 
@@ -138,8 +228,8 @@ python scripts/board_pack.py compose board-packs/featheresp32-r1 `
 
 - the descriptor is exactly the profile, with the components' lengths and
   hashes, and its own SHA-256 is the released digest;
-- the bootloader is an original-ESP32 image for 4 MiB flash, with a valid
-  checksum and appended SHA-256, that ends before the partition table;
+- the bootloader is an image for the pack's chip and flash size, with a
+  valid checksum and appended SHA-256, that ends before the partition table;
 - the partition table is exactly the reviewed entries, without flags, then a
   correct MD5 entry and erased bytes;
 - the OTA selector's only winning entry is sequence 1 (`app0`), with no
@@ -147,10 +237,12 @@ python scripts/board_pack.py compose board-packs/featheresp32-r1 `
 
 With `--build <.pio/build/env>` (whose `partitions.bin` must equal the
 pack's) or `--app <firmware.bin>`, and `--environment`, it also composes the
-application and inspects every byte of the result. CI regenerates the pack
-from the starter template's Feather build and compares it byte for byte with
-the committed one. It then composes a production and a staging release image
-and checks that each is refused for the other environment.
+application and inspects every byte of the result. CI regenerates every
+pack from the starter template's builds and compares it byte for byte with the
+committed one. For the Feather, it composes a production and a staging release
+image and checks that each is refused for the other environment. For the S3
+and C3, it composes a production release image and checks that it's refused
+for staging.
 `tests/test_board_pack.py` covers the refusals.
 
 ## Releases
@@ -161,8 +253,8 @@ component's hash. The platform consumes it as a pinned file, the four files
 read at that commit (the repository is public), and checks the digest before
 use. There is no separate release asset.
 
-A released pack's bytes never change: the script pins each pack's digest,
-and `verify` fails if the files differ. If the toolchain, bootloader or layout
+A released pack's bytes never change: the script pins each pack's digest
+(`PINNED_PACKS`), and `verify --pack-id <id>` fails if the files differ. If the toolchain, bootloader or layout
 changes, make a new pack ID (`featheresp32-r2`) with its own profile, and keep
 the old one. CI's regeneration fails when the pinned toolchain no longer
 produces a pack's bytes.
@@ -170,6 +262,8 @@ produces a pack's bytes.
 | Pack | Descriptor SHA-256 |
 | --- | --- |
 | `featheresp32-r1` | `206ac52e2b3f678ce01cbf75f84c181fe810cd3199ccf498d7f6a81d55a24938` |
+| `esp32-s3-devkitc-1-r1` | `412b24e26b1fc4af372cfad3d2a6a830a5adea4af9e4d225b20bdb699b0887e2` |
+| `esp32-c3-devkitm-1-r1` | `4116a11db5831150f239b9f8d2d42081372205461bd85cf8f04406bd5c09ce48` |
 
 ## The evaluation artifact stays separate
 
@@ -179,9 +273,24 @@ its own validation. A board pack doesn't change, widen or reuse it.
 
 ## Bench checks (not yet run)
 
-On a stock Feather, with a factory image of each environment:
+On each stock kit, with a factory image of each environment:
 
 - After a full erase and an install, it boots `app0` and offers setup (the
   credential region was erased), then claims in its own environment.
 - An OTA update installs into `app1` and boots it; the next one returns to
   `app0`.
+- **ESP32-S3-DevKitC-1:**
+  - esptool reports `ESP32-S3 (QFN56)`, a revision from v0.0 to v0.99, and
+    8 MiB of flash;
+  - an install over `UART` keeps the port;
+  - an install over `USB` re-enumerates it after the reset, and the CLI
+    answers only on `UART`;
+  - BOOT held 3 s after startup opens setup.
+- **ESP32-C3-DevKitM-1:**
+  - esptool reports `ESP32-C3 (QFN32)`, a revision of at least v0.3, and
+    4 MiB embedded flash;
+  - the port doesn't re-enumerate across the install's reset;
+  - BOOT (GPIO9) held 3 s opens setup;
+  - after the first MQTT connection, the console's `lowest free heap since
+    boot` line shows the TLS headroom;
+  - one OTA of a full-size image (close to the `0x140000` slot) succeeds.
