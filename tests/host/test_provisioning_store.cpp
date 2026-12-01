@@ -284,7 +284,14 @@ struct GateReadsAside
         setNativeReadsAside(mark);
         return readable;
     }
-    bool loadCliStaged() { return device.loadCliStaged(); }
+    // The native check of a stage Preferences read as its default (#87).
+    NivaloStoreRead loadCliStaged()
+    {
+        const size_t mark = nvs().calls.size();
+        const NivaloStoreRead read = device.loadCliStaged();
+        setNativeReadsAside(mark);
+        return read;
+    }
     bool finishCliStage() { return device.finishCliStage(); }
     NivaloStoreRead loadCredentials()
     {
@@ -1133,8 +1140,16 @@ void foreignCliStage()
     require(nivaloAdmitCliStage(store, "production") == NIVALO_CLI_STAGE_DISCARD_FAILED,
             "a foreign stage that could not be discarded was not reported");
     NivaloRuntimeCredentials left;
-    require(store.loadCliStaged(left) && left.mqttHost == "mqtt-staging.nivalo.io",
+    require(store.loadCliStaged(left) == NIVALO_STORE_OK && left.mqttHost == "mqtt-staging.nivalo.io",
             "the undiscarded stage is not left as it was");
+
+    // #87: a stage that read at the gate but not at admission stops the start too, never taken for
+    // none: a recovery that read it later would commit a stage admission couldn't check.
+    nvs().unreadable.insert(std::string(Space) + "/cliStage");
+    require(nivaloAdmitCliStage(store, "production") == NIVALO_CLI_STAGE_UNREADABLE &&
+                nivaloStageAdmissionHoldsGuard(NIVALO_CLI_STAGE_UNREADABLE),
+            "an unreadable stage passed admission as no stage");
+    nvs().unreadable.clear();
 }
 
 // Issue #44: with the selector there but unreadable when a commit reads it, commit() writes no
@@ -1476,7 +1491,8 @@ void guardedEntries()
 }
 
 // #84 round 3: a read that fails after the gate passed (the selector, the slot it names, the pending
-// claim) is STORAGE_FAULT, never taken for no credentials or no claim, and nothing is written.
+// claim, and since #87 the USB stage) is STORAGE_FAULT, never taken for no credentials, no claim or
+// no stage, and nothing is written.
 struct FailAfterGate
 {
     NivaloBootOperations<Store> &device;
@@ -1487,7 +1503,7 @@ struct FailAfterGate
         nvs().unreadable.insert(std::string(Space) + "/" + key);
         return readable;
     }
-    bool loadCliStaged() { return device.loadCliStaged(); }
+    NivaloStoreRead loadCliStaged() { return device.loadCliStaged(); }
     bool finishCliStage() { return device.finishCliStage(); }
     NivaloStoreRead loadCredentials() { return device.loadCredentials(); }
     NivaloStoreRead loadPending() { return device.loadPending(); }
@@ -1499,8 +1515,8 @@ struct FailAfterGate
 
 void readFailingAfterTheGate()
 {
-    const char *keys[] = {"active", "slotB", NivaloPendingClaimKey};
-    for (size_t index = 0U; index < 3U; ++index)
+    const char *keys[] = {"active", "slotB", NivaloPendingClaimKey, "cliStage"};
+    for (size_t index = 0U; index < 4U; ++index)
     {
         prepareClaimedBoard();
         Store store;

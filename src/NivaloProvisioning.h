@@ -98,7 +98,7 @@ public:
     bool savePending(const NivaloPendingClaimAttempt &attempt) { return _core.savePending(attempt); }
     bool clearPending() { return _core.clearPending(); }
     // A staged CLI transaction (manual credentials for an identity whose protocol state exists).
-    bool loadCliStaged(NivaloRuntimeCredentials &credentials);
+    NivaloStoreRead loadCliStaged(NivaloRuntimeCredentials &credentials);
     bool stageCli(const NivaloRuntimeCredentials &credentials) { return _core.stageCli(credentials); }
     bool clearCliStaged() { return _core.clearCliStaged(); }
     bool clear() { return _core.clear(); }

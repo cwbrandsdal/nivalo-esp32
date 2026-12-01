@@ -398,14 +398,33 @@ public:
         return _preferences.putString(_pendingFrom, NivaloPendingClaimTombstone) == length &&
                _preferences.getString(_pendingFrom, "") == NivaloPendingClaimTombstone;
     }
-    bool loadCliStaged(NivaloRuntimeCredentials &credentials)
+    // The USB provisioning stage: OK with one; MISSING without (absent, its tombstone, or text that is
+    // no stage, which is ignored and kept as before); UNREADABLE when it is there but its read failed,
+    // or its parse ran out of memory (#87), never taken for no stage. Preferences reads a failed read as
+    // its default, so only a read that gave the tombstone is checked natively: a stage that reads makes
+    // main's calls.
+    NivaloStoreRead loadCliStaged(NivaloRuntimeCredentials &credentials)
     {
         _cliStageUnparsed = false;
-        if (!_opened) return false;
-        const String value = _preferences.getString("cliStage", NivaloCliStageTombstone);
-        const bool staged = NivaloCredentialRecords::parseCredentials(value, credentials);
-        _cliStageUnparsed = !staged && value != NivaloCliStageTombstone;
-        return staged;
+        _readOutOfMemory = false;
+        if (!_opened) return NIVALO_STORE_MISSING;
+        String value = _preferences.getString("cliStage", NivaloCliStageTombstone);
+        if (value == NivaloCliStageTombstone)
+        {
+            const NivaloStoreRead read = nivaloReadNvsString("nivalo-prov", "cliStage", value, &_readOutOfMemory);
+            if (read == NIVALO_STORE_UNREADABLE) return NIVALO_STORE_UNREADABLE;
+            if (read == NIVALO_STORE_MISSING || value == NivaloCliStageTombstone) return NIVALO_STORE_MISSING;
+        }
+        bool outOfMemory = false;
+        if (NivaloCredentialRecords::parseCredentials(value, credentials, &outOfMemory)) return NIVALO_STORE_OK;
+        credentials = NivaloRuntimeCredentials();
+        if (outOfMemory)
+        {
+            _readOutOfMemory = true;
+            return NIVALO_STORE_UNREADABLE;
+        }
+        _cliStageUnparsed = true;
+        return NIVALO_STORE_MISSING;
     }
     bool stageCli(const NivaloRuntimeCredentials &credentials)
     {
@@ -432,14 +451,17 @@ enum NivaloCliStageAdmission
     NIVALO_CLI_STAGE_NONE_OR_KEPT = 0,
     NIVALO_CLI_STAGE_DISCARDED,
     // The stage could not be discarded: boot must stop before recovery commits it.
-    NIVALO_CLI_STAGE_DISCARD_FAILED
+    NIVALO_CLI_STAGE_DISCARD_FAILED,
+    // The stage read at the gate but not here (#87): it may be one this build must not use, and a
+    // recovery that read it later would commit it, so boot stops as for any unreadable record.
+    NIVALO_CLI_STAGE_UNREADABLE
 };
 
 // A stage that couldn't be discarded holds the board in the claim guard (#82): the next start's
-// recovery would commit it.
+// recovery would commit it. So does one that couldn't be read (#87).
 inline bool nivaloStageAdmissionHoldsGuard(NivaloCliStageAdmission admission)
 {
-    return admission == NIVALO_CLI_STAGE_DISCARD_FAILED;
+    return admission == NIVALO_CLI_STAGE_DISCARD_FAILED || admission == NIVALO_CLI_STAGE_UNREADABLE;
 }
 
 template <typename Store>
@@ -447,7 +469,9 @@ NivaloCliStageAdmission nivaloAdmitCliStage(Store &store, const char *buildEnvir
 {
     if (buildEnvironment == NULL) return NIVALO_CLI_STAGE_NONE_OR_KEPT;
     NivaloRuntimeCredentials staged;
-    if (!store.loadCliStaged(staged)) return NIVALO_CLI_STAGE_NONE_OR_KEPT;
+    const NivaloStoreRead read = store.loadCliStaged(staged);
+    if (read == NIVALO_STORE_UNREADABLE) return NIVALO_CLI_STAGE_UNREADABLE;
+    if (read != NIVALO_STORE_OK) return NIVALO_CLI_STAGE_NONE_OR_KEPT;
     const bool usable = NivaloSessionEnvironment::decide(buildEnvironment, staged.environment.c_str(), staged.mqttHost.c_str(),
                                                          staged.mqttPort) == NivaloSessionEnvironment::USE;
     staged = NivaloRuntimeCredentials();
@@ -542,7 +566,7 @@ struct NivaloBootOperations
     bool credentialsLoaded;
 
     bool claimRecordsReadable() { return store.unreadableClaimRecord() == NULL; }
-    bool loadCliStaged() { return store.loadCliStaged(cliStaged); }
+    NivaloStoreRead loadCliStaged() { return store.loadCliStaged(cliStaged); }
     bool finishCliStage() { return nivaloFinishCliProvisioning(store, deviceState, cliStaged, false, credentials); }
     // OK (valid credentials), MISSING (none: absent or invalid, #81's rules) or UNREADABLE (the
     // selector or the slot it names is there, but its read failed, #82).
