@@ -425,14 +425,15 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     _ota.keyCount = config.firmwareSigningKeyCount;
     _ota.productId = running.productId;
     _ota.runningSecurityVersion = running.securityVersion;
-    _ota.maxImageBytes = inactive == NULL ? 0U : inactive->size;
-    // The birth reports the same slot (firmware.otaSlotBytes), so the platform offers only images that
-    // fit it; left out when there is none, when it is the partition this image runs from (a layout
-    // with one app slot), or when it isn't within the protocol's bounds.
+    // The slot an update can be written to: none when the next update partition is the running one
+    // (a layout with one app slot), which esp_ota_begin() would refuse (#90).
     const esp_partition_t *runningPartition = esp_ota_get_running_partition();
-    _firmware.otaSlotBytes = nivaloOtaSlotToReport(
+    _ota.maxImageBytes = nivaloWritableOtaSlot(
         inactive != NULL, inactive != NULL && runningPartition != NULL && inactive->address == runningPartition->address,
         inactive == NULL ? 0U : inactive->size);
+    // The birth reports the same slot (firmware.otaSlotBytes), so the platform offers only images that
+    // fit it; left out when there is none (as above) or it isn't within the protocol's bounds.
+    _firmware.otaSlotBytes = nivaloReportableOtaSlot(_ota.maxImageBytes);
     _ota.apiOrigin = config.apiOrigin == NULL ? NULL : _apiOrigin.c_str();
     // A staging or production build downloads updates only from its own environment's API.
     _ota.environmentOrigin = nivaloBuildIsReleaseProfile() ? nivaloBuildApiOrigin() : NULL;

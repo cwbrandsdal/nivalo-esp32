@@ -72,11 +72,6 @@ bool nivaloValidFirmwareInfo(const NivaloFirmwareInfo &firmware)
            (firmware.otaSlotBytes == 0U || nivaloReportableOtaSlot(firmware.otaSlotBytes) == firmware.otaSlotBytes);
 }
 
-uint32_t nivaloOtaSlotToReport(bool hasNextPartition, bool nextIsRunning, uint32_t nextPartitionBytes)
-{
-    return hasNextPartition && !nextIsRunning ? nivaloReportableOtaSlot(nextPartitionBytes) : 0U;
-}
-
 uint32_t nivaloReportableOtaSlot(uint32_t partitionBytes)
 {
     return partitionBytes >= NivaloV11::MinOtaSlotBytes && partitionBytes <= NivaloV11::MaxOtaSlotBytes &&

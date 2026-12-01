@@ -52,6 +52,12 @@ enum NivaloOtaPrecheck
 // Prechecks in the spec's order, then the build environment's origin, before any download.
 NivaloOtaPrecheck nivaloOtaPrecheck(const NivaloOtaDevice &device, const NivaloOperation &operation);
 
+// The slot an update can be written to (NivaloOtaDevice::maxImageBytes): the next update partition's
+// size, or 0 when there is none or it is the partition the image runs from (a layout with one app
+// slot), which esp_ota_begin() refuses (ESP_ERR_OTA_PARTITION_CONFLICT). With 0 the precheck refuses
+// every image and the birth reports no slot (#90).
+uint32_t nivaloWritableOtaSlot(bool hasNextPartition, bool nextIsRunning, uint32_t nextPartitionBytes);
+
 // NIVALO-FIRMWARE-SIGNATURE-V2\n{target}\n{productId}\n{securityVersion}\n{sizeBytes}\n{sha256}\n
 // Returns the length written, or 0 if the manifest is not canonical or the buffer is too small.
 size_t nivaloCanonicalManifest(const NivaloOtaManifest &manifest, char *output, size_t capacity);
