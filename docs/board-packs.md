@@ -103,9 +103,8 @@ starts at `0x0`, so their descriptors have no `compatibilityHeader` member.
 
 Hello fills 85.9 % of an r1 slot on the Feather and 89.3 % on the C3 ("RAM and
 slot headroom" below), which leaves too little for a sketch and its libraries.
-Since #79 the starter template
-and `examples/Esp32Only`'s Hello use r2's layout on both kits. The S3 keeps its
-8 MiB layout.
+Since #79 the starter template and `examples/Esp32Only`'s Hello use r2's layout
+on both kits. The S3 keeps its 8 MiB layout.
 
 r1 stays released and unchanged. OTA can't change a partition table, so a
 device installed with r1 keeps its 1,280 KiB slots, and the platform checks a
@@ -115,13 +114,16 @@ r1's layout, for the same reason.
 
 - **An r2 image installs on an r1 device when it fits 1,280 KiB.** The
   application doesn't depend on the layout: the build's partition table is a
-  separate file, and the firmware reads the table from flash when it runs. CI
-  composes each kit's r2-built production image into r1.
-- **A larger one is refused.** The device's OTA precheck compares the
-  manifest's size with its own inactive slot and refuses it before anything is
-  downloaded ("N bytes do not fit the M-byte update slot"). The platform refuses
-  it first, against the recorded pack's `application.maximumLength`, and so
-  does `compose` for an r1 USB install.
+  separate file, and the firmware reads the table from flash when it runs.
+  Built from the same path, Hello's `firmware.bin` is byte for byte the same
+  with either layout on both kits. CI composes each kit's r2-built production
+  image into r1.
+- **A larger one is refused.** The platform's slot check refuses a build
+  larger than its recorded pack's `application.maximumLength`, and `compose`
+  refuses one for an r1 USB install. An r2 image larger than 1,280 KiB that
+  still reaches an r1 device over OTA is refused there: the device's OTA
+  precheck compares the manifest's size with its own inactive slot before
+  anything is downloaded ("N bytes do not fit the M-byte update slot").
 - **A USB install erases the board**, so installing an r1 device with r2 moves
   it to the larger slots.
 
