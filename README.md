@@ -784,9 +784,16 @@ rather than connecting with credentials that may be stale, and the console says
 so once. Nothing is erased: a claim or a USB provision commits again and writes
 a selector. A selected slot that is missing, unreadable or damaged also means
 no credentials, and the other slot isn't used either. A commit writes no slot
-when the selector is there but can't be read: it could name either slot, so
-writing "the other one" could overwrite the live credentials. The commit fails,
-and the console says why.
+when the selector is there but can't be read, after reading it twice more: it
+could name either slot, so writing "the other one" could overwrite the live
+credentials. The commit fails, and the console says why. Once a commit has
+written the selector, a selector or credentials that don't read back are read
+twice more; if they still don't, the commit is unconfirmed rather than failed,
+because the board may already be committed to the new slot. In both cases a
+claim stops instead of retrying or opening setup. It keeps its pending record,
+logs once that the board needs a restart, and refuses a new USB claim until
+then. The restart finishes the claim from what the store reads: the committed
+identity if the selector names it, otherwise the same pending attempt again.
 The pending attempt is read with the native NVS API: only "not found" counts as
 no attempt. A pending record that cannot be read is never taken as absent or
 cleared; the unit runs only if its active identity's protocol state already

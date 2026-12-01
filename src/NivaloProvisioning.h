@@ -78,6 +78,9 @@ public:
     // The NVS reads and writes are NivaloProvisioningStoreCore (main's code, unchanged).
     bool load(NivaloRuntimeCredentials &credentials);
     bool commit(const NivaloRuntimeCredentials &credentials);
+    // The last commit() failed where the board may hold committed credentials after all: the
+    // selector is there but unreadable, or it was written but couldn't be read back (#82).
+    bool commitMayHaveCommitted() const { return _core._commitSelectorUnreadable || _core._commitUnconfirmed; }
     // The pending claim attempt, which is also the recovery marker of a claim commit: OK, MISSING
     // (never written, or superseded), CORRUPT or UNREADABLE (a failed read is never absence).
     NivaloStoreRead loadPending(NivaloPendingClaimAttempt &attempt) { return _core.loadPending(attempt); }
@@ -218,6 +221,9 @@ private:
     bool _portalRunning = false;
     bool _dnsRunning = false;
     bool _changingWifiOnly = false;
+    // A claim's commit couldn't be confirmed (#82): the claim stops until a restart, and nothing may
+    // start another claim or open setup meanwhile.
+    bool _claimCommitUnconfirmed = false;
     bool _outagePortal = false;
     bool _wifiAttempting = false;
     bool _webRoutes = false;

@@ -18,7 +18,9 @@
 // what main writes there, the saved slots and selector left as they were. Later steps may differ
 // (main may have prepared the protocol state for slot A's identity), and a commit that succeeds
 // leaves a selector. And commit() writes no slot when the selector is there but can't be read
-// (commitWithAnUnreadableSelector()).
+// (commitWithAnUnreadableSelector()). Issue #82: a read commit() makes that fails is made again, and
+// a selector written but not read back leaves the commit unconfirmed (commitReadBack()); a commit
+// whose reads succeed makes main's calls, as every state here shows.
 
 #include <nvs.h>
 
@@ -1071,10 +1073,76 @@ void commitWithAnUnreadableSelector()
             "a fresh board's first commit is not slot B");
 }
 
+// Issue #82: the selector switch took, but reading it back failed. Read once more, the commit
+// succeeds; when it keeps failing, the commit is unconfirmed, not failed: the selector names the new
+// slot, so a start that reads it again uses the claimed credentials, never setup as if unclaimed.
+void commitReadBack()
+{
+    const std::string live = text(credentials<NivaloRuntimeCredentials>(Id, "office", 'p'));
+    const NivaloRuntimeCredentials replacement = credentials<NivaloRuntimeCredentials>(NewId, "later", 'n');
+    const State state = {"commit", "B", NULL, live.c_str(), Tombstone, NULL, STATE_OF_ID, NULL, NULL, NULL};
+
+    // Fails once: read again, and committed to slot A.
+    prepare(state);
+    {
+        Store store;
+        require(store.begin(true), "the store did not open");
+        nvs().failingReadsAfterWrite["nivalo-prov/active"] = 1;
+        require(store.commit(replacement), "a selector read-back that failed once was not read again");
+        require(!store._commitUnconfirmed && !store._commitSelectorUnreadable, "a confirmed commit reports a failure");
+        NivaloRuntimeCredentials loaded;
+        require(store.load(loaded) && text(loaded) == text(replacement) && std::string(store._loadedSlot) == "slotA",
+                "the commit read back once more is not slot A");
+    }
+
+    // Keeps failing: unconfirmed, and the selector names the new slot once it reads again.
+    prepare(state);
+    {
+        Store store;
+        require(store.begin(true), "the store did not open");
+        nvs().failingReadsAfterWrite["nivalo-prov/active"] = 1000;
+        require(!store.commit(replacement), "a commit whose selector never read back succeeded");
+        require(store._commitUnconfirmed && !store._commitSelectorUnreadable, "the unconfirmed commit is not reported as such");
+        require(nvs().failingReads["nivalo-prov/active"] == 1000 - static_cast<int>(NivaloCommitReadAttempts),
+                "the read-back was not tried a bounded number of times");
+    }
+    nvs().failingReads.clear();
+    {
+        Store restarted;
+        require(restarted.begin(true), "the store did not open again");
+        NivaloRuntimeCredentials loaded;
+        require(restarted.load(loaded) && text(loaded) == text(replacement),
+                "after the unconfirmed commit, a start that reads the selector doesn't find the claimed credentials");
+    }
+
+    // The credentials the switched selector names fail to read once: read again, committed.
+    prepare(state);
+    {
+        Store store;
+        require(store.begin(true), "the store did not open");
+        nvs().failingReadsAfterWrite["nivalo-prov/active"] = 2;
+        require(store.commit(replacement) && !store._commitUnconfirmed,
+                "a commit whose selector read back on the last attempt was not confirmed");
+    }
+
+    // A selector that is there but fails its first read is read again before the commit refuses.
+    prepare(state);
+    {
+        Store store;
+        require(store.begin(true), "the store did not open");
+        nvs().failingReads["nivalo-prov/active"] = 1;
+        require(store.commit(replacement) && !store._commitSelectorUnreadable,
+                "a selector whose first read failed was not read again");
+        NivaloRuntimeCredentials loaded;
+        require(store.load(loaded) && std::string(store._loadedSlot) == "slotA", "that commit is not slot A");
+    }
+}
+
 int main()
 {
     sameAsMain();
     commitWithAnUnreadableSelector();
+    commitReadBack();
     foreignCliStage();
     setupCodeSameAsMain();
     consoleUrls();

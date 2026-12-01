@@ -145,6 +145,8 @@ bool NivaloProvisioningStore::commit(const NivaloRuntimeCredentials &credentials
     const bool committed = _core.commit(credentials);
     if (_core._commitSelectorUnreadable && _console != NULL)
         _console->line(NIVALO_LOG_ERROR, "storage: slot selector unreadable, so the new credentials were not written");
+    if (_core._commitUnconfirmed && _console != NULL)
+        _console->line(NIVALO_LOG_ERROR, "storage: the slot selector was switched but can't be read back");
     return committed;
 }
 bool NivaloProvisioningStore::loadCliStaged(NivaloRuntimeCredentials &credentials)
@@ -566,6 +568,19 @@ void NivaloProvisioning::loop()
         {
             claimed = _store.commit(_pending);
             if (!claimed) _lastError = "The claimed identity could not be stored";
+            if (!claimed && _store.commitMayHaveCommitted())
+            {
+                // The selector may name a committed slot (#82): exchanging the claim again can't help
+                // while it can't be read, and setup would treat a claimed board as unclaimed. Stop;
+                // the pending claim stays, and the next start finishes or resumes it from what it reads.
+                _claimCommitUnconfirmed = true;
+                _lastError = "The claim's credentials could not be confirmed in storage";
+                failCliClaim();
+                _state = NIVALO_PROVISIONING_ERROR;
+                _log.state(NIVALO_LOG_ERROR, "claim: the claimed credentials can't be read back from storage; restart the board "
+                                             "to finish the claim");
+                return;
+            }
         }
         if (claimed)
         {
@@ -795,6 +810,8 @@ void NivaloProvisioning::handleCliLine(char *line, size_t length)
 bool NivaloProvisioning::handleCliClaim(JsonObject root, const String &requestId)
 {
     if (!claimServiceAllowed()) return false;
+    // A claim whose commit couldn't be confirmed may have committed: no other claim until a restart (#82).
+    if (_claimCommitUnconfirmed) return false;
     if (!_cliProvisioningAllowed || _cliClaimRequestId.length() > 0U || root.size() != 5U ||
         !root["expectedHardwareId"].is<const char *>() ||
         !root["wifi"].is<JsonObject>() || !root["claim"].is<JsonObject>()) return false;
@@ -1014,7 +1031,8 @@ bool NivaloProvisioning::handleCliSetupCode(JsonObject root)
         return false;
     }
     _log.line(NIVALO_LOG_INFO, "setup: setup code stored");
-    if (_portalRunning || _outagePortal || (_state == NIVALO_PROVISIONING_ERROR && !_credentials.valid()))
+    if (_portalRunning || _outagePortal ||
+        (_state == NIVALO_PROVISIONING_ERROR && !_credentials.valid() && !_claimCommitUnconfirmed))
     {
         // The old passphrase stops now: the access point and its stations go, and it reopens only
         // with the code just read back. The response follows once that configuration is active

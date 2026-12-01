@@ -7,7 +7,9 @@
 // instantiate the same code with a model of it and compare it, NVS call for NVS call, with a copy
 // of main (tests/host/main_15a7fbd_provisioning.h). Deliberate changes (issue #44): load() uses a
 // saved slot only when the selector names it, never slot A by default, and commit() writes no slot
-// when the selector is there but can't be read (see both).
+// when the selector is there but can't be read (see both). And issue #82: a read commit() makes that
+// fails is made again, a few times, and a commit whose selector was written but can't be read back
+// is reported as unconfirmed, not as failed (see commit()).
 
 #include <new>
 #include <nvs.h>
@@ -33,6 +35,10 @@ static const char NivaloCliStageTombstone[] = "superseded";
 // The default commit() reads the selector with: never a stored selector (commit() writes only A or
 // B), so getting it back means the read returned nothing.
 static const char NivaloSelectorUnread[] = "<unread>";
+// How many times commit() reads the selector, and once it is written what it committed, before it
+// gives up (#82): NVS reads can fail now and then, and every attempt after the first is made only
+// after a read that failed, so a commit whose reads succeed makes main's calls.
+static const unsigned NivaloCommitReadAttempts = 3U;
 static const char NivaloPendingClaimTombstone[] = "superseded";
 // The device's pending claim key. Firmware before it used "pending" and never reads this one, so it
 // cannot resend an attempt made for another environment after a downgrade.
@@ -140,6 +146,10 @@ public:
     bool _cliStageUnparsed = false;
     // The last commit() wrote nothing because the selector is there but couldn't be read.
     bool _commitSelectorUnreadable = false;
+    // The last commit() wrote the selector but couldn't read it, or the credentials it names, back
+    // (#82): the board may be committed to the new slot, so its caller must not take it for an
+    // unclaimed one. A restart reads the store again and finishes from what it finds.
+    bool _commitUnconfirmed = false;
 
     // The selector is the commit point: commit() switches it only once the new slot reads back, so
     // the slot it names is the current one, and only that slot is used. Without a selector this
@@ -176,29 +186,50 @@ public:
     // selector write would leave the replacement looking committed. Then nothing is written and the
     // commit fails. A missing selector (a fresh or erased board, or an entry NVS erased after a failed
     // CRC check) is main's A, as before.
+    //
+    // Issue #82: a selector that is there but unread is read again before the commit refuses. Once
+    // the selector is written, the board may be committed to the new slot: a read-back that fails is
+    // made again, and a commit that still can't confirm the selector and the credentials it names
+    // returns false with _commitUnconfirmed set, so the claim is never taken for one that failed.
+    // Each first read is main's; the selector's repeated reads are native, so they log nothing more.
     bool commit(const NivaloRuntimeCredentials &credentials)
     {
         _commitSelectorUnreadable = false;
+        _commitUnconfirmed = false;
         if (!_opened || !credentials.valid()) return false;
         String current = _preferences.getString("active", NivaloSelectorUnread);
         if (current == NivaloSelectorUnread)
         {
-            if (nivaloNvsStringPresent("nivalo-prov", "active") != NIVALO_STORE_MISSING)
+            if (nivaloNvsStringPresent("nivalo-prov", "active") == NIVALO_STORE_MISSING)
+                current = "A";
+            else if (!readSelectorAgain(current))
             {
                 _commitSelectorUnreadable = true;
                 return false;
             }
-            current = "A";
         }
         const char *next = current == "A" ? "B" : "A";
         const char *key = next[0] == 'B' ? "slotB" : "slotA";
         String encoded = NivaloCredentialRecords::serializeCredentials(credentials);
         if (_preferences.putString(key, encoded) != encoded.length() || _preferences.getString(key, "") != encoded)
             return false;
-        if (_preferences.putString("active", next) != 1U || _preferences.getString("active", "") != next)
-            return false;
+        if (_preferences.putString("active", next) != 1U) return false;
+        String selected = _preferences.getString("active", "");
+        if (selected != next && !readSelectorAgain(selected)) selected = "";
         NivaloRuntimeCredentials committed;
-        return load(committed) && NivaloCredentialRecords::serializeCredentials(committed) == encoded;
+        bool loaded = selected == next && load(committed);
+        for (unsigned attempt = 1U; selected == next && !loaded && attempt < NivaloCommitReadAttempts; ++attempt)
+            loaded = load(committed);
+        if (loaded && NivaloCredentialRecords::serializeCredentials(committed) == encoded) return true;
+        _commitUnconfirmed = true;
+        return false;
+    }
+    // The selector read again after a read that failed, up to NivaloCommitReadAttempts reads in all.
+    bool readSelectorAgain(String &selector)
+    {
+        for (unsigned attempt = 1U; attempt < NivaloCommitReadAttempts; ++attempt)
+            if (nivaloReadNvsString("nivalo-prov", "active", selector) == NIVALO_STORE_OK) return true;
+        return false;
     }
     bool clear() { return _opened && _preferences.clear(); }
 
