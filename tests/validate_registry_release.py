@@ -17,8 +17,17 @@ SPEC = importlib.util.spec_from_file_location("prepare_registry_release", SCRIPT
 assert SPEC and SPEC.loader
 release = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(release)
-# Any release commit: staging stamps it into the archived template.
-RELEASE_COMMIT = "0123456789abcdef0123456789abcdef01234567"
+# Staging exports this commit's tree and stamps it into the archived template.
+RELEASE_COMMIT = subprocess.run(
+    ["git", "-C", str(ROOT), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+).stdout.strip()
+# Files in the working directory that are not the commit's: an ignored build output and an
+# untracked source, in the device template and in the DAP source. None may enter an archive.
+STRAYS = (
+    ROOT / "templates/platformio/src/build/local.cpp",
+    ROOT / "src/stray_untracked.cpp",
+    ROOT / "third_party/adafruit-dap-nivalo/source/build/stray.cpp",
+)
 
 
 def expect_rejected(package: str, tag: str) -> None:
@@ -48,15 +57,33 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as temporary:
         output = Path(temporary)
         try:
-            release.stage_package("device", device_identity["tag"], output / "unstamped", dap_owner="nivalo-ci")
+            release.stage_package("device", device_identity["tag"], output / "unpinned", "main", dap_owner="nivalo-ci")
         except ValueError:
             pass
         else:
-            raise AssertionError("a device package was staged without its release commit")
-        device = release.stage_package(
-            "device", device_identity["tag"], output, dap_owner="nivalo-ci", sdk_commit=RELEASE_COMMIT
-        )
-        dap = release.stage_package("dap", dap_identity["tag"], output)
+            raise AssertionError("a device package was staged without a full release commit")
+        created = []
+        try:
+            for stray in STRAYS:
+                for directory in reversed(stray.relative_to(ROOT).parents):
+                    if not (ROOT / directory).exists():
+                        (ROOT / directory).mkdir()
+                        created.append(ROOT / directory)
+                stray.write_text("#error stray file in a release\n", encoding="utf-8")
+                created.append(stray)
+            device = release.stage_package(
+                "device", device_identity["tag"], output, RELEASE_COMMIT, dap_owner="nivalo-ci"
+            )
+            dap = release.stage_package("dap", dap_identity["tag"], output, RELEASE_COMMIT)
+        finally:
+            for path in reversed(created):
+                path.unlink() if path.is_file() else path.rmdir()
+        for staged in (
+            device / "templates/platformio/src/build",
+            device / "src/stray_untracked.cpp",
+            dap / "build",
+        ):
+            assert not staged.exists(), f"a file outside the release commit was staged: {staged}"
 
         assert (device / "LICENSE").is_file()
         assert (device / "src/NivaloDevice.h").is_file()

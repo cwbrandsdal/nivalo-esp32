@@ -149,10 +149,11 @@ jobs:
           python -m unittest discover -s tests -p 'test_*.py'
           device_tag="$(python scripts/prepare_registry_release.py --package device --identity-field tag)"
           dap_tag="$(python scripts/prepare_registry_release.py --package dap --identity-field tag)"
-          # The archived template names this commit as its SDK.
+          # Both packages come from this commit's Git tree; the device's template names it as its SDK.
           python scripts/prepare_registry_release.py --package device --tag "$device_tag" --dap-owner "$DAP_OWNER" \
-            --sdk-commit "$(git rev-parse HEAD)" --output .release-stage
-          python scripts/prepare_registry_release.py --package dap --tag "$dap_tag" --output .release-stage
+            --release-commit "$(git rev-parse HEAD)" --output .release-stage
+          python scripts/prepare_registry_release.py --package dap --tag "$dap_tag" \
+            --release-commit "$(git rev-parse HEAD)" --output .release-stage
       - name: Build repository examples
         run: |
           # Every environment, Hello and the advanced sketch's (default_envs selects Hello only).

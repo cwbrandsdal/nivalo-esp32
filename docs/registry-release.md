@@ -73,8 +73,9 @@ Before creating a tag, run locally:
 ```sh
 python tests/validate_registry_release.py
 python scripts/prepare_registry_release.py --package device --tag v1.0.0 --dap-owner <approved-owner> \
-  --sdk-commit "$(git rev-parse HEAD)" --output .release-stage
-python scripts/prepare_registry_release.py --package dap --tag dap-v1.8.3-nivalo.1 --output .release-stage
+  --release-commit "$(git rev-parse HEAD)" --output .release-stage
+python scripts/prepare_registry_release.py --package dap --tag dap-v1.8.3-nivalo.1 \
+  --release-commit "$(git rev-parse HEAD)" --output .release-stage
 python scripts/pack_registry_archive.py .release-stage/device --output dist/device-1.0.0.tar.gz
 python scripts/pack_registry_archive.py .release-stage/dap --output dist/dap-1.8.3-nivalo.1.tar.gz
 python scripts/verify_registry_archives.py \
@@ -88,9 +89,12 @@ and SHA-256. The staging script excludes tests, repository metadata, build
 outputs, the vendored DAP tree from the device archive, ignored developer
 configuration, symlinks, and private-key PEM material.
 
-Stage the device package from a clean checkout of the release commit, pushed to
-GitHub: `--sdk-commit` must be that checkout's `HEAD`, and staging refuses
-changed release files, so the archive holds exactly that commit's files.
+Both packages are staged from the release commit's **Git tree** (`git archive`),
+never from the working directory: an ignored, untracked or changed file there
+(a local build output, a stray source) cannot enter an archive. That includes
+the DAP manifests that decide the archived bridge's dependency.
+`--release-commit` must be the checkout's `HEAD`, the commit the rest of the
+run built; check out the release commit, pushed to GitHub, to stage it.
 
 The device package carries the starter template for the three reference kits
 (`templates/platformio`) with `scripts/render_template.py` and
@@ -182,7 +186,9 @@ and Nivalo Build pin it too, never a branch or tag name.
    ```powershell
    git checkout --detach 'v1.0.0^{commit}'
    python scripts/prepare_registry_release.py --package device --tag v1.0.0 --dap-owner <approved-owner> `
-     --sdk-commit (git rev-parse 'v1.0.0^{commit}') --output .release-stage
+     --release-commit (git rev-parse 'v1.0.0^{commit}') --output .release-stage
+   python scripts/prepare_registry_release.py --package dap --tag dap-v1.8.3-nivalo.1 `
+     --release-commit (git rev-parse 'v1.0.0^{commit}') --output .release-stage
    ```
 
    then pack both archives and run `scripts/verify_registry_archives.py` with an
