@@ -418,9 +418,9 @@ void randomLossesWithTheConsole()
 }
 } // namespace
 
-// #48: the identify reply reports the saved session's device ID only while the session is in use and
-// the claim guard doesn't hold the board; idle replies are as before; every reply, at its longest,
-// is one write within the 256-byte buffer, so it reaches the CLI whole.
+// #48: the identify reply reports the first 8 hex digits of the saved session's device ID only while the
+// session is in use and the claim guard doesn't hold the board; idle replies are as before; every reply,
+// at its longest, is one write within the 256-byte buffer, so it reaches the CLI whole.
 void identifyReplies()
 {
     const char *deviceId = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
@@ -444,31 +444,51 @@ void identifyReplies()
                                "\"environment\":\"staging\",\"session\":\"none\"}\n",
             "an idle identify reply changed");
 
-    // A session in use: its device ID, and the longest reply still one whole write.
+    // A session in use: its device ID's first 8 hex digits, copied (the caller's string may go before the
+    // reply is written), and the reply one whole write.
+    std::string session(deviceId);
+    StaticJsonDocument<384> document;
+    document["ok"] = true;
+    nivaloCliIdentityMembers(document.as<JsonObject>(), {"24:6F:28:AB:CD:EF", "esp32-efcdab286f24", "production", "ok", NULL, session.c_str()});
+    session.assign(session.size(), 'x');
+    std::string copied;
+    serializeJson(document, copied);
+    require(copied.find("\"device\":\"7c9e6679\"}") != std::string::npos, "the device prefix wasn't copied: " + copied);
     const std::pair<bool, std::string> inUse =
         reply({"24:6F:28:AB:CD:EF", "esp32-efcdab286f24", "production", "ok", NULL, deviceId});
     require(inUse.first && inUse.second.size() <= NivaloCliReplyWriter::Capacity &&
-                inUse.second.find(std::string("\"deviceId\":\"") + deviceId + "\"}\n") != std::string::npos,
-            "a session's device ID is missing, or its reply doesn't fit: " + inUse.second);
+                inUse.second.find("\"session\":\"ok\",\"device\":\"7c9e6679\"}\n") != std::string::npos &&
+                inUse.second.find(deviceId) == std::string::npos,
+            "a session's device prefix is missing, or its reply doesn't fit: " + inUse.second);
 
-    // The guard holding the board: its cause instead, and never the device ID (no provision is taken then).
+    // A stored ID that doesn't start like a canonical one: no device member.
+    for (const char *malformed : {"7C9E6679-7425-40de-944b-e07fc1f90ae7", "7c9e667", "7c9e66797425", ""})
+    {
+        const std::pair<bool, std::string> odd = reply({"24:6F:28:AB:CD:EF", "esp32-efcdab286f24", "production", "ok", NULL, malformed});
+        require(odd.first && odd.second.find("\"device\"") == std::string::npos,
+                std::string("a malformed device ID gave a device member: ") + malformed);
+    }
+
+    // The guard holding the board: its cause instead, and never the device (no provision is taken then).
     const std::pair<bool, std::string> guarded =
         reply({"24:6F:28:AB:CD:EF", "esp32-efcdab286f24", "production", "ok", "unreadable:pendingV2", deviceId});
-    require(guarded.first && guarded.second.find("deviceId") == std::string::npos &&
+    require(guarded.first && guarded.second.find("\"device\"") == std::string::npos &&
                 guarded.second.find("\"guard\":\"unreadable:pendingV2\"") != std::string::npos,
-            "a guarded board reported its device ID: " + guarded.second);
+            "a guarded board reported its device: " + guarded.second);
     const std::pair<bool, std::string> guardedLongest =
         reply({"24:6F:28:AB:CD:EF", "esp32-efcdab286f24", "production", "unknown-environment", "unreadable:pendingV2", NULL});
     require(guardedLongest.first && guardedLongest.second.size() <= NivaloCliReplyWriter::Capacity,
             "the longest guarded reply doesn't fit");
 
-    // A session set aside or none: no device ID, whatever is stored.
-    for (const char *session : {"none", "other-environment", "unknown-environment"})
+    // A session set aside or none: no device, whatever is stored.
+    for (const char *aside : {"none", "other-environment", "unknown-environment"})
     {
-        const std::pair<bool, std::string> aside = reply({"24:6F:28:AB:CD:EF", "esp32-efcdab286f24", "production", session, NULL, deviceId});
-        require(aside.first && aside.second.find("deviceId") == std::string::npos,
-                std::string("a session ") + session + " reported a device ID");
+        const std::pair<bool, std::string> set = reply({"24:6F:28:AB:CD:EF", "esp32-efcdab286f24", "production", aside, NULL, deviceId});
+        require(set.first && set.second.find("\"device\"") == std::string::npos,
+                std::string("a session ") + aside + " reported a device");
     }
+    std::cout << "identify reply bytes: idle " << idle.second.size() << ", device " << inUse.second.size()
+              << ", longest guarded " << guardedLongest.second.size() << "\n";
 }
 
 int main()

@@ -1073,11 +1073,14 @@ output:
   aside; Switching environments). A third optional member, `guard`, is
   present only while the claim guard holds the board (below:
   Troubleshooting, a storage fault): `unconfirmed`, `unreadable:<record>`,
-  `erase-unverified` or `stage-undiscarded`. A fourth, `deviceId`, is the
-  saved session's device ID, present only while `session` is `ok` and the
-  guard doesn't hold the board (the one state in which the board takes a USB
-  provision), so the CLI can refuse to provision another device's board.
-  Every reply, at its longest, fits the CLI's 256-byte reply buffer;
+  `erase-unverified` or `stage-undiscarded`. A fourth, `device`, is the
+  first 8 hex digits of the saved session's device ID (`7c9e6679`), present
+  only while `session` is `ok` and the guard doesn't hold the board (the one
+  state in which the board takes a USB provision), so the CLI can refuse to
+  provision another device's board. It is a check against provisioning
+  mistakes, not security: the ID isn't secret, and two devices share a prefix
+  with probability 2^-32. Every reply, at its longest, fits the CLI's
+  256-byte reply buffer;
 - `nivalo.cli.setup-code.v1` stores the unit's setup code (above);
 - `nivalo.cli.claim.v1` accepts that exact hardware ID, one bounded Wi-Fi
   object, and an eight-character one-use code matching
