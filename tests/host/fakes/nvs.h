@@ -51,6 +51,12 @@ struct FakeNvs
     std::map<std::string, esp_err_t> openErrors;
     // Keys whose string write (nvs_set_str) fails with this error, writing nothing.
     std::map<std::string, esp_err_t> writeErrors;
+    // Keys whose next string reads fail at the lookup (ESP_FAIL), this many of them: a read that
+    // fails now and then. Each failed read counts one down.
+    std::map<std::string, int> failingReads;
+    // Keys whose next successful string write arms that many failing reads of them (failingReads):
+    // a write that took, and a read-back that fails.
+    std::map<std::string, int> failingReadsAfterWrite;
     // Namespaces opened for writing at least once.
     std::set<std::string> created;
     // Every write, as "namespace/key".
@@ -191,9 +197,18 @@ inline esp_err_t fakeNvsSetBlob(nvs_handle_t handle, const char *key, const void
 // As ESP-IDF: *length includes the terminating NUL; out NULL asks for that length only.
 inline esp_err_t fakeNvsGetStr(nvs_handle_t handle, const char *key, char *out, size_t *length)
 {
-    const FakeNvs &nvs = FakeNvs::instance();
+    FakeNvs &nvs = FakeNvs::instance();
     const FakeNvs::Entry *entry = NULL;
     std::string where;
+    if (nvs.path(handle, key, &where))
+    {
+        std::map<std::string, int>::iterator failing = nvs.failingReads.find(where);
+        if (failing != nvs.failingReads.end() && failing->second > 0)
+        {
+            --failing->second;
+            return ESP_FAIL;
+        }
+    }
     const esp_err_t error = nvs.lookup(handle, key, false, &entry, &where, true);
     if (error != ESP_OK)
     {
@@ -235,6 +250,12 @@ inline esp_err_t fakeNvsSetStr(nvs_handle_t handle, const char *key, const char 
     entry.bytes.assign(value, value + strlen(value) + 1U);
     nvs.entries[where] = entry;
     nvs.writes.push_back(where);
+    std::map<std::string, int>::iterator armed = nvs.failingReadsAfterWrite.find(where);
+    if (armed != nvs.failingReadsAfterWrite.end())
+    {
+        nvs.failingReads[where] = armed->second;
+        nvs.failingReadsAfterWrite.erase(armed);
+    }
     return ESP_OK;
 }
 

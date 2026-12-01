@@ -28,21 +28,42 @@ enum Start
     // No saved credentials and no pending claim: open setup.
     UNCLAIMED,
     // admitPendingClaim(): a pending claim made for another claim service could not be discarded.
-    PENDING_DISCARD_FAILED
+    PENDING_DISCARD_FAILED,
+    // A claim record is there but can't be read (#82): it may hold or name a committed claim. Nothing
+    // is written or exchanged and setup doesn't open until every record reads again (NivaloClaimGuard).
+    STORAGE_FAULT
 };
 
-// Operations: loadCliStaged(), finishCliStage(), loadCredentials(), protocolStateReady(),
-// pendingWasCommitted(), prepareClaimedState() and clearPending() return bool; loadPending()
-// returns NivaloStoreRead. Each is called only where the decision needs it, in this order.
+// The starts that hold the board in the claim guard (NivaloClaimGuard): it may hold a claim it
+// can't confirm, so nothing may claim, provision or open setup.
+inline bool holdsClaimGuard(Start start) { return start == STORAGE_FAULT; }
+
+// Operations: claimRecordsReadable(), loadCliStaged(), finishCliStage(), protocolStateReady(),
+// pendingWasCommitted(), prepareClaimedState() and clearPending() return bool; loadCredentials() and
+// loadPending() return NivaloStoreRead. Each is called only where the
+// decision needs it, in this order.
+//
+// One change to main's decision (#82): a claim record that is there but can't be read stops the
+// start (STORAGE_FAULT), before anything else reads, writes or recovers. Each record (the slot
+// selector, both credential slots, the pending claim's keys, the USB stage) is first classified by
+// the readability gate; a missing or invalid record keeps the rules below.
 template <typename Operations>
 Start decide(Operations &operations)
 {
+    // Any record unreadable: it may hold or name a committed claim, so nothing goes on.
+    if (!operations.claimRecordsReadable()) return STORAGE_FAULT;
     // A USB provisioning stage left by a reset comes first, and is all this start does.
     if (operations.loadCliStaged()) return operations.finishCliStage() ? USB_RECOVERED : USB_RECOVERY_FAILED;
-    const bool hasCredentials = operations.loadCredentials();
+    // A read that failed after the gate passed (the selector, the slot it names) is a fault all the
+    // same: never taken for no credentials.
+    const NivaloStoreRead credentials = operations.loadCredentials();
+    if (credentials == NIVALO_STORE_UNREADABLE) return STORAGE_FAULT;
+    const bool hasCredentials = credentials == NIVALO_STORE_OK;
     const NivaloStoreRead pending = operations.loadPending();
     const bool hasPending = pending == NIVALO_STORE_OK;
-    if (pending == NIVALO_STORE_UNREADABLE || pending == NIVALO_STORE_CORRUPT)
+    if (pending == NIVALO_STORE_UNREADABLE) return STORAGE_FAULT;
+    // A pending record that reads but isn't one (invalid) keeps main's rule.
+    if (pending == NIVALO_STORE_CORRUPT)
     {
         return hasCredentials && operations.protocolStateReady() ? SAVED_CREDENTIALS : PENDING_UNREADABLE;
     }

@@ -10,6 +10,7 @@
 #include "NivaloCliProvisioningPolicy.h"
 #include "NivaloCliFrame.h"
 #include "NivaloCliReply.h"
+#include "NivaloClaimGuard.h"
 #include "NivaloCliTransaction.h"
 #include "NivaloConsole.h"
 #include "NivaloCredentials.h"
@@ -77,7 +78,20 @@ public:
     void setConsole(NivaloConsole *console) { _console = console; }
     // The NVS reads and writes are NivaloProvisioningStoreCore (main's code, unchanged).
     bool load(NivaloRuntimeCredentials &credentials);
-    bool commit(const NivaloRuntimeCredentials &credentials);
+    // report: the console gets one line when the commit fails where the board may hold committed
+    // credentials; a caller that reports it itself passes false.
+    bool commit(const NivaloRuntimeCredentials &credentials, bool report = true);
+    // Why the last commit() failed where the board may hold committed credentials after all (the
+    // selector is there but unreadable, or it was written but couldn't be read back, #82), or NULL.
+    const char *commitFault() const { return _core._commitFault; }
+    // The last unreadable record (the gate's or the pending claim's) failed for want of memory (#82).
+    bool readOutOfMemory() const { return _core.readOutOfMemory(); }
+    // The last load() couldn't read the selector or the slot it names, though it is there (#82).
+    bool loadReadFailed() const { return _core.loadReadFailed(); }
+    // After clear(): every record reads as absent (#82).
+    bool erased() const { return _core.erased(); }
+    // The readability gate (#82): the first claim record there but unreadable, or NULL.
+    const char *unreadableClaimRecord() const { return _core.unreadableClaimRecord(); }
     // The pending claim attempt, which is also the recovery marker of a claim commit: OK, MISSING
     // (never written, or superseded), CORRUPT or UNREADABLE (a failed read is never absence).
     NivaloStoreRead loadPending(NivaloPendingClaimAttempt &attempt) { return _core.loadPending(attempt); }
@@ -218,6 +232,18 @@ private:
     bool _portalRunning = false;
     bool _dnsRunning = false;
     bool _changingWifiOnly = false;
+    // The board may hold committed credentials it can't confirm (#82): no claim, no setup, no USB claim
+    // or provision until the store reads cleanly (then it restarts) or a verified erase.
+    NivaloClaimGuard _claimGuard;
+    unsigned long _claimGuardCheckAt = 0U;
+    bool _claimGuardRestartSpent = false;
+    // Every guarded entry first (#82): the guard admits by the readability gate.
+    bool admit(NivaloClaimGuard::Request request);
+    void engageClaimGuard(NivaloClaimGuard::Cause cause, const char *why);
+    void holdForUnreadableRecord(const char *record, bool outOfMemory);
+    static void describeUnreadableRecord(const char *record, bool outOfMemory, char *why, size_t capacity);
+    void holdBoard(const char *why);
+    void checkClaimGuard();
     bool _outagePortal = false;
     bool _wifiAttempting = false;
     bool _webRoutes = false;

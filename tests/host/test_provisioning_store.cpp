@@ -18,10 +18,17 @@
 // what main writes there, the saved slots and selector left as they were. Later steps may differ
 // (main may have prepared the protocol state for slot A's identity), and a commit that succeeds
 // leaves a selector. And commit() writes no slot when the selector is there but can't be read
-// (commitWithAnUnreadableSelector()).
+// (commitWithAnUnreadableSelector()). Issue #82: a read commit() makes that fails is made again, and
+// a selector written but not read back leaves the commit unconfirmed (commitReadBack()); a commit
+// whose reads succeed makes main's calls, as every state here shows. And a start first passes a
+// readability gate over every claim record (the selector, both slots, the pending claim, the USB
+// stage): one that is there but can't be read stops it (STORAGE_FAULT) instead of being taken for a
+// missing one, so no stage recovers, no pending claim resumes, setup doesn't open, and the boot
+// writes nothing (claimRecordGate()). The gate's own reads are the device's only extra NVS calls.
 
 #include <nvs.h>
 
+#include "NivaloClaimGuard.h"
 #include "NivaloManualProvision.h"
 #include "NivaloProvisioningBoot.h"
 #include "NivaloProvisioningStoreCore.h"
@@ -243,6 +250,57 @@ Outcome runMain(const State &state)
     return outcome;
 }
 
+// Takes the native read-only reads made since mark out of the recorded NVS calls: each is an
+// "open nivalo-prov ro" up to its "close". Preferences' own reads go through its open handle.
+void setNativeReadsAside(size_t mark)
+{
+    std::vector<std::string> &calls = nvs().calls;
+    std::vector<std::string> kept(calls.begin(), calls.begin() + static_cast<std::ptrdiff_t>(mark));
+    bool native = false;
+    for (size_t index = mark; index < calls.size(); ++index)
+    {
+        if (!native && calls[index].compare(0U, 20U, "open nivalo-prov ro ") == 0)
+        {
+            // An open that failed has no close: it is the whole read.
+            native = calls[index] == "open nivalo-prov ro 0";
+            continue;
+        }
+        if (!native) kept.push_back(calls[index]);
+        else if (calls[index] == "close nivalo-prov") native = false;
+    }
+    calls.swap(kept);
+}
+
+// The device's boot operations with its own extra reads taken out of the recorded NVS calls: the
+// readability gate's, and the native check of a selected slot that read nothing (#82). Main makes
+// none of them; every other call must be main's.
+struct GateReadsAside
+{
+    NivaloBootOperations<Store> &device;
+    bool claimRecordsReadable()
+    {
+        const size_t mark = nvs().calls.size();
+        const bool readable = device.claimRecordsReadable();
+        setNativeReadsAside(mark);
+        return readable;
+    }
+    bool loadCliStaged() { return device.loadCliStaged(); }
+    bool finishCliStage() { return device.finishCliStage(); }
+    NivaloStoreRead loadCredentials()
+    {
+        const size_t mark = nvs().calls.size();
+        const NivaloStoreRead read = device.loadCredentials();
+        // Only the trusted-selector path's slot check: the untrusted ones aren't compared call by call.
+        setNativeReadsAside(mark);
+        return read;
+    }
+    NivaloStoreRead loadPending() { return device.loadPending(); }
+    bool protocolStateReady() { return device.protocolStateReady(); }
+    bool pendingWasCommitted() { return device.pendingWasCommitted(); }
+    bool prepareClaimedState() { return device.prepareClaimedState(); }
+    bool clearPending() { return device.clearPending(); }
+};
+
 // The device: the same, through the device's code; locals in the order of main's members. Main's
 // decision only: begin() then runs admitPendingClaim(), below in pendingClaimService().
 Outcome runDevice(const State &state)
@@ -258,7 +316,8 @@ Outcome runDevice(const State &state)
         require(store.begin(true), "the device's store did not open");
         NivaloBootOperations<Store> operations = {store,    deviceState, saved, attempt, NivaloRuntimeCredentials(),
                                                   ClaimUrl, false};
-        const NivaloProvisioningBoot::Start start = NivaloProvisioningBoot::decide(operations);
+        GateReadsAside gated = {operations};
+        const NivaloProvisioningBoot::Start start = NivaloProvisioningBoot::decide(gated);
         outcome.start = start;
         outcome.unused = store._unusedSlots;
         outcome.afterBoot = snapshot();
@@ -277,6 +336,10 @@ Outcome runDevice(const State &state)
         case NivaloProvisioningBoot::CLAIM_CLEANUP_FAILED:
             outcome.started = false;
             outcome.error = "claim cleanup failed";
+            break;
+        case NivaloProvisioningBoot::STORAGE_FAULT:
+            outcome.started = false;
+            outcome.error = "storage fault";
             break;
         case NivaloProvisioningBoot::CLAIM_FINISHED:
             attempt = NivaloPendingClaimAttempt();
@@ -325,6 +388,21 @@ bool selectorUntrusted(const State &state)
     return !trusted;
 }
 
+// A claim record is there but can't be read (#82): a storage fault, not a missing record. A failed
+// lookup reads as unreadable whether or not the record is there; a failed data read only when it is.
+bool anyRecordUnreadable(const State &state)
+{
+    const char *keys[] = {"nivalo-prov/active", "nivalo-prov/slotA", "nivalo-prov/slotB", "nivalo-prov/pending",
+                          "nivalo-prov/cliStage"};
+    const char *values[] = {state.active, state.slotA, state.slotB, state.pending, state.stage};
+    for (size_t index = 0U; index < 5U; ++index)
+    {
+        if (state.lookupFails != NULL && std::string(state.lookupFails) == keys[index]) return true;
+        if (state.readFails != NULL && std::string(state.readFails) == keys[index] && values[index] != NULL) return true;
+    }
+    return false;
+}
+
 // The same board without its slots (and without failures on them): main's start there is the device's.
 State withoutSlots(const State &state)
 {
@@ -367,6 +445,7 @@ int expectedUnused(const State &state)
 {
     const bool slotA = (state.slotA != NULL && state.slotA[0] != '\0') || (state.lookupFails != NULL && std::string(state.lookupFails) == "nivalo-prov/slotA");
     const bool slotB = (state.slotB != NULL && state.slotB[0] != '\0') || (state.lookupFails != NULL && std::string(state.lookupFails) == "nivalo-prov/slotB");
+    if (anyRecordUnreadable(state)) return -2;  // the start stops before it loads anything: not compared
     if (selectorUntrusted(state))
     {
         if (!slotA && !slotB) return Store::SLOTS_USED_OR_NONE_SAVED;
@@ -479,6 +558,7 @@ void sameAsMain()
     };
     std::set<int> starts;
     size_t untrusted = 0U;
+    size_t unreadable = 0U;
     for (size_t index = 0U; index < sizeof(states) / sizeof(states[0]); ++index)
     {
         const State &state = states[index];
@@ -488,6 +568,23 @@ void sameAsMain()
         starts.insert(actual.start);
         if (expectedUnused(state) != -2)
             require(actual.unused == expectedUnused(state), name + ": the reason for using no saved slot differs");
+        if (anyRecordUnreadable(state))
+        {
+            ++unreadable;
+            // Issue #82 (#84 review): the record may hold or name a committed claim. The start stops:
+            // no stage recovers, no pending claim resumes (it may be committed), setup doesn't open,
+            // nothing is in memory, and the boot writes nothing.
+            require(actual.start == NivaloProvisioningBoot::STORAGE_FAULT, name + ": an unreadable record didn't stop the start");
+            require(!actual.started && !actual.portal && actual.wifiSsid.empty(), name + ": the start went on");
+            require(actual.claimCode.empty() && actual.attempt == NivaloCredentialRecords::serializePending(NivaloPendingClaimAttempt()).c_str(),
+                    name + ": a pending claim was taken up");
+            require(actual.credentials == NivaloCredentialRecords::serializeCredentials(NivaloRuntimeCredentials()).c_str(),
+                    name + ": credentials were loaded");
+            require(actual.errors <= expected.errors, name + ": more NVS errors logged than main");
+            prepare(state);
+            require(actual.afterBoot == snapshot(), name + ": the boot wrote something");
+            continue;
+        }
         if (selectorUntrusted(state))
         {
             ++untrusted;
@@ -524,7 +621,8 @@ void sameAsMain()
         require(actual.storage == expected.storage, name + ": NVS differs afterwards");
     }
     // Every way begin() can go is among them, and every selector this start can't trust.
-    require(starts.size() == 8U, "a boot path is never reached");
+    require(starts.size() == 9U, "a boot path is never reached");
+    require(unreadable >= 15U, "the boards with a record that can't be read are not all among them");
     require(untrusted >= 20U, "the boards without a trusted selector are not all among them");
 }
 
@@ -1027,6 +1125,11 @@ void foreignCliStage()
     Store store;
     store.usePendingClaimKeys(NivaloPendingClaimKey, NivaloOlderPendingClaimKey);
     require(store.begin(true), "the device's store did not open");
+    // #84 round 3: a stage that couldn't be discarded holds the board in the claim guard.
+    require(nivaloStageAdmissionHoldsGuard(NIVALO_CLI_STAGE_DISCARD_FAILED) &&
+                !nivaloStageAdmissionHoldsGuard(NIVALO_CLI_STAGE_DISCARDED) &&
+                !nivaloStageAdmissionHoldsGuard(NIVALO_CLI_STAGE_NONE_OR_KEPT),
+            "a stage that couldn't be discarded doesn't hold the board");
     require(nivaloAdmitCliStage(store, "production") == NIVALO_CLI_STAGE_DISCARD_FAILED,
             "a foreign stage that could not be discarded was not reported");
     NivaloRuntimeCredentials left;
@@ -1071,10 +1174,453 @@ void commitWithAnUnreadableSelector()
             "a fresh board's first commit is not slot B");
 }
 
+// A start's decision on the store as it is now (what begin() does first).
+NivaloProvisioningBoot::Start bootOnce()
+{
+    Store store;
+    NivaloDeviceStore deviceState;
+    NivaloRuntimeCredentials saved;
+    NivaloPendingClaimAttempt attempt;
+    require(store.begin(true), "the store did not open");
+    NivaloBootOperations<Store> operations = {store, deviceState, saved, attempt, NivaloRuntimeCredentials(), ClaimUrl, false};
+    const NivaloProvisioningBoot::Start start = NivaloProvisioningBoot::decide(operations);
+    deviceState.end();
+    return start;
+}
+
+// Issue #82: the selector switch took, but reading it back failed. Read once more, the commit
+// succeeds; when it keeps failing, the commit is unconfirmed, not failed: the selector names the new
+// slot, so a start that reads it again uses the claimed credentials, never setup as if unclaimed.
+void commitReadBack()
+{
+    const std::string live = text(credentials<NivaloRuntimeCredentials>(Id, "office", 'p'));
+    const NivaloRuntimeCredentials replacement = credentials<NivaloRuntimeCredentials>(NewId, "later", 'n');
+    const State state = {"commit", "B", NULL, live.c_str(), Tombstone, NULL, STATE_OF_ID, NULL, NULL, NULL};
+
+    // Fails once: read again, and committed to slot A.
+    prepare(state);
+    {
+        Store store;
+        require(store.begin(true), "the store did not open");
+        nvs().failingReadsAfterWrite["nivalo-prov/active"] = 1;
+        require(store.commit(replacement), "a selector read-back that failed once was not read again");
+        require(!store._commitUnconfirmed && !store._commitSelectorUnreadable, "a confirmed commit reports a failure");
+        NivaloRuntimeCredentials loaded;
+        require(store.load(loaded) && text(loaded) == text(replacement) && std::string(store._loadedSlot) == "slotA",
+                "the commit read back once more is not slot A");
+    }
+
+    // Keeps failing, in the middle of a claim (its pending attempt is the recovery marker):
+    // unconfirmed; every restart while it still fails stops, with no claim and no setup; once it
+    // reads, the start finishes the committed claim instead of exchanging it again (#84 review).
+    const std::string pending = pendingText('n');
+    const NivaloRuntimeCredentials claimed = credentials<NivaloRuntimeCredentials>(NewId, "office", 'n', true);
+    const State claiming = {"claim commit", "B", NULL, live.c_str(), pending.c_str(), NULL, STATE_OF_ID, NULL, NULL, NULL};
+    prepare(claiming);
+    {
+        Store store;
+        require(store.begin(true), "the store did not open");
+        nvs().failingReadsAfterWrite["nivalo-prov/active"] = 1000;
+        require(!store.commit(claimed), "a commit whose selector never read back succeeded");
+        require(store._commitUnconfirmed && !store._commitSelectorUnreadable, "the unconfirmed commit is not reported as such");
+        require(store._commitFault != NULL && std::string(store._commitFault).find("selector") != std::string::npos,
+                "the unconfirmed commit doesn't say the selector didn't read back");
+        require(nvs().failingReads["nivalo-prov/active"] == 1000 - static_cast<int>(NivaloCommitReadAttempts),
+                "the read-back was not tried a bounded number of times");
+        require(store.unreadableClaimRecord() != NULL, "the gate passes while the selector still fails");
+    }
+    for (int restart = 0; restart < 2; ++restart)
+        require(bootOnce() == NivaloProvisioningBoot::STORAGE_FAULT,
+                "a restart with the selector still unreadable resumed the claim or opened setup");
+    nvs().failingReads.clear();
+    {
+        Store store;
+        require(store.begin(true) && store.unreadableClaimRecord() == NULL, "the gate doesn't pass once the selector reads");
+    }
+    require(bootOnce() == NivaloProvisioningBoot::CLAIM_FINISHED,
+            "once the selector reads, the start doesn't finish the committed claim");
+
+    // The credentials the switched selector names fail to read once: read again, committed.
+    prepare(state);
+    {
+        Store store;
+        require(store.begin(true), "the store did not open");
+        nvs().failingReadsAfterWrite["nivalo-prov/active"] = 2;
+        require(store.commit(replacement) && !store._commitUnconfirmed,
+                "a commit whose selector read back on the last attempt was not confirmed");
+    }
+
+    // A selector that is there but fails its first read is read again before the commit refuses.
+    prepare(state);
+    {
+        Store store;
+        require(store.begin(true), "the store did not open");
+        nvs().failingReads["nivalo-prov/active"] = 1;
+        require(store.commit(replacement) && !store._commitSelectorUnreadable,
+                "a selector whose first read failed was not read again");
+        NivaloRuntimeCredentials loaded;
+        require(store.load(loaded) && std::string(store._loadedSlot) == "slotA", "that commit is not slot A");
+    }
+}
+
+// Issue #82 (#84 review): while the board may hold a claim it can't confirm, nothing may treat it
+// as unclaimed. NivaloProvisioning asks the guard on each path: the claim exchange, every way into
+// setup (the setup button's enterSetupMode(), factoryReset()'s portal, an unclaimed start, a claim
+// given up, the portal form), a USB claim and a USB provision. Only a verified erase lifts it.
+void claimGuard()
+{
+    NivaloClaimGuard guard;
+    const NivaloClaimGuard::Request all[] = {NivaloClaimGuard::EXCHANGE_CLAIM, NivaloClaimGuard::OPEN_SETUP,
+                                             NivaloClaimGuard::USB_CLAIM, NivaloClaimGuard::USB_PROVISION,
+                                             NivaloClaimGuard::USB_IDENTIFY};
+    for (size_t index = 0U; index < 5U; ++index) require(guard.allows(all[index]), "an idle guard refuses something");
+
+    guard.engage(NivaloClaimGuard::COMMIT_UNCONFIRMED);
+    require(!guard.allows(NivaloClaimGuard::OPEN_SETUP), "the setup button opens setup after an unconfirmed first claim");
+    require(!guard.allows(NivaloClaimGuard::EXCHANGE_CLAIM) && !guard.allows(NivaloClaimGuard::USB_CLAIM) &&
+                !guard.allows(NivaloClaimGuard::USB_PROVISION),
+            "a claim or provision can replace a claim that may be committed");
+    require(guard.allows(NivaloClaimGuard::USB_IDENTIFY), "USB identification is refused");
+    guard.engage(NivaloClaimGuard::RECORD_UNREADABLE);
+    require(guard.cause() == NivaloClaimGuard::COMMIT_UNCONFIRMED, "a later cause replaced the first");
+
+    // factoryReset(): a failed or unverified erase keeps it, so setup stays closed; a verified one lifts it.
+    guard.erased(false);
+    require(guard.engaged() && !guard.allows(NivaloClaimGuard::OPEN_SETUP), "a failed erase lifted the guard");
+    guard.erased(true);
+    require(!guard.engaged() && guard.allows(NivaloClaimGuard::OPEN_SETUP), "a verified erase didn't lift the guard");
+    // On a board nothing held, a failed erase engages it: the identity may have survived (#84 re-check).
+    guard.erased(false);
+    require(guard.cause() == NivaloClaimGuard::ERASE_UNVERIFIED && !guard.allows(NivaloClaimGuard::OPEN_SETUP) &&
+                !guard.allows(NivaloClaimGuard::USB_CLAIM) && guard.allows(NivaloClaimGuard::USB_IDENTIFY),
+            "a failed erase on an unguarded board left setup or claims open");
+    guard.erased(true);
+
+    // What factoryReset() verifies: every record reads as absent after the erase.
+    const std::string live = text(credentials<NivaloRuntimeCredentials>(Id, "office", 'p'));
+    const std::string pending = pendingText('n');
+    const State claimedBoard = {"claimed", "B", live.c_str(), live.c_str(), pending.c_str(), NULL, STATE_OF_ID, NULL, NULL, NULL};
+    prepare(claimedBoard);
+    {
+        Store store;
+        require(store.begin(true), "the store did not open");
+        require(!store.erased(), "a claimed board reads as erased");
+        require(store.clear() && store.erased(), "a cleared store doesn't read as erased");
+    }
+    prepare(claimedBoard);
+    nvs().lookupErrors["nivalo-prov/active"] = ESP_FAIL;
+    {
+        Store store;
+        require(store.begin(true), "the store did not open");
+        require(store.clear() && !store.erased(), "an erase that can't be verified reads as erased");
+    }
+}
+
+// Issue #82 (#84 re-check): the readability gate classifies every claim record before anything
+// else a start does. Each record (the selector, both slots, the pending claim's key and the older
+// one, the USB stage) as absent, valid, invalid, with its lookup failing or its data read failing,
+// on a claimed board with a USB stage left or not: a record that is there but can't be read stops
+// the start (STORAGE_FAULT, which holds the claim guard) and nothing is written; an absent, valid or
+// invalid one keeps the start's rules, which sameAsMain() checks against main.
+void claimRecordGate()
+{
+    const std::string old = text(credentials<NivaloRuntimeCredentials>(OldId, "office", 'o'));
+    const std::string live = text(credentials<NivaloRuntimeCredentials>(Id, "office", 'p', true));
+    const std::string stage = text(credentials<NivaloRuntimeCredentials>(Id, "new-wifi", 'p'));
+    const std::string pending = pendingText('n', "ABCD2345", ClaimUrl);
+    const char *keys[] = {"active", "slotA", "slotB", NivaloPendingClaimKey, NivaloOlderPendingClaimKey, "cliStage"};
+    const std::string valid[] = {"B", old, live, pending, pending, stage};
+    const char *variants[] = {"absent", "valid", "invalid", "lookup fails", "data read fails"};
+    size_t cases = 0U;
+    for (size_t record = 0U; record < 6U; ++record)
+        for (size_t variant = 0U; variant < 5U; ++variant)
+            for (int staged = 0; staged < 2; ++staged)
+            {
+                const bool isStage = std::string(keys[record]) == "cliStage";
+                if (isStage && staged == 1) continue;  // the stage is the record varied
+                const std::string name = std::string(keys[record]) + " " + variants[variant] + (staged ? ", USB stage left" : "");
+                // A claimed board: B selected, both slots, no pending claim (superseded), the stage as asked.
+                std::map<std::string, std::string> values;
+                values["active"] = "B";
+                values["slotA"] = old;
+                values["slotB"] = live;
+                values[NivaloPendingClaimKey] = Tombstone;
+                if (staged) values["cliStage"] = stage;
+                if (variant == 0U)
+                    values.erase(keys[record]);
+                else if (variant == 2U)
+                    values[keys[record]] = "garbage";
+                else
+                    values[keys[record]] = valid[record];
+
+                nvs().reset();
+                {
+                    NivaloDeviceStore deviceState;
+                    require(deviceState.initializeIdentity(Id), "test setup could not initialize the protocol state");
+                    deviceState.end();
+                }
+                nvs_handle_t handle = 0;
+                require(nvs_open(Space, NVS_READWRITE, &handle) == ESP_OK, "test setup could not open the namespace");
+                for (std::map<std::string, std::string>::const_iterator entry = values.begin(); entry != values.end(); ++entry)
+                    require(nvs_set_str(handle, entry->first.c_str(), entry->second.c_str()) == ESP_OK, "test setup write");
+                nvs_close(handle);
+                const std::string where = std::string(Space) + "/" + keys[record];
+                if (variant == 3U) nvs().lookupErrors[where] = ESP_FAIL;
+                if (variant == 4U) nvs().unreadable.insert(where);
+                const std::map<std::string, std::string> before = snapshot();
+
+                Store store;
+                require(store.begin(true), name + ": the store did not open");
+                store.usePendingClaimKeys(NivaloPendingClaimKey, NivaloOlderPendingClaimKey);
+                NivaloDeviceStore deviceState;
+                NivaloRuntimeCredentials saved;
+                NivaloPendingClaimAttempt attempt;
+                NivaloBootOperations<Store> operations = {store, deviceState, saved, attempt, NivaloRuntimeCredentials(), ClaimUrl, false};
+                const NivaloProvisioningBoot::Start start = NivaloProvisioningBoot::decide(operations);
+                deviceState.end();
+                NivaloClaimGuard guard;
+                if (NivaloProvisioningBoot::holdsClaimGuard(start)) guard.engage(NivaloClaimGuard::RECORD_UNREADABLE);
+
+                if (variant >= 3U)
+                {
+                    require(start == NivaloProvisioningBoot::STORAGE_FAULT, name + ": an unreadable record didn't stop the start");
+                    require(snapshot() == before, name + ": the start wrote something");
+                    require(!guard.allows(NivaloClaimGuard::OPEN_SETUP) && !guard.allows(NivaloClaimGuard::USB_CLAIM) &&
+                                !guard.allows(NivaloClaimGuard::USB_PROVISION) && guard.allows(NivaloClaimGuard::USB_IDENTIFY),
+                            name + ": the guard doesn't hold the board");
+                    const char *named = store.unreadableClaimRecord();
+                    require(named != NULL && std::string(named) == keys[record], name + ": the gate doesn't name this record");
+                }
+                else
+                {
+                    require(start != NivaloProvisioningBoot::STORAGE_FAULT, name + ": a readable record stopped the start");
+                    require(!guard.engaged(), name + ": the guard holds a readable board");
+                }
+                ++cases;
+            }
+    require(cases == 6U * 5U * 2U - 5U, "a record, variant or stage case was skipped");
+}
+
+// A claimed board (B selected, both slots, no pending claim, the protocol state of its identity), as
+// the guarded-entry and gate tests start from; the device's pending keys.
+void prepareClaimedBoard()
+{
+    const std::string old = text(credentials<NivaloRuntimeCredentials>(OldId, "office", 'o'));
+    const std::string live = text(credentials<NivaloRuntimeCredentials>(Id, "office", 'p', true));
+    const std::string pending = pendingText('n', "ABCD2345", ClaimUrl);
+    nvs().reset();
+    {
+        NivaloDeviceStore deviceState;
+        require(deviceState.initializeIdentity(Id), "test setup could not initialize the protocol state");
+        deviceState.end();
+    }
+    nvs_handle_t handle = 0;
+    require(nvs_open(Space, NVS_READWRITE, &handle) == ESP_OK, "test setup could not open the namespace");
+    const char *keys[] = {"active", "slotA", "slotB", NivaloPendingClaimKey, NivaloOlderPendingClaimKey, "cliStage"};
+    const std::string values[] = {"B", old, live, Tombstone, pending, Tombstone};
+    for (size_t index = 0U; index < 6U; ++index)
+        require(nvs_set_str(handle, keys[index], values[index].c_str()) == ESP_OK, "test setup write");
+    nvs_close(handle);
+    nvs().calls.clear();
+}
+
+// #84 round 3: every guarded entry admits by the gate (NivaloClaimGuard::admit()), not only boot. On a
+// board that started cleanly, a record that becomes unreadable makes each guarded request refused,
+// with nothing written, the guard engaged and the record named; identification still goes through,
+// and every request goes through while every record reads.
+void guardedEntries()
+{
+    const NivaloClaimGuard::Request requests[] = {NivaloClaimGuard::EXCHANGE_CLAIM, NivaloClaimGuard::OPEN_SETUP,
+                                                  NivaloClaimGuard::SUBMIT_SETUP, NivaloClaimGuard::USB_CLAIM,
+                                                  NivaloClaimGuard::USB_PROVISION, NivaloClaimGuard::USB_SETUP_CODE};
+    const char *names[] = {"claim exchange", "setup (startPortal, the button)", "portal form", "USB claim", "USB provision",
+                           "USB setup code"};
+    const char *keys[] = {"active", "slotA", "slotB", NivaloPendingClaimKey, NivaloOlderPendingClaimKey, "cliStage"};
+    for (size_t request = 0U; request < 6U; ++request)
+    {
+        // Every record reads: admitted, and the guard stays idle.
+        prepareClaimedBoard();
+        {
+            Store store;
+            require(store.begin(true), "the store did not open");
+            store.usePendingClaimKeys(NivaloPendingClaimKey, NivaloOlderPendingClaimKey);
+            NivaloClaimGuard guard;
+            require(guard.admit(requests[request], store) && !guard.engaged(), std::string(names[request]) + ": refused on a readable board");
+        }
+        for (size_t record = 0U; record < 6U; ++record)
+            for (int failure = 0; failure < 2; ++failure)
+            {
+                const std::string name = std::string(names[request]) + ", " + keys[record] + (failure ? " data read fails" : " lookup fails");
+                prepareClaimedBoard();
+                Store store;
+                require(store.begin(true), name + ": the store did not open");
+                store.usePendingClaimKeys(NivaloPendingClaimKey, NivaloOlderPendingClaimKey);
+                // The start was clean; the record fails afterwards.
+                const std::string where = std::string(Space) + "/" + keys[record];
+                if (failure) nvs().unreadable.insert(where);
+                else nvs().lookupErrors[where] = ESP_FAIL;
+                const std::map<std::string, std::string> before = snapshot();
+                NivaloClaimGuard guard;
+                require(!guard.admit(requests[request], store), name + ": admitted");
+                require(guard.engaged() && guard.cause() == NivaloClaimGuard::RECORD_UNREADABLE, name + ": the guard isn't engaged");
+                require(guard.unreadableRecord() != NULL && std::string(guard.unreadableRecord()) == keys[record],
+                        name + ": the record isn't named");
+                require(snapshot() == before, name + ": something was written");
+                require(guard.admit(NivaloClaimGuard::USB_IDENTIFY, store), name + ": identification refused");
+                // Once held, it stays held even when the record reads again.
+                nvs().unreadable.clear();
+                nvs().lookupErrors.clear();
+                require(!guard.admit(requests[request], store), name + ": admitted once the record read again");
+            }
+    }
+}
+
+// #84 round 3: a read that fails after the gate passed (the selector, the slot it names, the pending
+// claim) is STORAGE_FAULT, never taken for no credentials or no claim, and nothing is written.
+struct FailAfterGate
+{
+    NivaloBootOperations<Store> &device;
+    const char *key;
+    bool claimRecordsReadable()
+    {
+        const bool readable = device.claimRecordsReadable();
+        nvs().unreadable.insert(std::string(Space) + "/" + key);
+        return readable;
+    }
+    bool loadCliStaged() { return device.loadCliStaged(); }
+    bool finishCliStage() { return device.finishCliStage(); }
+    NivaloStoreRead loadCredentials() { return device.loadCredentials(); }
+    NivaloStoreRead loadPending() { return device.loadPending(); }
+    bool protocolStateReady() { return device.protocolStateReady(); }
+    bool pendingWasCommitted() { return device.pendingWasCommitted(); }
+    bool prepareClaimedState() { return device.prepareClaimedState(); }
+    bool clearPending() { return device.clearPending(); }
+};
+
+void readFailingAfterTheGate()
+{
+    const char *keys[] = {"active", "slotB", NivaloPendingClaimKey};
+    for (size_t index = 0U; index < 3U; ++index)
+    {
+        prepareClaimedBoard();
+        Store store;
+        require(store.begin(true), "the store did not open");
+        store.usePendingClaimKeys(NivaloPendingClaimKey, NivaloOlderPendingClaimKey);
+        NivaloDeviceStore deviceState;
+        NivaloRuntimeCredentials saved;
+        NivaloPendingClaimAttempt attempt;
+        NivaloBootOperations<Store> operations = {store, deviceState, saved, attempt, NivaloRuntimeCredentials(), ClaimUrl, false};
+        FailAfterGate failing = {operations, keys[index]};
+        const std::map<std::string, std::string> before = snapshot();
+        const NivaloProvisioningBoot::Start start = NivaloProvisioningBoot::decide(failing);
+        deviceState.end();
+        require(start == NivaloProvisioningBoot::STORAGE_FAULT,
+                std::string(keys[index]) + " failing after the gate: the start went on as if it were absent");
+        require(snapshot() == before, std::string(keys[index]) + " failing after the gate: the start wrote something");
+    }
+}
+
+// #84 round 3: the probe restarts once per power-on, then holds; a new power-on (RTC without the
+// magic) may restart once again.
+void probeRestartsOnce()
+{
+    NivaloGuardRestarts restarts = {0xDEADBEEFU, 7U};  // RTC memory after a power-on: anything
+    require(!nivaloGuardMayRestart(false, restarts), "the probe restarted while a record failed");
+    require(nivaloGuardMayRestart(true, restarts), "the probe didn't restart once the records read");
+    require(!nivaloGuardMayRestart(true, restarts) && !nivaloGuardMayRestart(true, restarts),
+            "the probe restarted a second time in one power-on");
+    restarts.magic = 0U;  // a power cycle
+    require(nivaloGuardMayRestart(true, restarts), "the probe didn't restart once after a power cycle");
+}
+
+// A record the 4 KiB JSON document can't hold: valid JSON of 220 members, so the parse fails for want
+// of memory (ArduinoJson NoMemory, which a failed allocation of the document gives too), not
+// because it isn't a record.
+std::string tooLargeForTheParser()
+{
+    std::string json = "{";
+    for (int index = 0; index < 220; ++index) json += (index ? ",\"k" : "\"k") + std::to_string(index) + "\":0";
+    return json + "}";
+}
+
+// #84 final: a parse that runs out of memory on a claimed board (the selected slot, or the pending
+// claim) is STORAGE_FAULT, never no credentials or no claim, with nothing written and the cause (out
+// of memory) kept for the report.
+void parseOutOfMemory()
+{
+    const std::string large = tooLargeForTheParser();
+    require(large.size() < 4000U, "the test record must fit an NVS string");
+    const char *keys[] = {"slotB", NivaloPendingClaimKey};
+    for (size_t index = 0U; index < 2U; ++index)
+    {
+        prepareClaimedBoard();
+        nvs_handle_t handle = 0;
+        require(nvs_open(Space, NVS_READWRITE, &handle) == ESP_OK && nvs_set_str(handle, keys[index], large.c_str()) == ESP_OK,
+                "test setup write");
+        nvs_close(handle);
+        const std::map<std::string, std::string> before = snapshot();
+        Store store;
+        require(store.begin(true), "the store did not open");
+        store.usePendingClaimKeys(NivaloPendingClaimKey, NivaloOlderPendingClaimKey);
+        require(store.unreadableClaimRecord() == NULL, "the gate refused a record that reads");
+        NivaloDeviceStore deviceState;
+        NivaloRuntimeCredentials saved;
+        NivaloPendingClaimAttempt attempt;
+        NivaloBootOperations<Store> operations = {store, deviceState, saved, attempt, NivaloRuntimeCredentials(), ClaimUrl, false};
+        const NivaloProvisioningBoot::Start start = NivaloProvisioningBoot::decide(operations);
+        deviceState.end();
+        require(start == NivaloProvisioningBoot::STORAGE_FAULT,
+                std::string(keys[index]) + ": a parse out of memory went on as if there were no record");
+        require(store.readOutOfMemory(), std::string(keys[index]) + ": the cause (out of memory) isn't kept");
+        require(snapshot() == before, std::string(keys[index]) + ": the start wrote something");
+    }
+    // A record that isn't one (damaged) keeps #81's rules: no credentials, not a fault.
+    prepareClaimedBoard();
+    {
+        nvs_handle_t handle = 0;
+        require(nvs_open(Space, NVS_READWRITE, &handle) == ESP_OK && nvs_set_str(handle, "slotB", "not json") == ESP_OK, "test setup write");
+        nvs_close(handle);
+        Store store;
+        require(store.begin(true), "the store did not open");
+        NivaloRuntimeCredentials loaded;
+        require(!store.load(loaded) && !store.loadReadFailed() && store._loadedUnparsed, "a damaged slot isn't handled as before");
+    }
+}
+
+// #84 final: a refused admit() changes nothing but the guard. Once the guard holds, a request reads
+// nothing at all; the first refusal only reads (the gate).
+void refusedAdmitChangesNothingButTheGuard()
+{
+    prepareClaimedBoard();
+    Store store;
+    require(store.begin(true), "the store did not open");
+    store.usePendingClaimKeys(NivaloPendingClaimKey, NivaloOlderPendingClaimKey);
+    nvs().lookupErrors[std::string(Space) + "/slotA"] = ESP_FAIL;
+    const std::map<std::string, std::string> before = snapshot();
+    NivaloClaimGuard guard;
+    nvs().calls.clear();
+    require(!guard.admit(NivaloClaimGuard::USB_CLAIM, store), "admitted with a record unreadable");
+    for (size_t index = 0U; index < nvs().calls.size(); ++index)
+        require(nvs().calls[index].compare(0U, 6U, "write ") != 0 && nvs().calls[index].compare(0U, 7U, "commit ") != 0,
+                "a refused admit wrote: " + nvs().calls[index]);
+    nvs().calls.clear();
+    require(!guard.admit(NivaloClaimGuard::EXCHANGE_CLAIM, store), "a held guard admitted");
+    require(nvs().calls.empty(), "a held guard's refusal touched NVS");
+    require(snapshot() == before, "a refused admit changed NVS");
+}
+
 int main()
 {
     sameAsMain();
+    claimRecordGate();
+    guardedEntries();
+    readFailingAfterTheGate();
+    probeRestartsOnce();
+    parseOutOfMemory();
+    refusedAdmitChangesNothingButTheGuard();
     commitWithAnUnreadableSelector();
+    commitReadBack();
+    claimGuard();
     foreignCliStage();
     setupCodeSameAsMain();
     consoleUrls();
