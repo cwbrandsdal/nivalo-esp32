@@ -118,7 +118,8 @@ def render(arguments: argparse.Namespace) -> tuple[str, str]:
     text = replace_value(text, "sdk", sdk)
     text = replace_value(text, "environment_flag", f" -DNIVALO_ENVIRONMENT_{arguments.environment.upper()}=1")
 
-    defines = ""
+    # The environment the identity is for (#95): NivaloBuildIdentity.h refuses it in another one's build.
+    defines = f"#define NIVALO_IDENTITY_ENVIRONMENT_{arguments.environment.upper()} 1\n"
     if (arguments.product_id is None) != (arguments.security_version is None):
         raise RenderError("give --product-id and --security-version together, or neither for a USB-only image")
     if arguments.product_id is not None:

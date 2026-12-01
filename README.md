@@ -189,11 +189,19 @@ from one source file of the project instead of the build flags,
 `src/nivalo_build_identity.cpp`, which the template's renderers write:
 
 ```cpp
+#define NIVALO_IDENTITY_ENVIRONMENT_PRODUCTION 1
 #define NIVALO_PRODUCT_ID "<firmware product ID>"
 #define NIVALO_SECURITY_VERSION <1..2147483647>
 #define NIVALO_IOT_FIRMWARE_VERSION "1.2.0"
 #include <NivaloBuildIdentity.h>
 ```
+
+The first line names the environment the file was rendered for
+(`NIVALO_IDENTITY_ENVIRONMENT_STAGING` or `_PRODUCTION`). It must be the
+project's own environment flag: a file rendered for the other environment, or
+for none, fails to compile, so a production identity copied into a staging
+project never builds an image that names staging and claims there with
+production's product.
 
 `NivaloBuildIdentity.h` checks them by the flags' rules and defines the image
 descriptor and the version label there. No other file sees them, so the build
@@ -1024,8 +1032,8 @@ no reset clears:
 {"schema":"nivalo.cli.setup-code.v1","requestId":"<32 hex>","expectedHardwareId":"esp32-...","setupCode":"<16 Crockford Base32>"}
 ```
 
-The response is `{"schema":"nivalo.cli.setup-code.v1","requestId":"...","ok":true}`;
-the code is never echoed. Sending a new code rotates it: a running access point
+The response is `{"schema":"nivalo.cli.setup-code.v1","requestId":"...","ok":true}`
+and its check (`*xxxx`, below); the code is never echoed. Sending a new code rotates it: a running access point
 is stopped (its stations are disconnected) and reopened with the new code before
 the response is sent, so the old passphrase stops working at once. When the
 access point cannot start, AP mode is switched off rather than left in an
@@ -1073,7 +1081,20 @@ output:
   aside; Switching environments). A third optional member, `guard`, is
   present only while the claim guard holds the board (below:
   Troubleshooting, a storage fault): `unconfirmed`, `unreadable:<record>`,
-  `erase-unverified` or `stage-undiscarded`;
+  `erase-unverified` or `stage-undiscarded`. A fourth, `device`, is the
+  first 8 hex digits (`7c9e6679`) of the device ID a USB provision would be
+  admitted for. That is the ID in the board's command journal, which
+  `nivalo.cli.provision.v1` compares the request's against (below), not the
+  saved session's. `device` is present whenever such a provision would be
+  admitted, whatever `session` says: the guard doesn't hold the board, USB
+  provisioning is on (it never is in a developer fixture build), and the
+  journal and boot counter read back. A session set aside by a reflash for
+  another environment, or cleared by a credential reset, leaves the journal,
+  so `device` stays. Without it the board takes no USB provision, and the CLI
+  refuses to provision a board whose `device` is missing or names another
+  device. It is a check against provisioning mistakes, not security: the ID
+  isn't secret, and two devices share a prefix with probability 2^-32. Every
+  reply, at its longest and with its check, fits one 256-byte frame (below);
 - `nivalo.cli.setup-code.v1` stores the unit's setup code (above);
 - `nivalo.cli.claim.v1` accepts that exact hardware ID, one bounded Wi-Fi
   object, and an eight-character one-use code matching
@@ -1094,21 +1115,33 @@ output:
 - input is NDJSON bounded to 16 KiB, 256 bytes of work per loop, and a five-second
   frame lifetime; partial, malformed, oversized, extra-field, and unsupported
   requests fail closed;
-- each response is `\n`, its JSON and `\n`, written to the port in one write.
+- each response is a frame written to the port in one write: `\n`, its JSON,
+  `*` and a check, and `\n`, so the line reads `{"schema":...}*xxxx`. The
+  check is the JSON's CRC-16/CCITT-FALSE (polynomial `0x1021`, initial value
+  `0xFFFF`, not reflected, no final XOR; `123456789` gives `29b1`) as 4
+  lower-case hex digits. The CLI verifies it before it reads any member.
+  CLIs and console installers that don't know the check can't read these
+  lines, so the platform that verifies it ships before firmware that sends it.
   The leading `\n` ends whatever the port left of anything before it, so every
   response is a line of its own; the CLI skips the empty line. USB Serial/JTAG
   (Arduino-ESP32's `HWCDC`) loses bytes while the host is not reading. A write
-  keeps what fits in its 256-byte buffer. It waits while the host keeps taking
-  bytes and gives up after about 100 ms without progress. A write made while
-  the driver thinks the host is gone drops the oldest queued bytes to make
-  room. A `flush()` (after a claim response) waits as long as the host makes
-  progress, then drops everything still queued, including bytes a write had
-  reported written. A response can therefore reach the host cut short or with
-  a piece missing, but the next one is a whole line all the same. The CLI
-  skips a damaged line: it does not parse, or it carries another request's ID.
-  Otherwise most of the CLI's field checks refuse it, but a line has no
-  checksum. The command is then run again. Writing a response is not bounded
-  in time: it can hold up `loop()` for as long as a slow host keeps reading;
+  keeps what fits in its 256-byte buffer, so every frame, at its longest, is
+  at most 256 bytes; the guarded identify reply is exactly 256. A write waits
+  while the host keeps taking bytes and gives up after about 100 ms without
+  progress. A write made while the driver thinks the host is gone drops the
+  oldest queued bytes to make room. A `flush()` (before the restart after a
+  provision) waits as long as the host makes progress, then drops everything
+  still queued, including bytes a write had reported written. A response can
+  therefore reach the host cut short or with a piece missing, but the next
+  one is a whole line all the same. The CLI skips a damaged line: its check
+  fails, or it carries another request's ID. A piece lost from the middle can
+  leave JSON with the right request ID and a wrong value (a MAC short of some
+  digits); the check refuses it. A CRC-16 lets a damaged line through with a
+  chance of about 2^-16, and the CLI's field checks still apply to it. The
+  command is then run again. Writing a response is not bounded in time: it
+  can hold up `loop()` for as long as a slow host keeps reading. The claim
+  response is not flushed: on this driver a `flush()` with the host stalled
+  drops it, and it held up the loop;
 - provisioning accepts only TLS ports `8883`/`8884`, a canonical device UUID,
   bounded identities, and an open or valid WPA passphrase. The request and all
   credential values are wiped from the line buffer and never echoed or logged.
@@ -1907,9 +1940,13 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   bytes are overwritten, and a `flush()` drops a tail the write had reported
   written. Losses fall after every byte and at random, with the console on the
   same port. Every response that reaches the host whole is a line of its own
-  that the CLI parses. With bytes lost only from the end of the queue, every
-  line the CLI parses is a response exactly as sent. With nothing lost, the
-  bytes are each response's `\n`, JSON and `\n`;
+  that the CLI verifies, and every line it verifies is a response exactly as
+  sent. With nothing lost, the bytes are each response's frame. The check is
+  CRC-16/CCITT-FALSE. Every piece lost from the middle of a response that
+  leaves its members with a wrong value fails the check, and a damaged line
+  that passes it by chance fails a model of the CLI's field checks. Every response type
+  at its longest is one frame within 256 bytes, built by the members the
+  board sends, so a new member that doesn't fit fails the test;
 - `nivalo_v11_claim_tests`: claim exchange responses through
   `NivaloClaimResponse` (validation and credential extraction, with the
   response buffer wiped before any value is read);

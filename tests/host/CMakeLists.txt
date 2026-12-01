@@ -281,8 +281,10 @@ foreach(mode FLAGS SOURCE)
     nivalo_warnings(${target})
     add_test(NAME ${target} COMMAND ${target})
 endforeach()
+# A build from flags is as before #95: a stray NIVALO_IDENTITY_ENVIRONMENT_* (0 here) is no concern of its.
 target_compile_definitions(nivalo_build_identity_flags_tests PRIVATE
-    NIVALO_PRODUCT_ID="0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c" NIVALO_SECURITY_VERSION=2147483647 NIVALO_IOT_FIRMWARE_VERSION="1.2.0")
+    NIVALO_PRODUCT_ID="0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c" NIVALO_SECURITY_VERSION=2147483647 NIVALO_IOT_FIRMWARE_VERSION="1.2.0"
+    NIVALO_IDENTITY_ENVIRONMENT_STAGING=0)
 target_sources(nivalo_build_identity_source_tests PRIVATE build_identity_source.cpp)
 target_compile_definitions(nivalo_build_identity_source_tests PRIVATE NIVALO_IDENTITY_SOURCE=1)
 
@@ -307,8 +309,8 @@ if(NOT MSVC)
         "PRODUCTION_IDENTITY_STAGING_CLAIM_LTO|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_STAGING=1,NIVALO_PROBE_CLAIM_ONLY=1|1|nivalo_build_identity_staging|-|-|LTO"
         "STAGING_IDENTITY_PRODUCTION_SDK|NIVALO_ENVIRONMENT_STAGING=1|NIVALO_ENVIRONMENT_PRODUCTION=1|1|nivalo_build_identity_production|-|-|-"
         "ENVIRONMENT_ONLY_FOR_THE_IDENTITY|NIVALO_ENVIRONMENT_PRODUCTION=1|-|1|nivalo_build_identity_developer|-|-|-"
-        "MARKER_PROJECT_WIDE|NIVALO_ENVIRONMENT_PRODUCTION=1,NIVALO_IDENTITY_TRANSLATION_UNIT=1|NIVALO_ENVIRONMENT_STAGING=1,NIVALO_IDENTITY_TRANSLATION_UNIT=1|1|nivalo_build_identity_staging|-|-|-"
-        "MARKER_PROJECT_WIDE_CLAIM|NIVALO_ENVIRONMENT_PRODUCTION=1,NIVALO_IDENTITY_TRANSLATION_UNIT=1|NIVALO_ENVIRONMENT_STAGING=1,NIVALO_IDENTITY_TRANSLATION_UNIT=1,NIVALO_PROBE_CLAIM_ONLY=1|1|nivalo_build_identity_staging|-|-|-"
+        "MARKER_ON_THE_SDK|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_STAGING=1,NIVALO_IDENTITY_TRANSLATION_UNIT=1|1|nivalo_build_identity_staging|-|-|-"
+        "MARKER_ON_THE_SDK_CLAIM|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_STAGING=1,NIVALO_IDENTITY_TRANSLATION_UNIT=1,NIVALO_PROBE_CLAIM_ONLY=1|1|nivalo_build_identity_staging|-|-|-"
         "PROJECT_CLAIM_CHECK|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_STAGING=1,NIVALO_PROBE_PROVISIONING=1|1|nivalo_build_identity_staging|-|PROJECT|-"
         "PROJECT_CLAIM_CHECK_LTO|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_STAGING=1,NIVALO_PROBE_PROVISIONING=1|1|nivalo_build_identity_staging|-|PROJECT|LTO"
         "PROJECT_CLAIM_CHECK_AGREE_LTO|NIVALO_ENVIRONMENT_STAGING=1|NIVALO_ENVIRONMENT_STAGING=1,NIVALO_PROBE_PROVISIONING=1|1|-|REQUIRED|PROJECT|LTO"
@@ -352,7 +354,7 @@ if(NOT MSVC)
                 "-DSDK_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/build_identity_environment_probe.cpp"
                 "-DSUPPORT_SOURCES=${CMAKE_CURRENT_SOURCE_DIR}/../../src/NivaloUrlHost.cpp,${CMAKE_CURRENT_SOURCE_DIR}/../../src/NivaloBuildConfig.cpp"
                 "-DSDK_DEFINES=${sdk_defines}" "-DLINK_FLAGS=${link_flags}"
-                "-DIDENTITY_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/build_identity_source.cpp"
+                "-DIDENTITY_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/build_identity_probe_source.cpp"
                 "-DIDENTITY_DEFINES=NIVALO_IDENTITY_SOURCE=1,${identity}" "-DIDENTITY_COUNT=${count}"
                 "-DPROJECT_SOURCE=${project_source}" "-DLTO=${lto_flag}"
                 "-DMESSAGE=${message}" -P "${CMAKE_CURRENT_SOURCE_DIR}/link_must_fail.cmake")
@@ -417,7 +419,14 @@ if(NOT MSVC)
         "IDENTITY_FILE_WITHOUT_SOURCE=defines this build's identity only with -DNIVALO_IDENTITY_SOURCE=1"
         "IDENTITY_FILE_PRODUCT_UPPERCASE=NIVALO_PRODUCT_ID must be the product's firmware product ID"
         "IDENTITY_FILE_PRODUCT_WITHOUT_VERSION=Set NIVALO_PRODUCT_ID and NIVALO_SECURITY_VERSION"
-        "IDENTITY_FILE_FIRMWARE_VERSION_EMPTY=NIVALO_IOT_FIRMWARE_VERSION must be 1-64 bytes of text")
+        "IDENTITY_FILE_FIRMWARE_VERSION_EMPTY=NIVALO_IOT_FIRMWARE_VERSION must be 1-64 bytes of text"
+        "IDENTITY_FILE_PRODUCTION_IN_STAGING=was rendered for another environment than this build's"
+        "IDENTITY_FILE_STAGING_IN_PRODUCTION=was rendered for another environment than this build's"
+        "IDENTITY_FILE_UNNAMED_IN_PRODUCTION=was rendered for another environment than this build's"
+        "IDENTITY_FILE_ENVIRONMENT_TWO=NIVALO_IDENTITY_ENVIRONMENT_STAGING names the identity's environment"
+        "IDENTITY_FILE_ENVIRONMENT_EXPRESSION=NIVALO_IDENTITY_ENVIRONMENT_STAGING names the identity's environment"
+        "IDENTITY_ENVIRONMENT_PROJECT_WIDE=NIVALO_IDENTITY_ENVIRONMENT_* may come only from src/nivalo_build_identity.cpp"
+        "IDENTITY_FILE_MARKER_PROJECT_WIDE=NIVALO_IDENTITY_TRANSLATION_UNIT is NivaloBuildIdentity.h's own")
     foreach(rejection IN LISTS NIVALO_BUILD_CONFIG_REJECTIONS)
         string(FIND "${rejection}" "=" separator)
         string(SUBSTRING "${rejection}" 0 ${separator} probe)
