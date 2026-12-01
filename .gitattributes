@@ -1,3 +1,5 @@
 * text=auto eol=lf
 # A board pack is pinned by its exact bytes (docs/board-packs.md).
 board-packs/** -text
+# Vendored third-party files are pinned by their exact bytes too (tests/host/third_party).
+tests/host/third_party/** -text
