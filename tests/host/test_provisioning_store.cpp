@@ -1631,6 +1631,14 @@ void guardDescribed()
         require(std::string(guard.describe(text, sizeof(text))) == std::string("unreadable:") + records[index],
                 "a later cause replaced the reported one");
     }
+    // The boot found a record unreadable but the re-probe read them all: a plain "unreadable" (#89 review), never the
+    // log's diagnostic text.
+    {
+        NivaloClaimGuard guard;
+        guard.engage(NivaloClaimGuard::RECORD_UNREADABLE, NULL);
+        const char *described = guard.describe(text, sizeof(text));
+        require(described != NULL && std::string(described) == "unreadable", "an unnamed unreadable record isn't a plain unreadable");
+    }
     const NivaloClaimGuard::Cause causes[] = {NivaloClaimGuard::COMMIT_UNCONFIRMED, NivaloClaimGuard::ERASE_UNVERIFIED,
                                               NivaloClaimGuard::STAGE_UNDISCARDED};
     const char *names[] = {"unconfirmed", "erase-unverified", "stage-undiscarded"};

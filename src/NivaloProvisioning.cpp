@@ -282,7 +282,7 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
         // cause is kept: the re-probe only names the record.
         const bool outOfMemory = _store.readOutOfMemory();
         const char *record = _store.unreadableClaimRecord();
-        holdForUnreadableRecord(record == NULL ? "(it read once more since)" : record, outOfMemory || _store.readOutOfMemory());
+        holdForUnreadableRecord(record, outOfMemory || _store.readOutOfMemory());
         return false;
     }
     switch (start)
@@ -1368,10 +1368,12 @@ void NivaloProvisioning::describeUnreadableRecord(const char *record, bool outOf
                  "storage to read again (no claim, no setup)", record);
 }
 
+// record NULL: the boot found one unreadable, but the re-probe that would name it read every record
+// (#89). The log says so; identify reports a plain "unreadable", never a diagnostic cut short.
 void NivaloProvisioning::holdForUnreadableRecord(const char *record, bool outOfMemory)
 {
     char why[200];
-    describeUnreadableRecord(record, outOfMemory, why, sizeof(why));
+    describeUnreadableRecord(record == NULL ? "(it read once more since)" : record, outOfMemory, why, sizeof(why));
     engageClaimGuard(NivaloClaimGuard::RECORD_UNREADABLE, why, record);
 }
 

@@ -1110,24 +1110,32 @@ authority until such an identity is provisioned.
 
 ## Troubleshooting: a storage fault (the claim guard)
 
-The board stops claiming and connecting when its credential storage can't
-confirm what it holds, because it may hold a claimed identity it can't read.
+The board stops claiming when its credential storage can't confirm what it
+holds, because it may hold a claimed identity it can't read. Found at boot, it
+also stops connecting: no cloud session starts.
 The serial console says so once, starting with `setup stopped:` or `storage:`.
 USB identification then reports `guard`, one of:
 
 - `unreadable:<record>`: a claim record (`active`, `slotA`, `slotB`,
   `pendingV2`, `pending` or `cliStage`) is there but can't be read, or there
-  wasn't memory to read it;
-- `unconfirmed`: a claim's (or a USB provision's) commit switched the slot
-  selector but couldn't read back what it wrote;
+  wasn't memory to read it. A plain `unreadable` means a record failed at boot
+  but read when the board looked again to name it;
+- `unconfirmed`: a claim's (or a USB provision's) commit found the slot
+  selector unreadable before it wrote anything, or switched it but couldn't
+  read back what it wrote;
 - `erase-unverified`: an erase failed or couldn't be verified;
 - `stage-undiscarded`: an interrupted USB provision for another environment's
   broker couldn't be discarded.
 
 What still works: the sketch's `setup()` and `loop()`, its variables, functions
-and local behaviour, and USB identification. What doesn't: the cloud session,
-claiming (the setup Wi-Fi, the setup button, USB claim), USB provisioning and
-setup-code writes.
+and local behaviour, and USB identification. What doesn't: claiming (the setup
+Wi-Fi, the setup button, USB claim), USB provisioning and setup-code writes.
+The cloud session depends on when the fault was found:
+
+- at boot, no cloud session starts;
+- while the board runs (a USB request, the setup button, or a claim attempt
+  finds a record unreadable on a board that is already connected), claiming and
+  setup stop, and the session that is up continues until the next restart.
 
 Recovery:
 
@@ -1136,7 +1144,11 @@ Recovery:
    holds: the claimed identity, or the same pending claim.
 2. **Power-cycle it.** It restarts by itself for this at most once per
    power-on. A store that read again after that waits for a power cycle.
-3. **Erase it** if the fault persists, which means the flash is failing or the
+3. **Free memory** if the console says there wasn't memory to read a record.
+   That fault can hold a board whose flash is healthy: the sketch leaves too
+   little heap. Free memory in the sketch, or power-cycle the board, before you
+   erase anything.
+4. **Erase it** if the fault persists, which means the flash is failing or the
    record is damaged beyond reading. `pio run -e <environment> -t erase`
    erases the whole flash, then install the sketch again and claim the board
    again. A sketch that uses the provisioning API directly can call
