@@ -160,7 +160,9 @@ jobs:
           pio run --project-dir examples/Esp32Only \
             --environment featheresp32 --environment esp32-s3-devkitc-1 --environment esp32-c3-devkitm-1 \
             --environment featheresp32-staging --environment featheresp32-production \
-            --environment esp32-s3-devkitc-1-staging --environment nodemcu-32s
+            --environment esp32-s3-devkitc-1-staging --environment nodemcu-32s \
+            --environment featheresp32-hello-production --environment esp32-s3-devkitc-1-hello-production \
+            --environment esp32-c3-devkitm-1-hello-production
           pio run --project-dir examples/Esp32Only --environment featheresp32-browser-provisioning
           python tests/validate_browser_flash_artifact.py
           pio run --project-dir examples/Esp32Stm32Bridge

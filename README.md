@@ -218,7 +218,9 @@ A standalone sketch on a build profile needs only the global `Nivalo` object.
 The starter template's `src/main.cpp` is this sketch, Hello, and so is
 `examples/Esp32Only/src/main.cpp`, the example's default (`pio run -e
 featheresp32`, or the S3 and C3 kits' environments, with the template's
-profile):
+profile, on staging; `featheresp32-hello-production`,
+`esp32-s3-devkitc-1-hello-production` and `esp32-c3-devkitm-1-hello-production`
+build the same USB-only image for production):
 
 ```cpp
 #include <Nivalo.h>
@@ -234,6 +236,11 @@ where the credentials are: in encrypted NVS, in plain NVS, or not stored
 because the build requires encrypted NVS. In that last case a claim is refused,
 and USB identification still answers. Functions, update hooks, variables,
 readings, events and state follow below.
+
+To move a claimed board between staging and production, erase it first
+(`pio run -e <environment> -t erase`), then upload and claim it again. An
+upload alone keeps the saved credentials, broker and claim receipt, so the
+board keeps connecting to the environment that claimed it.
 
 - **`begin()`** starts `Serial` at 115200 (the CLI's rate) and one FreeRTOS
   task, `nivalo`, with 24 KB of stack, at priority 1 like the Arduino loop
@@ -1763,7 +1770,8 @@ CI is one Linux job for pull requests and pushes to `main`: the host CTest
 suite against the pinned protocol commit (`NIVALO_PROTOCOL_REF`), the claim and
 DAP provenance checks, the Python tooling tests, Arduino Lint (specification),
 and cached PlatformIO builds of the standalone example (Hello on the Feather,
-`featheresp32`, inspected as a USB-only image; the advanced sketch's
+`featheresp32`, and production Hello on the three kits, each inspected as a
+USB-only image; the advanced sketch's
 `featheresp32-production`, inspected with its product identity, and its ESP32-S3
 staging build `esp32-s3-devkitc-1-staging`), of the bridge
 (`featheresp32`) and of the starter template, rendered by
