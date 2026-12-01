@@ -46,7 +46,7 @@ def image_descriptor(
     board: bytes = b"featheresp32",
     fields: bytes | None = None,
 ) -> bytes:
-    """The SDK's image descriptor with extension 1 (src/NivaloImageIdentity.cpp)."""
+    """The SDK's image descriptor with extension 1 (src/NivaloBuildIdentity.h)."""
 
     body = DESCRIPTOR_MAGIC + product.ljust(40, b"\0") + security_version.to_bytes(4, "little")
     head = body + fnv1a(body).to_bytes(4, "little")

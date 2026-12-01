@@ -96,8 +96,11 @@ jobs:
           python scripts/inspect_firmware_image.py "$build/esp32-c3-devkitm-1-hello-production" --chip esp32c3
       - name: Build ESP32-STM32 bridge example
         run: pio run --project-dir examples/Esp32Stm32Bridge --environment featheresp32
-      # Rendered as a user's project would be, with this checkout as the SDK instead of a commit.
-      - name: Build and inspect the starter template (Feather product-bound production, ESP32-S3 and ESP32-C3 USB-only)
+      # Rendered as a user's project would be, with this checkout as the SDK instead of a commit. The USB-only
+      # render's sketch is empty: it never reaches the SDK, and its images must still carry exactly one image
+      # descriptor (src/nivalo_build_identity.cpp keeps it; the inspector counts them), and without that file
+      # the project must not link.
+      - name: Build and inspect the starter template (Feather product-bound production, ESP32-S3 and ESP32-C3 USB-only with an empty sketch)
         run: |
           product_id=00000000-0000-4000-8000-000000000001
           bound="$RUNNER_TEMP/template-bound"
@@ -105,11 +108,23 @@ jobs:
           python scripts/render_template.py --output "$bound" --sdk-path "$GITHUB_WORKSPACE" --board featheresp32 \
             --environment production --product-id "$product_id" --security-version 1 --firmware-version 1.0.0
           python scripts/render_template.py --output "$usb" --sdk-path "$GITHUB_WORKSPACE"
+          printf 'void setup() {}\nvoid loop() {}\n' > "$usb/src/main.cpp"
           pio run --project-dir "$bound"
           pio run --project-dir "$usb" --environment esp32-s3-devkitc-1 --environment esp32-c3-devkitm-1
           python scripts/inspect_firmware_image.py "$bound/.pio/build/featheresp32" --chip esp32 --product-id "$product_id" --security-version 1
           python scripts/inspect_firmware_image.py "$usb/.pio/build/esp32-s3-devkitc-1" --chip esp32s3
           python scripts/inspect_firmware_image.py "$usb/.pio/build/esp32-c3-devkitm-1" --chip esp32c3
+          # Without its identity file (left out by a build_src_filter) the same project must not link:
+          # the template requires nivalo_build_identity (--require-defined), so no image without a descriptor.
+          unlinked="$RUNNER_TEMP/template-unlinked"
+          mkdir -p "$unlinked"
+          cp -r "$usb/platformio.ini" "$usb/nivalo.json" "$usb/src" "$unlinked/"
+          sed -i '/^\[env:esp32-c3-devkitm-1\]$/a build_src_filter = +<main.cpp>' "$unlinked/platformio.ini"
+          if pio run --project-dir "$unlinked" --environment esp32-c3-devkitm-1 > "$RUNNER_TEMP/template-unlinked.log" 2>&1; then
+            echo "::error::a build without src/nivalo_build_identity.cpp linked"; exit 1
+          fi
+          grep -q "nivalo_build_identity' not defined" "$RUNNER_TEMP/template-unlinked.log" ||
+            { tail -40 "$RUNNER_TEMP/template-unlinked.log"; echo "::error::it failed for another reason"; exit 1; }
       # Regenerating the board packs is the slowest step (three more PlatformIO builds), and its result changes only
       # with its inputs. So it runs on every push to main, and elsewhere only when they differ from the base (the pull
       # request's base, or main for a manual run): the packs, the scripts that make, check and render them, their
@@ -124,7 +139,7 @@ jobs:
         run: |
           inputs=(board-packs scripts/board_pack.py scripts/inspect_firmware_image.py scripts/render_template.py
             tests/test_board_pack.py templates/platformio examples/Esp32Only/platformio.ini
-            src/NivaloImageIdentity.cpp src/NivaloBoard.h src/NivaloBuildConfig.h .github/workflows/ci.yml)
+            src/NivaloBuildIdentity.h src/NivaloImageIdentity.cpp src/NivaloBoard.h src/NivaloBuildConfig.h .github/workflows/ci.yml)
           if [ "$GITHUB_REF" = refs/heads/main ]; then
             echo "regenerate=true" >> "$GITHUB_OUTPUT"
             echo "Board packs: main regenerates them on every push."

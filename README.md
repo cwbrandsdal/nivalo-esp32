@@ -35,7 +35,8 @@ src/
   NivaloExecutor.*    the single executor and its journal transitions
   NivaloJournal.*     journal, pending and floor records and their blob encodings
   NivaloOtaPolicy.*   manifest signature, prechecks, image descriptor, reconciliation
-  NivaloImageIdentity.cpp  this image's descriptor: product ID, security version, environment, board profile
+  NivaloBuildIdentity.h  this image's descriptor (product ID, security version, environment, board profile) and version label
+  NivaloImageIdentity.cpp  the running image's identity, read from its descriptor
   NivaloCatalog.*     capability revision, tombstones and refresh packets
   NivaloUplink.*      envelope, availability, ACK, telemetry batch, event, state builders
   NivaloBuildConfig.h, NivaloBoard.h  the build profile: environment, identity, board (checked while building)
@@ -90,9 +91,11 @@ same way (Starter template). Once a release is in the registry, its exact
 
 Everything an image takes from its build rather than from its sketch is one
 **build profile**, set with project-wide `build_flags` so the SDK's own files
-(the image descriptor in `NivaloImageIdentity.cpp`, `NivaloBuildProfile.cpp`)
+(the image descriptor in `NivaloBuildIdentity.h`, `NivaloBuildProfile.cpp`)
 see exactly what the sketch sees. A `#define` in a sketch file changes none of
-it. `src/NivaloBuildConfig.h` resolves the flags and **fails the build** on an
+it. The starter template sets the identity (product ID, security version and
+version label) in one generated file instead (Build identity).
+`src/NivaloBuildConfig.h` resolves the flags and **fails the build** on an
 invalid or conflicting value:
 
 | Flag | Default | Rule |
@@ -100,6 +103,7 @@ invalid or conflicting value:
 | `NIVALO_ENVIRONMENT_STAGING=1` or `NIVALO_ENVIRONMENT_PRODUCTION=1` | staging | One of them. It fixes the API origin (`https://iot-api-staging.nivalo.io` or `https://iot-api.nivalo.io`), the claim URL (origin + `/v1/device-claims/exchange`) and the firmware trust. A `NIVALO_API_ORIGIN` or `NIVALO_DEVICE_CLAIM_URL` flag must name the same. |
 | `NIVALO_PRODUCT_ID=\"<firmware product ID>\"` and `NIVALO_SECURITY_VERSION=<1..2147483647>` | neither: a USB-only image that refuses OTA | Both or neither. The product ID is the product's canonical lowercase firmware product UUID; raise the security version with every release. |
 | `NIVALO_IOT_FIRMWARE_VERSION=\"<label>\"` | `0.0.0-dev` | 1-64 bytes of text, no control characters, no leading or trailing space. Shown in the boot banner and every birth. |
+| `NIVALO_IDENTITY_SOURCE=1` | not set: the identity comes from the flags above | The three flags above come from the project's `src/nivalo_build_identity.cpp` instead, and none of them may be a flag (Build identity). |
 | `NIVALO_IOT_HARDWARE_NAME=\"<name>\"` | the board profile's name | Same text rule. |
 | `NIVALO_ALLOW_PLAINTEXT_NVS=0` or `1` | `0` | `1` stores credentials in plain NVS (Credential storage). |
 | `NIVALO_BOARD_FEATHER_ESP32=1`, `NIVALO_BOARD_S3_DEVKITC_1_N8=1` or `NIVALO_BOARD_C3_DEVKITM_1=1` | none: a generic ESP32-family board | At most one, and only on its own chip and board. |
@@ -176,26 +180,80 @@ policy, setup button) and, for a claimed identity, a `NivaloDeviceConfig` (MQTT
 over TLS, API origin, firmware keys, firmware version, hardware name, status
 pixel) from the profile.
 
+### Build identity
+
+The product ID, the security version and the version label change with every
+release; the rest of the profile stays the same for a board and an environment.
+With `NIVALO_IDENTITY_SOURCE=1` (the starter template sets it) the three come
+from one source file of the project instead of the build flags,
+`src/nivalo_build_identity.cpp`, which the template's renderers write:
+
+```cpp
+#define NIVALO_PRODUCT_ID "<firmware product ID>"
+#define NIVALO_SECURITY_VERSION <1..2147483647>
+#define NIVALO_IOT_FIRMWARE_VERSION "1.2.0"
+#include <NivaloBuildIdentity.h>
+```
+
+`NivaloBuildIdentity.h` checks them by the flags' rules and defines the image
+descriptor and the version label there. No other file sees them, so the build
+flags, and with them the Arduino core's, the libraries' and the SDK's objects,
+stay the same from one release to the next: a build cache (PlatformIO's
+`build_cache_dir`, or the ccache Nivalo Build compiles with) keeps them, and
+only that file compiles again. Without values the file builds an image that
+installs over USB only, as version `0.0.0-dev`.
+
+The template also links with `-Wl,--require-defined=nivalo_build_identity`, a
+symbol the file defines that points to the descriptor. So the descriptor is in
+the image even when the sketch never calls the SDK, and a project that leaves
+the file out of its build (a `build_src_filter`, say) fails to link instead of
+building an image without one.
+
+The environment stays a build flag that every file sees, and the link binds the
+identity to it. The SDK's files ask the identity for the version label and,
+before a claim, for itself, under the name of the environment they were
+compiled for (`nivalo_build_identity_production`, `_staging` or `_developer`).
+The claim check has one definition, in the SDK's `NivaloBuildConfig.cpp`, so a
+sketch file compiled with other flags can't bring its own, and
+`NivaloProvisioning` binds the claim path as well, so a project file that
+defines the check itself doesn't unbind it. The identity's file
+answers only to the environment its descriptor names, and no macro a project
+sets removes the SDK's references. So these fail to link instead of claiming
+through one environment while the descriptor names another:
+
+- an identity compiled for another environment than the SDK, for example with
+  the environment flag in `build_src_flags`;
+- a project with `NIVALO_IDENTITY_SOURCE=1` and no
+  `src/nivalo_build_identity.cpp`;
+- a project with two.
+
+One that still sets an identity flag, or defines one in another file that
+includes the SDK's configuration, fails to compile, and so does the file
+without `NIVALO_IDENTITY_SOURCE=1`. A project without it, such as the examples
+and a project of your own, keeps the identity in its build flags. Either way
+the image descriptor is the same, byte for byte, for the same identity,
+environment, image kind and board profile.
+
 ### Starter template
 
 `templates/platformio/` is the PlatformIO project for the three reference kits:
 `platformio.ini` with one environment per kit, `src/main.cpp` (Hello, the
-two-line sketch of "Starter API"), and `nivalo.json`
+two-line sketch of "Starter API"), `src/nivalo_build_identity.cpp` (Build
+identity: none, a USB-only image), and `nivalo.json`
 (`{"board":"featheresp32","libraries":[]}`), the board and libraries an
 exported project names. It is rendered before it builds: the console's product
-snippet, Nivalo Build and `scripts/render_template.py` replace the three
-`[nivalo]` values and keep the chosen kit's environment. A rendered production
-project for a C3 kit has:
+snippet, Nivalo Build and `scripts/render_template.py` replace the two
+`[nivalo]` values, write the build's identity into
+`src/nivalo_build_identity.cpp` and keep the chosen kit's environment. A
+rendered production project for a C3 kit has:
 
 ```ini
 [nivalo]
 sdk = https://github.com/cwbrandsdal/nivalo-esp32.git#<full commit SHA>
 environment_flag = -DNIVALO_ENVIRONMENT_PRODUCTION=1
-identity_flags =
-    -DNIVALO_PRODUCT_ID=\"<firmware product ID>\"
-    -DNIVALO_SECURITY_VERSION=<positive integer>
-    -DNIVALO_IOT_FIRMWARE_VERSION=\"1.2.0\"
 ```
+
+and the `src/nivalo_build_identity.cpp` above.
 
 ```sh
 python scripts/render_template.py --output my-project --sdk-commit <full commit SHA> \
@@ -226,8 +284,8 @@ produce a USB-only image for its chip that fits both OTA slots
 (`docs/registry-release.md`).
 
 A product-bound render needs `--board`: a firmware identity belongs to one board
-and its wiring. Left empty, `identity_flags` builds an image that installs over
-USB only. Every
+and its wiring. Without `--product-id` and `--security-version`, the render
+builds an image that installs over USB only. Every
 template environment pins Espressif32 7.0.1 (Arduino-ESP32 2.0.17), uses a
 partition table with two OTA slots (on the 4 MB Feather and C3, the core's
 `min_spiffs.csv`: 1,920 KB each, beside a 128 KB SPIFFS the SDK doesn't use; on the S3,
@@ -696,6 +754,9 @@ build_flags =
     -DNIVALO_SECURITY_VERSION=<1..2147483647>
     -DNIVALO_API_ORIGIN=\"https://iot-api.nivalo.io\"
 ```
+
+A project from the starter template sets the product ID and security version
+in `src/nivalo_build_identity.cpp` instead (Build identity).
 
 The `Esp32Only` example's advanced sketch (`src/advanced/main.cpp`) reads
 `NIVALO_API_ORIGIN`; whenever it is set, it must be the environment's origin
