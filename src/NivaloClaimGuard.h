@@ -130,8 +130,13 @@ private:
 //     cost the board its one restart;
 //   - a brown-out: a valid record carries on. One the brown-out lost leaves no restart: a failing
 //     supply is no power-on, and the board can't tell whether it restarted already;
-//   - any other reset (software, watchdog, panic, deep sleep): a valid record carries on, and an
-//     invalid one is a new budget.
+//   - a wake from deep sleep: the same. A sketch that powers RTC slow memory down while it sleeps
+//     loses the record, and every wake would otherwise grant another restart;
+//   - any other reset (software, watchdog, panic): a valid record carries on, and an invalid one is a
+//     new budget.
+// Only as precise as the reset reason: on the ESP32-C3 and ESP32-S3 the ROM reports a chip-level
+// brown-out, and a super watchdog reset, with the power-on code, so there one of them can grant one
+// more recovery restart. The software can't tell them apart.
 struct NivaloGuardRestarts
 {
     uint32_t magic;
@@ -144,6 +149,7 @@ enum class NivaloGuardReset : uint8_t
 {
     POWER_ON,
     BROWNOUT,
+    DEEP_SLEEP,
     OTHER
 };
 
@@ -170,7 +176,8 @@ inline void nivaloGuardRestartsAtBoot(NivaloGuardRestarts &restarts, NivaloGuard
     if (reset == NivaloGuardReset::POWER_ON)
         nivaloGuardRestartsSet(restarts, 0U);
     else if (!nivaloGuardRestartsValid(restarts))
-        nivaloGuardRestartsSet(restarts, reset == NivaloGuardReset::BROWNOUT ? 1U : 0U);
+        nivaloGuardRestartsSet(restarts,
+                               reset == NivaloGuardReset::BROWNOUT || reset == NivaloGuardReset::DEEP_SLEEP ? 1U : 0U);
 }
 
 // Whether the probe restarts now (the gate passes, and this power-on hasn't restarted for the guard

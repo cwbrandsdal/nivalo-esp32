@@ -165,13 +165,15 @@ static IPAddress setupNetworkAddress() { return IPAddress(192, 168, 4, 1); }
 // RTC memory: survives esp_restart(), not a power cycle (NivaloGuardRestarts).
 RTC_NOINIT_ATTR static NivaloGuardRestarts nivaloGuardRestarts;
 
-// Why the chip reset, as the guard's restart budget counts it.
+// Why the chip reset, as the guard's restart budget counts it. On the ESP32-C3 and ESP32-S3 a chip-level
+// brown-out and a super watchdog reset read as ESP_RST_POWERON (NivaloGuardRestarts).
 static NivaloGuardReset guardReset()
 {
     switch (esp_reset_reason())
     {
     case ESP_RST_POWERON: return NivaloGuardReset::POWER_ON;
     case ESP_RST_BROWNOUT: return NivaloGuardReset::BROWNOUT;
+    case ESP_RST_DEEPSLEEP: return NivaloGuardReset::DEEP_SLEEP;
     default: return NivaloGuardReset::OTHER;
     }
 }
@@ -181,6 +183,8 @@ NivaloProvisioning::~NivaloProvisioning() { delete[] _cliLine; }
 
 bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
 {
+    // The probe's budget for this start, settled first, before any allocation or early return (#87).
+    nivaloGuardRestartsAtBoot(nivaloGuardRestarts, guardReset());
     _config = config;
     _log.configure(_config.log);
     // Scheme and host lower-cased once here, so admission, attempts and the claim exchange agree.
@@ -194,8 +198,6 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
         return false;
     }
     if (config.claimUrl != NULL) _config.claimUrl = _claimUrl.c_str();
-    // The probe's budget for this start, settled before anything may engage the guard (#87).
-    nivaloGuardRestartsAtBoot(nivaloGuardRestarts, guardReset());
     _store.setConsole(&_log);
     _cliSerial = _config.enableCliSerial ? (_config.cliSerial == NULL ? &Serial : _config.cliSerial) : NULL;
     if (_cliSerial != NULL && _cliLine == NULL)

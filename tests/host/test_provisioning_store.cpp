@@ -1559,6 +1559,17 @@ void probeRestartsOnce()
     nivaloGuardRestartsAtBoot(cleared, NivaloGuardReset::BROWNOUT);
     require(!nivaloGuardMayRestart(true, cleared), "a brown-out that cleared the record re-armed the budget");
 
+    // A wake from deep sleep likewise: a sketch that powers RTC memory down mustn't earn a restart per wake.
+    NivaloGuardRestarts slept;
+    nivaloGuardRestartsSet(slept, 0U);
+    nivaloGuardRestartsAtBoot(slept, NivaloGuardReset::DEEP_SLEEP);
+    require(nivaloGuardMayRestart(true, slept), "a wake from deep sleep cost the board its restart");
+    nivaloGuardRestartsAtBoot(slept, NivaloGuardReset::DEEP_SLEEP);
+    require(!nivaloGuardMayRestart(true, slept), "a wake from deep sleep gave the board another restart");
+    NivaloGuardRestarts sleptAway = {0U, 0U, 0U};
+    nivaloGuardRestartsAtBoot(sleptAway, NivaloGuardReset::DEEP_SLEEP);
+    require(!nivaloGuardMayRestart(true, sleptAway), "a wake that lost the record re-armed the budget");
+
     // Any other reset with a record that doesn't check starts a budget, as before.
     damaged = restarts;
     damaged.count = 0U;
