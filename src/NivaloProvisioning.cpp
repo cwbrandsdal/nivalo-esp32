@@ -1130,6 +1130,7 @@ void NivaloProvisioning::sendCliResponse(const char *schema, const String &reque
     // Referenced by the reply until it is written (NivaloCliReply.h).
     char macAddress[18];
     char guard[NivaloClaimGuard::DescribeCapacity];
+    char journalId[sizeof(NivaloJournal::deviceId)];
     String hardware;
     if (ok && includeIdentity)
     {
@@ -1155,7 +1156,13 @@ void NivaloProvisioning::sendCliResponse(const char *schema, const String &reque
                                    ? "unknown-environment"
                                    : "none";
             identity.guard = _claimGuard.describe(guard, sizeof(guard));
-            identity.deviceId = _credentials.valid() ? _credentials.deviceId.c_str() : NULL;
+            // The ID a USB provision would be admitted for: the journal's, which admitCliProvision()
+            // compares a request's against, whatever the session (one set aside keeps the journal).
+            // None while USB provisioning is off (a developer fixture's build) or a claim is running.
+            const bool provisionable = _cliProvisioningAllowed && _cliClaimRequestId.length() == 0U &&
+                                       _deviceState.provisionableDeviceId(journalId);
+            _deviceState.end();
+            identity.deviceId = provisionable ? journalId : NULL;
             nivaloCliIdentityMembers(response.as<JsonObject>(), identity);
         }
     }

@@ -481,9 +481,9 @@ void randomLossesWithTheConsole()
 }
 } // namespace
 
-// #48: the identify reply reports the first 8 hex digits of the saved session's device ID only while the
-// session is in use and the claim guard doesn't hold the board; idle replies are as before; every reply,
-// at its longest, is one write within the 256-byte buffer, so it reaches the CLI whole.
+// #48: the identify reply reports the first 8 hex digits of the device ID a USB provision would be admitted
+// for, whatever the session, unless the claim guard holds the board; idle replies are as before; every
+// reply, at its longest, is one write within the 256-byte buffer, so it reaches the CLI whole.
 void identifyReplies()
 {
     const char *deviceId = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
@@ -524,8 +524,11 @@ void identifyReplies()
                 inUse.second.find(deviceId) == std::string::npos,
             "a session's device prefix is missing, or its reply doesn't fit: " + inUse.second);
 
-    // A stored ID that doesn't start like a canonical one: no device member.
-    for (const char *malformed : {"7C9E6679-7425-40de-944b-e07fc1f90ae7", "7c9e667", "7c9e66797425", ""})
+    // An ID that isn't a whole canonical UUID: no device member, even when it starts like one.
+    for (const char *malformed : {"7C9E6679-7425-40de-944b-e07fc1f90ae7", "7c9e667", "7c9e66797425", "", "7c9e6679-invalid",
+                                  "7c9e6679-7425-40DE-944b-e07fc1f90ae7", "7c9e6679-7425-40de-944b-e07fc1f90ae", "7c9e6679-7425-40de-944b-e07fc1f90ae7x",
+                                  "7c9e6679-742540de-944b-e07fc1f90ae7-", "7c9e6679-7425-40de-944b-e07fc1f90ag7",
+                                  "7c9e6679-7425-40de-944b-e07fc1f9-ae7"})
     {
         const std::pair<bool, std::string> odd = reply({"24:6F:28:AB:CD:EF", "esp32-efcdab286f24", "production", "ok", NULL, malformed});
         require(odd.first && odd.second.find("\"device\"") == std::string::npos,
@@ -543,14 +546,21 @@ void identifyReplies()
     require(guardedLongest.first && guardedLongest.second.size() <= NivaloCliReplyWriter::Capacity,
             "the longest guarded reply doesn't fit");
 
-    // A session set aside or none: no device, whatever is stored.
-    for (const char *aside : {"none", "other-environment", "unknown-environment"})
+    // A session set aside (a reflash for another environment) or none (a credential reset): the journal's
+    // ID is still the one provision compares against, so it is reported; none when provision takes none.
+    size_t longestWithDevice = 0U;
+    for (const char *session : {"ok", "none", "other-environment", "unknown-environment"})
     {
-        const std::pair<bool, std::string> set = reply({"24:6F:28:AB:CD:EF", "esp32-efcdab286f24", "production", aside, NULL, deviceId});
-        require(set.first && set.second.find("\"device\"") == std::string::npos,
-                std::string("a session ") + aside + " reported a device");
+        const std::pair<bool, std::string> reported = reply({"24:6F:28:AB:CD:EF", "esp32-efcdab286f24", "production", session, NULL, deviceId});
+        require(reported.first && reported.second.size() <= NivaloCliReplyWriter::Capacity &&
+                    reported.second.find("\"device\":\"7c9e6679\"}") != std::string::npos,
+                std::string("a session ") + session + " didn't report the device: " + reported.second);
+        longestWithDevice = std::max(longestWithDevice, reported.second.size());
+        const std::pair<bool, std::string> none = reply({"24:6F:28:AB:CD:EF", "esp32-efcdab286f24", "production", session, NULL, NULL});
+        require(none.first && none.second.find("\"device\"") == std::string::npos,
+                std::string("a session ") + session + " reported a device provision takes none for");
     }
-    std::cout << "identify reply bytes: idle " << idle.second.size() << ", device " << inUse.second.size()
+    std::cout << "identify reply bytes: idle " << idle.second.size() << ", device " << longestWithDevice
               << ", longest guarded " << guardedLongest.second.size() << "\n";
 }
 

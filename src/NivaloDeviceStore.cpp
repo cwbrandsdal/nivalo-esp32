@@ -270,6 +270,28 @@ NivaloIdentityAdmission NivaloDeviceStore::admitManualCredentials(const char *de
     return admit(deviceId, false);
 }
 
+bool NivaloDeviceStore::provisionableDeviceId(char (&deviceId)[sizeof(NivaloJournal::deviceId)])
+{
+    // admit()'s reads and checks, in its order, for the ID it would keep. The journal's decoder refuses an ID
+    // that isn't a UUID already; it is checked again here, as admit() checks a request's.
+    deviceId[0] = '\0';
+    if (!begin())
+    {
+        return false;
+    }
+    NivaloJournal journal;
+    const NivaloStoreRead journalRead = loadJournal(&journal);
+    uint32_t boot = 0U;
+    const NivaloStoreRead bootRead = loadBoot(&boot);
+    if (journalRead != NIVALO_STORE_OK || bootRead != NIVALO_STORE_OK ||
+        !nivaloIsUuid(journal.deviceId, strnlen(journal.deviceId, sizeof(journal.deviceId))))
+    {
+        return false;
+    }
+    memcpy(deviceId, journal.deviceId, sizeof(deviceId));
+    return true;
+}
+
 NivaloIdentityAdmission NivaloDeviceStore::admitDeveloperFixture(const char *deviceId)
 {
     return admit(deviceId, true);
