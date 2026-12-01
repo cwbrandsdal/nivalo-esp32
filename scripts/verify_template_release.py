@@ -41,30 +41,46 @@ KITS = (("featheresp32", "esp32"), ("esp32-s3-devkitc-1", "esp32s3"), ("esp32-c3
 
 
 def resolved_sdk(project: Path, environment: str) -> dict[str, str]:
-    """The NivaloDevice package PlatformIO installed for environment: its pin and its version."""
+    """The NivaloDevice package PlatformIO installed for environment: its record, version and clone."""
 
     found = []
-    for metadata in (project / ".pio/libdeps" / environment).glob("*/.piopm"):
+    libraries = project / ".pio/libdeps" / environment
+    # A registry package keeps its record in <package>/.piopm; a git one keeps its clone and puts
+    # the record in <package>/.git/.piopm.
+    for metadata in [*libraries.glob("*/.piopm"), *libraries.glob("*/.git/.piopm")]:
         package = json.loads(metadata.read_text(encoding="utf-8"))
-        if package.get("name") == "NivaloDevice":
-            manifest = json.loads((metadata.parent / "library.json").read_text(encoding="utf-8"))
-            found.append(
-                {
-                    "uri": package.get("spec", {}).get("uri") or "",
-                    "installed": package.get("version") or "",
-                    "version": manifest.get("version") or "",
-                }
-            )
+        if package.get("name") != "NivaloDevice":
+            continue
+        directory = metadata.parent.parent if metadata.parent.name == ".git" else metadata.parent
+        manifest = json.loads((directory / "library.json").read_text(encoding="utf-8"))
+        clone = directory / ".git"
+        found.append(
+            {
+                "uri": package.get("spec", {}).get("uri") or "",
+                "installed": package.get("version") or "",
+                "version": manifest.get("version") or "",
+                "head": git(directory, "rev-parse", "HEAD") if clone.is_dir() else "",
+                "changes": git(directory, "status", "--porcelain", "--untracked-files=no") if clone.is_dir() else "",
+            }
+        )
     if len(found) != 1:
         raise ValueError(f"{environment}: expected one NivaloDevice package, found {len(found)}")
     return found[0]
 
 
+def git(directory: Path, *arguments: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(directory), *arguments], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
 def check_resolution(sdk: dict[str, str], commit: str, version: str, environment: str) -> None:
     # PlatformIO records a git package's source as git+<url>#<ref> and its version as
-    # <library.json version>+sha.<short commit>.
-    if sdk["uri"] not in (f"git+{REPOSITORY}#{commit}", f"{REPOSITORY}#{commit}"):
+    # <library.json version>+sha.<short commit>; the clone it built must be at that commit, unchanged.
+    if sdk["uri"] != f"git+{REPOSITORY}#{commit}":
         raise ValueError(f"{environment}: the SDK came from {sdk['uri']!r}, not {REPOSITORY}#{commit}")
+    if sdk["head"] != commit or sdk["changes"]:
+        raise ValueError(f"{environment}: the SDK's clone is at {sdk['head'] or 'no commit'}, not {commit} unchanged")
     if sdk["version"] != version:
         raise ValueError(f"{environment}: the SDK's library.json says {sdk['version']}, not {version}")
     if not sdk["installed"].startswith(f"{version}+sha.") or not commit.startswith(sdk["installed"].split("+sha.", 1)[1]):
