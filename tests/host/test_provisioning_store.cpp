@@ -284,12 +284,17 @@ struct GateReadsAside
         setNativeReadsAside(mark);
         return readable;
     }
-    // The native check of a stage Preferences read as its default (#87).
+    // The native check of a stage Preferences read as its default (#87): set aside only when NVS holds no
+    // stage, or its tombstone, so a native read of a stage that reads differs from main and fails.
     NivaloStoreRead loadCliStaged()
     {
+        const std::map<std::string, FakeNvs::Entry>::const_iterator stage = nvs().entries.find(std::string(Space) + "/cliStage");
+        const bool defaulted = stage == nvs().entries.end() ||
+                               (stage->second.isText && std::string(stage->second.bytes.begin(), stage->second.bytes.end()) ==
+                                                            std::string(NivaloCliStageTombstone, sizeof(NivaloCliStageTombstone)));
         const size_t mark = nvs().calls.size();
         const NivaloStoreRead read = device.loadCliStaged();
-        setNativeReadsAside(mark);
+        if (defaulted) setNativeReadsAside(mark);
         return read;
     }
     bool finishCliStage() { return device.finishCliStage(); }
@@ -1150,6 +1155,13 @@ void foreignCliStage()
                 nivaloStageAdmissionHoldsGuard(NIVALO_CLI_STAGE_UNREADABLE),
             "an unreadable stage passed admission as no stage");
     nvs().unreadable.clear();
+
+    // #94 review: NVS read the stage, but Preferences couldn't allocate its copy (an empty, invalid
+    // String). Unread, for want of memory: never taken for no stage.
+    PreferencesModel::copiesBeforeFailure() = 0;
+    require(nivaloAdmitCliStage(store, "production") == NIVALO_CLI_STAGE_UNREADABLE && store.readOutOfMemory(),
+            "a stage whose copy couldn't be allocated passed admission as no stage");
+    PreferencesModel::copiesBeforeFailure() = -1;
 }
 
 // Issue #44: with the selector there but unreadable when a commit reads it, commit() writes no

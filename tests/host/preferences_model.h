@@ -73,7 +73,24 @@ public:
             errors()++;
             return String(defaultValue);
         }
+        // As on the device, a copy that cannot be allocated after a good read: an empty, invalid String.
+        int &remaining = copiesBeforeFailure();
+        if (remaining == 0)
+        {
+            remaining = -1;
+            String lost;
+            lost.invalidate();
+            return lost;
+        }
+        if (remaining > 0) --remaining;
         return String(buf.data());
+    }
+    // Tests make a later getString() copy fail: copiesBeforeFailure() successful reads first, then one
+    // whose copy fails; -1 never fails.
+    static int &copiesBeforeFailure()
+    {
+        static int count = -1;
+        return count;
     }
     size_t getString(const char *key, char *value, const size_t maxLen)
     {

@@ -401,19 +401,27 @@ public:
     // The USB provisioning stage: OK with one; MISSING without (absent, its tombstone, or text that is
     // no stage, which is ignored and kept as before); UNREADABLE when it is there but its read failed,
     // or its parse ran out of memory (#87), never taken for no stage. Preferences reads a failed read as
-    // its default, so only a read that gave the tombstone is checked natively: a stage that reads makes
-    // main's calls.
+    // its default, and gives an empty, invalid String when it read the stage but couldn't allocate its
+    // copy. So only a read that gave the tombstone, or nothing, is checked natively: a stage that reads
+    // makes main's calls. Only a native NOT_FOUND is no stage there.
     NivaloStoreRead loadCliStaged(NivaloRuntimeCredentials &credentials)
     {
         _cliStageUnparsed = false;
         _readOutOfMemory = false;
         if (!_opened) return NIVALO_STORE_MISSING;
         String value = _preferences.getString("cliStage", NivaloCliStageTombstone);
-        if (value == NivaloCliStageTombstone)
+        const bool copyLost = value.length() == 0U || value.c_str() == NULL;
+        if (copyLost || value == NivaloCliStageTombstone)
         {
             const NivaloStoreRead read = nivaloReadNvsString("nivalo-prov", "cliStage", value, &_readOutOfMemory);
             if (read == NIVALO_STORE_UNREADABLE) return NIVALO_STORE_UNREADABLE;
             if (read == NIVALO_STORE_MISSING || value == NivaloCliStageTombstone) return NIVALO_STORE_MISSING;
+            // Preferences read text it couldn't copy: memory, not storage. Unread, never taken for none.
+            if (copyLost && value.length() > 0U)
+            {
+                _readOutOfMemory = true;
+                return NIVALO_STORE_UNREADABLE;
+            }
         }
         bool outOfMemory = false;
         if (NivaloCredentialRecords::parseCredentials(value, credentials, &outOfMemory)) return NIVALO_STORE_OK;
