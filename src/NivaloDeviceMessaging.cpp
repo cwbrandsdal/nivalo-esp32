@@ -315,6 +315,16 @@ size_t NivaloDevice::publishRuntimeTelemetry()
     return flushTelemetry();
 }
 
+bool NivaloDevice::publishUplink(NivaloUplinkKind kind, const char *payload, size_t length)
+{
+    // True only once MQTT took the whole message: the caller keeps it until then. The reporter
+    // admitted it within the message limits (nivaloUplinkFits()), so the envelope always builds.
+    const char *topic = kind == NIVALO_UPLINK_EVENT   ? _topics.events()
+                        : kind == NIVALO_UPLINK_STATE ? _topics.state()
+                                                      : _topics.telemetry();
+    return payload != NULL && length > 0U && publishEnvelope(topic, payload, length, NULL, NULL, false);
+}
+
 // --- Events and state ----------------------------------------------------------------------------
 
 size_t NivaloDevice::publish(const char *eventName, const char *eventData)

@@ -91,6 +91,15 @@ class NivaloClass {
 public:
     /// Register before begin. False means the definition was refused.
     bool function(const char *name, NivaloHandler handler, NivaloFunctionOptions options = {});
+    /// Register a live sketch-owned lvalue of static lifetime. Unit is optional.
+    bool variable(const char *name, bool &value, const char *unit = nullptr);
+    bool variable(const char *name, int &value, const char *unit = nullptr);
+    bool variable(const char *name, unsigned int &value, const char *unit = nullptr);
+    bool variable(const char *name, long &value, const char *unit = nullptr);
+    bool variable(const char *name, unsigned long &value, const char *unit = nullptr);
+    bool variable(const char *name, float &value, const char *unit = nullptr);
+    bool variable(const char *name, double &value, const char *unit = nullptr);
+    bool variable(const char *name, String &value, const char *unit = nullptr);
 
     /// Start the service. True means started locally. Setup or connection may still be pending.
     bool begin();
@@ -105,6 +114,26 @@ public:
     uint32_t functionToken() const;
     /// From the sketch loop, enqueue this pending invocation's terminal reply once.
     bool complete(uint32_t token, NivaloReply reply);
+
+    // Reporting (README "Reporting"). Each returns local admission: true means queued (for
+    // reportChanges(), also: nothing changed); false means refused at once (an invalid value, a
+    // message over the protocol's limits, no usable session, or a full queue). Values are copied
+    // before the call returns. A queued message is sent once MQTT takes it. After a refused
+    // reportChanges(), the latest changed values follow by themselves once possible, until the
+    // device's identity changes.
+    /// Snapshot registered values and offer only first or changed readings.
+    bool reportChanges();
+    /// Record a deliberate numeric reading or literal raw text.
+    bool telemetry(const char *name, double value, const char *unit = nullptr);
+    bool telemetryRaw(const char *name, const char *raw, const char *unit = nullptr);
+    /// Publish an event. Strict JSON data is structured. Other text is raw.
+    bool publish(const char *name, const char *data = nullptr, const char *severity = "info");
+    /// Record one named state observation. valueJson is one strict JSON value.
+    bool state(const char *name, const char *valueJson);
+    /// Local serial diagnostic, zero usage units.
+    void log(const char *text);
+    /// Send literal text to the web console as one billable event.
+    bool logToConsole(const char *text, const char *severity = "info");
 
     // Use the global Nivalo.
     constexpr explicit NivaloClass(const NivaloFacadeKey &) {}

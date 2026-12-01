@@ -206,9 +206,8 @@ access point), comes online, reconnects and reports its health in the free
 availability heartbeat. It sends no billed messages. The console banner says
 where the credentials are: in encrypted NVS, in plain NVS, or not stored
 because the build requires encrypted NVS. In that last case a claim is refused,
-and USB identification still answers. Variables, readings, events and OTA
-hooks are not in `Nivalo.h` yet. A sketch that needs them uses `NivaloDevice`
-directly.
+and USB identification still answers. Functions, update hooks, variables,
+readings, events and state follow below.
 
 - **`begin()`** starts `Serial` at 115200 (the CLI's rate) and one FreeRTOS
   task, `nivalo`, with 24 KB of stack, at priority 1 like the Arduino loop
@@ -216,10 +215,11 @@ directly.
   with the build profile (`nivaloApplyBuildProfile()`), and the console reports
   what they do. `begin()` returns at once. `true` means the task runs, even
   while the board is unclaimed or offline. A second `begin()` returns `true`
-  and starts nothing. `false` means that the service (about 31 KB) or its
-  task's stack did not fit in the heap. Nothing was started then, and
-  `begin()` can be called again. Until `begin()` the starter API takes no
-  memory and starts no task.
+  and starts nothing. `false` means that the service (about 31 KB), its task's
+  stack or, when variables are registered, the reporting queue (about 16 KB)
+  did not fit in the heap. Nothing was started then, and `begin()` can be
+  called again. Until `begin()` the starter API takes no memory and starts no
+  task.
 - **Resource failures at boot restart the board.** That's an acceptable
   recovery for an IoT device, so the SDK doesn't second-guess Arduino-ESP32's
   drivers. `Serial.begin()` runs once, the ordinary way. An allocation that
@@ -228,8 +228,9 @@ directly.
   the service task, about a second after a console line says so. The SDK
   avoids hangs with a generous watchdog, and it never corrupts or crosses a
   device identity.
-- **`loop()`** runs at most one function handler (see Functions) and
-  otherwise returns at once. Call it on every pass of the sketch's `loop()`.
+- **`loop()`** runs at most one function handler (see Functions) and the
+  reporting's own bounded work (see Reporting), and otherwise returns at once.
+  Call it on every pass of the sketch's `loop()`.
   The sketch's task never waits for the network, the USB host, flash or the
   service.
 - **`connected()`** is what the service saw on its last pass: a confirmed MQTT
@@ -280,6 +281,8 @@ On each pass the service does the following:
    stored credentials back and finishes or retries an unfinished transaction.
    A Wi-Fi change keeps the identity and the session.
 4. It loops the device and publishes `connected()`.
+5. It publishes what the sketch queued (see Reporting) and prints its `log()`
+   lines.
 
 Then it sleeps until the next tick (1 ms), so the idle task runs. On the
 single-core C3 the sketch's task also runs in between. While both tasks have
@@ -481,6 +484,126 @@ sketch's own timers keep running throughout. The template's board profiles
 leave the SDK's status LED and status pixel off. On a standalone board the
 update touches no pin: only a secondary MCU's programming pins are ever
 configured, and only in bridge builds.
+
+### Reporting
+
+Variables, readings, events and state, from the sketch's task. A button
+counts its presses, and the chip reports its temperature once a minute:
+
+```cpp
+#include <Nivalo.h>
+
+constexpr int buttonPin = 5;  // a push button to GND
+int presses = 0;
+String mode = "idle";
+
+bool pressed = false;
+uint32_t changedAtMs = 0;
+uint32_t sampledAtMs = 0;
+
+void setup() {
+    pinMode(buttonPin, INPUT_PULLUP);
+    Nivalo.variable("presses", presses);
+    Nivalo.variable("mode", mode);
+    Nivalo.begin();
+    Nivalo.reportChanges();  // the first values, sent once the board is online
+}
+
+void loop() {
+    Nivalo.loop();
+    const uint32_t now = millis();
+
+    // A debounced press: one event, a state transition and the changed variables.
+    const bool down = digitalRead(buttonPin) == LOW;
+    if (down != pressed && now - changedAtMs >= 50) {
+        pressed = down;
+        changedAtMs = now;
+        if (down) {
+            presses++;
+            mode = presses % 2 ? "manual" : "idle";
+            Nivalo.publish("buttonPressed");
+            Nivalo.state("mode", presses % 2 ? R"("manual")" : R"("idle")");
+            Nivalo.reportChanges();
+            Nivalo.log("button pressed");
+        }
+    }
+
+    // One deliberate reading a minute.
+    if (now - sampledAtMs >= 60000) {
+        sampledAtMs = now;
+        Nivalo.telemetry("chipTemperature", temperatureRead(), "C");
+    }
+}
+```
+
+- **Variables.** `Nivalo.variable(name, value, unit)` before `begin()`
+  registers a variable of the sketch that lives as long as the sketch: `bool`,
+  `int`, `unsigned int`, `long`, `unsigned long`, `float`, `double` or
+  `String`. The name is unique ignoring case, there are at most 12, and a unit
+  is 1-32 bytes of text. Registering puts the definition in the catalog and
+  sends no value, so the console shows the variable before its first reading.
+  A refused registration stops `begin()`, as a refused function does. Only the
+  sketch's task reads the variable.
+- **`reportChanges()`** reads every variable now and sends the first value of
+  each, then only the values that changed since they were last queued. They go
+  as one sample stamped with the call's time, in messages of their own (more
+  than one only when the values need it). An unchanged value sends nothing.
+  Each value is compared by a SHA-256 digest of its wire text (a number's exact
+  decimal text), and the variables are read in place: a snapshot copies no
+  `String` and allocates nothing. A value with nothing to send is skipped: a
+  number that is not finite, text over 512 bytes or not UTF-8, or a `String`
+  without a buffer (moved from, or an allocation that failed). `bool` goes as
+  the text `true` or `false`. `false` means it was refused
+  (offline, or the queue full); the latest changed values then follow by
+  themselves 1-30 s after it becomes possible, until the identity changes. So
+  a call in `setup()` sends the values once the board is first online. A value
+  is the one compared against only once it has been queued, so a refusal never
+  hides a change. Text that does not fit a message even alone (it escapes past
+  the byte limit) is never sent, and `reportChanges()` returns `false`.
+- **`telemetry()` and `telemetryRaw()`** record one reading, repeats included,
+  stamped with the trusted clock at the call. Readings of the same millisecond
+  share a sample. They go as one message at 8 samples, 24 readings or the byte
+  limit, or 5 s after the first. A refused reading leaves the pending ones as
+  they were. A snapshot sends pending readings first, in a message of their
+  own.
+- **`publish(name, data, severity)`** sends an event. `data` that is JSON
+  becomes the event's data, other text its literal `raw` text (at most 1024
+  bytes). JSON over the protocol's limits (too deep, or more than 192 values in
+  the whole message) is refused, never sent as text instead. Severity is
+  `debug`, `info`, `warning`, `error` or `critical`.
+- **`state(name, valueJson)`** records one state observation, `state.<name>`
+  in Activity. `valueJson` is one strict JSON value, such as `"\"auto\""`.
+- **`log(text)`** prints `sketch: <text>` on the serial console, cut at a
+  character to 120 bytes, and sends nothing. Control characters print as `?`,
+  so a line never breaks the CLI's framing. Four lines wait for the service;
+  more are dropped.
+- **`logToConsole(text, severity)`** sends event `log` with the text as literal
+  `raw`, whatever it looks like (`42`, `null`). It's billed like any event.
+
+Each helper reports local admission and copies what it needs before it
+returns. `true` means queued (for `reportChanges()`, also: nothing changed).
+`false` means refused at once: an invalid name, unit or value, a message over
+the protocol's limits (checked whole, envelope included), no session (offline,
+or before `begin()`), or a full queue. Only a refused snapshot is retried. Up
+to four messages wait in RAM, and the service publishes them in order on its
+next pass while the session is online (with a valid clock). A message leaves
+the queue only once MQTT has taken it: a write that fails, or a session that
+drops, keeps it first in line for the next pass. A new device start (an
+identity) drops what an earlier one queued, and its first `reportChanges()`
+offers every variable again. Nothing is kept across a restart.
+
+The queue and the batch being built take about 16 KB of heap, in one block,
+made only when reporting is used: by `begin()` when variables are registered,
+otherwise by the first reporting call (one that can't get it returns `false`,
+and a later call tries again). Nothing else in reporting allocates. A sketch
+that only logs, or uses functions alone, never makes it. The service prints at
+most four `log()` lines per pass, so continuous logging never holds up its
+protocol work.
+
+Usage per organization and UTC month is `ceil(readings / 16) + events + state
+observations`. Heartbeats, definitions and command ACKs are free, so an idle
+sketch costs nothing. Debounce inputs, sample slowly, and report variables with
+`reportChanges()` after transitions rather than on every pass.
 
 ## Configuration
 

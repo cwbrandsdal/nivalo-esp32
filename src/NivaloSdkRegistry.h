@@ -91,6 +91,9 @@ public:
     bool addSketchFunction(const char *name, NivaloSketchAdapter adapter, NivaloSketchHandler handler,
                            const NivaloFunctionMetadata &metadata);
     bool addVariable(const char *name, void *reference, NivaloVariableType type, const char *unit);
+    // The same rules, for the catalog only (the starter API's: only the sketch's task reads the
+    // sketch's variables, NivaloReporter.h). It has no value here: readVariable() is false for it.
+    bool addVariableDefinition(const char *name, NivaloVariableType type, const char *unit);
     // After the catalog is published, registrations are refused so the reported catalog and its
     // revision stay consistent for the whole run.
     void seal() { _sealed = true; }
@@ -104,6 +107,11 @@ public:
     // The variable's current value: a number (formatted as an exact decimal), a boolean as raw
     // "true"/"false", or a string as raw text.
     bool readVariable(size_t index, double *number, String *raw) const;
+    // The same value read in place, copying nothing (only on the task that owns the variables): a
+    // number in *number, or text in *text and *length ("true"/"false" for a bool, a String's own
+    // bytes, valid until the variable changes). False when there is none now: a definition without
+    // a reference, or a String without a buffer (moved from, or an allocation that failed).
+    bool viewVariable(size_t index, double *number, const char **text, size_t *length) const;
     const char *variableDataType(size_t index) const;
 
     size_t capabilityCount() const override { return _variableCount + _functionCount; }
@@ -113,6 +121,7 @@ public:
 
 private:
     bool nameTaken(NivaloCapabilityKind kind, const char *name) const;
+    bool addVariableEntry(const char *name, void *reference, NivaloVariableType type, const char *unit);
     bool add(const char *name, NivaloFunctionHandler handler, NivaloSketchAdapter adapter, NivaloSketchHandler sketchHandler,
              const NivaloFunctionMetadata &metadata);
     NivaloRegisteredFunction _functions[NIVALO_MAX_REGISTERED_FUNCTIONS];

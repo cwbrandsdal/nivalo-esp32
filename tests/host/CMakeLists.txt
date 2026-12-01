@@ -207,6 +207,20 @@ target_compile_definitions(nivalo_handoff_tests PRIVATE NIVALO_PROTOCOL_DIR="${N
 nivalo_warnings(nivalo_handoff_tests)
 add_test(NAME nivalo_handoff_tests COMMAND nivalo_handoff_tests)
 
+# The starter API's reporting (NivaloReporter) on the real registry, uplink builders and mailbox:
+# what the sketch admits is copied, published once and in order on its own identity, and never lost
+# to a full outbox, a batch limit or a refused snapshot; also on two real threads.
+add_executable(nivalo_reporter_tests
+    test_reporter.cpp
+    ../../src/NivaloReporter.cpp
+    ../../src/NivaloSdkRegistry.cpp
+)
+target_include_directories(nivalo_reporter_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
+target_link_libraries(nivalo_reporter_tests PRIVATE nivalo_v11 Threads::Threads)
+target_compile_definitions(nivalo_reporter_tests PRIVATE NIVALO_PROTOCOL_DIR="${NIVALO_PROTOCOL_DIR}")
+nivalo_warnings(nivalo_reporter_tests)
+add_test(NAME nivalo_reporter_tests COMMAND nivalo_reporter_tests)
+
 # The serial console and CLI replies on one shared, backpressured port: whole console lines only,
 # nothing of the console's once a CLI request starts; random interleavings.
 add_executable(nivalo_console_cli_tests test_console_cli.cpp)

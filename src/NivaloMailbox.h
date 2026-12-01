@@ -42,6 +42,16 @@ public:
                Capacity;
     }
 
+    // The posting task only, for a large record built in place: the next free slot (NULL when full),
+    // which commit() then publishes. Nothing else writes that slot until the taker frees it again.
+    Record *reserve()
+    {
+        const uint32_t posted = _posted.load(std::memory_order_relaxed);
+        if (static_cast<uint32_t>(posted - _taken.load(std::memory_order_acquire)) >= Capacity) return nullptr;
+        return &_slots[posted % Capacity];
+    }
+    void commit() { _posted.store(_posted.load(std::memory_order_relaxed) + 1U, std::memory_order_release); }
+
     // The posting task only.
     bool post(const Record &record)
     {
@@ -60,6 +70,20 @@ public:
         record = _slots[taken % Capacity];
         _taken.store(taken + 1U, std::memory_order_release);
         return true;
+    }
+
+    // The taking task only, for a large record read in place: the oldest record (NULL when empty),
+    // which stays put until pop() frees it.
+    const Record *front() const
+    {
+        const uint32_t taken = _taken.load(std::memory_order_relaxed);
+        if (_posted.load(std::memory_order_acquire) == taken) return nullptr;
+        return &_slots[taken % Capacity];
+    }
+    void pop()
+    {
+        const uint32_t taken = _taken.load(std::memory_order_relaxed);
+        if (_posted.load(std::memory_order_acquire) != taken) _taken.store(taken + 1U, std::memory_order_release);
     }
 
     // The taking task only: drops every record posted before this call.
