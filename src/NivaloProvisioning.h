@@ -14,7 +14,9 @@
 #include "NivaloConsole.h"
 #include "NivaloCredentials.h"
 #include "NivaloDeviceStore.h"
+#include "NivaloProvisioningBoot.h"
 #include "NivaloProvisioningStoreCore.h"
+#include "NivaloSessionEnvironment.h"
 
 enum NivaloProvisioningState
 {
@@ -111,6 +113,10 @@ public:
     const char *lastError() const { return _lastError.c_str(); }
     // Whether credentials are stored in encrypted NVS (false on plain NVS).
     bool storageProtected() const { return _store.storageProtected(); }
+    // Whether begin() found a stored session this release build does not use, because it belongs to
+    // the other environment or to none it can tell (NivaloSessionEnvironment.h). The session is
+    // kept, unused, until a claim replaces it or the board is erased.
+    NivaloSessionEnvironment::Decision storedSession() const { return _storedSession; }
     // USB provisioning wrote, or tried to write, the stored credentials since begin(), finished or
     // not. The stored ones may then differ from credentials() until a restart, which finishes or
     // retries an unfinished one (its stage is the recovery marker).
@@ -180,6 +186,12 @@ private:
     bool createPendingAttempt(const String &claimCode, const String &ssid, const String &wifiPassword);
     // claimUrl is a claim service this build may use (NivaloBuild::claimUrlAllowed()); says why not.
     bool claimServiceAllowed();
+    // At begin(): a stored session of another environment (or of none) is set aside, unused and
+    // not deleted, and said once; the start then continues as for an unclaimed board.
+    NivaloProvisioningBoot::Start admitStoredSession(NivaloProvisioningBoot::Start start);
+    // Credentials about to be stored: stamped with this build's environment, and refused when
+    // their broker is another environment's (a release build only).
+    bool stampEnvironment(NivaloRuntimeCredentials &credentials, const char *source);
     String hardwareId() const;
     String accessPointName() const;
     void setError(const char *message);
@@ -230,6 +242,7 @@ private:
     unsigned long _cliRestartAt = 0U;
     bool _cliProvisioningAllowed = false;
     bool _storedCredentialsChanged = false;
+    NivaloSessionEnvironment::Decision _storedSession = NivaloSessionEnvironment::USE;
     bool (*_identityGate)(void *context) = NULL;
     void *_identityGateContext = NULL;
     // A provision request the identity gate holds back, validated, with its ID (holdCliProvision()).

@@ -833,9 +833,82 @@ void manualProvisionFields()
         require(!parsed, "copy " + std::to_string(failing) + " failed and the request was accepted");
     }
 }
+// Before boot recovery, a staging or production build discards an interrupted USB provision for a
+// broker it must not use (nivaloAdmitCliStage()), so recovery never commits it: the saved session
+// stays as it is. Its own environment's stage is still finished, a stage that cannot be discarded
+// stops the start, and a developer build reads nothing (its boot is main's, checked above).
+void foreignCliStage()
+{
+    const std::string active = text(credentials<NivaloRuntimeCredentials>(Id, "office", 'p'));
+    NivaloRuntimeCredentials staging = credentials<NivaloRuntimeCredentials>(Id, "usb-wifi", 'q', false, 8884U);
+    staging.mqttHost = "mqtt-staging.nivalo.io";
+    staging.environment = "staging";
+    NivaloRuntimeCredentials production = credentials<NivaloRuntimeCredentials>(Id, "usb-wifi", 'q');
+    production.environment = "production";
+    NivaloRuntimeCredentials unrelated = production;
+    unrelated.mqttHost = "broker.example.com";
+    const std::string stagingStage = text(staging), productionStage = text(production), unrelatedStage = text(unrelated);
+    struct Case
+    {
+        const char *name;
+        const char *build;
+        const std::string *stage;
+        const char *writeFails;
+        NivaloCliStageAdmission admission;
+        NivaloProvisioningBoot::Start start;
+        const char *ssid;
+    };
+    const Case cases[] = {
+        {"a staging stage on production", "production", &stagingStage, NULL, NIVALO_CLI_STAGE_DISCARDED,
+         NivaloProvisioningBoot::SAVED_CREDENTIALS, "office"},
+        {"a production stage on staging", "staging", &productionStage, NULL, NIVALO_CLI_STAGE_DISCARDED,
+         NivaloProvisioningBoot::SAVED_CREDENTIALS, "office"},
+        {"an unrelated broker's stage on production", "production", &unrelatedStage, NULL, NIVALO_CLI_STAGE_DISCARDED,
+         NivaloProvisioningBoot::SAVED_CREDENTIALS, "office"},
+        {"production's own stage", "production", &productionStage, NULL, NIVALO_CLI_STAGE_NONE_OR_KEPT,
+         NivaloProvisioningBoot::USB_RECOVERED, "usb-wifi"},
+        {"a developer build", NULL, &stagingStage, NULL, NIVALO_CLI_STAGE_NONE_OR_KEPT,
+         NivaloProvisioningBoot::USB_RECOVERED, "usb-wifi"},
+    };
+    for (const Case &c : cases)
+    {
+        prepare(State{c.name, "A", active.c_str(), NULL, NULL, c.stage->c_str(), STATE_OF_ID, NULL, NULL, c.writeFails});
+        Store store;
+        store.usePendingClaimKeys(NivaloPendingClaimKey, NivaloOlderPendingClaimKey);
+        require(store.begin(true), "the device's store did not open");
+        nvs().calls.clear();
+        const NivaloCliStageAdmission admission = nivaloAdmitCliStage(store, c.build);
+        require(admission == c.admission, std::string(c.name) + ": wrong stage admission");
+        if (c.build == NULL) require(nvs().calls.empty(), std::string(c.name) + ": the admission touched NVS");
+        NivaloDeviceStore deviceState;
+        NivaloRuntimeCredentials saved;
+        NivaloPendingClaimAttempt attempt;
+        NivaloBootOperations<Store> operations = {store, deviceState, saved, attempt, NivaloRuntimeCredentials(), ClaimUrl, false};
+        const NivaloProvisioningBoot::Start start =
+            NivaloProvisioningBoot::admitPendingClaim(NivaloProvisioningBoot::decide(operations), operations);
+        require(start == c.start && saved.wifiSsid == c.ssid, std::string(c.name) + ": wrong start or saved session");
+        if (admission == NIVALO_CLI_STAGE_DISCARDED)
+            require(saved.mqttHost == "mqtt.nivalo.io" && saved.mqttPort == 8883U,
+                    std::string(c.name) + ": the active credentials changed");
+    }
+
+    // A foreign stage that cannot be discarded stops the start before recovery could commit it.
+    prepare(State{"undiscardable", "A", active.c_str(), NULL, NULL, stagingStage.c_str(), STATE_OF_ID, NULL, NULL,
+                  "nivalo-prov/cliStage"});
+    Store store;
+    store.usePendingClaimKeys(NivaloPendingClaimKey, NivaloOlderPendingClaimKey);
+    require(store.begin(true), "the device's store did not open");
+    require(nivaloAdmitCliStage(store, "production") == NIVALO_CLI_STAGE_DISCARD_FAILED,
+            "a foreign stage that could not be discarded was not reported");
+    NivaloRuntimeCredentials left;
+    require(store.loadCliStaged(left) && left.mqttHost == "mqtt-staging.nivalo.io",
+            "the undiscarded stage is not left as it was");
+}
+
 int main()
 {
     sameAsMain();
+    foreignCliStage();
     setupCodeSameAsMain();
     consoleUrls();
     pendingClaimService();

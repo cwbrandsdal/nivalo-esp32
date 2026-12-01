@@ -111,6 +111,18 @@ bool NivaloConnection::configure(const char *host, uint16_t port, const char *cl
                                  NivaloWillBuilder willBuilder, void *willContext)
 {
     _willBuilder = NULL;
+    // Whoever configures the connection (NivaloDevice, or a sketch calling this directly), a
+    // staging or production build sends its username and password only to its own environment's
+    // broker. A developer build is not restricted.
+    _endpointRefused =
+        !NivaloSessionEnvironment::brokerAllowed(NivaloSessionEnvironment::buildEnvironment(), host, port);
+    if (_endpointRefused)
+    {
+#ifdef log_e
+        log_e("Nivalo: MQTT broker refused: not this staging or production build's broker endpoint");
+#endif
+        return false;
+    }
     if (!copied(_host, host) || !copied(_clientId, clientId) || !copied(_username, username) ||
         !copied(_password, password) || !copied(_commandsFilter, commandsFilter) || !copied(_otaFilter, otaFilter) ||
         !copied(_availabilityTopic, availabilityTopic))

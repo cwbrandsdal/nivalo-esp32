@@ -43,6 +43,7 @@ String serializeCredentials(const NivaloRuntimeCredentials &c)
     doc["mqttPassword"] = c.mqttPassword; doc["mqttCaCertificate"] = c.mqttCaCertificate;
     doc["devicePrivateKeyPem"] = c.devicePrivateKeyPem;
     if (c.claimCodeSha256.length() > 0U) doc["claimCodeSha256"] = c.claimCodeSha256;
+    if (c.environment.length() > 0U) doc["environment"] = c.environment;
     String output; serializeJson(doc, output); return output;
 }
 
@@ -56,6 +57,7 @@ bool parseCredentials(const String &json, NivaloRuntimeCredentials &c)
     c.mqttPassword = doc["mqttPassword"] | ""; c.mqttCaCertificate = doc["mqttCaCertificate"] | "";
     c.devicePrivateKeyPem = doc["devicePrivateKeyPem"] | "";
     c.claimCodeSha256 = doc["claimCodeSha256"] | "";
+    c.environment = doc["environment"] | "";
     return c.valid();
 }
 

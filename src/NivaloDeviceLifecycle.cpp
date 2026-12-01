@@ -1,4 +1,5 @@
 #include "NivaloDevice.h"
+#include "NivaloSessionEnvironment.h"
 
 #include <esp_ota_ops.h>
 #include <esp_task_wdt.h>
@@ -268,6 +269,13 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
         return startFailed(NIVALO_START_PERMANENT,
                            "device: MQTT configuration rejected: the host must be a host name or address, not a URL");
     }
+    // A staging or production build connects, and reconnects, only to its own environment's broker
+    // endpoint (NivaloSessionEnvironment.h); a developer build to any.
+    if (!NivaloSessionEnvironment::brokerAllowed(NivaloSessionEnvironment::buildEnvironment(), config.host, config.port))
+    {
+        return startFailed(NIVALO_START_PERMANENT,
+                           "device: MQTT configuration rejected: the broker is not this staging or production build's");
+    }
     NivaloFirmwareInfo firmware;
     firmware.version = config.firmwareVersion;
     firmware.hardware = config.hardwareName;
@@ -377,6 +385,9 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
                                _topics.commandsFilter(), _topics.otaFilter(), _topics.availability(),
                                &NivaloDevice::buildWill, this))
     {
+        if (_connection.endpointRefused())
+            return startFailed(NIVALO_START_PERMANENT,
+                               "device: MQTT configuration rejected: the broker is not this staging or production build's");
         return startFailed(NIVALO_START_RETRY, "device: MQTT settings could not be copied (out of memory)");
     }
 

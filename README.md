@@ -260,10 +260,12 @@ because the build requires encrypted NVS. In that last case a claim is refused,
 and USB identification still answers. Functions, update hooks, variables,
 readings, events and state follow below.
 
-To move a claimed board between staging and production, erase it first
-(`pio run -e <environment> -t erase`), then upload and claim it again. An
-upload alone keeps the saved credentials, broker and claim receipt, so the
-board keeps connecting to the environment that claimed it.
+To move a claimed board between staging and production, upload the other
+environment's image and claim the board again. An upload keeps the saved
+credentials, broker and claim receipt, but a staging or production image never
+uses a session saved for the other environment (Switching environments): the
+board starts as an unclaimed one until a claim replaces that session. To start
+clean, erase it first (`pio run -e <environment> -t erase`).
 
 - **`begin()`** starts `Serial` at 115200 (the CLI's rate) and one FreeRTOS
   task, `nivalo`, with 24 KB of stack, at priority 1 like the Arduino loop
@@ -844,6 +846,58 @@ such a unit instead. The compiled developer fixture
 initialize a unit with no protocol state at all; if its own journal and boot
 counter were both lost it seeds them again, so never ship a fixture build.
 
+### Switching environments
+
+A board keeps its saved session (Wi-Fi, device ID, MQTT broker and
+credentials, and the USB claim receipt) in NVS across uploads. A staging or
+production image talks only to its own environment's MQTT broker, an exact
+host and port of the platform (`src/NivaloSessionEnvironment.h`):
+
+| Environment | Broker |
+| --- | --- |
+| production | `mqtt.nivalo.io:8883` |
+| staging | `mqtt-staging.nivalo.io:8884` |
+
+- **Every path is checked** before anything probes, stores or connects:
+  - a claim response, on the setup access point or over USB, before the broker
+    probe;
+  - a USB provision, before its recovery stage is written;
+  - a Wi-Fi change;
+  - the saved session at boot;
+  - an interrupted USB provision at boot, before recovery would commit it;
+  - every MQTT connection and reconnection: `NivaloConnection::configure()`,
+    which `NivaloDevice` and any sketch that uses it directly go through,
+    refuses another endpoint before it stores one (`endpointRefused()`), so
+    nothing connects there.
+
+  The host is compared as a bare DNS name: letter case and one trailing dot
+  don't matter, and an IP address, a URL or user information never matches.
+  Another host, another port or the other environment's endpoint is refused. A
+  moved broker therefore needs a new SDK release.
+- **The saved session records its environment** since this check: a claim, a
+  USB provision or a Wi-Fi change by a release image writes it. A session
+  from older firmware has none, so its broker alone decides. A record that
+  names the other environment is refused even with the right broker.
+- **A refused session is set aside, not deleted.** At `begin()` the console
+  says once which environment it belongs to (or that its broker is no
+  environment's, naming the broker only when it is a bare host name), and how
+  to go on. The image never connects with it and never acknowledges its claim
+  receipt: a repeated `nivalo device claim` claims afresh. USB identification
+  reports it. The board then starts as an unclaimed one: the setup access
+  point opens, and a claim (USB or the access point) stores a new session that
+  replaces it. Erasing the board (`pio run -e <environment> -t erase`), or
+  `factoryReset()`, removes it.
+- **An interrupted USB provision for a broker outside the build** is discarded
+  at boot instead of being finished. The saved session stays as it is. If the
+  stage can't be discarded, the start stops with an error, and a restart tries
+  again.
+- **The local developer fixture** (compiled-in credentials) is a
+  developer-build feature: a staging or production build stops at `begin()`
+  with an error.
+
+A developer build (no environment flag) keeps the old behaviour: any broker,
+any saved session, no environment recorded.
+
 ### Setup access point and setup code
 
 Each unit has one owner-held setup code: 16 random uppercase Crockford Base32
@@ -902,7 +956,12 @@ Nivalo CLI. It listens on `Serial` by default (or the `Stream` selected through
 `NivaloProvisioningConfig::cliSerial`) without coupling requests to diagnostic
 output:
 
-- `nivalo.cli.identify.v1` returns the factory MAC address and hardware ID;
+- `nivalo.cli.identify.v1` returns the factory MAC address and hardware ID,
+  and two optional members older CLIs ignore: `environment`, the environment
+  the image is built for (`staging`, `production`, or `developer` for a build
+  without an environment flag), and `session`: `ok` (a saved session in use),
+  `none`, `other-environment` or `unknown-environment` (a saved session set
+  aside; Switching environments);
 - `nivalo.cli.setup-code.v1` stores the unit's setup code (above);
 - `nivalo.cli.claim.v1` accepts that exact hardware ID, one bounded Wi-Fi
   object, and an eight-character one-use code matching
@@ -1031,8 +1090,9 @@ found, password refused) and when it is tried again, why the clock, the claim
 or the MQTT connection failed and the back-off, a refused OTA update and why
 (another product, a security version that is not higher, an untrusted key, a
 bad signature), and, after an update restarted the board, whether the new image
-runs or the board started its previous one. Messages are shown only for what
-actually happened.
+runs or the board started its previous one. A saved session of another
+environment is named once at startup, with what to do (Switching
+environments). Messages are shown only for what actually happened.
 
 - **No secrets.** The Wi-Fi password, claim and setup codes, MQTT password,
   keys, request and response bodies and signed download URLs are never
