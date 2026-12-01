@@ -26,6 +26,10 @@ bool nivaloValidFirmwareInfo(const NivaloFirmwareInfo &firmware);
 size_t nivaloBuildEnvelope(const char *deviceId, const char *messageId, int64_t sentAtMs, const char *correlationId,
                            const NivaloFirmwareInfo *firmware, const char *payload, size_t payloadLength,
                            char *output, size_t capacity);
+// Whether the envelope nivaloBuildEnvelope() makes around payload (without correlationId or
+// firmware) is within the message limits: the whole message's bytes, depth and values. Exact: the
+// envelope's own bytes and values are fixed, so this is the check the build makes, before it.
+bool nivaloUplinkFits(const char *payload, size_t payloadLength);
 
 // --- Availability (section 8.1) ----------------------------------------------------------------
 
@@ -85,10 +89,12 @@ public:
     bool addRaw(const char *name, const char *raw, const char *unit, bool *full = NULL);
     // {"samples":[...]}; NULL when empty.
     const char *payload(size_t *length);
+    // Drops the open sample if it has no metrics yet (beginSample() then an add that failed), so the
+    // batch is as it was before beginSample().
+    void dropEmptySample();
 
 private:
     bool addMetric(const char *name, const char *valueText, const char *raw, const char *unit, bool *full);
-    void dropEmptySample();
     char _buffer[PayloadCapacity + 1U];
     size_t _length = 0U;
     unsigned _samples = 0U;

@@ -197,8 +197,7 @@ public:
     // (NivaloReporter.h, publishUplink()), never from here.
     bool variableDefinition(const char *name, NivaloVariableType type, const char *unit);
     // The starter API's: a payload built on the sketch's task with the uplink builders, published on
-    // its route now. Telemetry goes as any batch (buffered while the device cannot send it); events
-    // and state only while connected. True when published (or, for telemetry, buffered).
+    // its route now, in its envelope. True only once MQTT took it; the caller keeps it otherwise.
     bool publishUplink(NivaloUplinkKind kind, const char *payload, size_t length);
     // A handler that will return NIVALO_FUNCTION_PENDING reads its invocation token while it runs
     // (0 outside a handler call) and later reports the outcome with it, from any task:

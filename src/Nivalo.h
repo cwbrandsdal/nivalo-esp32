@@ -116,8 +116,9 @@ public:
     bool complete(uint32_t token, NivaloReply reply);
 
     // Reporting (README "Reporting"). Each returns local admission: true means queued (for
-    // reportChanges(), also: nothing changed); false means refused at once (an invalid value, no
-    // usable session, or a full queue). Values are copied before the call returns. After a refused
+    // reportChanges(), also: nothing changed); false means refused at once (an invalid value, a
+    // message over the protocol's limits, no usable session, or a full queue). Values are copied
+    // before the call returns. A queued message is sent once MQTT takes it. After a refused
     // reportChanges(), the latest changed values follow by themselves once possible, until the
     // device's identity changes.
     /// Snapshot registered values and offer only first or changed readings.

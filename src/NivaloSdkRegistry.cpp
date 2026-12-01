@@ -185,7 +185,42 @@ bool NivaloSdkRegistry::readVariable(size_t index, double *number, String *raw) 
     {
         const String &value = *(const String *)variable.reference;
         *raw = value;
-        return raw->length() == value.length();
+        // A String without a buffer (moved from, or an allocation that failed), or a copy that could
+        // not be made, has no value.
+        return raw->c_str() != NULL && raw->length() == value.length();
+    }
+    }
+    return false;
+}
+
+bool NivaloSdkRegistry::viewVariable(size_t index, double *number, const char **text, size_t *length) const
+{
+    if (index >= _variableCount || _variables[index].reference == NULL || number == NULL || text == NULL ||
+        length == NULL)
+    {
+        return false;
+    }
+    const NivaloRegisteredVariable &variable = _variables[index];
+    *text = NULL;
+    *length = 0U;
+    switch (variable.type)
+    {
+    case NIVALO_VARIABLE_INT: *number = *(int *)variable.reference; return true;
+    case NIVALO_VARIABLE_UINT: *number = *(unsigned int *)variable.reference; return true;
+    case NIVALO_VARIABLE_LONG: *number = (double)*(long *)variable.reference; return true;
+    case NIVALO_VARIABLE_ULONG: *number = (double)*(unsigned long *)variable.reference; return true;
+    case NIVALO_VARIABLE_FLOAT: *number = *(float *)variable.reference; return true;
+    case NIVALO_VARIABLE_DOUBLE: *number = *(double *)variable.reference; return true;
+    case NIVALO_VARIABLE_BOOL:
+        *text = *(bool *)variable.reference ? "true" : "false";
+        *length = strlen(*text);
+        return true;
+    case NIVALO_VARIABLE_STRING:
+    {
+        const String &value = *(const String *)variable.reference;
+        *text = value.c_str();
+        *length = value.length();
+        return *text != NULL;
     }
     }
     return false;

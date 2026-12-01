@@ -2,6 +2,8 @@
 
 #include <string.h>
 
+#include <mbedtls/sha256.h>
+
 #include "NivaloJsonStrict.h"
 #include "NivaloWire.h"
 
@@ -10,35 +12,49 @@ namespace
 // Envelope root (level 1) and payload (level 2) leave six levels for event data and state values.
 const unsigned EmbeddedValueDepth = NivaloV11::MaxDepth - 2U;
 
-// A variable's current wire value: a number as its exact decimal text, a boolean or text as raw
-// text. False when it has none to report now (not a finite number, not valid text, or a copy that
-// could not be made).
-bool wireValue(const NivaloSdkRegistry &variables, size_t index, bool *numeric, double *number, String *text)
+// A variable's current wire value, read in place: a number as its exact decimal text, a boolean or
+// a String as raw text. Not copied or moved once filled: text may point into decimal.
+struct WireValue
 {
-    String raw;
-    if (!variables.readVariable(index, number, &raw))
+    bool numeric = false;
+    double number = 0.0;
+    const char *text = NULL;
+    size_t length = 0U;
+    char decimal[32];
+};
+
+// False when the variable has nothing to send now: a number that is not finite, or text over the
+// raw limit, with a NUL inside, not UTF-8, or a String without a buffer.
+bool readWireValue(const NivaloSdkRegistry &variables, size_t index, WireValue *value)
+{
+    if (!variables.viewVariable(index, &value->number, &value->text, &value->length))
     {
         return false;
     }
-    *numeric = variables.variableDataType(index)[0] == 'n';
-    if (*numeric)
+    value->numeric = value->text == NULL;
+    if (value->numeric)
     {
-        char decimal[32];
-        if (!nivaloFormatDecimal(*number, decimal, sizeof(decimal)))
+        if (!nivaloFormatDecimal(value->number, value->decimal, sizeof(value->decimal)))
         {
             return false;
         }
-        *text = decimal;
-        return text->length() == strlen(decimal);
+        value->text = value->decimal;
+        value->length = strlen(value->decimal);
+        return true;
     }
-    // Text with a NUL inside would be sent cut short: not offered.
-    if (raw.length() > NivaloV11::MaxRawBytes || strlen(raw.c_str()) != raw.length() ||
-        !nivaloIsUtf8(raw.c_str(), raw.length()))
+    return value->length <= NivaloV11::MaxRawBytes && strlen(value->text) == value->length &&
+           nivaloIsUtf8(value->text, value->length);
+}
+
+bool digestOf(const WireValue &value, uint8_t digest[NivaloReporter::DigestBytes])
+{
+    unsigned char full[32];
+    if (mbedtls_sha256_ret(reinterpret_cast<const unsigned char *>(value.text), value.length, full, 0) != 0)
     {
         return false;
     }
-    *text = raw;
-    return text->length() == raw.length();
+    memcpy(digest, full, NivaloReporter::DigestBytes);
+    return true;
 }
 
 // A reading the batch would take: a valid name, unit and value. Checked first, so a reading the
@@ -52,6 +68,35 @@ bool validReading(const char *name, const double *value, const char *raw, const 
 }
 } // namespace
 
+void NivaloLogLines::post(const char *text)
+{
+    if (text == NULL)
+    {
+        return;
+    }
+    NivaloLogLine *line = _lines.reserve();
+    if (line == NULL)
+    {
+        return;
+    }
+    size_t length = 0U;
+    while (length < sizeof(line->text) - 1U && text[length] != '\0')
+    {
+        length++;
+    }
+    // Cut at a character, never inside a UTF-8 sequence.
+    if (text[length] != '\0')
+    {
+        while (length > 0U && (static_cast<unsigned char>(text[length]) & 0xC0U) == 0x80U)
+        {
+            length--;
+        }
+    }
+    memcpy(line->text, text, length);
+    line->text[length] = '\0';
+    _lines.commit();
+}
+
 void NivaloReporter::follow(const NivaloReporterSession &session)
 {
     if (session.generation == _generation)
@@ -64,14 +109,24 @@ void NivaloReporter::follow(const NivaloReporterSession &session)
     _generation = session.generation;
     _batch.reset();
     _batchSinceMs = 0U;
-    for (size_t index = 0U; index < NIVALO_MAX_REGISTERED_VARIABLES; ++index)
-    {
-        _baseline[index] = "";
-        _hasBaseline[index] = false;
-    }
+    memset(_hasBaseline, 0, sizeof(_hasBaseline));
     _retry = _retry && firstIdentity;
     _retryAtMs = session.nowMs;
     _retryDelayMs = RetryFirstMs;
+}
+
+bool NivaloReporter::commit(NivaloUplinkRecord *record, NivaloUplinkKind kind, size_t length)
+{
+    // The whole message, envelope included, or nothing: never a message the service cannot send.
+    if (length == 0U || !nivaloUplinkFits(record->payload, length))
+    {
+        return false;
+    }
+    record->kind = kind;
+    record->generation = _generation;
+    record->length = static_cast<uint16_t>(length);
+    _outbox.commit();
+    return true;
 }
 
 bool NivaloReporter::postBatch()
@@ -85,11 +140,13 @@ bool NivaloReporter::postBatch()
     const char *payload = _batch.payload(&length);
     if (payload != NULL)
     {
+        // Within the message limits by construction (PayloadCapacity and the batch limits;
+        // test_reporter checks the largest batch).
         NivaloUplinkRecord *record = _outbox.reserve();
+        memcpy(record->payload, payload, length + 1U);
         record->kind = NIVALO_UPLINK_TELEMETRY;
         record->generation = _generation;
         record->length = static_cast<uint16_t>(length);
-        memcpy(record->payload, payload, length + 1U);
         _outbox.commit();
     }
     _batch.reset();
@@ -102,16 +159,22 @@ NivaloReporter::Snapshot NivaloReporter::snapshot(const NivaloSdkRegistry &varia
     const size_t count = variables.variableCount() < NIVALO_MAX_REGISTERED_VARIABLES
                              ? variables.variableCount()
                              : NIVALO_MAX_REGISTERED_VARIABLES;
-    String wire[NIVALO_MAX_REGISTERED_VARIABLES];
-    bool numeric[NIVALO_MAX_REGISTERED_VARIABLES] = {};
-    double number[NIVALO_MAX_REGISTERED_VARIABLES] = {};
+    WireValue values[NIVALO_MAX_REGISTERED_VARIABLES];
+    uint8_t digests[NIVALO_MAX_REGISTERED_VARIABLES][DigestBytes];
     bool due[NIVALO_MAX_REGISTERED_VARIABLES] = {};
     size_t remaining = 0U;
     for (size_t index = 0U; index < count; ++index)
     {
-        // Read now, on this task; a variable with no valid value is not offered.
-        if (!wireValue(variables, index, &numeric[index], &number[index], &wire[index]) ||
-            (_hasBaseline[index] && _baseline[index] == wire[index]))
+        // Read now, in place, on this task; a variable with no valid value is not offered.
+        if (!readWireValue(variables, index, &values[index]))
+        {
+            continue;
+        }
+        if (!digestOf(values[index], digests[index]))
+        {
+            return SNAPSHOT_REFUSED;
+        }
+        if (_hasBaseline[index] && memcmp(_digest[index], digests[index], DigestBytes) == 0)
         {
             continue;
         }
@@ -125,7 +188,7 @@ NivaloReporter::Snapshot NivaloReporter::snapshot(const NivaloSdkRegistry &varia
     // Pending readings go first, as a message of their own.
     if (_batch.readings() > 0U && (!_outbox.room(2U) || !postBatch()))
     {
-        return SNAPSHOT_NO_ROOM;
+        return SNAPSHOT_REFUSED;
     }
     // The snapshot: one sample at one time, in as many messages of its own as its readings need.
     // Each value becomes the baseline once its message is posted; one not posted stays due.
@@ -133,7 +196,7 @@ NivaloReporter::Snapshot NivaloReporter::snapshot(const NivaloSdkRegistry &varia
     {
         if (!_outbox.room(1U))
         {
-            return SNAPSHOT_NO_ROOM;
+            return SNAPSHOT_REFUSED;
         }
         _batch.reset();
         bool inMessage[NIVALO_MAX_REGISTERED_VARIABLES] = {};
@@ -149,8 +212,9 @@ NivaloReporter::Snapshot NivaloReporter::snapshot(const NivaloSdkRegistry &varia
                 const NivaloRegisteredVariable &variable = variables.variableAt(index);
                 const char *unit = variable.unit.length() > 0U ? variable.unit.c_str() : NULL;
                 // Names, units and values were checked: a reading refused here waits for the next message.
-                inMessage[index] = numeric[index] ? _batch.addValue(variable.name.c_str(), number[index], unit)
-                                                  : _batch.addRaw(variable.name.c_str(), wire[index].c_str(), unit);
+                inMessage[index] = values[index].numeric
+                                       ? _batch.addValue(variable.name.c_str(), values[index].number, unit)
+                                       : _batch.addRaw(variable.name.c_str(), values[index].text, unit);
                 added += inMessage[index] ? 1U : 0U;
             }
         }
@@ -167,14 +231,14 @@ NivaloReporter::Snapshot NivaloReporter::snapshot(const NivaloSdkRegistry &varia
             {
                 due[index] = false;
                 remaining--;
-                // A copy that could not be made leaves no baseline: offered again (a repeat, never a loss).
-                _baseline[index] = wire[index];
-                _hasBaseline[index] = _baseline[index].length() == wire[index].length();
+                memcpy(_digest[index], digests[index], DigestBytes);
+                _hasBaseline[index] = true;
             }
         }
     }
     return SNAPSHOT_POSTED;
 }
+
 void NivaloReporter::scheduleRetry(uint32_t nowMs)
 {
     _retry = true;
@@ -186,8 +250,8 @@ bool NivaloReporter::reportChanges(const NivaloSdkRegistry &variables, const Niv
 {
     follow(session);
     const Snapshot result =
-        session.usable && session.clockValid ? snapshot(variables, session) : SNAPSHOT_NO_ROOM;
-    if (result == SNAPSHOT_NO_ROOM)
+        session.usable && session.clockValid ? snapshot(variables, session) : SNAPSHOT_REFUSED;
+    if (result == SNAPSHOT_REFUSED)
     {
         // Offline or a full outbox: the latest values follow on this identity (service()).
         if (!_retry)
@@ -212,7 +276,8 @@ bool NivaloReporter::addReading(const char *name, const double *value, const cha
     for (int attempt = 0; attempt < 2; ++attempt)
     {
         const bool fresh = _batch.readings() == 0U;
-        // A reading of the same millisecond joins the open sample: one observation.
+        // A reading of the same millisecond joins the open sample: one observation. The open sample
+        // is always the one at _sampleAtMs, as a refused reading never leaves one of its own.
         const bool sameInstant = !fresh && session.utcMs == _sampleAtMs;
         if (sameInstant || _batch.beginSample(session.utcMs))
         {
@@ -231,6 +296,8 @@ bool NivaloReporter::addReading(const char *name, const double *value, const cha
                 }
                 return true;
             }
+            // The sample this call opened, if any, goes again: nothing of a refused reading stays.
+            _batch.dropEmptySample();
         }
         // The batch is full (samples, readings or bytes), its last sample is not earlier, or its open
         // sample has this name: it goes first, and the reading opens a fresh one. A reading a fresh
@@ -242,6 +309,7 @@ bool NivaloReporter::addReading(const char *name, const double *value, const cha
     }
     return false;
 }
+
 bool NivaloReporter::telemetry(const char *name, double value, const char *unit, const NivaloReporterSession &session)
 {
     return addReading(name, &value, NULL, unit, session);
@@ -262,29 +330,24 @@ bool NivaloReporter::postEvent(const char *name, const char *severity, const cha
         return false;
     }
     NivaloUplinkRecord *record = _outbox.reserve();
-    if (record == NULL)
-    {
-        return false;
-    }
-    const size_t length = nivaloEventPayload(name, severity == NULL ? "info" : severity, dataJson, raw, record->payload,
-                                             sizeof(record->payload));
-    if (length == 0U)
-    {
-        // The slot stays free.
-        return false;
-    }
-    record->kind = NIVALO_UPLINK_EVENT;
-    record->generation = _generation;
-    record->length = static_cast<uint16_t>(length);
-    _outbox.commit();
-    return true;
+    // A slot that is not committed stays free.
+    return record != NULL &&
+           commit(record, NIVALO_UPLINK_EVENT,
+                  nivaloEventPayload(name, severity == NULL ? "info" : severity, dataJson, raw, record->payload,
+                                     sizeof(record->payload)));
 }
 
 bool NivaloReporter::publish(const char *name, const char *data, const char *severity,
                              const NivaloReporterSession &session)
 {
-    const bool structured = data != NULL && nivaloScanJson(data, strlen(data), EmbeddedValueDepth, NivaloV11::MaxValues,
-                                                           NULL) == NIVALO_JSON_OK;
+    // JSON is the event's data, also when it is over the protocol's budget (too deep, too many
+    // values): then the event is refused, never sent as text instead. Only text that is not JSON
+    // (a syntax or encoding error, a repeated member) is raw. The scan stops at the budget.
+    const NivaloJsonRule rule = data == NULL ? NIVALO_JSON_SYNTAX
+                                             : nivaloScanJson(data, strlen(data), EmbeddedValueDepth,
+                                                              NivaloV11::MaxValues, NULL);
+    const bool structured =
+        data != NULL && (rule == NIVALO_JSON_OK || rule == NIVALO_JSON_DEPTH || rule == NIVALO_JSON_VALUE_COUNT);
     return postEvent(name, severity, structured ? data : NULL, structured ? NULL : data, session);
 }
 
@@ -296,54 +359,14 @@ bool NivaloReporter::logToConsole(const char *text, const char *severity, const 
 bool NivaloReporter::state(const char *name, const char *valueJson, const NivaloReporterSession &session)
 {
     follow(session);
-    if (!session.usable)
+    if (!session.usable || valueJson == NULL)
     {
         return false;
     }
     NivaloUplinkRecord *record = _outbox.reserve();
-    if (record == NULL)
-    {
-        return false;
-    }
-    const size_t length = nivaloStatePayload(name, valueJson, record->payload, sizeof(record->payload));
-    if (length == 0U)
-    {
-        return false;
-    }
-    record->kind = NIVALO_UPLINK_STATE;
-    record->generation = _generation;
-    record->length = static_cast<uint16_t>(length);
-    _outbox.commit();
-    return true;
-}
-
-void NivaloReporter::log(const char *text)
-{
-    if (text == NULL)
-    {
-        return;
-    }
-    NivaloLogLine *line = _logs.reserve();
-    if (line == NULL)
-    {
-        return;
-    }
-    size_t length = 0U;
-    while (length < sizeof(line->text) - 1U && text[length] != '\0')
-    {
-        length++;
-    }
-    // Cut at a character, never inside a UTF-8 sequence.
-    if (text[length] != '\0')
-    {
-        while (length > 0U && (static_cast<unsigned char>(text[length]) & 0xC0U) == 0x80U)
-        {
-            length--;
-        }
-    }
-    memcpy(line->text, text, length);
-    line->text[length] = '\0';
-    _logs.commit();
+    return record != NULL &&
+           commit(record, NIVALO_UPLINK_STATE,
+                  nivaloStatePayload(name, valueJson, record->payload, sizeof(record->payload)));
 }
 
 void NivaloReporter::service(const NivaloSdkRegistry &variables, const NivaloReporterSession &session)
@@ -357,7 +380,7 @@ void NivaloReporter::service(const NivaloSdkRegistry &variables, const NivaloRep
     }
     if (_retry && session.usable && session.clockValid && static_cast<int32_t>(session.nowMs - _retryAtMs) >= 0)
     {
-        if (snapshot(variables, session) == SNAPSHOT_NO_ROOM)
+        if (snapshot(variables, session) == SNAPSHOT_REFUSED)
         {
             scheduleRetry(session.nowMs);
         }
@@ -384,6 +407,7 @@ void NivaloReporter::deliver(uint32_t generation, bool connected, Publish publis
             _outbox.pop();
             continue;
         }
+        // Only a confirmed publish frees the slot; anything else keeps it first, for the next call.
         if (!connected || publish == NULL ||
             !publish(context, static_cast<NivaloUplinkKind>(record->kind), record->payload, record->length))
         {

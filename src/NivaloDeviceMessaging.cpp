@@ -317,41 +317,12 @@ size_t NivaloDevice::publishRuntimeTelemetry()
 
 bool NivaloDevice::publishUplink(NivaloUplinkKind kind, const char *payload, size_t length)
 {
-    if (payload == NULL || length == 0U)
-    {
-        return true;
-    }
-    if (kind == NIVALO_UPLINK_EVENT)
-    {
-        return publishEnvelope(_topics.events(), payload, length, NULL, NULL, false);
-    }
-    if (kind == NIVALO_UPLINK_STATE)
-    {
-        return publishEnvelope(_topics.state(), payload, length, NULL, NULL, false);
-    }
-    // Telemetry: as publishBatch() does, a batch the device cannot send now is buffered.
-    const NivaloClockReading now = nivaloReadSystemClock();
-    if (!now.valid)
-    {
-        return false;
-    }
-    char messageId[37];
-    nextMessageId(messageId);
-    const size_t envelope =
-        nivaloBuildEnvelope(_deviceId.c_str(), messageId, now.utcMs, NULL, NULL, payload, length, _envelope, sizeof(_envelope));
-    if (envelope == 0U)
-    {
-        // Built within the payload budget, so this cannot happen; counted, never retried.
-        _droppedBatches++;
-        return true;
-    }
-    // As publishEnvelope(): the write can block up to the socket timeout.
-    feedWatchdog();
-    if (!(_connection.connected() && _connection.publish(_topics.telemetry(), _envelope, false)))
-    {
-        bufferTelemetry(_envelope, envelope);
-    }
-    return true;
+    // True only once MQTT took the whole message: the caller keeps it until then. The reporter
+    // admitted it within the message limits (nivaloUplinkFits()), so the envelope always builds.
+    const char *topic = kind == NIVALO_UPLINK_EVENT   ? _topics.events()
+                        : kind == NIVALO_UPLINK_STATE ? _topics.state()
+                                                      : _topics.telemetry();
+    return payload != NULL && length > 0U && publishEnvelope(topic, payload, length, NULL, NULL, false);
 }
 
 // --- Events and state ----------------------------------------------------------------------------

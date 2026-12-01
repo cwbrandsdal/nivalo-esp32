@@ -4,6 +4,7 @@
 #ifndef NIVALO_HOST_FAKE_WSTRING_H
 #define NIVALO_HOST_FAKE_WSTRING_H
 
+#include <atomic>
 #include <cstddef>
 #include <string>
 
@@ -11,11 +12,19 @@ class String
 {
 public:
     String() {}
-    String(const char *text) : _value(text == NULL ? "" : text) {}
-    String(const String &) = default;
-    String &operator=(const String &) = default;
+    String(const char *text) : _value(text == NULL ? "" : text) { copies()++; }
+    String(const String &other) : _value(other._value), _invalid(other._invalid) { copies()++; }
+    String &operator=(const String &other)
+    {
+        copies()++;
+        _value = other._value;
+        _invalid = other._invalid;
+        return *this;
+    }
     String &operator=(const char *text)
     {
+        copies()++;
+        _invalid = false;
         // As on the device, a copy that cannot be allocated leaves the string empty.
         int &remaining = assignmentsBeforeFailure();
         if (remaining == 0)
@@ -28,6 +37,20 @@ public:
         _value = text == NULL ? "" : text;
         return *this;
     }
+    // Every copy that allocates on the device (construction from text, copy, assignment), counted
+    // for tests that check a path makes none. Observation only.
+    static std::atomic<long> &copies()
+    {
+        static std::atomic<long> count{0};
+        return count;
+    }
+    // As a String that was moved from or whose allocation failed on the device: no buffer, so
+    // c_str() is NULL and length() 0, until it is assigned again.
+    void invalidate()
+    {
+        _value.clear();
+        _invalid = true;
+    }
     // Tests make a later assignment from text fail: assignmentsBeforeFailure() successful ones
     // first, then one failure; -1 never fails.
     static int &assignmentsBeforeFailure()
@@ -37,7 +60,7 @@ public:
     }
 
     unsigned int length() const { return static_cast<unsigned int>(_value.size()); }
-    const char *c_str() const { return _value.c_str(); }
+    const char *c_str() const { return _invalid ? NULL : _value.c_str(); }
     // Tests make a later concat() fail as a failed allocation does on the device (Arduino-ESP32
     // leaves the string unchanged and returns false): concatsBeforeFailure() successful calls
     // first, then one failure; -1 never fails.
@@ -76,6 +99,7 @@ public:
 
 private:
     std::string _value;
+    bool _invalid = false;
 };
 
 #endif

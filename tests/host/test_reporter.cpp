@@ -4,17 +4,28 @@
 // - an idle device and unchanged snapshots send nothing; a change sends only itself;
 // - what a helper admitted is copied then, whatever the sketch changes afterwards;
 // - a refused snapshot (full outbox, offline) never hides a change and sends the latest value once;
+// - a write MQTT did not take keeps the message, and an unchanged snapshot still sends nothing;
 // - telemetry and snapshots never share a message, and batch limits post without loss or repeats;
+// - a refused reading leaves no sample behind for the next one to inherit;
 // - a new identity drops what the old one admitted, and its first snapshot offers every variable;
+// - every admitted message is within the protocol's limits, envelope included, and nothing over
+//   them is admitted;
+// - a snapshot copies no String (so no allocation can fail in it), and a String without a buffer
+//   is skipped, never read;
 // - literal text stays literal; a refused publish keeps its place;
 // - the outbox and the log lines between two real threads.
 
+#include "NivaloJsonStrict.h"
 #include "NivaloReporter.h"
+#include "NivaloUplink.h"
 #include "NivaloWire.h"
 #include "v11_test_support.h"
 
+#include <mbedtls/sha256.h>
+
 #include <atomic>
 #include <cmath>
+#include <map>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -59,11 +70,23 @@ struct Sink
     bool refuse = false;
 };
 
+// The device's envelope around payload: 0 when it cannot be built (over the message limits).
+size_t envelopeLength(const char *payload, size_t length)
+{
+    static const char DeviceId[] = "22222222-2222-4222-8222-222222222222";
+    static const char MessageId[] = "33333333-3333-4333-8333-333333333333";
+    std::vector<char> envelope(NivaloV11::MaxUplinkBytes + 1U);
+    return nivaloBuildEnvelope(DeviceId, MessageId, BaseUtcMs, NULL, NULL, payload, length, envelope.data(),
+                               envelope.size());
+}
+
 bool publishTo(void *context, NivaloUplinkKind kind, const char *payload, size_t length)
 {
     Sink *sink = static_cast<Sink *>(context);
     if (sink->refuse) return false;
     V11_CHECK(std::strlen(payload) == length, "length " << length << " for " << payload);
+    // As the device does: every admitted message has an envelope that builds.
+    V11_CHECK(envelopeLength(payload, length) > 0U, "no envelope for " << payload);
     sink->sent.push_back(Published{kind, std::string(payload, length)});
     return true;
 }
@@ -647,6 +670,7 @@ int twoThreads()
     std::atomic<bool> done{false};
     std::vector<std::string> sent;
     std::vector<std::string> lines;
+    NivaloLogLines logLines;
     std::thread service([&]() {
         Sink sink;
         NivaloLogLine line;
@@ -654,7 +678,7 @@ int twoThreads()
         {
             const bool finished = done.load(std::memory_order_acquire);
             reporter->deliver(1U, true, publishTo, &sink);
-            while (reporter->takeLogLine(&line)) lines.push_back(line.text);
+            while (logLines.take(&line)) lines.push_back(line.text);
             if (finished) break;
         }
         reporter->deliver(1U, true, publishTo, &sink);
@@ -664,7 +688,7 @@ int twoThreads()
     {
         const std::string data = "{\"i\":" + std::to_string(index) + "}";
         while (!reporter->publish("count", data.c_str(), "info", online(0U))) std::this_thread::yield();
-        reporter->log(("line " + std::to_string(index)).c_str());
+        logLines.post(("line " + std::to_string(index)).c_str());
     }
     done.store(true, std::memory_order_release);
     service.join();
@@ -690,6 +714,235 @@ int twoThreads()
     }
     return 1;
 }
+
+// --- A write MQTT did not take ------------------------------------------------------------------
+
+int failedWrite()
+{
+    context() = "failed write";
+    Variables variables;
+    std::unique_ptr<NivaloReporter> reporter = makeReporter();
+    Sink sink;
+    V11_CHECK(reporter->reportChanges(variables.registry, online(0U)), "first snapshot");
+    V11_CHECK(reporter->telemetry("pressure", 1013.25, "hPa", online(0U)), "reading");
+    reporter->service(variables.registry, online(5000U));
+    // Every write fails: both messages stay.
+    sink.refuse = true;
+    drain(*reporter, sink);
+    // Nothing changed: the snapshot adds nothing, as its values are queued.
+    V11_CHECK(reporter->reportChanges(variables.registry, online(6000U)), "unchanged snapshot refused");
+    drain(*reporter, sink);
+    sink.refuse = false;
+    for (uint32_t ms = 6000U; ms < 20000U; ms += 100U)
+    {
+        reporter->service(variables.registry, online(ms));
+        drain(*reporter, sink);
+    }
+    const std::vector<Reading> readings = readingsOf(sink.sent);
+    V11_CHECK(sink.sent.size() == 2U && readings.size() == 9U && countNamed(readings, "pressure") == 1U &&
+                  countNamed(readings, "mode") == 1U,
+              sink.sent.size() << " messages, " << readings.size() << " readings");
+    return 1;
+}
+
+// --- The protocol's limits, envelope included ---------------------------------------------------
+
+std::string zeros(size_t count)
+{
+    std::string array = "[";
+    for (size_t index = 0U; index < count; ++index) array += index == 0U ? "0" : ",0";
+    return array + "]";
+}
+
+int envelopeLimits()
+{
+    context() = "envelope limits";
+    int checked = 0;
+    std::unique_ptr<NivaloReporter> reporter = makeReporter();
+    Sink sink;
+    // 191 zeros are 192 values, as the data alone may be; with the event and its envelope the
+    // message has 200: refused, never queued.
+    V11_CHECK(!reporter->publish("zeros", zeros(191).c_str(), "info", online(0U)), "191 zeros admitted");
+    drain(*reporter, sink);
+    V11_CHECK(sink.sent.empty(), "an oversize event was queued");
+    checked++;
+
+    // Admitted exactly when the device's envelope builds, at the boundary and around it.
+    for (size_t count = 178U; count <= 192U; ++count)
+    {
+        const std::string data = zeros(count);
+        char payload[NivaloTelemetryBatch::PayloadCapacity + 1U];
+        const size_t eventLength = nivaloEventPayload("zeros", "info", data.c_str(), NULL, payload, sizeof(payload));
+        const bool eventFits = eventLength > 0U && envelopeLength(payload, eventLength) > 0U;
+        const size_t stateLength = nivaloStatePayload("zeros", data.c_str(), payload, sizeof(payload));
+        const bool stateFits = stateLength > 0U && envelopeLength(payload, stateLength) > 0U;
+        V11_CHECK(reporter->publish("zeros", data.c_str(), "info", online(0U)) == eventFits, count << " zeros, event");
+        V11_CHECK(reporter->state("zeros", data.c_str(), online(0U)) == stateFits, count << " zeros, state");
+        drain(*reporter, sink);
+    }
+    V11_CHECK(sink.sent.size() >= 2U && sink.sent.size() < 30U, sink.sent.size() << " published");
+    // Data nested deeper than the envelope leaves room for is refused too, never sent as text.
+    sink.sent.clear();
+    V11_CHECK(reporter->publish("deep", "[[[[[[0]]]]]]", "info", online(0U)), "six levels refused");
+    V11_CHECK(!reporter->publish("deep", "[[[[[[[0]]]]]]]", "info", online(0U)), "seven levels admitted");
+    drain(*reporter, sink);
+    V11_CHECK(sink.sent.size() == 1U && sink.sent[0].payload.find("\"data\":[[[[[[0]]]]]]") != std::string::npos,
+              sink.sent.size() << " published");
+    checked++;
+
+    // The check is the envelope build's own, at the depth, value and byte boundaries.
+    std::vector<std::string> payloads;
+    for (int levels = 5; levels <= 8; ++levels)
+        payloads.push_back("{\"a\":" + std::string(levels, '[') + "0" + std::string(levels, ']') + "}");
+    for (size_t count = 180U; count <= 192U; ++count) payloads.push_back("{\"a\":" + zeros(count) + "}");
+    for (size_t bytes = 2850U; bytes <= 2950U; ++bytes) payloads.push_back("{\"a\":\"" + std::string(bytes, 'x') + "\"}");
+    size_t fitting = 0U;
+    for (const std::string &candidate : payloads)
+    {
+        const bool fits = nivaloUplinkFits(candidate.c_str(), candidate.size());
+        fitting += fits ? 1U : 0U;
+        V11_CHECK(fits == (envelopeLength(candidate.c_str(), candidate.size()) > 0U),
+                  "fits " << fits << " for " << candidate.size() << " bytes: " << candidate.substr(0, 40));
+    }
+    V11_CHECK(fitting > 0U && fitting < payloads.size(), fitting << " of " << payloads.size() << " fit");
+    checked++;
+
+    // The largest telemetry batches fit: the most readings, and the most bytes.
+    NivaloTelemetryBatch readings;
+    const std::string unit(NivaloV11::MaxUnitBytes, 'u');
+    for (unsigned sample = 0U; sample < NivaloV11::MaxSamples; ++sample)
+    {
+        readings.beginSample(BaseUtcMs + sample);
+        for (unsigned metric = 0U; metric < NivaloV11::MaxReadings / NivaloV11::MaxSamples; ++metric)
+            readings.addValue(("m" + std::to_string(metric)).c_str(), -1.0e-300, unit.c_str());
+    }
+    NivaloTelemetryBatch bytes;
+    for (unsigned sample = 0U; sample < NivaloV11::MaxSamples; ++sample)
+    {
+        bytes.beginSample(BaseUtcMs + sample);
+        bytes.addRaw(std::string(NivaloV11::MaxNameLength, 'n').c_str(), std::string(340U, '"').c_str(), unit.c_str());
+    }
+    size_t length = 0U;
+    const char *payload = readings.payload(&length);
+    V11_CHECK(readings.readings() == NivaloV11::MaxReadings && nivaloUplinkFits(payload, length) &&
+                  envelopeLength(payload, length) > 0U,
+              readings.readings() << " readings, " << length << " bytes");
+    payload = bytes.payload(&length);
+    V11_CHECK(length > NivaloTelemetryBatch::PayloadCapacity - 400U && nivaloUplinkFits(payload, length) &&
+                  envelopeLength(payload, length) > 0U,
+              bytes.readings() << " readings, " << length << " bytes");
+    checked++;
+    return checked;
+}
+
+// --- A refused reading leaves nothing behind -------------------------------------------------------
+
+int refusedReading()
+{
+    context() = "refused reading";
+    Variables variables;
+    std::unique_ptr<NivaloReporter> reporter = makeReporter();
+    Sink sink;
+    // A full outbox: the batch cannot be posted meanwhile.
+    for (int index = 0; index < 4; ++index) V11_CHECK(reporter->publish("tick", NULL, "info", online(0U)), "event");
+    const std::string text(390U, 'x');
+    for (uint32_t ms = 950U; ms <= 1000U; ms += 10U)
+        V11_CHECK(reporter->telemetryRaw("note", text.c_str(), NULL, online(ms)), "note at " << ms);
+    // At 1200 ms its sample opens, the reading does not fit and the batch cannot go: refused.
+    V11_CHECK(!reporter->telemetryRaw("note", text.c_str(), NULL, online(1200U)), "a reading past the bytes admitted");
+    // The clock steps back 200 ms: a reading at 1000 ms is of the sample at 1000 ms.
+    V11_CHECK(reporter->telemetry("level", 1.0, NULL, online(1000U)), "reading at 1000 ms");
+    for (uint32_t ms = 1000U; ms < 8000U; ms += 100U)
+    {
+        drain(*reporter, sink);
+        reporter->service(variables.registry, online(ms));
+    }
+    const std::vector<Reading> readings = readingsOf(sink.sent);
+    const Reading *level = find(readings, "level");
+    V11_CHECK(readings.size() == 7U && level != NULL && level->atMs == BaseUtcMs + 1000,
+              readings.size() << " readings, level at " << (level != NULL ? level->atMs - BaseUtcMs : -1));
+    for (const Reading &reading : readings) V11_CHECK(reading.atMs <= BaseUtcMs + 1000, reading.name << " stamped later");
+    return 1;
+}
+
+// --- No String copies; a String without a buffer --------------------------------------------------
+
+int noCopies()
+{
+    context() = "no copies";
+    int checked = 0;
+    Variables variables;
+    variables.mode = std::string(300U, 'm').c_str();
+    std::unique_ptr<NivaloReporter> reporter = makeReporter();
+    Sink sink;
+    // Any copy from text would fail now, and every copy is counted: there are none.
+    const long before = String::copies().load();
+    String::assignmentsBeforeFailure() = 0;
+    const bool first = reporter->reportChanges(variables.registry, online(0U));
+    variables.count = 2;
+    const bool changed = reporter->reportChanges(variables.registry, online(10U));
+    const bool unchanged = reporter->reportChanges(variables.registry, online(20U));
+    const long copies = String::copies().load() - before;
+    const int armed = String::assignmentsBeforeFailure();
+    String::assignmentsBeforeFailure() = -1;
+    V11_CHECK(first && changed && unchanged && copies == 0L && armed == 0,
+              "snapshots: " << first << changed << unchanged << ", " << copies << " String copies");
+    drain(*reporter, sink);
+    const std::vector<Reading> readings = readingsOf(sink.sent);
+    V11_CHECK(sink.sent.size() == 2U && readings.size() == 9U && find(readings, "mode") != NULL &&
+                  find(readings, "mode")->raw == std::string(300U, 'm'),
+              sink.sent.size() << " messages, " << readings.size() << " readings");
+    checked++;
+
+    // Two values whose digests begin alike are still a change: the whole digest is compared.
+    std::map<uint32_t, int> seen;
+    int from = -1;
+    int to = -1;
+    for (int value = 0; to < 0 && value < 1000000; ++value)
+    {
+        const std::string text = std::to_string(value);
+        unsigned char digest[32];
+        V11_CHECK(mbedtls_sha256_ret(reinterpret_cast<const unsigned char *>(text.c_str()), text.size(), digest, 0) == 0,
+                  "sha256");
+        const uint32_t prefix = (uint32_t)digest[0] << 16 | (uint32_t)digest[1] << 8 | digest[2];
+        const std::map<uint32_t, int>::const_iterator match = seen.find(prefix);
+        if (match != seen.end())
+        {
+            from = match->second;
+            to = value;
+        }
+        seen[prefix] = value;
+    }
+    sink.sent.clear();
+    variables.count = from;
+    V11_CHECK(from >= 0 && reporter->reportChanges(variables.registry, online(30U)), "snapshot of " << from);
+    variables.count = to;
+    V11_CHECK(reporter->reportChanges(variables.registry, online(40U)), "snapshot of " << to);
+    drain(*reporter, sink);
+    V11_CHECK(readingsOf(sink.sent).size() == 2U && readingsOf(sink.sent)[1].number == (double)to,
+              from << " then " << to << ": " << readingsOf(sink.sent).size() << " readings");
+    checked++;
+
+    // A String without a buffer (moved from, or an allocation that failed): skipped, never read.
+    Variables others;
+    std::unique_ptr<NivaloReporter> second = makeReporter();
+    sink.sent.clear();
+    others.mode.invalidate();
+    V11_CHECK(second->reportChanges(others.registry, online(0U)), "snapshot with a String without a buffer");
+    drain(*second, sink);
+    V11_CHECK(readingsOf(sink.sent).size() == 7U && countNamed(readingsOf(sink.sent), "mode") == 0U,
+              readingsOf(sink.sent).size() << " readings");
+    double number = 0.0;
+    String raw;
+    V11_CHECK(!others.registry.readVariable(7U, &number, &raw), "the device's read took a String without a buffer");
+    others.mode = "auto";
+    sink.sent.clear();
+    V11_CHECK(second->reportChanges(others.registry, online(10U)), "snapshot");
+    drain(*second, sink);
+    V11_CHECK(readingsOf(sink.sent).size() == 1U && readingsOf(sink.sent)[0].raw == "auto", "mode once it has a buffer");
+    checked++;
+    return checked;
+}
 } // namespace
 
 int main()
@@ -704,6 +957,10 @@ int main()
     checked += beforeFirstStart();
     checked += eventsAndState();
     checked += largeSnapshot();
+    checked += failedWrite();
+    checked += envelopeLimits();
+    checked += refusedReading();
+    checked += noCopies();
     checked += twoThreads();
     return finish("reporter", checked);
 }

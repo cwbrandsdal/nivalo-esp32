@@ -107,6 +107,11 @@ public:
     // The variable's current value: a number (formatted as an exact decimal), a boolean as raw
     // "true"/"false", or a string as raw text.
     bool readVariable(size_t index, double *number, String *raw) const;
+    // The same value read in place, copying nothing (only on the task that owns the variables): a
+    // number in *number, or text in *text and *length ("true"/"false" for a bool, a String's own
+    // bytes, valid until the variable changes). False when there is none now: a definition without
+    // a reference, or a String without a buffer (moved from, or an allocation that failed).
+    bool viewVariable(size_t index, double *number, const char **text, size_t *length) const;
     const char *variableDataType(size_t index) const;
 
     size_t capabilityCount() const override { return _variableCount + _functionCount; }

@@ -130,6 +130,30 @@ size_t nivaloBuildEnvelope(const char *deviceId, const char *messageId, int64_t 
     return length;
 }
 
+bool nivaloUplinkFits(const char *payload, size_t payloadLength)
+{
+    // The envelope around an empty payload, with identifiers and a time of their fixed lengths.
+    static const char DeviceId[] = "00000000-0000-4000-8000-000000000001";
+    static const char MessageId[] = "00000000-0000-4000-8000-000000000002";
+    char empty[256];
+    const size_t emptyLength = nivaloBuildEnvelope(DeviceId, MessageId, 1767225600000LL, NULL, NULL, "{}", 2U, empty,
+                                                   sizeof(empty));
+    NivaloJsonScan envelope;
+    if (emptyLength == 0U ||
+        nivaloScanJson(empty, emptyLength, NivaloV11::MaxDepth, NivaloV11::MaxValues, &envelope) != NIVALO_JSON_OK)
+    {
+        return false;
+    }
+    // The payload sits one level down; its bytes and values add to the envelope's own ("{}" is one).
+    const size_t envelopeBytes = emptyLength - 2U;
+    const unsigned envelopeValues = envelope.values - 1U;
+    NivaloJsonScan scan;
+    return payload != NULL && payloadLength > 0U && payloadLength <= NivaloV11::MaxUplinkBytes - envelopeBytes &&
+           nivaloScanJson(payload, payloadLength, NivaloV11::MaxDepth - 1U, NivaloV11::MaxValues - envelopeValues,
+                          &scan) == NIVALO_JSON_OK &&
+           scan.rootIsObject;
+}
+
 size_t nivaloBirthPayload(const NivaloEpoch &epoch, char *output, size_t capacity)
 {
     if (!validEpoch(epoch))

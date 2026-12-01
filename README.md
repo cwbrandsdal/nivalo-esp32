@@ -215,10 +215,11 @@ readings, events and state follow below.
   with the build profile (`nivaloApplyBuildProfile()`), and the console reports
   what they do. `begin()` returns at once. `true` means the task runs, even
   while the board is unclaimed or offline. A second `begin()` returns `true`
-  and starts nothing. `false` means that the reporting queue (about 17 KB),
-  the service (about 31 KB) or its task's stack did not fit in the heap.
-  Nothing was started then, and `begin()` can be called again. Until `begin()`
-  the starter API takes no memory and starts no task.
+  and starts nothing. `false` means that the service (about 31 KB), its task's
+  stack or, when variables are registered, the reporting queue (about 16 KB)
+  did not fit in the heap. Nothing was started then, and `begin()` can be
+  called again. Until `begin()` the starter API takes no memory and starts no
+  task.
 - **Resource failures at boot restart the board.** That's an acceptable
   recovery for an IoT device, so the SDK doesn't second-guess Arduino-ESP32's
   drivers. `Serial.begin()` runs once, the ordinary way. An allocation that
@@ -547,9 +548,12 @@ void loop() {
   each, then only the values that changed since they were last queued. They go
   as one sample stamped with the call's time, in messages of their own (more
   than one only when the values need it). An unchanged value sends nothing.
-  Numbers compare by their exact decimal text. A value with nothing to send is
-  skipped: a number that is not finite, text over 512 bytes or not UTF-8.
-  `bool` goes as the text `true` or `false`. `false` means it was refused
+  Each value is compared by a SHA-256 digest of its wire text (a number's exact
+  decimal text), and the variables are read in place: a snapshot copies no
+  `String` and allocates nothing. A value with nothing to send is skipped: a
+  number that is not finite, text over 512 bytes or not UTF-8, or a `String`
+  without a buffer (moved from, or an allocation that failed). `bool` goes as
+  the text `true` or `false`. `false` means it was refused
   (offline, or the queue full); the latest changed values then follow by
   themselves 1-30 s after it becomes possible, until the identity changes. So
   a call in `setup()` sends the values once the board is first online. A value
@@ -559,11 +563,14 @@ void loop() {
 - **`telemetry()` and `telemetryRaw()`** record one reading, repeats included,
   stamped with the trusted clock at the call. Readings of the same millisecond
   share a sample. They go as one message at 8 samples, 24 readings or the byte
-  limit, or 5 s after the first. A snapshot sends pending readings first, in a
-  message of their own.
-- **`publish(name, data, severity)`** sends an event. `data` that is strict
-  JSON becomes the event's data, other text its literal `raw` text (at most
-  1024 bytes). Severity is `debug`, `info`, `warning`, `error` or `critical`.
+  limit, or 5 s after the first. A refused reading leaves the pending ones as
+  they were. A snapshot sends pending readings first, in a message of their
+  own.
+- **`publish(name, data, severity)`** sends an event. `data` that is JSON
+  becomes the event's data, other text its literal `raw` text (at most 1024
+  bytes). JSON over the protocol's limits (too deep, or more than 192 values in
+  the whole message) is refused, never sent as text instead. Severity is
+  `debug`, `info`, `warning`, `error` or `critical`.
 - **`state(name, valueJson)`** records one state observation, `state.<name>`
   in Activity. `valueJson` is one strict JSON value, such as `"\"auto\""`.
 - **`log(text)`** prints `sketch: <text>` on the serial console, cut at a
@@ -575,13 +582,23 @@ void loop() {
 
 Each helper reports local admission and copies what it needs before it
 returns. `true` means queued (for `reportChanges()`, also: nothing changed).
-`false` means refused at once: an invalid name, unit or value, no session
-(offline, or before `begin()`), or a full queue. Only a refused snapshot is
-retried. Up to four messages wait in RAM, and the service publishes them in
-order on its next pass while the session is online (with a valid clock); while
-offline they wait. A new device start (an identity) drops what an earlier one
-queued, and its first `reportChanges()` offers every variable again. Nothing is
-kept across a restart.
+`false` means refused at once: an invalid name, unit or value, a message over
+the protocol's limits (checked whole, envelope included), no session (offline,
+or before `begin()`), or a full queue. Only a refused snapshot is retried. Up
+to four messages wait in RAM, and the service publishes them in order on its
+next pass while the session is online (with a valid clock). A message leaves
+the queue only once MQTT has taken it: a write that fails, or a session that
+drops, keeps it first in line for the next pass. A new device start (an
+identity) drops what an earlier one queued, and its first `reportChanges()`
+offers every variable again. Nothing is kept across a restart.
+
+The queue and the batch being built take about 16 KB of heap, in one block,
+made only when reporting is used: by `begin()` when variables are registered,
+otherwise by the first reporting call (one that can't get it returns `false`,
+and a later call tries again). Nothing else in reporting allocates. A sketch
+that only logs, or uses functions alone, never makes it. The service prints at
+most four `log()` lines per pass, so continuous logging never holds up its
+protocol work.
 
 Usage per organization and UTC month is `ceil(readings / 16) + events + state
 observations`. Heartbeats, definitions and command ACKs are free, so an idle

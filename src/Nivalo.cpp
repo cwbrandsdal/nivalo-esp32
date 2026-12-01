@@ -8,8 +8,9 @@
 // invocation over (NivaloHandoff.h), and the sketch's Nivalo.loop() takes its final clock reading
 // and calls its handler, back to back, while the service goes on with its own work. A handler that
 // does not return within its budget restarts the board from an esp_timer, whatever the service is
-// doing. The sketch's readings, events, state and console logs are built on its task and handed to
-// the service through a fixed outbox (NivaloReporter.h); the service alone publishes them.
+// doing. The sketch's readings, events and state are built on its task and handed to the service
+// through a fixed outbox (NivaloReporter.h), its log() lines through a small queue of their own;
+// the service alone publishes and prints them.
 
 #include "Nivalo.h"
 
@@ -52,9 +53,14 @@ const uint16_t ServiceWatchdogSeconds = 120U;
 // The CLI's rate.
 const unsigned long SerialBaud = 115200UL;
 
-// The sketch's reporting (NivaloReporter.h): its helpers run on the sketch's task, deliver() and the
-// console lines on the service's. Made by begin() before the service task, never deleted.
-NivaloReporter *reporter = NULL;
+// The sketch's reporting (NivaloReporter.h): its helpers run on the sketch's task, deliver() on the
+// service's. Made only when reporting is used: by begin() when variables are registered, otherwise
+// by the first reporting call. Made and stored (release) by the sketch's task, never deleted; the
+// service loads it (acquire) on every pass.
+std::atomic<NivaloReporter *> reporter{nullptr};
+// Lines the service prints per pass at most, so a sketch that logs continuously never holds up its
+// protocol work.
+const int LogLinesPerPass = 4;
 
 // The handoff's handler timer: one esp_timer, made once. Its callback runs on the esp_timer task.
 class HandlerTimer : public NivaloHandoffTimer
@@ -99,6 +105,7 @@ public:
     // The device starts so far: what the sketch's messages are admitted for (an identity).
     uint32_t generation() const { return _generation.load(std::memory_order_acquire); }
     NivaloHandoff &handoff() { return _handoff; }
+    NivaloLogLines &logLines() { return _logLines; }
 
 private:
     static void onHandlerTimer(void *argument);
@@ -114,6 +121,7 @@ private:
     NivaloProvisioning _provisioning;
     NivaloDevice _device;
     NivaloHandoff _handoff;
+    NivaloLogLines _logLines;
     HandlerTimer _handlerTimer;
     // The identity of the last device start. The device keeps pointers into it (its CA text) for
     // the whole session, so this is the service's own copy, which provisioning never changes.
@@ -344,14 +352,32 @@ void Service::publish()
 // and only while connected; its console lines on this task's console.
 void Service::deliverReports()
 {
-    reporter->deliver(
-        _generation.load(std::memory_order_relaxed), connected(),
-        [](void *context, NivaloUplinkKind kind, const char *payload, size_t length) {
-            return static_cast<Service *>(context)->_device.publishUplink(kind, payload, length);
-        },
-        this);
+    NivaloReporter *current = reporter.load(std::memory_order_acquire);
+    if (current != NULL)
+    {
+        current->deliver(
+            _generation.load(std::memory_order_relaxed), connected(),
+            [](void *context, NivaloUplinkKind kind, const char *payload, size_t length) {
+                return static_cast<Service *>(context)->_device.publishUplink(kind, payload, length);
+            },
+            this);
+    }
     NivaloLogLine line;
-    while (reporter->takeLogLine(&line)) _log.line(NIVALO_LOG_INFO, "sketch: %s", line.text);
+    for (int printed = 0; printed < LogLinesPerPass && _logLines.take(&line); ++printed)
+        _log.line(NIVALO_LOG_INFO, "sketch: %s", line.text);
+}
+
+// The sketch's task: the reporter, made now if it isn't yet (after begin() only). NULL when it
+// cannot be allocated; a later call tries again.
+NivaloReporter *reporterInUse()
+{
+    NivaloReporter *current = reporter.load(std::memory_order_relaxed);
+    if (current == NULL && service != NULL)
+    {
+        current = new (std::nothrow) NivaloReporter();
+        if (current != NULL) reporter.store(current, std::memory_order_release);
+    }
+    return current;
 }
 
 // What a reporting helper knows of the service, on the sketch's task.
@@ -445,12 +471,17 @@ bool NivaloClass::begin()
         reportRefusedFunction();
         return false;
     }
-    // Kept when a later step fails, for the next begin().
-    if (reporter == NULL) reporter = new (std::nothrow) NivaloReporter();
-    if (reporter == NULL)
+    // Registered variables are reported: their reporter is made now. Kept when a later step fails,
+    // for the next begin().
+    if (staged != NULL && staged->variableCount() > 0U && reporter.load(std::memory_order_relaxed) == NULL)
     {
-        reportStartFailure("not enough memory for the reporting queue");
-        return false;
+        NivaloReporter *created = new (std::nothrow) NivaloReporter();
+        if (created == NULL)
+        {
+            reportStartFailure("not enough memory for reporting the variables");
+            return false;
+        }
+        reporter.store(created, std::memory_order_release);
     }
     // The service's own block is checked. A member's allocation that fails while it is built
     // (WiFiClientSecure's TLS context uses a throwing new) restarts the board, which is the
@@ -495,7 +526,8 @@ void NivaloClass::loop()
     NivaloHandoff &handoff = service->handoff();
     if (!handoff.runPhase(otaCallback)) (void)handoff.runOffered();
     // The reporting's own work (a batch due, a refused snapshot's retry), not from inside a callback.
-    if (!handoff.insideCallback()) reporter->service(registeredVariables(), sketchSession());
+    NivaloReporter *current = reporter.load(std::memory_order_relaxed);
+    if (current != NULL && !handoff.insideCallback()) current->service(registeredVariables(), sketchSession());
 }
 
 #define NIVALO_FACADE_VARIABLE(cppType, registryType)                                                    \
@@ -518,37 +550,43 @@ NIVALO_FACADE_VARIABLE(String, NIVALO_VARIABLE_STRING)
 // Before begin(), nothing is queued (no session to send it on, no console to print it).
 bool NivaloClass::reportChanges()
 {
-    return service != NULL && reporter->reportChanges(registeredVariables(), sketchSession());
+    NivaloReporter *current = reporterInUse();
+    return current != NULL && current->reportChanges(registeredVariables(), sketchSession());
 }
 
 bool NivaloClass::telemetry(const char *name, double value, const char *unit)
 {
-    return service != NULL && reporter->telemetry(name, value, unit, sketchSession());
+    NivaloReporter *current = reporterInUse();
+    return current != NULL && current->telemetry(name, value, unit, sketchSession());
 }
 
 bool NivaloClass::telemetryRaw(const char *name, const char *raw, const char *unit)
 {
-    return service != NULL && reporter->telemetryRaw(name, raw, unit, sketchSession());
+    NivaloReporter *current = reporterInUse();
+    return current != NULL && current->telemetryRaw(name, raw, unit, sketchSession());
 }
 
 bool NivaloClass::publish(const char *name, const char *data, const char *severity)
 {
-    return service != NULL && reporter->publish(name, data, severity, sketchSession());
+    NivaloReporter *current = reporterInUse();
+    return current != NULL && current->publish(name, data, severity, sketchSession());
 }
 
 bool NivaloClass::state(const char *name, const char *valueJson)
 {
-    return service != NULL && reporter->state(name, valueJson, sketchSession());
+    NivaloReporter *current = reporterInUse();
+    return current != NULL && current->state(name, valueJson, sketchSession());
 }
 
 void NivaloClass::log(const char *text)
 {
-    if (service != NULL) reporter->log(text);
+    if (service != NULL) service->logLines().post(text);
 }
 
 bool NivaloClass::logToConsole(const char *text, const char *severity)
 {
-    return service != NULL && reporter->logToConsole(text, severity, sketchSession());
+    NivaloReporter *current = reporterInUse();
+    return current != NULL && current->logToConsole(text, severity, sketchSession());
 }
 
 bool NivaloClass::onOta(NivaloOtaCallback callback)
