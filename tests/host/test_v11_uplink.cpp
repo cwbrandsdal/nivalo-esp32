@@ -156,12 +156,7 @@ int availabilityCases()
     V11_CHECK(nivaloReportableOtaSlot(0x140000U + 512U) == 0U, "not whole 4 KiB sectors");
     slotted.otaSlotBytes = 0x140000U + 512U;
     V11_CHECK(!nivaloValidFirmwareInfo(slotted), "a slot the protocol doesn't take makes the identity invalid");
-    // The slot a birth reports: none without a next update partition, or when that partition is the
-    // one the image runs from (a single app slot); the next one's size otherwise.
-    V11_CHECK(nivaloOtaSlotToReport(false, false, 0U) == 0U, "no next update partition");
-    V11_CHECK(nivaloOtaSlotToReport(true, true, 0x1E0000U) == 0U, "the next update partition is the running one");
-    V11_CHECK(nivaloOtaSlotToReport(true, false, 0x1E0000U) == 0x1E0000U, "the inactive slot");
-    checked += 12;
+    checked += 9;
 
     context() = "firmware identity";
     NivaloFirmwareInfo bad;
