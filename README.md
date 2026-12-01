@@ -1884,7 +1884,8 @@ staging build `esp32-s3-devkitc-1-staging`), of the bridge
 (`featheresp32`) and of the starter template, rendered by
 `scripts/render_template.py` with this checkout as the SDK (the Feather
 product-bound for production, the S3 and C3 kits USB-only, each image inspected
-with `scripts/inspect_firmware_image.py`). It then regenerates the five
+with `scripts/inspect_firmware_image.py`). On every push to `main`, and on a
+pull request that changes the packs' inputs, it then regenerates the five
 board packs and compares each with the committed one: the template's packs from
 its builds, and the 4 MB kits' r1 from the same bootloader and the core's
 `default.csv`. It composes the product-bound Feather template for staging and

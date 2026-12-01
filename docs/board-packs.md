@@ -108,9 +108,12 @@ on both kits. The S3 keeps its 8 MiB layout.
 
 r1 stays released and unchanged. OTA can't change a partition table, so a
 device installed with r1 keeps its 1,280 KiB slots, and the platform checks a
-build against the pack revision it recorded. The advanced sketch's targets in
-`examples/Esp32Only` (`featheresp32-production` among them) keep `default.csv`,
-r1's layout, for the same reason.
+build against the pack revision it recorded. For the same reason the advanced
+sketch's targets in `examples/Esp32Only` keep the layouts they had:
+`featheresp32-staging`, `featheresp32-production` and `nodemcu-32s` use
+`default.csv` (r1's), `esp32-s3-devkitc-1-staging` the S3 board's
+`default_8MB.csv`, and `featheresp32-browser-provisioning` its own
+`partitions/nivalo-provisioning-4mb-v1.csv`, which has `default.csv`'s offsets.
 
 - **An r2 image installs on an r1 device when it fits 1,280 KiB.** The
   application doesn't depend on the layout: the build's partition table is a
@@ -124,8 +127,14 @@ r1's layout, for the same reason.
   still reaches an r1 device over OTA is refused there: the device's OTA
   precheck compares the manifest's size with its own inactive slot before
   anything is downloaded ("N bytes do not fit the M-byte update slot").
-- **A USB install erases the board**, so installing an r1 device with r2 moves
-  it to the larger slots.
+- **Moving an r1 board to r2 takes a USB install.**
+  - **The browser factory install** (a composed image) erases the whole board
+    first, the credential region included. The board is then set up and
+    claimed again.
+  - **A `pio run -t upload` of an r2 build** writes the bootloader, the new
+    table, `otadata` and the application, and keeps the claim: both layouts
+    reserve the same NVS sectors, `0x9000`–`0xdfff`, and the upload doesn't
+    write them.
 
 ## The kits: USB, reset and RAM
 
@@ -287,8 +296,11 @@ python scripts/board_pack.py compose board-packs/featheresp32-r2 --pack-id feath
 
 With `--build <.pio/build/env>` (whose `partitions.bin` must equal the
 pack's) or `--app <firmware.bin>`, and `--environment`, it also composes the
-application and inspects every byte of the result. CI regenerates every
-pack and compares it byte for byte with the committed one:
+application and inspects every byte of the result. On every push to `main`,
+and on a pull request whose pack inputs differ from its base (the packs, their
+scripts and tests, the template, `examples/Esp32Only/platformio.ini`, the image
+descriptor code and the workflow file), CI regenerates every pack and compares
+it byte for byte with the committed one. Otherwise it says so in a notice:
 
 - `featheresp32-r2`, `esp32-s3-devkitc-1-r1` and `esp32-c3-devkitm-1-r2` come
   from the starter template's builds. For the Feather, CI composes a production
