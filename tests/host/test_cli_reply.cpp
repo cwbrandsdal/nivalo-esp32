@@ -16,6 +16,7 @@
 #include <cstring>
 #include <iostream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -417,6 +418,89 @@ void randomLossesWithTheConsole()
 }
 } // namespace
 
+// #48: the identify reply reports the first 8 hex digits of the device ID a USB provision would be admitted
+// for, whatever the session, unless the claim guard holds the board; idle replies are as before; every
+// reply, at its longest, is one write within the 256-byte buffer, so it reaches the CLI whole.
+void identifyReplies()
+{
+    const char *deviceId = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+    const auto reply = [](const NivaloCliIdentity &identity) {
+        StaticJsonDocument<384> document;
+        document["schema"] = "nivalo.cli.identify.v1";
+        document["requestId"] = "0123456789abcdef0123456789abcdef";
+        document["ok"] = true;
+        nivaloCliIdentityMembers(document.as<JsonObject>(), identity);
+        UsbPort port;
+        port.replying = true;
+        const bool written = NivaloCliReplyWriter::write(port, document);
+        return std::make_pair(written, port.wire);
+    };
+
+    // Idle: exactly as before #48.
+    const std::pair<bool, std::string> idle = reply({"24:6F:28:AB:CD:EF", "esp32-efcdab286f24", "staging", "none", NULL, NULL});
+    require(idle.first &&
+                idle.second == "\n{\"schema\":\"nivalo.cli.identify.v1\",\"requestId\":\"0123456789abcdef0123456789abcdef\","
+                               "\"ok\":true,\"macAddress\":\"24:6F:28:AB:CD:EF\",\"hardwareId\":\"esp32-efcdab286f24\","
+                               "\"environment\":\"staging\",\"session\":\"none\"}\n",
+            "an idle identify reply changed");
+
+    // A session in use: its device ID's first 8 hex digits, copied (the caller's string may go before the
+    // reply is written), and the reply one whole write.
+    std::string session(deviceId);
+    StaticJsonDocument<384> document;
+    document["ok"] = true;
+    nivaloCliIdentityMembers(document.as<JsonObject>(), {"24:6F:28:AB:CD:EF", "esp32-efcdab286f24", "production", "ok", NULL, session.c_str()});
+    session.assign(session.size(), 'x');
+    std::string copied;
+    serializeJson(document, copied);
+    require(copied.find("\"device\":\"7c9e6679\"}") != std::string::npos, "the device prefix wasn't copied: " + copied);
+    const std::pair<bool, std::string> inUse =
+        reply({"24:6F:28:AB:CD:EF", "esp32-efcdab286f24", "production", "ok", NULL, deviceId});
+    require(inUse.first && inUse.second.size() <= NivaloCliReplyWriter::Capacity &&
+                inUse.second.find("\"session\":\"ok\",\"device\":\"7c9e6679\"}\n") != std::string::npos &&
+                inUse.second.find(deviceId) == std::string::npos,
+            "a session's device prefix is missing, or its reply doesn't fit: " + inUse.second);
+
+    // An ID that isn't a whole canonical UUID: no device member, even when it starts like one.
+    for (const char *malformed : {"7C9E6679-7425-40de-944b-e07fc1f90ae7", "7c9e667", "7c9e66797425", "", "7c9e6679-invalid",
+                                  "7c9e6679-7425-40DE-944b-e07fc1f90ae7", "7c9e6679-7425-40de-944b-e07fc1f90ae", "7c9e6679-7425-40de-944b-e07fc1f90ae7x",
+                                  "7c9e6679-742540de-944b-e07fc1f90ae7-", "7c9e6679-7425-40de-944b-e07fc1f90ag7",
+                                  "7c9e6679-7425-40de-944b-e07fc1f9-ae7"})
+    {
+        const std::pair<bool, std::string> odd = reply({"24:6F:28:AB:CD:EF", "esp32-efcdab286f24", "production", "ok", NULL, malformed});
+        require(odd.first && odd.second.find("\"device\"") == std::string::npos,
+                std::string("a malformed device ID gave a device member: ") + malformed);
+    }
+
+    // The guard holding the board: its cause instead, and never the device (no provision is taken then).
+    const std::pair<bool, std::string> guarded =
+        reply({"24:6F:28:AB:CD:EF", "esp32-efcdab286f24", "production", "ok", "unreadable:pendingV2", deviceId});
+    require(guarded.first && guarded.second.find("\"device\"") == std::string::npos &&
+                guarded.second.find("\"guard\":\"unreadable:pendingV2\"") != std::string::npos,
+            "a guarded board reported its device: " + guarded.second);
+    const std::pair<bool, std::string> guardedLongest =
+        reply({"24:6F:28:AB:CD:EF", "esp32-efcdab286f24", "production", "unknown-environment", "unreadable:pendingV2", NULL});
+    require(guardedLongest.first && guardedLongest.second.size() <= NivaloCliReplyWriter::Capacity,
+            "the longest guarded reply doesn't fit");
+
+    // A session set aside (a reflash for another environment) or none (a credential reset): the journal's
+    // ID is still the one provision compares against, so it is reported; none when provision takes none.
+    size_t longestWithDevice = 0U;
+    for (const char *session : {"ok", "none", "other-environment", "unknown-environment"})
+    {
+        const std::pair<bool, std::string> reported = reply({"24:6F:28:AB:CD:EF", "esp32-efcdab286f24", "production", session, NULL, deviceId});
+        require(reported.first && reported.second.size() <= NivaloCliReplyWriter::Capacity &&
+                    reported.second.find("\"device\":\"7c9e6679\"}") != std::string::npos,
+                std::string("a session ") + session + " didn't report the device: " + reported.second);
+        longestWithDevice = std::max(longestWithDevice, reported.second.size());
+        const std::pair<bool, std::string> none = reply({"24:6F:28:AB:CD:EF", "esp32-efcdab286f24", "production", session, NULL, NULL});
+        require(none.first && none.second.find("\"device\"") == std::string::npos,
+                std::string("a session ") + session + " reported a device provision takes none for");
+    }
+    std::cout << "identify reply bytes: idle " << idle.second.size() << ", device " << longestWithDevice
+              << ", longest guarded " << guardedLongest.second.size() << "\n";
+}
+
 int main()
 {
     acceptedTailLost();
@@ -424,6 +508,7 @@ int main()
     hostStillNotReading();
     cutConsoleLine();
     randomLossesWithTheConsole();
+    identifyReplies();
     std::cout << "CLI replies: every reply that reaches the host whole is a line of its own\n";
     return 0;
 }
