@@ -128,6 +128,14 @@ int availabilityCases()
     V11_CHECK(plain > 0U && reported > 0U, "births built");
     const std::string before(without, plain), after(with, reported);
     const std::string targets = "\"targets\":[\"esp32\"]}";
+    // The bytes main (before nivalo-protocol#12) sends for this birth, fixed: without a slot, the
+    // birth is unchanged.
+    static const char PreChange[] =
+        "{\"schema\":\"nivalo.iot.v1.1\",\"messageId\":\"33333333-3333-4333-8333-333333333335\","
+        "\"deviceId\":\"22222222-2222-4222-8222-222222222222\",\"sentAt\":\"2026-11-24T12:00:05.000Z\","
+        "\"firmware\":{\"version\":\"0.3.0\",\"hardware\":\"esp32-standalone\",\"targets\":[\"esp32\"]},"
+        "\"payload\":{\"kind\":\"birth\",\"status\":\"online\",\"boot\":41,\"connection\":3,\"seq\":0}}";
+    V11_CHECK(before == PreChange, "a birth without a slot isn't main's bytes: " << before);
     V11_CHECK(before.find("otaSlotBytes") == std::string::npos && before.find(targets) != std::string::npos,
               "a birth without a slot names none");
     V11_CHECK(after == std::string(before).replace(before.find(targets), targets.size(), "\"targets\":[\"esp32\"],\"otaSlotBytes\":1966080}"),
@@ -148,7 +156,12 @@ int availabilityCases()
     V11_CHECK(nivaloReportableOtaSlot(0x140000U + 512U) == 0U, "not whole 4 KiB sectors");
     slotted.otaSlotBytes = 0x140000U + 512U;
     V11_CHECK(!nivaloValidFirmwareInfo(slotted), "a slot the protocol doesn't take makes the identity invalid");
-    checked += 9;
+    // The slot a birth reports: none without a next update partition, or when that partition is the
+    // one the image runs from (a single app slot); the next one's size otherwise.
+    V11_CHECK(nivaloOtaSlotToReport(false, false, 0U) == 0U, "no next update partition");
+    V11_CHECK(nivaloOtaSlotToReport(true, true, 0x1E0000U) == 0U, "the next update partition is the running one");
+    V11_CHECK(nivaloOtaSlotToReport(true, false, 0x1E0000U) == 0x1E0000U, "the inactive slot");
+    checked += 12;
 
     context() = "firmware identity";
     NivaloFirmwareInfo bad;

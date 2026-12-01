@@ -29,6 +29,10 @@ bool nivaloValidFirmwareInfo(const NivaloFirmwareInfo &firmware);
 // so an odd partition table leaves the field out rather than make the birth invalid.
 uint32_t nivaloReportableOtaSlot(uint32_t partitionBytes);
 
+// The slot a birth reports: the next update partition's size, or 0 (left out) when there is none or
+// it is the partition the image runs from, which an update can't be written to.
+uint32_t nivaloOtaSlotToReport(bool hasNextPartition, bool nextIsRunning, uint32_t nextPartitionBytes);
+
 // Envelope around payload (an object). correlationId and firmware may be NULL. Returns the
 // envelope length, or 0 if it is invalid, too large or does not fit output.
 size_t nivaloBuildEnvelope(const char *deviceId, const char *messageId, int64_t sentAtMs, const char *correlationId,
