@@ -1,0 +1,91 @@
+{
+  "schema": "nivalo.board-pack.v1",
+  "packId": "featheresp32-r1",
+  "board": {
+    "id": "featheresp32",
+    "description": "Adafruit HUZZAH32 ESP32 Feather, original ESP32, 4 MiB flash"
+  },
+  "chip": {
+    "family": "ESP32",
+    "imageChipId": 0,
+    "variants": [
+      "ESP32-D0WD",
+      "ESP32-D0WDQ6",
+      "ESP32-D0WD-V3"
+    ]
+  },
+  "flash": {
+    "sizeBytes": 4194304,
+    "imageSizeCode": 2
+  },
+  "security": {
+    "flashEncryption": "must-be-disabled",
+    "secureBoot": "must-be-disabled",
+    "efuseWrites": "never"
+  },
+  "storage": {
+    "credentials": "plaintext-nvs",
+    "productionEligible": true
+  },
+  "environments": [
+    "staging",
+    "production"
+  ],
+  "application": {
+    "offset": 65536,
+    "maximumLength": 1310720,
+    "environmentMarker": "NIVALO-BUILD-ENVIRONMENT-V1:<environment>"
+  },
+  "components": [
+    {
+      "name": "bootloader",
+      "file": "bootloader.bin",
+      "offset": 4096,
+      "length": 17568,
+      "sha256": "5b1b0cd6bcbfd6de6d388652a46e9b6e341f36adb9127d1e654d21dadeae74bd"
+    },
+    {
+      "name": "partition-table",
+      "file": "partitions.bin",
+      "offset": 32768,
+      "length": 3072,
+      "sha256": "148b959cbff1c38aa8e1d5c0ba9d612c54997b945e56a63f41223eef650653a1"
+    },
+    {
+      "name": "ota-selector",
+      "file": "otadata.bin",
+      "offset": 57344,
+      "length": 8192,
+      "sha256": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0"
+    }
+  ],
+  "compatibilityHeader": {
+    "offset": 0,
+    "length": 16,
+    "copyOf": "bootloader"
+  },
+  "credentialRegion": {
+    "name": "nvs",
+    "offset": 36864,
+    "length": 20480
+  },
+  "otaSlots": [
+    {
+      "name": "app0",
+      "offset": 65536,
+      "size": 1310720
+    },
+    {
+      "name": "app1",
+      "offset": 1376256,
+      "size": 1310720
+    }
+  ],
+  "erased": "every byte of the composed image that no component, header or application covers",
+  "source": {
+    "platform": "espressif32@7.0.1",
+    "framework": "framework-arduinoespressif32@3.20017.241212+sha.dcc1105b",
+    "partitions": "default.csv",
+    "template": "templates/platformio, environment featheresp32"
+  }
+}

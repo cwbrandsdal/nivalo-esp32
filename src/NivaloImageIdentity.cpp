@@ -48,6 +48,15 @@ constexpr uint32_t checkOf(uint32_t hash, size_t index)
 constexpr uint32_t Check = checkOf(2166136261UL, 0U);
 } // namespace
 
+#if NIVALO_BUILD_RELEASE_PROFILE
+// The environment a release-profile image was built for (staging or production), as text a board
+// pack can find in the application bytes: a factory image composes only an app whose marker names
+// the composing environment (docs/board-packs.md). A build without an environment has none.
+extern const char nivaloBuildEnvironmentMarker[];
+__attribute__((used)) const char nivaloBuildEnvironmentMarker[] =
+    "NIVALO-BUILD-ENVIRONMENT-V1:" NIVALO_BUILD_ENVIRONMENT;
+#endif
+
 // External linkage and an escaping address keep exactly one copy of the descriptor in the image.
 extern const NivaloImageDescriptorLayout nivaloImageDescriptor;
 __attribute__((used)) const NivaloImageDescriptorLayout nivaloImageDescriptor = {
@@ -67,6 +76,10 @@ const NivaloImageIdentity &nivaloRunningImageIdentity()
 {
     static NivaloImageIdentity identity;
     static bool loaded = false;
+#if NIVALO_BUILD_RELEASE_PROFILE
+    // Keeps the environment marker through the linker's garbage collection, with the identity.
+    asm volatile("" : : "r"(nivaloBuildEnvironmentMarker) : "memory");
+#endif
     if (!loaded)
     {
         // Read through the scanner so the running identity and a downloaded image's identity

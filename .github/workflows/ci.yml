@@ -78,9 +78,9 @@ jobs:
             platformio-6.1.19-${{ runner.os }}-
       - name: Share compiled objects between PlatformIO builds
         run: echo "PLATFORMIO_BUILD_CACHE_DIR=$HOME/.platformio/build-cache" >> "$GITHUB_ENV"
-      - name: Build standalone example (Hello on the Feather, production Hello on the three kits, the advanced sketch's Feather production and ESP32-S3 staging)
+      - name: Build standalone example (Hello on the Feather, production Hello on the three kits, the advanced sketch's Feather staging and production and ESP32-S3 staging)
         run: |
-          pio run --project-dir examples/Esp32Only --environment featheresp32 --environment featheresp32-production --environment esp32-s3-devkitc-1-staging \
+          pio run --project-dir examples/Esp32Only --environment featheresp32 --environment featheresp32-staging --environment featheresp32-production --environment esp32-s3-devkitc-1-staging \
             --environment featheresp32-hello-production --environment esp32-s3-devkitc-1-hello-production --environment esp32-c3-devkitm-1-hello-production
           build=examples/Esp32Only/.pio/build
           python scripts/inspect_firmware_image.py "$build/featheresp32" --chip esp32
@@ -105,3 +105,21 @@ jobs:
           python scripts/inspect_firmware_image.py "$bound/.pio/build/featheresp32" --chip esp32 --product-id "$product_id" --security-version 1
           python scripts/inspect_firmware_image.py "$usb/.pio/build/esp32-s3-devkitc-1" --chip esp32s3
           python scripts/inspect_firmware_image.py "$usb/.pio/build/esp32-c3-devkitm-1" --chip esp32c3
+      # docs/board-packs.md: the committed pack is exactly what the template's pinned toolchain makes,
+      # and it composes each environment's release image and refuses the other environment's.
+      - name: Regenerate and verify the Feather board pack
+        run: |
+          pack=board-packs/featheresp32-r1
+          production="$RUNNER_TEMP/template-bound/.pio/build/featheresp32"
+          staging=examples/Esp32Only/.pio/build/featheresp32-staging
+          python scripts/board_pack.py create --build "$production" \
+            --framework "$HOME/.platformio/packages/framework-arduinoespressif32" --output "$RUNNER_TEMP/board-pack"
+          diff -r "$pack" "$RUNNER_TEMP/board-pack"
+          python scripts/board_pack.py verify "$pack" --build "$production" --environment production
+          python scripts/board_pack.py verify "$pack" --build "$staging" --environment staging
+          refused() {
+            if output="$(python scripts/board_pack.py verify "$pack" --build "$1" --environment "$2" 2>&1)"; then return 1; fi
+            grep -qF "was built for $3, not $2" <<<"$output"
+          }
+          refused "$production" staging production
+          refused "$staging" production staging
