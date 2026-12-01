@@ -1468,32 +1468,69 @@ int otaPhases()
         checked++;
     }
 
-    context() = "a STARTING goes in only with room for its job's end: the sketch never hears one without it";
+    context() = "an update is taken only with room for both its phases: three expire while the sketch stalls, and "
+                "none of their phases is dropped (the reviewer's sequence)";
     {
         reset(setLight, holder);
         otaEvents.clear();
-        // Two jobs expire while the sketch stalls; their phases fill the mailbox (4).
-        for (int job = 0; job < 2; job++)
-        {
+        // As NivaloExecutor::deliver(): a job is claimed only while roomForOtaJob(), else it waits at
+        // the broker and is delivered again.
+        int claimed = 0;
+        const auto expireJob = [&claimed]() {
+            if (!bench->handoff->roomForOtaJob()) return false;
             OtaWait wait;
             wait.permittedFor.store(1);
-            (void)bench->handoff->handOffPhase(NIVALO_OTA_PHASE_STARTING, wait);
-            V11_CHECK(bench->handoff->handOffPhase(NIVALO_OTA_PHASE_FAILED, wait), "job " << job << "'s FAILED was dropped");
-        }
-        // The sketch runs one; a third job expires before it runs another.
-        V11_CHECK(sketchLoop(), "no phase waited");
-        OtaWait third;
-        third.permittedFor.store(3);
-        V11_CHECK(!bench->handoff->handOffPhase(NIVALO_OTA_PHASE_STARTING, third), "the third job was not refused");
-        (void)bench->handoff->handOffPhase(NIVALO_OTA_PHASE_FAILED, third);
+            V11_CHECK(!bench->handoff->handOffPhase(NIVALO_OTA_PHASE_STARTING, wait), "the job was not refused");
+            V11_CHECK(bench->handoff->handOffPhase(NIVALO_OTA_PHASE_FAILED, wait), "a FAILED was not posted");
+            claimed++;
+            return true;
+        };
+        V11_CHECK(expireJob() && expireJob() && !expireJob(), "the third job was taken with its phases' room full");
+        // The sketch hears one phase: still no room for two.
+        V11_CHECK(sketchLoop() && !expireJob(), "the third job was taken with room for one phase");
+        V11_CHECK(sketchLoop() && expireJob(), "the third job was not taken once there was room");
         while (sketchLoop())
         {
         }
-        V11_CHECK(otaEventsText() == "starting failed starting failed failed",
-                  "a STARTING without its end: " << otaEventsText());
+        V11_CHECK(claimed == 3 && otaEventsText() == "starting failed starting failed starting failed",
+                  "a phase was dropped: " << otaEventsText());
         checked++;
     }
 
+    context() = "Nivalo.loop() from inside a callback does nothing, is reported once, and leaves the callback's "
+                "budget armed";
+    {
+        reset(setLight, holder);
+        overdueSeen.clear();
+        OtaWait wait;
+        wait.permittedFor.store(1);
+        (void)bench->handoff->handOffPhase(NIVALO_OTA_PHASE_STARTING, wait);
+        (void)bench->handoff->handOffPhase(NIVALO_OTA_PHASE_FAILED, wait);
+        bench->timer.now.store(1000U);
+        V11_CHECK(bench->handoff->runPhase([](NivaloOtaPhase) {
+            // Nested: does nothing, the FAILED stays queued, and the outer budget is still armed.
+            overdueSeen.push_back(sketchLoop());
+            bench->timer.now.store(31000U);
+            overdueSeen.push_back(bench->handoff->handlerOverdue());
+        }),
+                  "the phase did not run");
+        V11_CHECK(overdueSeen == std::vector<bool>({false, true}), "a nested loop ran a callback or disarmed the budget");
+        V11_CHECK(bench->handoff->takeReentryNotice() && !bench->handoff->takeReentryNotice(), "not reported exactly once");
+        // A handler that calls Nivalo.loop() runs nothing either.
+        reset(setLight, holder);
+        bench->platform.handler = NivaloSketchAccess::opaque(+[](NivaloArgs) {
+            V11_CHECK(!sketchLoop(), "a nested loop ran a callback inside a handler");
+            return NivaloReply::ok();
+        });
+        OtaWait failedWait;
+        (void)bench->handoff->handOffPhase(NIVALO_OTA_PHASE_FAILED, failedWait);
+        (void)bench->handoff->runPhase(nullptr);
+        const NivaloOperation on = command(43U, "{\"on\":true}");
+        V11_CHECK(bench->servicePass(&on) && bench->sketchPass() && bench->servicePass() &&
+                      bench->acks() == "{43 accepted}{43 succeeded}" && bench->handoff->takeReentryNotice(),
+                  bench->acks());
+        checked++;
+    }
     context() = "an OTA callback that does not return is bounded like a handler";
     {
         reset(setLight, holder);

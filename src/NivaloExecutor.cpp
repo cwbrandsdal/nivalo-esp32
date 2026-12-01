@@ -279,9 +279,11 @@ void NivaloExecutor::deliver(const NivaloOperation &operation)
         // Not consumed; the server redelivers once this operation has ended.
         return;
     }
-    if (!_platform.roomForResults())
+    if (!_platform.roomForResults() ||
+        (operation.operationClass == NIVALO_OPERATION_OTA && !_platform.roomForOtaPhases()))
     {
-        // Not consumed either: the server redelivers once earlier results have been sent.
+        // Not consumed either: the server redelivers once earlier results have been sent, or the
+        // application has heard earlier updates' phases.
         return;
     }
     execute(operation);

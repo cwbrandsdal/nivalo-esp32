@@ -132,6 +132,12 @@ void NivaloDevice::Platform::publishAck(const NivaloAck &ack)
     }
 }
 
+bool NivaloDevice::Platform::roomForOtaPhases()
+{
+    // The starter API: an update's phases go to the sketch through the handoff's mailbox.
+    return _device._handoff == NULL || _device._handoff->roomForOtaJob();
+}
+
 bool NivaloDevice::Platform::roomForResults()
 {
     // An operation's accepted ACK and its result.

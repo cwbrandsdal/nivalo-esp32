@@ -124,14 +124,22 @@ public:
     // take an offer of the previous identity. True once nothing is offered or running; until then
     // the change waits for the running handler, which returns or hits its budget.
     bool readyForIdentityChange();
+    // Before an OTA job is claimed (NivaloExecutorPlatform::roomForOtaPhases()): the mailbox holds
+    // both of its phases, STARTING and the one that ends it. Only this task posts, so they stay
+    // reserved until the job reports them: no phase is ever dropped.
+    bool roomForOtaJob() const { return _phases.room(2U); }
     // Inside the executor's OTA step (NivaloExecutorPlatform::otaPhase()): hands phase to the
     // sketch's OTA callback, after any phase before it.
-    // - STARTING: posted once the mailbox also has room for the phase that ends the job; true once
-    //   the sketch has run it; until then wait.service() between looks. False, at once, when
-    //   wait.permitted() fails: the job can no longer be activated, so nothing may be downloaded.
+    // - STARTING: true once the sketch has run it; until then wait.service() between looks. False,
+    //   at once, when wait.permitted() fails: the job can no longer be activated, so nothing may be
+    //   downloaded.
     // - RESTARTING: waits up to RestartingWaitMs.
     // - FAILED: not waited for (the job has ended, and wait.service() must not run).
+    // Room for every phase of a job was reserved before its claim (roomForOtaJob()).
     bool handOffPhase(NivaloOtaPhase phase, NivaloHandoffWait &wait);
+    // Once, the first time the sketch called Nivalo.loop() from inside one of its callbacks (which
+    // did nothing): for a console line.
+    bool takeReentryNotice();
 
     // --- The timer's callback --------------------------------------------------------------------
     // True, once, when the invocation the sketch is running has been running for HandlerBudgetMs
@@ -140,6 +148,8 @@ public:
     bool handlerOverdue();
 
     // --- The sketch's task ------------------------------------------------------------------------
+    // Both do nothing (false) when called from inside a callback either of them runs (a handler or
+    // an OTA callback that calls Nivalo.loop()), so one callback never replaces another's budget.
     // Runs the oldest OTA phase not yet run, if any, through callback (NULL: none registered),
     // under the handler budget. Never waits. True when it ran one.
     bool runPhase(void (*callback)(NivaloOtaPhase phase));
@@ -202,6 +212,11 @@ private:
     NivaloMailbox<Phase, 4U> _phases;
     uint32_t _phasesNumbered = 0U;
     std::atomic<uint32_t> _phaseDone{0U};
+    // The sketch's own: one of its callbacks is running. A nested Nivalo.loop() sets reentered,
+    // which the service reports once.
+    bool _inCallback = false;
+    std::atomic<bool> _reentered{false};
+    bool _reentryReported = false;
 };
 
 #endif

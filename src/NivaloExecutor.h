@@ -112,6 +112,10 @@ public:
     // sent. False: the operation is not consumed and waits at the broker, so no queued result is
     // ever pushed out by a newer one.
     virtual bool roomForResults() { return true; }
+    // Room to hand an OTA job's phases to the application (otaPhase()): STARTING and the phase that
+    // ends the job. False: the job is not consumed and waits at the broker, so no phase it reports
+    // is ever lost.
+    virtual bool roomForOtaPhases() { return true; }
     // Generic commands. prepareFunction() runs before the claim: it parses the operation's
     // original argument bytes once into the object the handler will receive (refusing values
     // that object cannot represent) and runs the handler's own argument check. armPrepared()

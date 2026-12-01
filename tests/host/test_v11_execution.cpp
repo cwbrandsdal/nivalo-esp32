@@ -443,6 +443,9 @@ public:
     }
     // The application was told STARTING in time (the starter API's handoff waits for the sketch).
     bool startingTold = true;
+    // Room to hand an OTA job's phases over (the starter API's handoff).
+    bool otaPhaseRoom = true;
+    bool roomForOtaPhases() override { return otaPhaseRoom; }
 };
 
 std::string ackText(const NivaloAck &ack)
@@ -1462,6 +1465,23 @@ int otaPhaseCases(JsonObjectConst root)
                       focus.acks() == "{43 accepted}{43 failed ota_rejected}" && !focus.executor().busy(),
                   phasesText(focus.device().otaPhases) << " " << focus.acks() << ", " << focus.device().downloads
                                                        << " downloads");
+        checked++;
+    }
+
+    context() = "OTA hook: a job is not consumed while its phases have no room; it runs once they do";
+    {
+        Focus focus(root);
+        focus.step((std::string("{\"handler\":\"imageRejected\",") + Now + "}").c_str());
+        focus.device().otaPhaseRoom = false;
+        const uint32_t highWater = focus.executor().journal().highWater;
+        focus.executor().deliver(parsed("ota", id, payload));
+        V11_CHECK(focus.acks().empty() && focus.device().otaPhases.empty() && focus.device().downloads == 0 &&
+                      !focus.executor().busy() && focus.executor().journal().highWater == highWater,
+                  "consumed without room: " << focus.acks() << " " << phasesText(focus.device().otaPhases));
+        focus.device().otaPhaseRoom = true;
+        focus.executor().deliver(parsed("ota", id, payload));
+        V11_CHECK(phasesText(focus.device().otaPhases) == "starting failed" && focus.device().downloads == 1,
+                  phasesText(focus.device().otaPhases));
         checked++;
     }
 

@@ -254,6 +254,7 @@ private:
         NivaloClockReading readClock() override;
         void publishAck(const NivaloAck &ack) override;
         bool roomForResults() override;
+        bool roomForOtaPhases() override;
         bool hasFunction(const char *name) override;
         bool prepareFunction(const NivaloOperation &operation) override;
         bool armPrepared(uint32_t token) override;

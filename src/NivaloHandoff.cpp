@@ -127,14 +127,13 @@ bool NivaloHandoff::handOffPhase(NivaloOtaPhase phase, NivaloHandoffWait &wait)
         _phasesNumbered = 1U;
     }
     const Phase record = {phase, _phasesNumbered};
-    // STARTING goes in only with room for the phase that ends its job (FAILED or RESTARTING), so
-    // that one always fits: the sketch never hears a STARTING without its end.
+    // Room for STARTING and the phase that ends its job was reserved before the claim
+    // (roomForOtaJob()); STARTING still goes in only with room for both, so its end always fits.
     const uint32_t needed = phase == NIVALO_OTA_PHASE_STARTING ? 2U : 1U;
     bool posted = _phases.room(needed) && _phases.post(record);
     if (phase == NIVALO_OTA_PHASE_FAILED)
     {
-        // Not waited for. It fits whenever its job's STARTING went in; one that does not fit ends
-        // a job whose STARTING never did either.
+        // Not waited for; it fits, as reserved.
         return posted;
     }
     const uint32_t startedMs = wait.nowMs();
@@ -161,8 +160,23 @@ bool NivaloHandoff::handOffPhase(NivaloOtaPhase phase, NivaloHandoffWait &wait)
     }
 }
 
+bool NivaloHandoff::takeReentryNotice()
+{
+    if (_reentryReported || !_reentered.load(std::memory_order_relaxed))
+    {
+        return false;
+    }
+    _reentryReported = true;
+    return true;
+}
+
 bool NivaloHandoff::runPhase(void (*callback)(NivaloOtaPhase phase))
 {
+    if (_inCallback)
+    {
+        _reentered.store(true, std::memory_order_relaxed);
+        return false;
+    }
     Phase record;
     if (!_phases.take(record))
     {
@@ -173,7 +187,9 @@ bool NivaloHandoff::runPhase(void (*callback)(NivaloOtaPhase phase))
     armBudget(budgetToken);
     if (callback != NULL)
     {
+        _inCallback = true;
         callback(record.phase);
+        _inCallback = false;
     }
     disarmBudget(budgetToken);
     _phaseDone.store(record.number, std::memory_order_release);
@@ -188,6 +204,11 @@ bool NivaloHandoff::completionApplies(const NivaloHandoffCompletion &completion)
 
 bool NivaloHandoff::runOffered()
 {
+    if (_inCallback)
+    {
+        _reentered.store(true, std::memory_order_relaxed);
+        return false;
+    }
     uint8_t expected = OFFERED;
     if (_executor == NULL ||
         !_state.compare_exchange_strong(expected, (uint8_t)TAKEN, std::memory_order_acquire, std::memory_order_relaxed))
@@ -210,7 +231,9 @@ bool NivaloHandoff::runOffered()
         _callToken = token;
         _completionAdmitted = false;
         _inCall = true;
+        _inCallback = true;
         returned.outcome = _executor->invokeOffered();
+        _inCallback = false;
         _inCall = false;
         returned.invoked = true;
         // A result is final: a later completion is refused, and one made during the call is dropped.

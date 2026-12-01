@@ -214,6 +214,9 @@ void Service::run()
         if (nivaloTakeOmittedReplyMessage())
             _log.line(NIVALO_LOG_WARNING,
                       "function: a reply's message was left out (it must be 1-95 bytes of text); the outcome stands");
+        if (_handoff.takeReentryNotice())
+            _log.line(NIVALO_LOG_WARNING, "loop: Nivalo.loop() was called from inside a handler or OTA callback and did "
+                                          "nothing there; call it only from loop()");
         (void)esp_task_wdt_reset();
         _provisioning.loop();
         switch (_policy.next(_provisioning.ready(),
