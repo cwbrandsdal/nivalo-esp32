@@ -16,6 +16,7 @@
 #include <cstring>
 #include <iostream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -417,6 +418,59 @@ void randomLossesWithTheConsole()
 }
 } // namespace
 
+// #48: the identify reply reports the saved session's device ID only while the session is in use and
+// the claim guard doesn't hold the board; idle replies are as before; every reply, at its longest,
+// is one write within the 256-byte buffer, so it reaches the CLI whole.
+void identifyReplies()
+{
+    const char *deviceId = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+    const auto reply = [](const NivaloCliIdentity &identity) {
+        StaticJsonDocument<384> document;
+        document["schema"] = "nivalo.cli.identify.v1";
+        document["requestId"] = "0123456789abcdef0123456789abcdef";
+        document["ok"] = true;
+        nivaloCliIdentityMembers(document.as<JsonObject>(), identity);
+        UsbPort port;
+        port.replying = true;
+        const bool written = NivaloCliReplyWriter::write(port, document);
+        return std::make_pair(written, port.wire);
+    };
+
+    // Idle: exactly as before #48.
+    const std::pair<bool, std::string> idle = reply({"24:6F:28:AB:CD:EF", "esp32-efcdab286f24", "staging", "none", NULL, NULL});
+    require(idle.first &&
+                idle.second == "\n{\"schema\":\"nivalo.cli.identify.v1\",\"requestId\":\"0123456789abcdef0123456789abcdef\","
+                               "\"ok\":true,\"macAddress\":\"24:6F:28:AB:CD:EF\",\"hardwareId\":\"esp32-efcdab286f24\","
+                               "\"environment\":\"staging\",\"session\":\"none\"}\n",
+            "an idle identify reply changed");
+
+    // A session in use: its device ID, and the longest reply still one whole write.
+    const std::pair<bool, std::string> inUse =
+        reply({"24:6F:28:AB:CD:EF", "esp32-efcdab286f24", "production", "ok", NULL, deviceId});
+    require(inUse.first && inUse.second.size() <= NivaloCliReplyWriter::Capacity &&
+                inUse.second.find(std::string("\"deviceId\":\"") + deviceId + "\"}\n") != std::string::npos,
+            "a session's device ID is missing, or its reply doesn't fit: " + inUse.second);
+
+    // The guard holding the board: its cause instead, and never the device ID (no provision is taken then).
+    const std::pair<bool, std::string> guarded =
+        reply({"24:6F:28:AB:CD:EF", "esp32-efcdab286f24", "production", "ok", "unreadable:pendingV2", deviceId});
+    require(guarded.first && guarded.second.find("deviceId") == std::string::npos &&
+                guarded.second.find("\"guard\":\"unreadable:pendingV2\"") != std::string::npos,
+            "a guarded board reported its device ID: " + guarded.second);
+    const std::pair<bool, std::string> guardedLongest =
+        reply({"24:6F:28:AB:CD:EF", "esp32-efcdab286f24", "production", "unknown-environment", "unreadable:pendingV2", NULL});
+    require(guardedLongest.first && guardedLongest.second.size() <= NivaloCliReplyWriter::Capacity,
+            "the longest guarded reply doesn't fit");
+
+    // A session set aside or none: no device ID, whatever is stored.
+    for (const char *session : {"none", "other-environment", "unknown-environment"})
+    {
+        const std::pair<bool, std::string> aside = reply({"24:6F:28:AB:CD:EF", "esp32-efcdab286f24", "production", session, NULL, deviceId});
+        require(aside.first && aside.second.find("deviceId") == std::string::npos,
+                std::string("a session ") + session + " reported a device ID");
+    }
+}
+
 int main()
 {
     acceptedTailLost();
@@ -424,6 +478,7 @@ int main()
     hostStillNotReading();
     cutConsoleLine();
     randomLossesWithTheConsole();
+    identifyReplies();
     std::cout << "CLI replies: every reply that reaches the host whole is a line of its own\n";
     return 0;
 }

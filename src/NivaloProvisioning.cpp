@@ -1129,6 +1129,10 @@ void NivaloProvisioning::sendCliResponse(const char *schema, const String &reque
     response["schema"] = schema;
     response["requestId"] = requestId;
     response["ok"] = ok;
+    // Referenced by the reply until it is written (nivaloCliIdentityMembers()).
+    char macAddress[18];
+    char guard[24];
+    String hardware;
     if (ok && includeIdentity)
     {
         uint8_t mac[6] = {0};
@@ -1138,26 +1142,23 @@ void NivaloProvisioning::sendCliResponse(const char *schema, const String &reque
         }
         else
         {
-            char macAddress[18];
             snprintf(macAddress, sizeof(macAddress), "%02X:%02X:%02X:%02X:%02X:%02X",
                      mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-            response["macAddress"] = macAddress;
-            response["hardwareId"] = hardwareId();
-            // Optional members (older CLIs ignore them): the environment this image is built for,
-            // and whether a saved session is in use or set aside (another environment's, or one
-            // of no environment it can tell). Within the 256-byte reply at their longest.
+            hardware = hardwareId();
             const char *build = buildEnvironment();
-            response["environment"] = build == NULL ? "developer" : build;
-            response["session"] = _credentials.valid() ? "ok"
-                                  : _storedSession == NivaloSessionEnvironment::REFUSE_OTHER_ENVIRONMENT
-                                      ? "other-environment"
-                                  : _storedSession == NivaloSessionEnvironment::REFUSE_UNKNOWN_ENVIRONMENT
-                                      ? "unknown-environment"
-                                      : "none";
-            // Optional too (#88): the claim guard holding the board, and why. Absent while idle; at
-            // most 20 characters, so the reply stays within 256 bytes.
-            char guard[24];
-            if (_claimGuard.describe(guard, sizeof(guard)) != NULL) response["guard"] = guard;
+            NivaloCliIdentity identity;
+            identity.macAddress = macAddress;
+            identity.hardwareId = hardware.c_str();
+            identity.environment = build == NULL ? "developer" : build;
+            identity.session = _credentials.valid() ? "ok"
+                               : _storedSession == NivaloSessionEnvironment::REFUSE_OTHER_ENVIRONMENT
+                                   ? "other-environment"
+                               : _storedSession == NivaloSessionEnvironment::REFUSE_UNKNOWN_ENVIRONMENT
+                                   ? "unknown-environment"
+                                   : "none";
+            identity.guard = _claimGuard.describe(guard, sizeof(guard));
+            identity.deviceId = _credentials.valid() ? _credentials.deviceId.c_str() : NULL;
+            nivaloCliIdentityMembers(response.as<JsonObject>(), identity);
         }
     }
     writeCliReply(response);
