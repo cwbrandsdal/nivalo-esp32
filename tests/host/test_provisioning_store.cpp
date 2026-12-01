@@ -1626,8 +1626,9 @@ void parseOutOfMemory()
 {
     const std::string large = tooLargeForTheParser();
     require(large.size() < 4000U, "the test record must fit an NVS string");
-    const char *keys[] = {"slotB", NivaloPendingClaimKey};
-    for (size_t index = 0U; index < 2U; ++index)
+    // #94: the USB stage too, which recovery would otherwise skip and admission take for none.
+    const char *keys[] = {"slotB", NivaloPendingClaimKey, "cliStage"};
+    for (size_t index = 0U; index < 3U; ++index)
     {
         prepareClaimedBoard();
         nvs_handle_t handle = 0;
@@ -1639,13 +1640,20 @@ void parseOutOfMemory()
         require(store.begin(true), "the store did not open");
         store.usePendingClaimKeys(NivaloPendingClaimKey, NivaloOlderPendingClaimKey);
         require(store.unreadableClaimRecord() == NULL, "the gate refused a record that reads");
+        if (std::string(keys[index]) == "cliStage")
+        {
+            require(nivaloAdmitCliStage(store, "production") == NIVALO_CLI_STAGE_UNREADABLE &&
+                        nivaloStageAdmissionHoldsGuard(NIVALO_CLI_STAGE_UNREADABLE) && store.readOutOfMemory(),
+                    "cliStage: admission took a parse out of memory for no stage");
+            require(snapshot() == before, "cliStage: admission wrote something");
+        }
         NivaloDeviceStore deviceState;
         NivaloRuntimeCredentials saved;
         NivaloPendingClaimAttempt attempt;
         NivaloBootOperations<Store> operations = {store, deviceState, saved, attempt, NivaloRuntimeCredentials(), ClaimUrl, false};
         const NivaloProvisioningBoot::Start start = NivaloProvisioningBoot::decide(operations);
         deviceState.end();
-        require(start == NivaloProvisioningBoot::STORAGE_FAULT,
+        require(start == NivaloProvisioningBoot::STORAGE_FAULT && NivaloProvisioningBoot::holdsClaimGuard(start),
                 std::string(keys[index]) + ": a parse out of memory went on as if there were no record");
         require(store.readOutOfMemory(), std::string(keys[index]) + ": the cause (out of memory) isn't kept");
         require(snapshot() == before, std::string(keys[index]) + ": the start wrote something");
