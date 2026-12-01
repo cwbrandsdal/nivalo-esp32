@@ -770,6 +770,16 @@ written and read back before the active selector changes. On boot, a pending
 attempt whose proof key and MQTT credential match the active identity is treated
 as already committed and cleaned up without repeating the claim exchange. This
 reconciles a reset between the active-selector write and pending-record removal.
+The selector is the commit point, so only the slot it names is used. A selector
+that doesn't read as `A` or `B` (missing, which is also how NVS reads an entry
+it erased after a failed CRC check; unreadable; or another value) proves
+neither slot current: the other one could be older, or newer and never
+committed. Then neither slot is used, whatever they hold. The board starts as
+one without credentials (a pending claim continues, otherwise setup opens)
+rather than connecting with credentials that may be stale, and the console says
+so once. Nothing is erased: a claim or a USB provision commits again and writes
+a selector. A selected slot that is missing, unreadable or damaged also means
+no credentials, and the other slot isn't used either.
 The pending attempt is read with the native NVS API: only "not found" counts as
 no attempt. A pending record that cannot be read is never taken as absent or
 cleared; the unit runs only if its active identity's protocol state already
@@ -1156,16 +1166,16 @@ setup-code read (`NivaloProvisioningStoreCore.h`) and how a boot continues
 `NivaloProvisioning.cpp` so a host test runs every boot state through them and
 through a copy of the previous version and compares every NVS call. The
 console only reports from values already read: a selected slot whose text is
-damaged ("this start has none") and a damaged USB provisioning stage (ignored
-and kept, as before).
+damaged ("this start has none") or that is missing, saved credentials no
+selector names, and a damaged USB provisioning stage (ignored and kept, as
+before). The one change to the previous code is the slot selection above (issue
+#44), which the host test checks against the previous version without its
+slots.
 
 **Known limitations, unchanged:** an erased or ordinarily claimed board still
 prints Arduino `Preferences` errors such as `nvs_get_str len fail: cliStage
 NOT_FOUND` for optional keys that are not there (issue #45 tracks quieting them
-without changing any outcome). A slot selector that is lost (NVS erases an
-entry whose CRC check fails, which then reads as not found), unreadable or not
-`A`/`B` falls back to slot A, and a selected slot that cannot be read counts as
-no saved credentials (issue #44).
+without changing any outcome).
 
 ## MQTT session (protocol v1.1)
 
@@ -1698,7 +1708,11 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   claim, rotations, lost, damaged, invalid or unreadable selectors, slots,
   stages and pending claims, protocol state missing, of another identity or
   unreadable, write failures): the same NVS calls in the same order, the same
-  results, logged errors and bytes; also console URLs reduced to their host and
+  results, logged errors and bytes. Where the selector doesn't read as `A` or
+  `B`, no slot is used: the start is the previous version's on the same board
+  without its slots, with no more NVS errors, the reason reported, and the same
+  commits and bytes from the USB provisioning on; also console URLs reduced to
+  their host and
   MQTT hosts that are URLs refused; and, on the device's versioned pending key,
   that a pending claim made for another claim service (another environment,
   another port) or recorded without one (older firmware's `pending` key) is

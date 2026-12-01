@@ -10,6 +10,12 @@
 // start the same way and leave the same bytes. Also: console URLs and MQTT hosts, and the one
 // step begin() adds to main's decision: a pending claim made for another claim service (another
 // environment's image was flashed over USB) or by older firmware is discarded, never sent.
+//
+// One deliberate difference (issue #44): when begin() reads the saved credentials and the selector
+// is not A or B (missing, which is how NVS reads an entry it erased after a failed CRC check,
+// unreadable, or another value), main used slot A; the device uses neither slot. On those boards
+// the device must start exactly as main does on the same board without its slots, log no more NVS
+// errors, report why, and from the USB provisioning on behave as main: the same commits and bytes.
 
 #include <nvs.h>
 
@@ -144,6 +150,8 @@ struct Outcome
     std::map<std::string, std::string> storage;
     std::vector<std::string> calls;
     int errors = 0;
+    // The device's reason for using no saved slot (Store::UnusedSlots), after begin().
+    int unused = -1;
 };
 
 void prepare(const State &state)
@@ -239,6 +247,7 @@ Outcome runDevice(const State &state)
                                                   ClaimUrl, false};
         const NivaloProvisioningBoot::Start start = NivaloProvisioningBoot::decide(operations);
         outcome.start = start;
+        outcome.unused = store._unusedSlots;
         // What NivaloProvisioning::begin() does on each start.
         outcome.started = true;
         switch (start)
@@ -285,6 +294,55 @@ Outcome runDevice(const State &state)
     }
     finish(outcome);
     return outcome;
+}
+
+bool isSlot(const char *where) { return where != NULL && (std::string(where) == "nivalo-prov/slotA" || std::string(where) == "nivalo-prov/slotB"); }
+bool failsAt(const State &state, const char *where)
+{
+    return (state.lookupFails != NULL && std::string(state.lookupFails) == where) ||
+           (state.readFails != NULL && std::string(state.readFails) == where);
+}
+
+// begin() reads the saved credentials with a selector that is not A or B: no USB stage it finishes
+// instead (one that parses and reads), and a selector missing, unreadable or another value.
+bool selectorUntrusted(const State &state)
+{
+    NivaloRuntimeCredentials staged;
+    const bool stageUsed = state.stage != NULL && !failsAt(state, "nivalo-prov/cliStage") &&
+                           NivaloCredentialRecords::parseCredentials(state.stage, staged);
+    if (stageUsed) return false;
+    const bool trusted = state.active != NULL && (std::string(state.active) == "A" || std::string(state.active) == "B") &&
+                         !failsAt(state, "nivalo-prov/active");
+    return !trusted;
+}
+
+// The same board without its slots (and without failures on them): main's start there is the device's.
+State withoutSlots(const State &state)
+{
+    State bare = state;
+    bare.slotA = NULL;
+    bare.slotB = NULL;
+    if (isSlot(bare.lookupFails)) bare.lookupFails = NULL;
+    if (isSlot(bare.readFails)) bare.readFails = NULL;
+    return bare;
+}
+
+// Why the device uses no saved slot on this board, as it reports it.
+int expectedUnused(const State &state)
+{
+    const bool slotA = (state.slotA != NULL && state.slotA[0] != '\0') || (state.lookupFails != NULL && std::string(state.lookupFails) == "nivalo-prov/slotA");
+    const bool slotB = (state.slotB != NULL && state.slotB[0] != '\0') || (state.lookupFails != NULL && std::string(state.lookupFails) == "nivalo-prov/slotB");
+    if (selectorUntrusted(state))
+    {
+        if (!slotA && !slotB) return Store::SLOTS_USED_OR_NONE_SAVED;
+        const bool missing = state.active == NULL || state.active[0] == '\0' || failsAt(state, "nivalo-prov/active");
+        return missing ? Store::SELECTOR_MISSING : Store::SELECTOR_INVALID;
+    }
+    if (state.active == NULL) return -2;  // not read at boot (a USB stage was finished): not compared
+    const char *selected = std::string(state.active) == "B" ? state.slotB : state.slotA;
+    const char *where = std::string(state.active) == "B" ? "nivalo-prov/slotB" : "nivalo-prov/slotA";
+    return selected == NULL || selected[0] == '\0' || failsAt(state, where) ? Store::SELECTED_SLOT_MISSING
+                                                                            : Store::SLOTS_USED_OR_NONE_SAVED;
 }
 
 void sameAsMain()
@@ -341,6 +399,15 @@ void sameAsMain()
         {"selected slot not valid credentials", "B", O, badPort.c_str(), NULL, NULL, STATE_OF_ID, NULL, NULL, NULL},
         {"selected slot unreadable", "B", O, I, NULL, NULL, STATE_OF_ID, NULL, "nivalo-prov/slotB", NULL},
         {"selected slot lookup fails", "B", O, I, NULL, NULL, STATE_OF_ID, "nivalo-prov/slotB", NULL, NULL},
+        {"selected slot A missing, slot B valid", "A", NULL, I, NULL, NULL, STATE_OF_ID, NULL, NULL, NULL},
+        {"unselected slot damaged", "B", "not json", I, T, NULL, STATE_OF_ID, NULL, NULL, NULL},
+        {"both slots damaged", "B", "not json", "not json", NULL, NULL, STATE_OF_ID, NULL, NULL, NULL},
+        {"no selector, slot B only (selector erased after the first claim)", NULL, NULL, I, T, NULL, STATE_OF_ID, NULL, NULL,
+         NULL},
+        {"no selector, both slots damaged", NULL, "not json", "not json", NULL, NULL, STATE_OF_ID, NULL, NULL, NULL},
+        {"no selector, slot B damaged", NULL, O, "not json", NULL, NULL, STATE_OF_OLD_ID, NULL, NULL, NULL},
+        {"no selector, slot B lookup fails", NULL, NULL, I, NULL, NULL, STATE_OF_ID, "nivalo-prov/slotB", NULL, NULL},
+        {"selector C, another claim pending", "C", O, I, PN, NULL, STATE_OF_ID, NULL, NULL, NULL},
         {"USB stage to finish", "B", O, I, T, R, STATE_OF_ID, NULL, NULL, NULL},
         {"USB stage to finish, pending claim to supersede", "B", O, I, PI, R, STATE_OF_ID, NULL, NULL, NULL},
         {"USB stage to finish, no protocol state", "B", O, I, T, R, NO_STATE, NULL, NULL, NULL},
@@ -374,6 +441,7 @@ void sameAsMain()
         {"first commit: selector write fails", NULL, NULL, NULL, PN, NULL, NO_STATE, NULL, NULL, "nivalo-prov/active"},
     };
     std::set<int> starts;
+    size_t untrusted = 0U;
     for (size_t index = 0U; index < sizeof(states) / sizeof(states[0]); ++index)
     {
         const State &state = states[index];
@@ -381,6 +449,31 @@ void sameAsMain()
         const Outcome expected = runMain(state);
         const Outcome actual = runDevice(state);
         starts.insert(actual.start);
+        if (expectedUnused(state) != -2)
+            require(actual.unused == expectedUnused(state), name + ": the reason for using no saved slot differs");
+        if (selectorUntrusted(state))
+        {
+            ++untrusted;
+            // Issue #44: no slot is used. The start is main's on the same board without its slots.
+            const Outcome bare = runMain(withoutSlots(state));
+            require(actual.started == bare.started && actual.error == bare.error,
+                    name + ": start result differs from main's without saved slots");
+            require(actual.wifiSsid == bare.wifiSsid && actual.portal == bare.portal,
+                    name + ": next step differs from main's without saved slots");
+            require(actual.credentials == bare.credentials, name + ": a saved slot was used");
+            require(actual.attempt == bare.attempt && actual.claimCode == bare.claimCode && actual.pendingWifi == bare.pendingWifi,
+                    name + ": pending claim in memory differs from main's without saved slots");
+            require(actual.errors <= expected.errors, name + ": more NVS errors logged than main");
+            // From the USB provisioning on, as main: the same commits and the same bytes left. A
+            // provisioning that fails leaves the credentials begin() had: none.
+            require(actual.provisioned == expected.provisioned &&
+                        actual.provisionedCredentials ==
+                            (expected.provisioned ? expected.provisionedCredentials : actual.credentials),
+                    name + ": USB provisioning differs");
+            require(actual.committed == expected.committed, name + ": commit result differs");
+            require(actual.storage == expected.storage, name + ": NVS differs afterwards");
+            continue;
+        }
         require(actual.started == expected.started && actual.error == expected.error,
                 name + ": start result differs (main: " + (expected.error.empty() ? "started" : expected.error) + ")");
         require(actual.wifiSsid == expected.wifiSsid && actual.portal == expected.portal, name + ": next step differs");
@@ -395,8 +488,9 @@ void sameAsMain()
         require(actual.errors == expected.errors, name + ": logged errors differ");
         require(actual.storage == expected.storage, name + ": NVS differs afterwards");
     }
-    // Every way begin() can go is among them.
+    // Every way begin() can go is among them, and every selector this start can't trust.
     require(starts.size() == 8U, "a boot path is never reached");
+    require(untrusted >= 20U, "the boards without a trusted selector are not all among them");
 }
 
 void setupCodeSameAsMain()

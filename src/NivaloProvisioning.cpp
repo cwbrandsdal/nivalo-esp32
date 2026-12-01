@@ -117,13 +117,28 @@ static bool constantTimeEqual(const String &left, const String &right)
     return difference == 0U;
 }
 
-// The reads are main's (NivaloProvisioningStoreCore.h); the console reports only the flags they
-// set, and what follows is decided as before.
+// The reads are main's but for the selection rule (NivaloProvisioningStoreCore.h); the console
+// reports only the flags they set, one line at most.
 bool NivaloProvisioningStore::load(NivaloRuntimeCredentials &credentials)
 {
     const bool loaded = _core.load(credentials);
-    if (_core._loadedUnparsed && _console != NULL)
+    if (_console == NULL) return loaded;
+    if (_core._loadedUnparsed)
         _console->line(NIVALO_LOG_ERROR, "storage: the saved credentials (%s) could not be parsed, so this start has none",
+                       _core._loadedSlot);
+    else if (_core._unusedSlots == NivaloProvisioningStoreCore<Preferences>::SELECTOR_MISSING ||
+             _core._unusedSlots == NivaloProvisioningStoreCore<Preferences>::SELECTOR_INVALID)
+        _console->line(NIVALO_LOG_ERROR,
+                       "storage: credentials are saved, but the selector that names the current slot %s, so neither "
+                       "slot can be proven current and this start uses none; claim the board again or provision it "
+                       "over USB to replace them",
+                       _core._unusedSlots == NivaloProvisioningStoreCore<Preferences>::SELECTOR_MISSING
+                           ? "is missing or unreadable"
+                           : "is neither A nor B");
+    else if (_core._unusedSlots == NivaloProvisioningStoreCore<Preferences>::SELECTED_SLOT_MISSING)
+        _console->line(NIVALO_LOG_ERROR,
+                       "storage: the selector names %s, which is missing or unreadable; the other slot can't be proven "
+                       "current, so this start has no credentials; claim the board again or provision it over USB",
                        _core._loadedSlot);
     return loaded;
 }
