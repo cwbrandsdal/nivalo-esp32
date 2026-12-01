@@ -1125,6 +1125,10 @@ void NivaloProvisioning::sendCliResponse(const char *schema, const String &reque
                                   : _storedSession == NivaloSessionEnvironment::REFUSE_UNKNOWN_ENVIRONMENT
                                       ? "unknown-environment"
                                       : "none";
+            // Optional too (#88): the claim guard holding the board, and why. Absent while idle; at
+            // most 20 characters, so the reply stays within 256 bytes.
+            char guard[24];
+            if (_claimGuard.describe(guard, sizeof(guard)) != NULL) response["guard"] = guard;
         }
     }
     writeCliReply(response);
@@ -1368,12 +1372,12 @@ void NivaloProvisioning::holdForUnreadableRecord(const char *record, bool outOfM
 {
     char why[200];
     describeUnreadableRecord(record, outOfMemory, why, sizeof(why));
-    engageClaimGuard(NivaloClaimGuard::RECORD_UNREADABLE, why);
+    engageClaimGuard(NivaloClaimGuard::RECORD_UNREADABLE, why, record);
 }
 
-void NivaloProvisioning::engageClaimGuard(NivaloClaimGuard::Cause cause, const char *why)
+void NivaloProvisioning::engageClaimGuard(NivaloClaimGuard::Cause cause, const char *why, const char *record)
 {
-    _claimGuard.engage(cause);
+    _claimGuard.engage(cause, record);
     holdBoard(why);
 }
 

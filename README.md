@@ -1009,7 +1009,10 @@ output:
   the image is built for (`staging`, `production`, or `developer` for a build
   without an environment flag), and `session`: `ok` (a saved session in use),
   `none`, `other-environment` or `unknown-environment` (a saved session set
-  aside; Switching environments);
+  aside; Switching environments). A third optional member, `guard`, is
+  present only while the claim guard holds the board (below:
+  Troubleshooting, a storage fault): `unconfirmed`, `unreadable:<record>`,
+  `erase-unverified` or `stage-undiscarded`;
 - `nivalo.cli.setup-code.v1` stores the unit's setup code (above);
 - `nivalo.cli.claim.v1` accepts that exact hardware ID, one bounded Wi-Fi
   object, and an eight-character one-use code matching
@@ -1104,6 +1107,41 @@ repository is private today; do not add an unauthenticated CI checkout or copy
 a credential into this repository. A future live cross-repository checkout
 must use a separate read-only deploy identity. The immutable pin remains the CI
 authority until such an identity is provisioned.
+
+## Troubleshooting: a storage fault (the claim guard)
+
+The board stops claiming and connecting when its credential storage can't
+confirm what it holds, because it may hold a claimed identity it can't read.
+The serial console says so once, starting with `setup stopped:` or `storage:`.
+USB identification then reports `guard`, one of:
+
+- `unreadable:<record>`: a claim record (`active`, `slotA`, `slotB`,
+  `pendingV2`, `pending` or `cliStage`) is there but can't be read, or there
+  wasn't memory to read it;
+- `unconfirmed`: a claim's (or a USB provision's) commit switched the slot
+  selector but couldn't read back what it wrote;
+- `erase-unverified`: an erase failed or couldn't be verified;
+- `stage-undiscarded`: an interrupted USB provision for another environment's
+  broker couldn't be discarded.
+
+What still works: the sketch's `setup()` and `loop()`, its variables, functions
+and local behaviour, and USB identification. What doesn't: the cloud session,
+claiming (the setup Wi-Fi, the setup button, USB claim), USB provisioning and
+setup-code writes.
+
+Recovery:
+
+1. **Wait.** The board reads the store again every minute. Once every claim
+   record reads, it restarts once, and that start finishes from what the store
+   holds: the claimed identity, or the same pending claim.
+2. **Power-cycle it.** It restarts by itself for this at most once per
+   power-on. A store that read again after that waits for a power cycle.
+3. **Erase it** if the fault persists, which means the flash is failing or the
+   record is damaged beyond reading. `pio run -e <environment> -t erase`
+   erases the whole flash, then install the sketch again and claim the board
+   again. A sketch that uses the provisioning API directly can call
+   `factoryReset()` instead: it lifts the guard only when it can verify the
+   erase.
 
 ## What the serial console shows
 

@@ -239,7 +239,7 @@ private:
     bool _claimGuardRestartSpent = false;
     // Every guarded entry first (#82): the guard admits by the readability gate.
     bool admit(NivaloClaimGuard::Request request);
-    void engageClaimGuard(NivaloClaimGuard::Cause cause, const char *why);
+    void engageClaimGuard(NivaloClaimGuard::Cause cause, const char *why, const char *record = NULL);
     void holdForUnreadableRecord(const char *record, bool outOfMemory);
     static void describeUnreadableRecord(const char *record, bool outOfMemory, char *why, size_t capacity);
     void holdBoard(const char *why);
