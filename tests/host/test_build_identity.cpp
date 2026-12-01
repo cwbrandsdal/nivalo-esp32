@@ -51,9 +51,10 @@ int main()
         std::printf("FAIL running identity: %s %u\n", running.productId, (unsigned)running.securityVersion);
         failures++;
     }
-    if (std::strcmp(nivaloBuildFirmwareVersion(), "1.2.0") != 0)
+    // From the build flags, or from the identity's translation unit through this environment's name.
+    if (std::strcmp(NIVALO_BUILD_FIRMWARE_VERSION, "1.2.0") != 0)
     {
-        std::printf("FAIL version label: %s\n", nivaloBuildFirmwareVersion());
+        std::printf("FAIL version label: %s\n", NIVALO_BUILD_FIRMWARE_VERSION);
         failures++;
     }
     return failures == 0 ? 0 : 1;

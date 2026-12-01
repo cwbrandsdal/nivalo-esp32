@@ -28,9 +28,14 @@ import shutil
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = ROOT / "templates" / "platformio"
-# The build's identity (NIVALO_IDENTITY_SOURCE=1): the template's file, with the values defined
-# right before its include of the SDK's NivaloBuildIdentity.h.
+# The build's identity (NIVALO_IDENTITY_SOURCE=1), written whole from the arguments: whatever the
+# template's copy holds is replaced, never merged. The template ships the USB-only file.
 IDENTITY_SOURCE = Path("src") / "nivalo_build_identity.cpp"
+IDENTITY_HEADER = (
+    '// This build\'s identity (README, "Build identity"): the product it updates and its security version,\n'
+    "// both or neither (an image that installs over USB only), and its version label (0.0.0-dev without\n"
+    "// one). Rendering the project writes this file; everything else builds the same for every release.\n"
+)
 IDENTITY_INCLUDE = "#include <NivaloBuildIdentity.h>\n"
 REPOSITORY = "https://github.com/cwbrandsdal/nivalo-esp32.git"
 PLACEHOLDER = "@NIVALO_SDK_COMMIT@"
@@ -131,10 +136,7 @@ def render(arguments: argparse.Namespace) -> tuple[str, str]:
         if not VERSION.match(arguments.firmware_version):
             raise RenderError("--firmware-version takes 1-64 letters, digits and . _ + -, such as 1.2.0")
         defines += f'#define NIVALO_IOT_FIRMWARE_VERSION "{arguments.firmware_version}"\n'
-    identity = (TEMPLATE / IDENTITY_SOURCE).read_text(encoding="utf-8")
-    if identity.count(IDENTITY_INCLUDE) != 1 or not identity.endswith(IDENTITY_INCLUDE):
-        raise RenderError(f"the template's {IDENTITY_SOURCE.as_posix()} must end with its one {IDENTITY_INCLUDE.strip()}")
-    identity = identity[: -len(IDENTITY_INCLUDE)] + defines + IDENTITY_INCLUDE
+    identity = IDENTITY_HEADER + defines + IDENTITY_INCLUDE
 
     if arguments.board is not None:
         text = keep_board(text, arguments.board)

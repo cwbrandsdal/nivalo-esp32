@@ -171,10 +171,22 @@ const uint8_t *nivaloRunningImageDescriptorBytes()
     return reinterpret_cast<const uint8_t *>(&nivaloImageDescriptor);
 }
 
-// Declared in NivaloBuildConfig.h.
-const char *nivaloBuildFirmwareVersion()
+#if defined(NIVALO_IDENTITY_SOURCE)
+// The version label, under the name of the environment this descriptor names: the SDK's files call
+// the one named for theirs (NivaloBuildConfig.h, NIVALO_BUILD_IDENTITY_FUNCTION), so they link only
+// with an identity of their own environment.
+extern "C" const char *NIVALO_BUILD_IDENTITY_FUNCTION(void)
 {
     return NIVALO_BUILD_FIRMWARE_VERSION;
 }
+
+// The descriptor is in every image that links this file, also one whose sketch never reaches the SDK
+// (an empty setup() and loop()): this constructor refers to it, and the linker keeps every
+// constructor. It does nothing when it runs.
+__attribute__((constructor)) static void nivaloKeepImageDescriptor()
+{
+    __asm__ __volatile__("" : : "r"(&nivaloImageDescriptor) : "memory");
+}
+#endif
 
 #endif

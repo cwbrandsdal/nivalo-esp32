@@ -38,7 +38,8 @@
     defined(NIVALO_BUILD_CLAIM_URL) ||                                                                                     \
     defined(NIVALO_BUILD_PRODUCT_ID) || defined(NIVALO_BUILD_SECURITY_VERSION) ||                                          \
     defined(NIVALO_BUILD_FIRMWARE_VERSION) || defined(NIVALO_BUILD_HARDWARE_NAME) ||                                       \
-    defined(NIVALO_BUILD_ALLOW_PLAINTEXT_NVS) || defined(NIVALO_BUILD_STATUS_PIXEL) || defined(NIVALO_BUILD_LENGTH)
+    defined(NIVALO_BUILD_ALLOW_PLAINTEXT_NVS) || defined(NIVALO_BUILD_STATUS_PIXEL) || defined(NIVALO_BUILD_LENGTH) ||    \
+    defined(NIVALO_BUILD_IDENTITY_FUNCTION)
 #error "NIVALO_BUILD_* values come from the build profile: remove them from the project and its build flags, and set the NIVALO_* flags of NivaloBuildConfig.h instead"
 #endif
 
@@ -187,6 +188,24 @@ constexpr bool publicKeyPem(const char *pem, size_t length)
 #endif
 #define NIVALO_BUILD_CLAIM_URL NIVALO_BUILD_API_ORIGIN "/v1/device-claims/exchange"
 
+// With NIVALO_IDENTITY_SOURCE=1 the identity's translation unit (NivaloBuildIdentity.h) and the SDK's
+// files are bound to one environment at link time. The SDK's files reach the identity through a
+// function named for the environment they were compiled for: the version label
+// (NIVALO_BUILD_FIRMWARE_VERSION), and the claim check (NivaloBuild::claimUrlAllowed()). The identity's
+// unit defines only the one its descriptor names. So an identity compiled for another environment
+// than the SDK (an environment flag the SDK doesn't see, such as one in build_src_flags), or none, or
+// two, fails to link: an image never names one environment while it claims through another.
+#if NIVALO_BUILD_RELEASE_PROFILE && defined(NIVALO_ENVIRONMENT_PRODUCTION)
+#define NIVALO_BUILD_IDENTITY_FUNCTION nivalo_build_identity_production
+#elif NIVALO_BUILD_RELEASE_PROFILE
+#define NIVALO_BUILD_IDENTITY_FUNCTION nivalo_build_identity_staging
+#else
+#define NIVALO_BUILD_IDENTITY_FUNCTION nivalo_build_identity_developer
+#endif
+#if defined(NIVALO_IDENTITY_SOURCE)
+extern "C" const char *NIVALO_BUILD_IDENTITY_FUNCTION(void);
+#endif
+
 #if defined(NIVALO_API_ORIGIN)
 static_assert(NivaloBuild::sameText(NIVALO_API_ORIGIN, NIVALO_BUILD_API_ORIGIN),
               "NIVALO_API_ORIGIN is not this build's environment: staging is " NIVALO_BUILD_STAGING_API_ORIGIN
@@ -206,6 +225,10 @@ namespace NivaloBuild
 // may use any HTTPS claim service. NivaloProvisioning checks this before it accepts a claim.
 inline bool claimUrlAllowed(const char *claimUrl)
 {
+#if defined(NIVALO_IDENTITY_SOURCE) && !defined(NIVALO_IDENTITY_TRANSLATION_UNIT)
+    // The claim path links only with an identity of this environment (NIVALO_BUILD_IDENTITY_FUNCTION).
+    (void)NIVALO_BUILD_IDENTITY_FUNCTION();
+#endif
     char origin[NivaloUrlOriginCapacity];
     char expected[NivaloUrlOriginCapacity];
     if (!nivaloUrlOrigin(claimUrl, origin, sizeof(origin))) return false;
@@ -242,6 +265,8 @@ inline bool claimUrlAllowed(const char *claimUrl)
 #if defined(NIVALO_PRODUCT_ID) || defined(NIVALO_SECURITY_VERSION) || defined(NIVALO_IOT_FIRMWARE_VERSION)
 #error "With NIVALO_IDENTITY_SOURCE=1 this build's identity comes from src/nivalo_build_identity.cpp only: remove NIVALO_PRODUCT_ID, NIVALO_SECURITY_VERSION and NIVALO_IOT_FIRMWARE_VERSION from the build flags and the sketch"
 #endif
+// The version label, from the identity's translation unit, for this file's environment only.
+#define NIVALO_BUILD_FIRMWARE_VERSION (NIVALO_BUILD_IDENTITY_FUNCTION())
 #else
 
 #if defined(NIVALO_PRODUCT_ID)
@@ -276,10 +301,6 @@ static_assert(NivaloBuild::isText(NIVALO_BUILD_FIRMWARE_VERSION, NIVALO_BUILD_LE
               "NIVALO_IOT_FIRMWARE_VERSION must be 1-64 bytes of text without control characters or leading "
               "or trailing spaces, such as \"1.2.0\" (with the quotes escaped in platformio.ini)");
 #endif
-
-// The version label (NIVALO_BUILD_FIRMWARE_VERSION), defined with the image descriptor
-// (NivaloBuildIdentity.h), for the translation units that don't see it.
-const char *nivaloBuildFirmwareVersion();
 
 // --- Hardware name and credential storage --------------------------------------------------------
 

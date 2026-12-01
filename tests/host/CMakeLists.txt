@@ -286,6 +286,48 @@ target_compile_definitions(nivalo_build_identity_flags_tests PRIVATE
 target_sources(nivalo_build_identity_source_tests PRIVATE build_identity_source.cpp)
 target_compile_definitions(nivalo_build_identity_source_tests PRIVATE NIVALO_IDENTITY_SOURCE=1)
 
+# With NIVALO_IDENTITY_SOURCE=1 the identity's environment is bound to the SDK's at link time
+# (NIVALO_BUILD_IDENTITY_FUNCTION): an identity of another environment (one set only for the sketch's
+# files, as build_src_flags would), none, or two don't link, on the version label's path and on the
+# claim check's; an identity of the SDK's own environment does (link_must_fail.cmake). Each case:
+# name, the identity's defines, the SDK's defines (- for none), how many identities, and the message
+# its link must fail with (- for a link that must succeed).
+if(NOT MSVC)
+    set(NIVALO_IDENTITY_LINKS
+        "AGREE_STAGING|NIVALO_ENVIRONMENT_STAGING=1|NIVALO_ENVIRONMENT_STAGING=1|1|-"
+        "AGREE_PRODUCTION_CLAIM|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_PRODUCTION=1,NIVALO_PROBE_CLAIM_ONLY=1|1|-"
+        "PRODUCTION_IDENTITY_STAGING_SDK|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_STAGING=1|1|nivalo_build_identity_staging"
+        "PRODUCTION_IDENTITY_STAGING_CLAIM|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_STAGING=1,NIVALO_PROBE_CLAIM_ONLY=1|1|nivalo_build_identity_staging"
+        "STAGING_IDENTITY_PRODUCTION_SDK|NIVALO_ENVIRONMENT_STAGING=1|NIVALO_ENVIRONMENT_PRODUCTION=1|1|nivalo_build_identity_production"
+        "ENVIRONMENT_ONLY_FOR_THE_IDENTITY|NIVALO_ENVIRONMENT_PRODUCTION=1|-|1|nivalo_build_identity_developer"
+        "NO_IDENTITY|NIVALO_ENVIRONMENT_STAGING=1|NIVALO_ENVIRONMENT_STAGING=1|0|nivalo_build_identity_staging"
+        "TWO_IDENTITIES|NIVALO_ENVIRONMENT_STAGING=1|NIVALO_ENVIRONMENT_STAGING=1|2|multiple definition")
+    foreach(case IN LISTS NIVALO_IDENTITY_LINKS)
+        string(REPLACE "|" ";" fields "${case}")
+        list(GET fields 0 probe)
+        list(GET fields 1 identity)
+        list(GET fields 2 sdk)
+        list(GET fields 3 count)
+        list(GET fields 4 message)
+        set(sdk_defines "NIVALO_IDENTITY_SOURCE=1")
+        if(NOT sdk STREQUAL "-")
+            string(APPEND sdk_defines ",${sdk}")
+        endif()
+        if(message STREQUAL "-")
+            set(message "")
+        endif()
+        string(TOLOWER "nivalo_build_identity_link_${probe}" name)
+        add_test(NAME ${name}
+            COMMAND ${CMAKE_COMMAND} "-DCOMPILER=${CMAKE_CXX_COMPILER}" "-DINCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/../../src"
+                "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/identity-links/${probe}"
+                "-DSDK_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/build_identity_environment_probe.cpp"
+                "-DSUPPORT_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/../../src/NivaloUrlHost.cpp" "-DSDK_DEFINES=${sdk_defines}"
+                "-DIDENTITY_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/build_identity_source.cpp"
+                "-DIDENTITY_DEFINES=NIVALO_IDENTITY_SOURCE=1,${identity}" "-DIDENTITY_COUNT=${count}"
+                "-DMESSAGE=${message}" -P "${CMAKE_CURRENT_SOURCE_DIR}/link_must_fail.cmake")
+    endforeach()
+endif()
+
 # Every firmware trust anchor the SDK ships is an ECDSA P-256 public key the device's mbedtls parses.
 add_executable(nivalo_firmware_trust_tests test_firmware_trust.cpp ../../src/NivaloFirmwareTrust.cpp)
 target_include_directories(nivalo_firmware_trust_tests PRIVATE ../../src)
