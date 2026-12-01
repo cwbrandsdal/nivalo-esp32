@@ -8,6 +8,7 @@
 
 #include "NivaloActivityClient.h"
 #include "NivaloReconnectPolicy.h"
+#include "NivaloSessionEnvironment.h"
 
 // Builds the Last Will for the CONNECT attempt about to be made (a fresh envelope with that
 // attempt's session epoch) in a buffer the builder owns, valid until the attempt returns. NULL
@@ -31,12 +32,17 @@ public:
     bool reserve(uint16_t bufferBytes);
     // MQTT 3.1.1, clean session, keepalive 60 s, Last Will on availability (QoS 1, retained).
     // Both downlink filters are subscribed at QoS 1 after CONNECT. False when a copy of the
-    // settings could not be made.
+    // settings could not be made, or when a staging or production build is given a broker that is
+    // not its environment's exact endpoint (endpointRefused(); NivaloSessionEnvironment.h): this is
+    // the one place every path to a broker goes through. A refused configure() leaves the
+    // connection unconfigured, so service() connects nowhere.
     bool configure(const char *host, uint16_t port, const char *clientId,
                    const char *username, const char *password,
                    const char *commandsFilter, const char *otaFilter, const char *availabilityTopic,
                    NivaloWillBuilder willBuilder, void *willContext);
     void service(unsigned long now);
+    // The last configure() was refused because of its broker endpoint.
+    bool endpointRefused() const { return _endpointRefused; }
     bool connected();
     bool publish(const char *topic, const char *payload, bool retained = false);
     // Graceful: DISCONNECT, so the broker discards the Will.
@@ -88,6 +94,7 @@ private:
     uint16_t _port = 8883;
     bool _plaintext = false;
     bool _justConnected = false;
+    bool _endpointRefused = false;
     uint32_t _failures = 0U;
     int _lastFailure = 0;
 };

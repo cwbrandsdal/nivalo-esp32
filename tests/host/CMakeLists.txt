@@ -100,6 +100,21 @@ target_compile_features(nivalo_session_environment_tests PRIVATE cxx_std_11)
 nivalo_warnings(nivalo_session_environment_tests)
 add_test(NAME nivalo_session_environment_tests COMMAND nivalo_session_environment_tests)
 
+# NivaloConnection::configure(), the one place every path to a broker goes through, as a production
+# build and as a developer build, on fakes of PubSubClient and the Wi-Fi clients.
+foreach(variant production developer)
+    set(target nivalo_connection_endpoint_${variant}_tests)
+    add_executable(${target} test_connection_endpoint.cpp ../../src/NivaloConnection.cpp ../../src/NivaloReconnectPolicy.cpp)
+    target_include_directories(${target} PRIVATE ../../src "${CMAKE_CURRENT_SOURCE_DIR}/fakes/connection"
+                                                "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
+    target_compile_features(${target} PRIVATE cxx_std_11)
+    if(variant STREQUAL "production")
+        target_compile_definitions(${target} PRIVATE NIVALO_ENVIRONMENT_PRODUCTION=1)
+    endif()
+    nivalo_warnings(${target})
+    add_test(NAME ${target} COMMAND ${target})
+endforeach()
+
 add_executable(nivalo_provisioning_time_policy_tests test_provisioning_time_policy.cpp)
 target_include_directories(nivalo_provisioning_time_policy_tests PRIVATE ../../src)
 target_compile_features(nivalo_provisioning_time_policy_tests PRIVATE cxx_std_11)

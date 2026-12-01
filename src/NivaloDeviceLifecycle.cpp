@@ -385,6 +385,9 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
                                _topics.commandsFilter(), _topics.otaFilter(), _topics.availability(),
                                &NivaloDevice::buildWill, this))
     {
+        if (_connection.endpointRefused())
+            return startFailed(NIVALO_START_PERMANENT,
+                               "device: MQTT configuration rejected: the broker is not this staging or production build's");
         return startFailed(NIVALO_START_RETRY, "device: MQTT settings could not be copied (out of memory)");
     }
 

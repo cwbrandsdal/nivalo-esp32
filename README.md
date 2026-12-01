@@ -865,7 +865,10 @@ host and port of the platform (`src/NivaloSessionEnvironment.h`):
   - a Wi-Fi change;
   - the saved session at boot;
   - an interrupted USB provision at boot, before recovery would commit it;
-  - every MQTT connection and reconnection (`NivaloDevice::begin()`).
+  - every MQTT connection and reconnection: `NivaloConnection::configure()`,
+    which `NivaloDevice` and any sketch that uses it directly go through,
+    refuses another endpoint before it stores one (`endpointRefused()`), so
+    nothing connects there.
 
   The host is compared as a bare DNS name: letter case and one trailing dot
   don't matter, and an IP address, a URL or user information never matches.
