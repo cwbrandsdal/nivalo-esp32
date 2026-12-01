@@ -148,9 +148,9 @@ bool NivaloProvisioningStore::commit(const NivaloRuntimeCredentials &credentials
     if (report && _core._commitFault != NULL && _console != NULL) _console->line(NIVALO_LOG_ERROR, "storage: %s", _core._commitFault);
     return committed;
 }
-bool NivaloProvisioningStore::loadCliStaged(NivaloRuntimeCredentials &credentials)
+NivaloStoreRead NivaloProvisioningStore::loadCliStaged(NivaloRuntimeCredentials &credentials)
 {
-    const bool staged = _core.loadCliStaged(credentials);
+    const NivaloStoreRead staged = _core.loadCliStaged(credentials);
     // As before, anything that is not a stage is no stage, and it is left as it is.
     if (_core._cliStageUnparsed && _console != NULL)
         _console->line(NIVALO_LOG_WARNING,
@@ -268,6 +268,12 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
     // An interrupted USB provision for a broker this build must not use is discarded first, so
     // recovery never commits it or supersedes the pending claim; the saved session stays as it is.
     const NivaloCliStageAdmission stageAdmission = nivaloAdmitCliStage(_store, buildEnvironment());
+    if (stageAdmission == NIVALO_CLI_STAGE_UNREADABLE)
+    {
+        // It read at the gate, not now (#87): recovery may not commit what admission couldn't check.
+        holdForUnreadableRecord("cliStage", _store.readOutOfMemory());
+        return false;
+    }
     if (nivaloStageAdmissionHoldsGuard(stageAdmission))
     {
         // The next start's recovery would commit it: hold the board (#82).
@@ -1456,14 +1462,15 @@ void NivaloProvisioning::handlePortalRoot()
 }
 void NivaloProvisioning::handlePortalSubmit()
 {
-    // Admitted first (#82): refused while the board may hold a claim it can't confirm.
+    // Configuration is accepted only from the setup access point, never from the station side: that
+    // refusal changes nothing, so it comes first (#87), and a station-side request never runs the gate.
+    if (!fromSetupNetwork()) { refuseOffSetupNetwork(); return; }
+    // Then admitted (#82): refused while the board may hold a claim it can't confirm.
     if (!admit(NivaloClaimGuard::SUBMIT_SETUP))
     {
         _web.send(503, "text/plain", "The board may hold a claim its storage can't confirm yet; nothing was changed");
         return;
     }
-    // Configuration is accepted only from the setup access point, never from the station side.
-    if (!fromSetupNetwork()) { refuseOffSetupNetwork(); return; }
     String ssid = _web.arg("ssid"), password = _web.arg("wifi"), claim = _web.arg("claim"); claim.toUpperCase();
     if (ssid.length() == 0U || ssid.length() > 32U || password.length() > 63U ||
         (_changingWifiOnly ? claim.length() != 0U :
