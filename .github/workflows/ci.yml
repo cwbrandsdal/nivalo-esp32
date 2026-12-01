@@ -105,3 +105,27 @@ jobs:
           python scripts/inspect_firmware_image.py "$bound/.pio/build/featheresp32" --chip esp32 --product-id "$product_id" --security-version 1
           python scripts/inspect_firmware_image.py "$usb/.pio/build/esp32-s3-devkitc-1" --chip esp32s3
           python scripts/inspect_firmware_image.py "$usb/.pio/build/esp32-c3-devkitm-1" --chip esp32c3
+      # docs/board-packs.md: the committed pack is exactly what the template's pinned toolchain makes.
+      # It composes each environment's product-bound template image, and refuses the other
+      # environment's and an image without the Feather's board profile (the advanced sketch's).
+      - name: Regenerate and verify the Feather board pack
+        run: |
+          pack=board-packs/featheresp32-r1
+          production="$RUNNER_TEMP/template-bound/.pio/build/featheresp32"
+          staging_project="$RUNNER_TEMP/template-staging"
+          staging="$staging_project/.pio/build/featheresp32"
+          python scripts/render_template.py --output "$staging_project" --sdk-path "$GITHUB_WORKSPACE" --board featheresp32 \
+            --environment staging --product-id 00000000-0000-4000-8000-000000000002 --security-version 1 --firmware-version 1.0.0
+          pio run --project-dir "$staging_project"
+          python scripts/board_pack.py create --build "$production" \
+            --framework "$HOME/.platformio/packages/framework-arduinoespressif32" --output "$RUNNER_TEMP/board-pack"
+          diff -r "$pack" "$RUNNER_TEMP/board-pack"
+          python scripts/board_pack.py verify "$pack" --build "$production" --environment production
+          python scripts/board_pack.py verify "$pack" --build "$staging" --environment staging
+          refused() {
+            if output="$(python scripts/board_pack.py verify "$pack" --build "$1" --environment "$2" 2>&1)"; then return 1; fi
+            grep -qF "$3" <<<"$output"
+          }
+          refused "$production" staging "was built for production, not staging"
+          refused "$staging" production "was built for staging, not production"
+          refused examples/Esp32Only/.pio/build/featheresp32-production production "board profile (none), not featheresp32"

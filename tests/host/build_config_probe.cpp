@@ -82,6 +82,12 @@
 #define CONFIG_IDF_TARGET "esp32c3"
 #define CONFIG_IDF_TARGET_ESP32C3 1
 #define NIVALO_BOARD_FEATHER_ESP32 1
+#elif defined(NIVALO_PROBE_REJECT_BOARD_ON_OTHER_BOARD)
+// The Feather's chip on a NodeMCU-32S (board = nodemcu-32s defines ARDUINO_NodeMCU_32S).
+#define CONFIG_IDF_TARGET "esp32"
+#define CONFIG_IDF_TARGET_ESP32 1
+#define ARDUINO_NodeMCU_32S 1
+#define NIVALO_BOARD_FEATHER_ESP32 1
 
 // --- Accepted ----------------------------------------------------------------------------------
 #elif defined(NIVALO_PROBE_ACCEPT_DEFAULTS)
@@ -115,6 +121,7 @@
 #elif defined(NIVALO_PROBE_ACCEPT_STAGING_FEATHER_USB_ONLY)
 #define CONFIG_IDF_TARGET "esp32"
 #define CONFIG_IDF_TARGET_ESP32 1
+#define ARDUINO_FEATHER_ESP32 1
 #define NIVALO_ENVIRONMENT_STAGING 1
 #define NIVALO_API_ORIGIN "https://iot-api-staging.nivalo.io"
 #define NIVALO_ALLOW_PLAINTEXT_NVS 1
@@ -133,6 +140,7 @@
 // A board profile that names its status pixel.
 #define CONFIG_IDF_TARGET "esp32s3"
 #define CONFIG_IDF_TARGET_ESP32S3 1
+#define ARDUINO_ESP32S3_DEV 1
 #define NIVALO_ENVIRONMENT_PRODUCTION 1
 #define NIVALO_DEVICE_CLAIM_URL "https://iot-api.nivalo.io/v1/device-claims/exchange"
 #define NIVALO_PRODUCT_ID "0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c"
@@ -167,6 +175,7 @@
 #elif defined(NIVALO_PROBE_ACCEPT_STAGING_C3_BOUND)
 #define CONFIG_IDF_TARGET "esp32c3"
 #define CONFIG_IDF_TARGET_ESP32C3 1
+#define ARDUINO_ESP32C3_DEV 1
 #define NIVALO_ENVIRONMENT_STAGING 1
 #define NIVALO_PRODUCT_ID "0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c"
 #define NIVALO_SECURITY_VERSION 1

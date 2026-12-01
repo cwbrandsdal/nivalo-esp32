@@ -6,7 +6,10 @@ gone, with no dual-read.
 
 The explicit original-ESP32 browser-provisioning artifact build and its
 independent partition fingerprint procedure are documented in
-[`docs/browser-flash-artifact.md`](docs/browser-flash-artifact.md).
+[`docs/browser-flash-artifact.md`](docs/browser-flash-artifact.md). The
+factory board packs, from which the platform composes a USB install image
+around a signed OTA application, are documented in
+[`docs/board-packs.md`](docs/board-packs.md).
 
 Release 1.0.0 is the facade release. A standalone sketch uses the starter API,
 `Nivalo.h` (Starter API): one global `Nivalo` object that claims the board,
@@ -32,7 +35,7 @@ src/
   NivaloExecutor.*    the single executor and its journal transitions
   NivaloJournal.*     journal, pending and floor records and their blob encodings
   NivaloOtaPolicy.*   manifest signature, prechecks, image descriptor, reconciliation
-  NivaloImageIdentity.cpp  this image's product ID and security version
+  NivaloImageIdentity.cpp  this image's descriptor: product ID, security version, environment, board profile
   NivaloCatalog.*     capability revision, tombstones and refresh packets
   NivaloUplink.*      envelope, availability, ACK, telemetry batch, event, state builders
   NivaloBuildConfig.h, NivaloBoard.h  the build profile: environment, identity, board (checked while building)
@@ -52,6 +55,8 @@ examples/
   NivaloRuntimeProvisioning/
 templates/
   platformio/          starter template for the reference kits (Build profile)
+board-packs/
+  featheresp32-r1/     factory board pack of the original-ESP32 Feather (docs/board-packs.md)
 ```
 
 ## PlatformIO Dependency
@@ -93,17 +98,29 @@ invalid or conflicting value:
 | `NIVALO_IOT_FIRMWARE_VERSION=\"<label>\"` | `0.0.0-dev` | 1-64 bytes of text, no control characters, no leading or trailing space. Shown in the boot banner and every birth. |
 | `NIVALO_IOT_HARDWARE_NAME=\"<name>\"` | the board profile's name | Same text rule. |
 | `NIVALO_ALLOW_PLAINTEXT_NVS=0` or `1` | `0` | `1` stores credentials in plain NVS (Credential storage). |
-| `NIVALO_BOARD_FEATHER_ESP32=1`, `NIVALO_BOARD_S3_DEVKITC_1_N8=1` or `NIVALO_BOARD_C3_DEVKITM_1=1` | none: a generic ESP32-family board | At most one, and only on its own chip. |
+| `NIVALO_BOARD_FEATHER_ESP32=1`, `NIVALO_BOARD_S3_DEVKITC_1_N8=1` or `NIVALO_BOARD_C3_DEVKITM_1=1` | none: a generic ESP32-family board | At most one, and only on its own chip and board. |
 
 The board profiles (`src/NivaloBoard.h`) name the hardware and the pins the SDK
 itself may use:
 
-| Profile flag | PlatformIO board | Hardware name | Setup button | Status pixel |
-| --- | --- | --- | --- | --- |
-| `NIVALO_BOARD_FEATHER_ESP32` | `featheresp32` | `featheresp32` | none: set up over USB | off |
-| `NIVALO_BOARD_S3_DEVKITC_1_N8` | `esp32-s3-devkitc-1` | `esp32-s3-devkitc-1` | BOOT (GPIO0), hold 3 s after startup | off |
-| `NIVALO_BOARD_C3_DEVKITM_1` | `esp32-c3-devkitm-1` | `esp32-c3-devkitm-1` | BOOT (GPIO9), hold 3 s after startup | off |
-| none | any ESP32, S3 or C3 | `esp32` | none | off |
+| Profile flag | PlatformIO board | Board macro | Hardware name | Setup button | Status pixel |
+| --- | --- | --- | --- | --- | --- |
+| `NIVALO_BOARD_FEATHER_ESP32` | `featheresp32` | `ARDUINO_FEATHER_ESP32` | `featheresp32` | none: set up over USB | off |
+| `NIVALO_BOARD_S3_DEVKITC_1_N8` | `esp32-s3-devkitc-1` | `ARDUINO_ESP32S3_DEV` | `esp32-s3-devkitc-1` | BOOT (GPIO0), hold 3 s after startup | off |
+| `NIVALO_BOARD_C3_DEVKITM_1` | `esp32-c3-devkitm-1` | `ARDUINO_ESP32C3_DEV` | `esp32-c3-devkitm-1` | BOOT (GPIO9), hold 3 s after startup | off |
+| none | any ESP32, S3 or C3 | any | `esp32` | none | off |
+
+A profile flag compiles only where its board macro is defined. PlatformIO sets
+the macro from the board manifest (`extra_flags`), and the Arduino IDE sets the
+same one from `boards.txt` (`build.board`: Adafruit ESP32 Feather, ESP32S3 Dev
+Module, ESP32C3 Dev Module). A profile flag left in a project for another board
+fails the build, even on the same chip: a NodeMCU-32S (`ARDUINO_NodeMCU_32S`)
+with `NIVALO_BOARD_FEATHER_ESP32` doesn't compile. The check is only as
+precise as the macro: a few boards reuse another board's macro (in the pinned
+platform, the unPhone 7 uses the Feather's, and several ESP32-S3 and ESP32-C3
+dev boards use `ARDUINO_ESP32S3_DEV` or `ARDUINO_ESP32C3_DEV`), and on those the
+build can't tell them apart. A build outside both, for example ESP-IDF with
+Arduino as a component, has no board macro, so it can't use a profile flag.
 
 The profile never drives the SDK's status pixel unless the build names it
 itself, with both `NIVALO_STATUS_NEOPIXEL_ENABLED=1` and
@@ -113,6 +130,12 @@ constructed, so its default GPIO27 is never touched. The board's own LEDs are th
 application's. The S3 kit's RGB LED moved between board revisions (GPIO48,
 GPIO38), so no profile assumes it. A sketch that uses `NivaloDevice` directly
 keeps the old default (`statusPixel = true`, GPIO27 without a profile).
+
+The image descriptor records the profile, in its extension after the original
+64 bytes: the environment (none for a build without an environment flag), the
+kind (application or browser evaluation artifact) and the board profile ID
+(empty without one). A factory board pack composes only an application whose
+environment and board profile are its own (`docs/board-packs.md`).
 
 These checks catch **misconfiguration**: the wrong environment, test keys in a
 release, mismatched or partial values, a template copied with stale settings.
@@ -1777,7 +1800,12 @@ staging build `esp32-s3-devkitc-1-staging`), of the bridge
 (`featheresp32`) and of the starter template, rendered by
 `scripts/render_template.py` with this checkout as the SDK (the Feather
 product-bound for production, the S3 and C3 kits USB-only, each image inspected
-with `scripts/inspect_firmware_image.py`). The PlatformIO cache also keeps
+with `scripts/inspect_firmware_image.py`). It then regenerates the Feather
+board pack from the template build and compares it with the committed one. It
+composes the product-bound Feather template for staging and for production,
+each refused for the other environment, and refuses the advanced sketch's
+`featheresp32-production`, which has no board profile (`docs/board-packs.md`).
+The PlatformIO cache also keeps
 PlatformIO's build cache, so unchanged objects are not compiled again. Every other example environment
 (the browser-provisioning, staging and NodeMCU builds), the Arduino-sketch build,
 the factory-image inspection and the clean-cache registry archive builds,
