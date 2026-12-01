@@ -31,6 +31,7 @@
 #include "NivaloDeviceStore.h"
 #include "NivaloJournal.h"
 #include "NivaloSessionEnvironment.h"
+#include "NivaloWipe.h"
 
 static const char NivaloCliStageTombstone[] = "superseded";
 // The default commit() reads the selector with: never a stored selector (commit() writes only A or
@@ -49,8 +50,8 @@ static const char NivaloOlderPendingClaimKey[] = "pending";
 // Whether key's string can be read in full, without keeping its text (a credential slot's is
 // secret): OK when it can (an empty string included), MISSING when it isn't there (also how NVS
 // reads an entry it erased after a failed CRC check), UNREADABLE when the namespace, the lookup or
-// the data read fails, or the buffer can't be had.
-inline NivaloStoreRead nivaloNvsStringReadable(const char *space, const char *key)
+// the data read fails, or the buffer can't be had (then *outOfMemory, when given, is set).
+inline NivaloStoreRead nivaloNvsStringReadable(const char *space, const char *key, bool *outOfMemory = NULL)
 {
     nvs_handle_t handle = 0;
     const esp_err_t opened = nvs_open(space, NVS_READONLY, &handle);
@@ -65,9 +66,11 @@ inline NivaloStoreRead nivaloNvsStringReadable(const char *space, const char *ke
         {
             size_t read = length;
             if (nvs_get_str(handle, key, buffer, &read) == ESP_OK && read == length) result = NIVALO_STORE_OK;
-            memset(buffer, 0, length);
+            nivaloWipe(buffer, length);
             delete[] buffer;
         }
+        else if (outOfMemory != NULL)
+            *outOfMemory = true;
     }
     nvs_close(handle);
     return result;
@@ -75,7 +78,7 @@ inline NivaloStoreRead nivaloNvsStringReadable(const char *space, const char *ke
 
 // A string of the namespace, read with the native API: Preferences reports a failed read as an
 // absent key. Only ESP_ERR_NVS_NOT_FOUND is MISSING.
-inline NivaloStoreRead nivaloReadNvsString(const char *space, const char *key, String &value)
+inline NivaloStoreRead nivaloReadNvsString(const char *space, const char *key, String &value, bool *outOfMemory = NULL)
 {
     nvs_handle_t handle = 0;
     const esp_err_t opened = nvs_open(space, NVS_READONLY, &handle);
@@ -94,10 +97,13 @@ inline NivaloStoreRead nivaloReadNvsString(const char *space, const char *key, S
                 value = buffer;
                 // A failed String allocation is a failed read too.
                 result = value.length() == length - 1U ? NIVALO_STORE_OK : NIVALO_STORE_UNREADABLE;
+                if (result != NIVALO_STORE_OK && outOfMemory != NULL) *outOfMemory = true;
             }
-            memset(buffer, 0, length);
+            nivaloWipe(buffer, length);
             delete[] buffer;
         }
+        else if (outOfMemory != NULL)
+            *outOfMemory = true;
     }
     nvs_close(handle);
     return result;
@@ -184,9 +190,12 @@ public:
     // Why the last commit() failed where the board may hold committed credentials (the selector
     // unreadable, or the commit unconfirmed), in words for the one line that reports it; NULL otherwise.
     const char *_commitFault = NULL;
-    // The last load() found the selector there but couldn't read it (#82).
-    bool _selectorUnreadable = false;
-    bool selectorUnreadable() const { return _selectorUnreadable; }
+    // The last load() couldn't read the selector, or the slot it names, though it is there (#82): not
+    // the same as no credentials. A start stops on it (NivaloProvisioningBoot::STORAGE_FAULT).
+    bool _loadReadFailed = false;
+    bool loadReadFailed() const { return _loadReadFailed; }
+    // The last failed read of the gate or of the pending claim failed for want of memory, not storage.
+    mutable bool _readOutOfMemory = false;
 
     // The selector is the commit point: commit() switches it only once the new slot reads back, so
     // the slot it names is the current one, and only that slot is used. Without a selector this
@@ -204,13 +213,13 @@ public:
     {
         _loadedUnparsed = false;
         _unusedSlots = SLOTS_USED_OR_NONE_SAVED;
-        _selectorUnreadable = false;
+        _loadReadFailed = false;
         if (!_opened) return false;
         String active = _preferences.getString("active", "");
         if (active.length() == 0U && nivaloNvsStringPresent("nivalo-prov", "active") != NIVALO_STORE_MISSING &&
             !readSelectorAgain(active))
         {
-            _selectorUnreadable = true;
+            _loadReadFailed = true;
             _unusedSlots = SELECTOR_UNREADABLE;
             return false;
         }
@@ -224,6 +233,14 @@ public:
         }
         _loadedSlot = active == "B" ? "slotB" : "slotA";
         String value = _preferences.getString(_loadedSlot, "");
+        // Read nothing: a missing (or empty) slot, or one there whose read failed, which isn't the same
+        // as no credentials (#82). Checked natively only then, so a slot that reads makes main's calls.
+        if (value.length() == 0U && nivaloNvsStringPresent("nivalo-prov", _loadedSlot) != NIVALO_STORE_MISSING)
+        {
+            _loadReadFailed = true;
+            _unusedSlots = SELECTED_SLOT_MISSING;
+            return false;
+        }
         const bool loaded = value.length() > 0U && NivaloCredentialRecords::parseCredentials(value, credentials);
         _loadedUnparsed = !loaded && value.length() > 0U;
         if (value.length() == 0U) _unusedSlots = SELECTED_SLOT_MISSING;
@@ -303,11 +320,15 @@ public:
     const char *unreadableClaimRecord() const
     {
         const char *keys[] = {"active", "slotA", "slotB", _pendingKey, _olderPendingKey, "cliStage"};
+        _readOutOfMemory = false;
         for (size_t index = 0U; index < sizeof(keys) / sizeof(keys[0]); ++index)
-            if (keys[index] != NULL && nivaloNvsStringReadable("nivalo-prov", keys[index]) == NIVALO_STORE_UNREADABLE)
+            if (keys[index] != NULL &&
+                nivaloNvsStringReadable("nivalo-prov", keys[index], &_readOutOfMemory) == NIVALO_STORE_UNREADABLE)
                 return keys[index];
         return NULL;
     }
+    // Whether the last unreadable record (the gate's, or the pending claim's) failed for want of memory.
+    bool readOutOfMemory() const { return _readOutOfMemory; }
 
     // The key of the pending claim: main's "pending" unless usePendingClaimKeys() set the
     // versioned one, with the older key read only when the versioned one holds nothing. The key a
@@ -338,7 +359,8 @@ public:
         a = NivaloPendingClaimAttempt();
         if (!_opened) return NIVALO_STORE_UNREADABLE;
         String encoded;
-        const NivaloStoreRead read = nivaloReadNvsString("nivalo-prov", key, encoded);
+        _readOutOfMemory = false;
+        const NivaloStoreRead read = nivaloReadNvsString("nivalo-prov", key, encoded, &_readOutOfMemory);
         if (read != NIVALO_STORE_OK) return read;
         // Superseded (cleared) is absent; anything else that does not parse is not.
         if (encoded == NivaloPendingClaimTombstone) return NIVALO_STORE_MISSING;
@@ -397,6 +419,13 @@ enum NivaloCliStageAdmission
     // The stage could not be discarded: boot must stop before recovery commits it.
     NIVALO_CLI_STAGE_DISCARD_FAILED
 };
+
+// A stage that couldn't be discarded holds the board in the claim guard (#82): the next start's
+// recovery would commit it.
+inline bool nivaloStageAdmissionHoldsGuard(NivaloCliStageAdmission admission)
+{
+    return admission == NIVALO_CLI_STAGE_DISCARD_FAILED;
+}
 
 template <typename Store>
 NivaloCliStageAdmission nivaloAdmitCliStage(Store &store, const char *buildEnvironment)
@@ -500,12 +529,14 @@ struct NivaloBootOperations
     bool claimRecordsReadable() { return store.unreadableClaimRecord() == NULL; }
     bool loadCliStaged() { return store.loadCliStaged(cliStaged); }
     bool finishCliStage() { return nivaloFinishCliProvisioning(store, deviceState, cliStaged, false, credentials); }
-    bool loadCredentials()
+    // OK (valid credentials), MISSING (none: absent or invalid, #81's rules) or UNREADABLE (the
+    // selector or the slot it names is there, but its read failed, #82).
+    NivaloStoreRead loadCredentials()
     {
         credentialsLoaded = store.load(credentials);
-        return credentialsLoaded;
+        if (credentialsLoaded) return NIVALO_STORE_OK;
+        return store.loadReadFailed() ? NIVALO_STORE_UNREADABLE : NIVALO_STORE_MISSING;
     }
-    bool selectorUnreadable() { return store.selectorUnreadable(); }
     // Made for this image's claim service, which this build may use.
     bool pendingMadeForThisImage()
     {

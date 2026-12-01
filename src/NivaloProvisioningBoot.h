@@ -38,9 +38,9 @@ enum Start
 // can't confirm, so nothing may claim, provision or open setup.
 inline bool holdsClaimGuard(Start start) { return start == STORAGE_FAULT; }
 
-// Operations: claimRecordsReadable(), loadCliStaged(), finishCliStage(), loadCredentials(),
-// selectorUnreadable(), protocolStateReady(), pendingWasCommitted(), prepareClaimedState() and
-// clearPending() return bool; loadPending() returns NivaloStoreRead. Each is called only where the
+// Operations: claimRecordsReadable(), loadCliStaged(), finishCliStage(), protocolStateReady(),
+// pendingWasCommitted(), prepareClaimedState() and clearPending() return bool; loadCredentials() and
+// loadPending() return NivaloStoreRead. Each is called only where the
 // decision needs it, in this order.
 //
 // One change to main's decision (#82): a claim record that is there but can't be read stops the
@@ -54,9 +54,11 @@ Start decide(Operations &operations)
     if (!operations.claimRecordsReadable()) return STORAGE_FAULT;
     // A USB provisioning stage left by a reset comes first, and is all this start does.
     if (operations.loadCliStaged()) return operations.finishCliStage() ? USB_RECOVERED : USB_RECOVERY_FAILED;
-    const bool hasCredentials = operations.loadCredentials();
-    // A read that failed after the gate passed is a fault all the same.
-    if (operations.selectorUnreadable()) return STORAGE_FAULT;
+    // A read that failed after the gate passed (the selector, the slot it names) is a fault all the
+    // same: never taken for no credentials.
+    const NivaloStoreRead credentials = operations.loadCredentials();
+    if (credentials == NIVALO_STORE_UNREADABLE) return STORAGE_FAULT;
+    const bool hasCredentials = credentials == NIVALO_STORE_OK;
     const NivaloStoreRead pending = operations.loadPending();
     const bool hasPending = pending == NIVALO_STORE_OK;
     if (pending == NIVALO_STORE_UNREADABLE) return STORAGE_FAULT;

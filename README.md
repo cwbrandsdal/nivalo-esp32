@@ -796,20 +796,30 @@ pending claim's key and the older one it falls back to, and the USB stage. If
 any of them is present but can't be read, the start stops: nothing is written,
 no stage is recovered, no pending claim is resumed and setup doesn't open. A
 missing or invalid record keeps the rules above. A failed or unverified
-`factoryReset()` erase holds the board the same way. Until then the board may
-hold a claim it can't confirm, so it takes no claim, USB claim or USB
-provision and opens no setup. That covers the setup button too. USB
-identification still answers. It logs the cause once and keeps its pending
+`factoryReset()` erase holds the board the same way, as does a foreign USB
+stage that can't be discarded. A read that fails after the gate also stops the
+start: the selector, the slot it names, or the pending claim. It is never taken
+for no credentials or no claim.
+Every guarded request runs the same gate again before it acts, not only the
+start. That covers the claim exchange, setup (the setup button included), the
+setup page's form, and a USB claim, provision or setup-code write. A record
+that becomes unreadable after a clean start therefore holds the board then,
+before anything is written. While the board may hold a claim it can't confirm,
+it takes no claim, USB claim, USB provision or setup-code write, and opens no
+setup. USB identification still answers. It logs the cause once, says so when
+the cause was a lack of memory rather than storage, and keeps its pending
 record. It reads the store again every minute, and once every claim record
-reads (the same gate), it restarts, and that start finishes the claim from what the store
-holds: the committed identity if the selector names it, otherwise the same
-pending attempt. Only `factoryReset()` with an erase it can verify (every
-record reads as absent) lifts the guard sooner. A failed erase leaves setup
-closed.
+reads, it restarts. That start finishes the claim from what the store holds:
+the committed identity if the selector names it, otherwise the same pending
+attempt. It restarts for this at most once per power-on; after that it stays
+held until it's power-cycled. Only `factoryReset()` with an erase it can verify
+(every record reads as absent) lifts the guard sooner. A failed erase leaves
+setup closed.
 The pending attempt is read with the native NVS API: only "not found" counts as
 no attempt. A pending record that cannot be read is never taken as absent or
-cleared; the unit runs only if its active identity's protocol state already
-reads back, and otherwise reports an error until a restart can read it (or the
+cleared; the start stops as above. One that reads but isn't an attempt is
+handled as before: the unit runs only if its active identity's protocol state
+already reads back, and otherwise reports an error until a restart (or the
 setup button starts a new claim). No recovery acknowledgement and no
 pending-record cleanup happen before the identity's journal and boot counter
 read back.

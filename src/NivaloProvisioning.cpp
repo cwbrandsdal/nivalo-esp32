@@ -8,6 +8,7 @@
 #include "NivaloProvisioningBoot.h"
 #include "NivaloProvisioningTimePolicy.h"
 #include "NivaloSystemClock.h"
+#include "NivaloWipe.h"
 #include "NivaloWire.h"
 
 #include <ArduinoJson.h>
@@ -17,6 +18,7 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <ctype.h>
+#include <esp_attr.h>
 #include <esp_flash_encrypt.h>
 #include <esp_mac.h>
 #include <esp_partition.h>
@@ -46,8 +48,7 @@ static bool sha256Text(const String &value, String &output)
     for (size_t index = 0U; index < sizeof(digest); ++index)
         snprintf(encoded + (index * 2U), 3U, "%02x", digest[index]);
     output = encoded;
-    volatile uint8_t *wipe = digest;
-    for (size_t index = 0U; index < sizeof(digest); ++index) wipe[index] = 0U;
+    nivaloWipe(digest, sizeof(digest));
     return true;
 }
 
@@ -234,9 +235,25 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
     // read it (or the setup button, which starts over with a new claim).
     // A claim URL of another environment is reported once here, and every claim is refused.
     (void)claimServiceAllowed();
+    // #82: the readability gate before anything else reads to decide or writes (stage admission and
+    // discard included): a claim record that is there but can't be read holds the board.
+    if (const char *record = _store.unreadableClaimRecord())
+    {
+        holdForUnreadableRecord(record);
+        return false;
+    }
     // An interrupted USB provision for a broker this build must not use is discarded first, so
     // recovery never commits it or supersedes the pending claim; the saved session stays as it is.
-    switch (nivaloAdmitCliStage(_store, buildEnvironment()))
+    const NivaloCliStageAdmission stageAdmission = nivaloAdmitCliStage(_store, buildEnvironment());
+    if (nivaloStageAdmissionHoldsGuard(stageAdmission))
+    {
+        // The next start's recovery would commit it: hold the board (#82).
+        engageClaimGuard(NivaloClaimGuard::STAGE_UNDISCARDED,
+                         "An interrupted USB provision for another broker could not be discarded; no claim and no setup "
+                         "until the storage reads again");
+        return false;
+    }
+    switch (stageAdmission)
     {
     case NIVALO_CLI_STAGE_DISCARDED:
         _log.line(NIVALO_LOG_WARNING,
@@ -244,9 +261,6 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
                   "session is unchanged",
                   buildEnvironment());
         break;
-    case NIVALO_CLI_STAGE_DISCARD_FAILED:
-        setError("An interrupted USB provision for another broker could not be discarded; restart the board");
-        return false;
     default:
         break;
     }
@@ -263,13 +277,10 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
     const NivaloProvisioningBoot::Start start = admitStoredSession(admitted);
     if (NivaloProvisioningBoot::holdsClaimGuard(start))
     {
-        // #82: a claim record may hold or name a committed claim. Nothing claims, provisions or opens
-        // setup until every record reads.
+        // #82: a claim record may hold or name a committed claim (it failed to read after the gate
+        // passed). Nothing claims, provisions or opens setup until every record reads.
         const char *record = _store.unreadableClaimRecord();
-        char why[176];
-        snprintf(why, sizeof(why), "The claim record %s can't be read, so the board may be claimed; it waits for the "
-                 "storage to read again (no claim, no setup)", record == NULL ? "(read failed once)" : record);
-        engageClaimGuard(NivaloClaimGuard::RECORD_UNREADABLE, why);
+        holdForUnreadableRecord(record == NULL ? "(it read once more since)" : record);
         return false;
     }
     switch (start)
@@ -577,6 +588,7 @@ void NivaloProvisioning::loop()
         // A running device's invocation is withdrawn or finishes before its identity can change;
         // nothing is offered while the exchange and the commit below run on this task.
         if (!identityChangeAllowed()) return;
+        if (!admit(NivaloClaimGuard::EXCHANGE_CLAIM)) return;
         bool claimed = exchangeClaim();
         // The claim exchange (at most 40 s) and the broker probe (about 35 s: DNS, connect, TLS,
         // CONNACK) together can outlast a 60 s task watchdog on this task, so it is fed between
@@ -828,7 +840,7 @@ bool NivaloProvisioning::handleCliClaim(JsonObject root, const String &requestId
 {
     if (!claimServiceAllowed()) return false;
     // The board may hold a committed claim it can't confirm: no other claim meanwhile (#82).
-    if (!_claimGuard.allows(NivaloClaimGuard::USB_CLAIM)) return false;
+    if (!admit(NivaloClaimGuard::USB_CLAIM)) return false;
     if (!_cliProvisioningAllowed || _cliClaimRequestId.length() > 0U || root.size() != 5U ||
         !root["expectedHardwareId"].is<const char *>() ||
         !root["wifi"].is<JsonObject>() || !root["claim"].is<JsonObject>()) return false;
@@ -960,7 +972,7 @@ bool NivaloProvisioning::admitCliProvision(const NivaloRuntimeCredentials &repla
 bool NivaloProvisioning::commitCliProvision(const NivaloRuntimeCredentials &replacement)
 {
     // The board may hold committed credentials it can't confirm: nothing replaces them meanwhile (#82).
-    if (!_claimGuard.allows(NivaloClaimGuard::USB_PROVISION)) return false;
+    if (!admit(NivaloClaimGuard::USB_PROVISION)) return false;
     // Admitted again: the request may have waited for the identity gate.
     if (!admitCliProvision(replacement) || !finishCliProvisioning(replacement, true)) return false;
     _pending = NivaloRuntimeCredentials();
@@ -1034,6 +1046,8 @@ bool NivaloProvisioning::handleCliSetupCode(JsonObject root)
 {
     if (!_cliProvisioningAllowed || root.size() != 4U || !root["expectedHardwareId"].is<const char *>() ||
         !root["setupCode"].is<const char *>()) return false;
+    // Refused, with nothing written, while the board may hold a claim it can't confirm (#82).
+    if (!admit(NivaloClaimGuard::USB_SETUP_CODE)) return false;
     const String expectedHardwareId = root["expectedHardwareId"].as<String>();
     const char *code = root["setupCode"].as<const char *>();
     if (expectedHardwareId != hardwareId() || !NivaloCliProvisioningPolicy::isSetupCode(code, strlen(code))) return false;
@@ -1044,14 +1058,14 @@ bool NivaloProvisioning::handleCliSetupCode(JsonObject root)
                          factory.getString("setupCode", stored, sizeof(stored)) == sizeof(stored) &&
                          strcmp(stored, code) == 0;
     factory.end();
-    memset(stored, 0, sizeof(stored));
+    nivaloWipe(stored, sizeof(stored));
     if (!written)
     {
         return false;
     }
     _log.line(NIVALO_LOG_INFO, "setup: setup code stored");
     if (_portalRunning || _outagePortal ||
-        (_state == NIVALO_PROVISIONING_ERROR && !_credentials.valid() && _claimGuard.allows(NivaloClaimGuard::OPEN_SETUP)))
+        (_state == NIVALO_PROVISIONING_ERROR && !_credentials.valid() && !_claimGuard.engaged()))
     {
         // The old passphrase stops now: the access point and its stations go, and it reopens only
         // with the code just read back. The response follows once that configuration is active
@@ -1148,7 +1162,7 @@ void NivaloProvisioning::startPortal(bool keepStation)
     // covers explicit setup-button and factory-reset interruptions.
     failCliClaim();
     // Every way into setup comes here: never while the board may hold a committed claim (#82).
-    if (!_claimGuard.allows(NivaloClaimGuard::OPEN_SETUP))
+    if (!admit(NivaloClaimGuard::OPEN_SETUP))
     {
         _log.line(NIVALO_LOG_WARNING, "setup: not opened: the board may hold a claim its storage can't confirm yet");
         return;
@@ -1192,7 +1206,7 @@ void NivaloProvisioning::startPortal(bool keepStation)
     }
     const String ap = accessPointName();
     bool apStarted = WiFi.softAP(ap.c_str(), setupCode, 1, 0, 1);
-    memset(setupCode, 0, sizeof(setupCode));
+    nivaloWipe(setupCode, sizeof(setupCode));
     // The HTTP server is bound to this address, so the access point must use it.
     const IPAddress address = setupNetworkAddress();
     if (apStarted && WiFi.softAPIP() != address)
@@ -1274,7 +1288,7 @@ bool NivaloProvisioning::fromSetupNetwork()
 void NivaloProvisioning::enterSetupMode()
 {
     // The setup button: refused while the board may hold a claim its storage can't confirm (#82).
-    if (!_claimGuard.allows(NivaloClaimGuard::OPEN_SETUP))
+    if (!admit(NivaloClaimGuard::OPEN_SETUP))
     {
         _log.line(NIVALO_LOG_WARNING, "setup: refused: the board may hold a claim its storage can't confirm yet; it "
                                       "restarts once the storage reads again");
@@ -1303,9 +1317,38 @@ bool NivaloProvisioning::factoryReset()
     _credentials = NivaloRuntimeCredentials(); _outagePortal = false; _changingWifiOnly = false; startPortal(); return true;
 }
 
+// RTC memory: survives esp_restart(), not a power cycle (NivaloGuardRestarts).
+RTC_NOINIT_ATTR static NivaloGuardRestarts nivaloGuardRestarts;
+
+bool NivaloProvisioning::admit(NivaloClaimGuard::Request request)
+{
+    const bool held = _claimGuard.engaged();
+    if (_claimGuard.admit(request, _store)) return true;
+    // The gate found a record unreadable just now (the guard was idle): hold the board, once.
+    if (!held && _claimGuard.unreadableRecord() != NULL) holdForUnreadableRecord(_claimGuard.unreadableRecord());
+    return false;
+}
+
+void NivaloProvisioning::holdForUnreadableRecord(const char *record)
+{
+    char why[200];
+    if (_store.readOutOfMemory())
+        snprintf(why, sizeof(why), "There wasn't memory to read the claim record %s, so the board may be claimed; no "
+                 "claim and no setup until it reads (power-cycle the board if this persists)", record);
+    else
+        snprintf(why, sizeof(why), "The claim record %s can't be read, so the board may be claimed; it waits for the "
+                 "storage to read again (no claim, no setup)", record);
+    engageClaimGuard(NivaloClaimGuard::RECORD_UNREADABLE, why);
+}
+
 void NivaloProvisioning::engageClaimGuard(NivaloClaimGuard::Cause cause, const char *why)
 {
     _claimGuard.engage(cause);
+    holdBoard(why);
+}
+
+void NivaloProvisioning::holdBoard(const char *why)
+{
     failCliClaim();
     if (_portalRunning || _outagePortal) stopPortal();
     _outagePortal = false;
@@ -1317,13 +1360,22 @@ void NivaloProvisioning::engageClaimGuard(NivaloClaimGuard::Cause cause, const c
 
 // While the guard holds, the store is read again now and then; once every claim record reads (the
 // gate a start passes first), the board restarts and that start finishes from it (the committed
-// identity, or the same pending claim). It never restarts while a record still fails, so a broken
-// store can't loop.
+// identity, or the same pending claim). It never restarts while a record still fails, and at most
+// once per power-on (nivaloGuardMayRestart()), so neither a broken store nor a start that fails for
+// another reason can loop; after that the board stays held until a power cycle or a verified erase.
 void NivaloProvisioning::checkClaimGuard()
 {
-    if (!_claimGuard.engaged() || (long)(millis() - _claimGuardCheckAt) < 0) return;
+    if (!_claimGuard.engaged() || _claimGuardRestartSpent || (long)(millis() - _claimGuardCheckAt) < 0) return;
     _claimGuardCheckAt = millis() + NivaloClaimGuardCheckMs;
-    if (_store.unreadableClaimRecord() != NULL) return;
+    const bool readable = _store.unreadableClaimRecord() == NULL;
+    if (!nivaloGuardMayRestart(readable, nivaloGuardRestarts))
+    {
+        if (!readable) return;
+        _claimGuardRestartSpent = true;
+        _log.line(NIVALO_LOG_ERROR, "storage: the claim records read again, but the board already restarted for them "
+                                    "once since it was powered on; power-cycle it, or erase it");
+        return;
+    }
     _log.line(NIVALO_LOG_INFO, "storage: the credential store reads again; restarting to finish the claim");
     _log.service();
     Serial.flush();
@@ -1348,7 +1400,7 @@ void NivaloProvisioning::handlePortalSubmit()
 {
     // Configuration is accepted only from the setup access point, never from the station side.
     if (!fromSetupNetwork()) { refuseOffSetupNetwork(); return; }
-    if (!_claimGuard.allows(NivaloClaimGuard::OPEN_SETUP))
+    if (!admit(NivaloClaimGuard::SUBMIT_SETUP))
     {
         _web.send(503, "text/plain", "The board may hold a claim its storage can't confirm yet; nothing was changed");
         return;
@@ -1571,7 +1623,7 @@ bool NivaloProvisioning::exchangeClaim()
     NivaloClaimResponse claim;
     // An answer cut short by the time limit is never taken, even when what arrived parses.
     const bool parsed = read >= 0 && !tls.expired() && !sink.overflow() && claim.parse(response, length);
-    memset(response, 0, capacity + 1U);
+    nivaloWipe(response, capacity + 1U);
     delete[] response;
     if (!parsed) { _lastError = tls.expired() ? TooSlow : "Claim response invalid"; return false; }
     _pending.deviceId=claim.deviceId(); _pending.mqttHost=claim.mqttHost(); _pending.mqttPort=claim.mqttPort();

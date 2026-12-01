@@ -84,8 +84,10 @@ public:
     // Why the last commit() failed where the board may hold committed credentials after all (the
     // selector is there but unreadable, or it was written but couldn't be read back, #82), or NULL.
     const char *commitFault() const { return _core._commitFault; }
-    // The last load() found the selector there but unreadable (#82).
-    bool selectorUnreadable() const { return _core._selectorUnreadable; }
+    // The last unreadable record (the gate's or the pending claim's) failed for want of memory (#82).
+    bool readOutOfMemory() const { return _core.readOutOfMemory(); }
+    // The last load() couldn't read the selector or the slot it names, though it is there (#82).
+    bool loadReadFailed() const { return _core.loadReadFailed(); }
     // After clear(): every record reads as absent (#82).
     bool erased() const { return _core.erased(); }
     // The readability gate (#82): the first claim record there but unreadable, or NULL.
@@ -234,7 +236,12 @@ private:
     // or provision until the store reads cleanly (then it restarts) or a verified erase.
     NivaloClaimGuard _claimGuard;
     unsigned long _claimGuardCheckAt = 0U;
+    bool _claimGuardRestartSpent = false;
+    // Every guarded entry first (#82): the guard admits by the readability gate.
+    bool admit(NivaloClaimGuard::Request request);
     void engageClaimGuard(NivaloClaimGuard::Cause cause, const char *why);
+    void holdForUnreadableRecord(const char *record);
+    void holdBoard(const char *why);
     void checkClaimGuard();
     bool _outagePortal = false;
     bool _wifiAttempting = false;
