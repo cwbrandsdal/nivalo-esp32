@@ -282,7 +282,7 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
         // cause is kept: the re-probe only names the record.
         const bool outOfMemory = _store.readOutOfMemory();
         const char *record = _store.unreadableClaimRecord();
-        holdForUnreadableRecord(record == NULL ? "(it read once more since)" : record, outOfMemory || _store.readOutOfMemory());
+        holdForUnreadableRecord(record, outOfMemory || _store.readOutOfMemory());
         return false;
     }
     switch (start)
@@ -1125,6 +1125,10 @@ void NivaloProvisioning::sendCliResponse(const char *schema, const String &reque
                                   : _storedSession == NivaloSessionEnvironment::REFUSE_UNKNOWN_ENVIRONMENT
                                       ? "unknown-environment"
                                       : "none";
+            // Optional too (#88): the claim guard holding the board, and why. Absent while idle; at
+            // most 20 characters, so the reply stays within 256 bytes.
+            char guard[24];
+            if (_claimGuard.describe(guard, sizeof(guard)) != NULL) response["guard"] = guard;
         }
     }
     writeCliReply(response);
@@ -1364,16 +1368,18 @@ void NivaloProvisioning::describeUnreadableRecord(const char *record, bool outOf
                  "storage to read again (no claim, no setup)", record);
 }
 
+// record NULL: the boot found one unreadable, but the re-probe that would name it read every record
+// (#89). The log says so; identify reports a plain "unreadable", never a diagnostic cut short.
 void NivaloProvisioning::holdForUnreadableRecord(const char *record, bool outOfMemory)
 {
     char why[200];
-    describeUnreadableRecord(record, outOfMemory, why, sizeof(why));
-    engageClaimGuard(NivaloClaimGuard::RECORD_UNREADABLE, why);
+    describeUnreadableRecord(record == NULL ? "(it read once more since)" : record, outOfMemory, why, sizeof(why));
+    engageClaimGuard(NivaloClaimGuard::RECORD_UNREADABLE, why, record);
 }
 
-void NivaloProvisioning::engageClaimGuard(NivaloClaimGuard::Cause cause, const char *why)
+void NivaloProvisioning::engageClaimGuard(NivaloClaimGuard::Cause cause, const char *why, const char *record)
 {
-    _claimGuard.engage(cause);
+    _claimGuard.engage(cause, record);
     holdBoard(why);
 }
 

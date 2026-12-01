@@ -1609,8 +1609,60 @@ void refusedAdmitChangesNothingButTheGuard()
     require(snapshot() == before, "a refused admit changed NVS");
 }
 
+// #88: USB identification reports the guard ("guard"): absent while idle, else its cause and, for an
+// unreadable record, the record; at most 20 characters, so the identify reply stays within 256 bytes.
+void guardDescribed()
+{
+    char text[24];
+    NivaloClaimGuard idle;
+    require(idle.describe(text, sizeof(text)) == NULL, "an idle guard is reported");
+
+    const char *records[] = {"active", "slotA", "slotB", NivaloPendingClaimKey, NivaloOlderPendingClaimKey, "cliStage"};
+    for (size_t index = 0U; index < 6U; ++index)
+    {
+        NivaloClaimGuard guard;
+        guard.engage(NivaloClaimGuard::RECORD_UNREADABLE, records[index]);
+        const char *described = guard.describe(text, sizeof(text));
+        require(described != NULL && std::string(described) == std::string("unreadable:") + records[index],
+                std::string(records[index]) + ": the unreadable record isn't reported");
+        require(strlen(described) <= 20U, std::string(records[index]) + ": the report is too long for the identify reply");
+        // A later cause doesn't replace the first, nor its record.
+        guard.engage(NivaloClaimGuard::COMMIT_UNCONFIRMED);
+        require(std::string(guard.describe(text, sizeof(text))) == std::string("unreadable:") + records[index],
+                "a later cause replaced the reported one");
+    }
+    // The boot found a record unreadable but the re-probe read them all: a plain "unreadable" (#89 review), never the
+    // log's diagnostic text.
+    {
+        NivaloClaimGuard guard;
+        guard.engage(NivaloClaimGuard::RECORD_UNREADABLE, NULL);
+        const char *described = guard.describe(text, sizeof(text));
+        require(described != NULL && std::string(described) == "unreadable", "an unnamed unreadable record isn't a plain unreadable");
+    }
+    const NivaloClaimGuard::Cause causes[] = {NivaloClaimGuard::COMMIT_UNCONFIRMED, NivaloClaimGuard::ERASE_UNVERIFIED,
+                                              NivaloClaimGuard::STAGE_UNDISCARDED};
+    const char *names[] = {"unconfirmed", "erase-unverified", "stage-undiscarded"};
+    for (size_t index = 0U; index < 3U; ++index)
+    {
+        NivaloClaimGuard guard;
+        guard.engage(causes[index]);
+        const char *described = guard.describe(text, sizeof(text));
+        require(described != NULL && std::string(described) == names[index], std::string(names[index]) + ": not reported");
+    }
+    // The gate's record is reported too.
+    prepareClaimedBoard();
+    Store store;
+    require(store.begin(true), "the store did not open");
+    store.usePendingClaimKeys(NivaloPendingClaimKey, NivaloOlderPendingClaimKey);
+    nvs().lookupErrors[std::string(Space) + "/slotB"] = ESP_FAIL;
+    NivaloClaimGuard admitted;
+    require(!admitted.admit(NivaloClaimGuard::USB_CLAIM, store), "admitted with a record unreadable");
+    require(std::string(admitted.describe(text, sizeof(text))) == "unreadable:slotB", "the gate's record isn't reported");
+}
+
 int main()
 {
+    guardDescribed();
     sameAsMain();
     claimRecordGate();
     guardedEntries();

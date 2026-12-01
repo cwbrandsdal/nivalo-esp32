@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 // Issue #82: while the board may hold committed credentials it can't confirm, nothing may treat it
 // as unclaimed. That is the case when a claim's commit switched the slot selector but couldn't read
@@ -54,10 +55,13 @@ public:
         USB_IDENTIFY
     };
 
-    // The first cause stays: a later one doesn't make the board any less possibly claimed.
-    void engage(Cause cause)
+    // The first cause stays: a later one doesn't make the board any less possibly claimed. record:
+    // the claim record that couldn't be read, for RECORD_UNREADABLE (a key name, static).
+    void engage(Cause cause, const char *record = NULL)
     {
-        if (_cause == NONE) _cause = cause;
+        if (_cause != NONE) return;
+        _cause = cause;
+        _unreadableRecord = record;
     }
     bool engaged() const { return _cause != NONE; }
     Cause cause() const { return _cause; }
@@ -71,13 +75,34 @@ public:
     {
         if (request == USB_IDENTIFY) return true;
         if (engaged()) return false;
-        _unreadableRecord = store.unreadableClaimRecord();
-        if (_unreadableRecord == NULL) return true;
-        engage(RECORD_UNREADABLE);
+        const char *record = store.unreadableClaimRecord();
+        if (record == NULL) return true;
+        engage(RECORD_UNREADABLE, record);
         return false;
     }
-    // The record the last admit() found unreadable, or NULL.
+    // The record that couldn't be read when the guard engaged for one, or NULL.
     const char *unreadableRecord() const { return _unreadableRecord; }
+
+    // The guard as USB identification reports it (member "guard", #88): NULL while idle, else
+    // "unconfirmed", "unreadable:<record>", "erase-unverified" or "stage-undiscarded". At most 20
+    // characters (the longest record name is pendingV2), so it fits the 256-byte identify reply.
+    const char *describe(char *text, size_t capacity) const
+    {
+        if (text == NULL || capacity == 0U) return NULL;
+        switch (_cause)
+        {
+        case COMMIT_UNCONFIRMED: snprintf(text, capacity, "unconfirmed"); break;
+        case RECORD_UNREADABLE:
+            snprintf(text, capacity, _unreadableRecord == NULL ? "unreadable" : "unreadable:%s",
+                     _unreadableRecord == NULL ? "" : _unreadableRecord);
+            break;
+        case ERASE_UNVERIFIED: snprintf(text, capacity, "erase-unverified"); break;
+        case STAGE_UNDISCARDED: snprintf(text, capacity, "stage-undiscarded"); break;
+        case NONE:
+        default: return NULL;
+        }
+        return text;
+    }
     // After an erase of the credential store: lifted only when the erase verified. A failed or
     // unverified one engages it, whatever held before: the identity may have survived.
     void erased(bool verified)
