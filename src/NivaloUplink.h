@@ -17,9 +17,21 @@ struct NivaloFirmwareInfo
     // Text of 1-64 bytes each. targets is always ["esp32"] in this profile.
     const char *version = NULL;
     const char *hardware = NULL;
+    // The inactive OTA slot's size in bytes (firmware.otaSlotBytes, nivalo-protocol#12), or 0, which
+    // leaves the field out: then the birth is byte for byte what it was before the field existed.
+    uint32_t otaSlotBytes = 0U;
 };
 
 bool nivaloValidFirmwareInfo(const NivaloFirmwareInfo &firmware);
+
+// What a birth may report as firmware.otaSlotBytes for an OTA partition of partitionBytes: the size
+// itself when the protocol's bounds take it (whole 4 KiB sectors, 64 KiB to 16 MiB), otherwise 0,
+// so an odd partition table leaves the field out rather than make the birth invalid.
+uint32_t nivaloReportableOtaSlot(uint32_t partitionBytes);
+
+// The slot a birth reports: the next update partition's size, or 0 (left out) when there is none or
+// it is the partition the image runs from, which an update can't be written to.
+uint32_t nivaloOtaSlotToReport(bool hasNextPartition, bool nextIsRunning, uint32_t nextPartitionBytes);
 
 // Envelope around payload (an object). correlationId and firmware may be NULL. Returns the
 // envelope length, or 0 if it is invalid, too large or does not fit output.

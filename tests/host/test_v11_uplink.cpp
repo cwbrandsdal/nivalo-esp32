@@ -114,6 +114,55 @@ int availabilityCases()
     V11_CHECK(length > 0 && emit(topics.availability(), payload, length), "shutdown");
     checked += 2;
 
+    // nivalo-protocol#12: the birth reports the inactive OTA slot, last in firmware; without one it
+    // is byte for byte the birth from before the field.
+    context() = "birth reporting its OTA slot";
+    char without[NivaloV11::MaxUplinkBytes + 1U];
+    char with[NivaloV11::MaxUplinkBytes + 1U];
+    const char *const messageId = "33333333-3333-4333-8333-333333333335";
+    length = nivaloBirthPayload(epoch, payload, sizeof(payload));
+    const size_t plain = nivaloBuildEnvelope(DeviceId, messageId, SentAtMs, NULL, &firmware, payload, length, without, sizeof(without));
+    NivaloFirmwareInfo slotted = firmware;
+    slotted.otaSlotBytes = 1966080U;
+    const size_t reported = nivaloBuildEnvelope(DeviceId, messageId, SentAtMs, NULL, &slotted, payload, length, with, sizeof(with));
+    V11_CHECK(plain > 0U && reported > 0U, "births built");
+    const std::string before(without, plain), after(with, reported);
+    const std::string targets = "\"targets\":[\"esp32\"]}";
+    // The bytes main (before nivalo-protocol#12) sends for this birth, fixed: without a slot, the
+    // birth is unchanged.
+    static const char PreChange[] =
+        "{\"schema\":\"nivalo.iot.v1.1\",\"messageId\":\"33333333-3333-4333-8333-333333333335\","
+        "\"deviceId\":\"22222222-2222-4222-8222-222222222222\",\"sentAt\":\"2026-11-24T12:00:05.000Z\","
+        "\"firmware\":{\"version\":\"0.3.0\",\"hardware\":\"esp32-standalone\",\"targets\":[\"esp32\"]},"
+        "\"payload\":{\"kind\":\"birth\",\"status\":\"online\",\"boot\":41,\"connection\":3,\"seq\":0}}";
+    V11_CHECK(before == PreChange, "a birth without a slot isn't main's bytes: " << before);
+    V11_CHECK(before.find("otaSlotBytes") == std::string::npos && before.find(targets) != std::string::npos,
+              "a birth without a slot names none");
+    V11_CHECK(after == std::string(before).replace(before.find(targets), targets.size(), "\"targets\":[\"esp32\"],\"otaSlotBytes\":1966080}"),
+              "the slot is the only difference, last in firmware: " << after);
+    V11_CHECK(emit(topics.availability(), payload, length, NULL, &slotted), "birth with the slot, for the reference model");
+    checked += 4;
+
+    context() = "reportable OTA slot";
+    // The Feather's and C3's r1 and r2 app slots, the S3 kit's, and the bounds; an odd partition
+    // table is left out rather than make the birth invalid.
+    V11_CHECK(nivaloReportableOtaSlot(0x140000U) == 0x140000U, "r1 (1,280 KiB)");
+    V11_CHECK(nivaloReportableOtaSlot(0x1E0000U) == 0x1E0000U, "r2 (1,920 KiB)");
+    V11_CHECK(nivaloReportableOtaSlot(0x330000U) == 0x330000U, "S3 DevKitC (3,264 KiB)");
+    V11_CHECK(nivaloReportableOtaSlot(65536U) == 65536U && nivaloReportableOtaSlot(16777216U) == 16777216U, "bounds");
+    V11_CHECK(nivaloReportableOtaSlot(0U) == 0U, "no OTA partition");
+    V11_CHECK(nivaloReportableOtaSlot(61440U) == 0U, "below 64 KiB");
+    V11_CHECK(nivaloReportableOtaSlot(16781312U) == 0U, "above 16 MiB");
+    V11_CHECK(nivaloReportableOtaSlot(0x140000U + 512U) == 0U, "not whole 4 KiB sectors");
+    slotted.otaSlotBytes = 0x140000U + 512U;
+    V11_CHECK(!nivaloValidFirmwareInfo(slotted), "a slot the protocol doesn't take makes the identity invalid");
+    // The slot a birth reports: none without a next update partition, or when that partition is the
+    // one the image runs from (a single app slot); the next one's size otherwise.
+    V11_CHECK(nivaloOtaSlotToReport(false, false, 0U) == 0U, "no next update partition");
+    V11_CHECK(nivaloOtaSlotToReport(true, true, 0x1E0000U) == 0U, "the next update partition is the running one");
+    V11_CHECK(nivaloOtaSlotToReport(true, false, 0x1E0000U) == 0x1E0000U, "the inactive slot");
+    checked += 12;
+
     context() = "firmware identity";
     NivaloFirmwareInfo bad;
     bad.version = " 0.3.0";

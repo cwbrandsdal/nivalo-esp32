@@ -68,7 +68,21 @@ bool validEpoch(const NivaloEpoch &epoch) { return epoch.boot > 0U && epoch.conn
 
 bool nivaloValidFirmwareInfo(const NivaloFirmwareInfo &firmware)
 {
-    return nivaloIsText(firmware.version, 64U) && nivaloIsText(firmware.hardware, 64U);
+    return nivaloIsText(firmware.version, 64U) && nivaloIsText(firmware.hardware, 64U) &&
+           (firmware.otaSlotBytes == 0U || nivaloReportableOtaSlot(firmware.otaSlotBytes) == firmware.otaSlotBytes);
+}
+
+uint32_t nivaloOtaSlotToReport(bool hasNextPartition, bool nextIsRunning, uint32_t nextPartitionBytes)
+{
+    return hasNextPartition && !nextIsRunning ? nivaloReportableOtaSlot(nextPartitionBytes) : 0U;
+}
+
+uint32_t nivaloReportableOtaSlot(uint32_t partitionBytes)
+{
+    return partitionBytes >= NivaloV11::MinOtaSlotBytes && partitionBytes <= NivaloV11::MaxOtaSlotBytes &&
+                   partitionBytes % NivaloV11::OtaSlotSectorBytes == 0U
+               ? partitionBytes
+               : 0U;
 }
 
 size_t nivaloBuildEnvelope(const char *deviceId, const char *messageId, int64_t sentAtMs, const char *correlationId,
@@ -111,6 +125,12 @@ size_t nivaloBuildEnvelope(const char *deviceId, const char *messageId, int64_t 
         // The STM32 bridge does not advertise MCU execution or OTA in v1.1.
         writer.string("esp32");
         writer.endArray();
+        // Last, and only when known, so a birth without it is unchanged.
+        if (firmware->otaSlotBytes != 0U)
+        {
+            writer.key("otaSlotBytes");
+            writer.uint(firmware->otaSlotBytes);
+        }
         writer.endObject();
     }
     writer.key("payload");
