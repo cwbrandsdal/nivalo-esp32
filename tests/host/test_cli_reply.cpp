@@ -1,9 +1,11 @@
 // CLI replies (NivaloCliReply.h) on a USB Serial/JTAG port that loses bytes while the host is not
 // reading, as Arduino-ESP32 2.0.17's HWCDC does: replies cut short, a queued tail dropped after the
 // write reported it written, the oldest queued bytes overwritten. Every reply that reaches the host
-// whole is a line of its own that the CLI parses, whatever was lost before it, and nothing of the
-// console's (NivaloConsoleQueue.h) reaches the port once a CLI request has started.
+// whole is a line of its own that the CLI verifies, whatever was lost before it; every line it
+// verifies is a reply as sent, whatever was lost (#49); every reply at its longest fits one frame;
+// and nothing of the console's (NivaloConsoleQueue.h) reaches the port once a CLI request has started.
 
+#include "NivaloClaimGuard.h"
 #include "NivaloCliReply.h"
 #include "NivaloConsoleQueue.h"
 
@@ -108,48 +110,54 @@ std::string hex(uint32_t seed, size_t length)
     return text;
 }
 
-// A reply as NivaloProvisioning builds it (kind: identify, claim, setup code, provision), and its JSON.
+// The line the CLI reads for a reply: its JSON, "*" and the JSON's CRC-16/CCITT-FALSE as 4
+// lower-case hex digits (#49).
+std::string checked(const std::string &json)
+{
+    static const char Digits[] = "0123456789abcdef";
+    const uint16_t check = nivaloCliCrc16(json.data(), json.size());
+    std::string line = json + "*";
+    for (int shift = 12; shift >= 0; shift -= 4) line += Digits[(check >> shift) & 15];
+    return line;
+}
+
+// A reply as NivaloProvisioning builds it (kind: identify, claim, setup code, provision), its JSON
+// and its line.
 struct Reply
 {
     std::string requestId, hardwareId, deviceId;
     StaticJsonDocument<384> document;
-    std::string json;
+    std::string json, line;
 
     Reply(int kind, uint32_t seed) : requestId(hex(seed, 32U)), hardwareId("esp32-" + hex(seed + 1U, 12U))
     {
         const std::string uuid = hex(seed + 2U, 32U);
         deviceId = uuid.substr(0U, 8U) + "-" + uuid.substr(8U, 4U) + "-4" + uuid.substr(13U, 3U) + "-8" +
                    uuid.substr(17U, 3U) + "-" + uuid.substr(20U, 12U);
-        static const char *const Schemas[] = {"nivalo.cli.identify.v1", "nivalo.cli.claim.v1", "nivalo.cli.setup-code.v1",
-                                              "nivalo.cli.provision.v1"};
-        document["schema"] = Schemas[kind];
-        document["requestId"] = requestId.c_str();
-        document["ok"] = kind < 2 || seed % 2U == 0U;
+        static const char *const Schemas[] = {NivaloCliIdentifySchema, NivaloCliClaimSchema, NivaloCliSetupCodeSchema,
+                                              NivaloCliProvisionSchema};
+        const JsonObject reply = document.to<JsonObject>();
+        nivaloCliReplyHead(reply, Schemas[kind], requestId.c_str(), kind < 2 || seed % 2U == 0U);
         if (kind == 0)
-        {
-            document["macAddress"] = "24:6F:28:AB:CD:EF";
-            document["hardwareId"] = hardwareId.c_str();
-        }
+            nivaloCliIdentityMembers(reply, {"24:6F:28:AB:CD:EF", hardwareId.c_str(), "production", "ok", NULL, deviceId.c_str()});
         else if (kind == 1)
-        {
-            document["hardwareId"] = hardwareId.c_str();
-            document["deviceId"] = deviceId.c_str();
-        }
+            nivaloCliClaimMembers(reply, hardwareId.c_str(), deviceId.c_str());
         char text[512];
         json.assign(text, serializeJson(document, text, sizeof(text)));
+        line = checked(json);
     }
 };
 
-// A reply written as the device writes it, and the write calls that took.
+// A reply written as the device writes it (its line), and the write calls that took.
 struct Sent
 {
-    std::string json;
+    std::string line;
     size_t first, end;
 };
 
 Sent send(UsbPort &port, NivaloCliReplyWriter &writer, const Reply &reply, bool *reportedWhole = NULL)
 {
-    Sent sent = {reply.json, port.calls(), 0U};
+    Sent sent = {reply.line, port.calls(), 0U};
     port.replying = true;
     const bool whole = writer.write(port, reply.document);
     port.replying = false;
@@ -194,8 +202,24 @@ bool parses(const std::string &line)
     return length == line.size() && memcmp(again, line.data(), length) == 0;
 }
 
+// A model of the CLI's check (#49): JSON that parses, "*", and the JSON's check as 4 lower-case hex
+// digits, nothing else.
+bool verifies(const std::string &line)
+{
+    if (line.size() < NivaloCliReplyWriter::CheckLength) return false;
+    const std::string json = line.substr(0U, line.size() - NivaloCliReplyWriter::CheckLength);
+    return checked(json) == line && parses(json);
+}
+
+// The JSON a line carries without its check: all before its last "*", or all of it without one.
+std::string withoutCheck(const std::string &line)
+{
+    const size_t star = line.rfind('*');
+    return star == std::string::npos ? line : line.substr(0U, star);
+}
+
 // Every reply that reached the host whole (none of its bytes lost, then or later) is a line of its
-// own that the CLI parses. Returns how many did right after one that lost bytes.
+// own that the CLI verifies. Returns how many did right after one that lost bytes.
 unsigned wholeRepliesAreLines(const UsbPort &port, const std::vector<Sent> &sent, const std::string &context)
 {
     const std::vector<std::string> lines = cliLines(port.wire);
@@ -206,7 +230,7 @@ unsigned wholeRepliesAreLines(const UsbPort &port, const std::vector<Sent> &sent
         const bool damaged = lostBytes(port, sent[index]);
         if (!damaged)
         {
-            require(std::find(lines.begin(), lines.end(), sent[index].json) != lines.end() && parses(sent[index].json),
+            require(std::find(lines.begin(), lines.end(), sent[index].line) != lines.end() && verifies(sent[index].line),
                     context + ": reply " + std::to_string(index) + " reached the host whole but is not a line of its own");
             if (previousDamaged) ++recovered;
         }
@@ -215,29 +239,63 @@ unsigned wholeRepliesAreLines(const UsbPort &port, const std::vector<Sent> &sent
     return recovered;
 }
 
-// With bytes lost only from the end of what was queued, every line the CLI parses is a reply
-// exactly as sent: none has lost a piece of its middle.
-void onlySentRepliesParse(const UsbPort &port, const std::vector<Sent> &sent, const std::string &context)
+// The CLI's field checks at their weakest: the sent reply's members in its order, each a string
+// where it had one, and its request ID.
+bool sameShape(const std::string &json, const std::string &sentJson)
+{
+    StaticJsonDocument<512> document, sentDocument;
+    if (deserializeJson(document, json.data(), json.size()) != DeserializationError::Ok || !document.is<JsonObject>() ||
+        deserializeJson(sentDocument, sentJson.data(), sentJson.size()) != DeserializationError::Ok)
+        return false;
+    const JsonObjectConst damaged = document.as<JsonObjectConst>(), sent = sentDocument.as<JsonObjectConst>();
+    if (damaged.size() != sent.size() || strcmp(damaged["requestId"] | "", sent["requestId"] | "") != 0) return false;
+    JsonObjectConst::iterator member = sent.begin();
+    for (JsonObjectConst::iterator other = damaged.begin(); other != damaged.end(); ++other, ++member)
+        if (strcmp(other->key().c_str(), member->key().c_str()) != 0 ||
+            other->value().is<const char *>() != member->value().is<const char *>())
+            return false;
+    return true;
+}
+
+// Every line the CLI verifies is a reply exactly as sent, whatever the port lost (#49). Counts the
+// lines that are no reply as sent but whose JSON, without the check, parses: before #49 the CLI
+// took those, and only its field checks stood between them and a wrong value (refused); and those
+// of them without a check at all (unchecked), as firmware from before #49 sends every line. Those
+// must fail the field checks: a CLI that takes unchecked lines from older firmware takes only one
+// with a sent reply's request ID and members.
+void onlySentRepliesVerify(const UsbPort &port, const std::vector<Sent> &sent, const std::string &context, unsigned &refused,
+                           unsigned &unchecked)
 {
     const std::vector<std::string> lines = cliLines(port.wire);
     for (size_t index = 0U; index < lines.size(); ++index)
     {
         bool known = false;
-        for (size_t reply = 0U; reply < sent.size(); ++reply) known = known || lines[index] == sent[reply].json;
-        require(known || !parses(lines[index]), context + ": the CLI parses a line that is no reply as sent: " + lines[index]);
+        for (size_t reply = 0U; reply < sent.size(); ++reply) known = known || lines[index] == sent[reply].line;
+        require(known || !verifies(lines[index]), context + ": the CLI verifies a line that is no reply as sent: " + lines[index]);
+        if (known || !parses(withoutCheck(lines[index]))) continue;
+        ++refused;
+        bool whole = false;
+        for (size_t reply = 0U; reply < sent.size(); ++reply)
+            whole = whole || lines[index] == sent[reply].line.substr(0U, sent[reply].line.size() - NivaloCliReplyWriter::CheckLength);
+        if (lines[index].find('*') != std::string::npos || whole) continue;
+        ++unchecked;
+        for (size_t reply = 0U; reply < sent.size(); ++reply)
+            require(!sameShape(lines[index], withoutCheck(sent[reply].line)),
+                    context + ": a line without a check has a sent reply's request ID and members: " + lines[index]);
     }
 }
 
 // The write reported the whole reply taken, the host (or the USB FIFO) got its first bytes, and
-// the rest, line end included, was lost: flush() dropped it (as after a claim reply with the host
-// gone), or later writes overwrote it. The next reply is a line of its own all the same.
+// the rest, line end included, was lost: a flush() dropped it (as before the restart after a
+// provision, with the host gone), or later writes overwrote it. The next reply is a line of its own
+// all the same.
 void acceptedTailLost()
 {
     unsigned tailsLost = 0U;
     for (int kind = 0; kind < 2; ++kind)
     {
         const Reply first(kind, 11U), second(0, 22U), third(1, 33U);
-        for (size_t delivered = 0U; delivered <= first.json.size() + 2U; ++delivered)
+        for (size_t delivered = 0U; delivered <= first.line.size() + 2U; ++delivered)
         {
             for (int overwrite = 0; overwrite < 2; ++overwrite)
             {
@@ -275,16 +333,16 @@ void acceptedTailLost()
 
 // The host stops reading after any number of a reply's bytes, then reads again (the issue's
 // reproduction: identify, then a second request). Only the cut reply is lost, and the bytes are
-// each reply's "\n", JSON and "\n", nothing else.
+// each reply's "\n", line and "\n", nothing else.
 void cutAtEveryByte()
 {
     for (int kind = 0; kind < 4; ++kind)
     {
         const Reply first(kind, 11U), second(1, 22U), third(0, 33U);
-        require(first.json.size() + 2U <= NivaloCliReplyWriter::Capacity &&
-                    second.json.size() + 2U <= NivaloCliReplyWriter::Capacity,
+        require(first.line.size() + 2U <= NivaloCliReplyWriter::Capacity &&
+                    second.line.size() + 2U <= NivaloCliReplyWriter::Capacity,
                 "test setup: the longest reply does not fit with its line ends");
-        const std::string frame = "\n" + first.json + "\n";
+        const std::string frame = "\n" + first.line + "\n";
         for (size_t cut = 0U; cut <= frame.size(); ++cut)
         {
             const std::string context = "reply " + std::to_string(kind) + " cut after " + std::to_string(cut) + " bytes";
@@ -303,8 +361,9 @@ void cutAtEveryByte()
             sent.push_back(send(port, writer, third));
             port.hostReads(SIZE_MAX);
             wholeRepliesAreLines(port, sent, context);
-            onlySentRepliesParse(port, sent, context);
-            require(port.wire == frame.substr(0U, cut) + "\n" + second.json + "\n\n" + third.json + "\n",
+            unsigned refused = 0U, unchecked = 0U;
+            onlySentRepliesVerify(port, sent, context, refused, unchecked);
+            require(port.wire == frame.substr(0U, cut) + "\n" + second.line + "\n\n" + third.line + "\n",
                     context + ": bytes other than the replies and their line ends");
         }
     }
@@ -315,7 +374,7 @@ void cutAtEveryByte()
 void hostStillNotReading()
 {
     const Reply first(0, 1U), lost(1, 2U), started(2, 3U), next(0, 4U);
-    for (size_t cut = 1U; cut <= first.json.size() + 1U; ++cut)
+    for (size_t cut = 1U; cut <= first.line.size() + 1U; ++cut)
     {
         UsbPort port;
         NivaloCliReplyWriter writer;
@@ -330,7 +389,8 @@ void hostStillNotReading()
         sent.push_back(send(port, writer, next));
         port.hostReads(SIZE_MAX);
         wholeRepliesAreLines(port, sent, "host not reading, cut after " + std::to_string(cut));
-        onlySentRepliesParse(port, sent, "host not reading");
+        unsigned refused = 0U, unchecked = 0U;
+        onlySentRepliesVerify(port, sent, "host not reading", refused, unchecked);
     }
 }
 
@@ -351,11 +411,11 @@ void cutConsoleLine()
 // The console and replies on one USB port, as on a board whose console and CLI both use Serial:
 // whole console lines until a CLI request starts, then only replies, with the host reading in
 // bursts or not at all, and every way the driver loses bytes. Every reply that reaches the host
-// whole is a line of its own that parses; with bytes lost only from the end of the queue, every
-// line that parses is a reply as sent; the console writes nothing once the request has started.
+// whole is a line of its own that verifies; every line that verifies is a reply as sent, the
+// driver's overwrites included (#49); the console writes nothing once the request has started.
 void randomLossesWithTheConsole()
 {
-    unsigned recovered = 0U;
+    unsigned recovered = 0U, refused = 0U, unchecked = 0U;
     for (uint32_t run = 0U; run < 1000U; ++run)
     {
         uint32_t seed = run * 2654435761U + 7U;
@@ -369,7 +429,8 @@ void randomLossesWithTheConsole()
             }
         } random = {&seed};
         const std::string context = "random run " + std::to_string(run);
-        // Every other run without overwrites, so lost bytes leave only cut lines.
+        // Every other run without overwrites, so lost bytes leave only cut lines; the others lose
+        // pieces from the middle of lines too.
         const bool overwrites = run % 2U == 1U;
         Queue queue;
         UsbPort port;
@@ -402,8 +463,8 @@ void randomLossesWithTheConsole()
                 sent.push_back(send(port, writer, reply));
                 port.mode = UsbPort::Cut;
                 port.readEvery = 0U;
-                // The device flushes after a claim reply; with the host gone, that drops the queue.
-                if (kind == 1 && random(2U) == 0U) port.flushTimesOut();
+                // A flush() with the host gone (before the restart after a provision) drops the queue.
+                if (kind == 3 && random(2U) == 0U) port.flushTimesOut();
             }
             // The host reads in bursts, or not at all for a while.
             if (random(3U) != 0U) port.hostReads(random(120U));
@@ -412,9 +473,11 @@ void randomLossesWithTheConsole()
         }
         port.hostReads(SIZE_MAX);
         recovered += wholeRepliesAreLines(port, sent, context);
-        if (!overwrites) onlySentRepliesParse(port, sent, context);
+        onlySentRepliesVerify(port, sent, context, refused, unchecked);
     }
     require(recovered >= 200U, "test setup: too few whole replies right after one that lost bytes");
+    std::cout << "random losses: " << refused << " damaged lines that parse refused by their check, " << unchecked
+              << " of them without one, and none of those with a reply's request ID and members\n";
 }
 } // namespace
 
@@ -439,10 +502,10 @@ void identifyReplies()
     // Idle: exactly as before #48.
     const std::pair<bool, std::string> idle = reply({"24:6F:28:AB:CD:EF", "esp32-efcdab286f24", "staging", "none", NULL, NULL});
     require(idle.first &&
-                idle.second == "\n{\"schema\":\"nivalo.cli.identify.v1\",\"requestId\":\"0123456789abcdef0123456789abcdef\","
-                               "\"ok\":true,\"macAddress\":\"24:6F:28:AB:CD:EF\",\"hardwareId\":\"esp32-efcdab286f24\","
-                               "\"environment\":\"staging\",\"session\":\"none\"}\n",
-            "an idle identify reply changed");
+                idle.second == "\n" + checked("{\"schema\":\"nivalo.cli.identify.v1\",\"requestId\":\"0123456789abcdef0123456789abcdef\","
+                                               "\"ok\":true,\"macAddress\":\"24:6F:28:AB:CD:EF\",\"hardwareId\":\"esp32-efcdab286f24\","
+                                               "\"environment\":\"staging\",\"session\":\"none\"}") + "\n",
+            "an idle identify reply changed: " + idle.second);
 
     // A session in use: its device ID's first 8 hex digits, copied (the caller's string may go before the
     // reply is written), and the reply one whole write.
@@ -457,7 +520,7 @@ void identifyReplies()
     const std::pair<bool, std::string> inUse =
         reply({"24:6F:28:AB:CD:EF", "esp32-efcdab286f24", "production", "ok", NULL, deviceId});
     require(inUse.first && inUse.second.size() <= NivaloCliReplyWriter::Capacity &&
-                inUse.second.find("\"session\":\"ok\",\"device\":\"7c9e6679\"}\n") != std::string::npos &&
+                inUse.second.find("\"session\":\"ok\",\"device\":\"7c9e6679\"}*") != std::string::npos &&
                 inUse.second.find(deviceId) == std::string::npos,
             "a session's device prefix is missing, or its reply doesn't fit: " + inUse.second);
 
@@ -501,14 +564,218 @@ void identifyReplies()
               << ", longest guarded " << guardedLongest.second.size() << "\n";
 }
 
+// #49: the check is CRC-16/CCITT-FALSE (its check value), as 4 lower-case hex digits after "*".
+void checkValue()
+{
+    require(nivaloCliCrc16("123456789", 9U) == 0x29B1U && nivaloCliCrc16("", 0U) == 0xFFFFU,
+            "the check isn't CRC-16/CCITT-FALSE");
+    StaticJsonDocument<64> document;
+    document["ok"] = true;
+    UsbPort port;
+    port.replying = true;
+    require(NivaloCliReplyWriter::write(port, document) && port.wire == "\n{\"ok\":true}*9d13\n",
+            "a frame isn't \"\\n\", JSON, \"*\", its check and \"\\n\": " + port.wire);
+}
+
+// length hex digits and nothing more, upper or lower case.
+bool hexDigits(const std::string &text, size_t length, bool upper)
+{
+    if (text.size() != length) return false;
+    for (char digit : text)
+        if (!((digit >= '0' && digit <= '9') || (digit >= (upper ? 'A' : 'a') && digit <= (upper ? 'F' : 'f')))) return false;
+    return true;
+}
+
+// "24:6F:28:AB:CD:EF".
+bool macAddress(const std::string &text)
+{
+    if (text.size() != 17U) return false;
+    for (size_t group = 0U; group < 6U; ++group)
+        if (!hexDigits(text.substr(group * 3U, 2U), 2U, true) || (group < 5U && text[group * 3U + 2U] != ':')) return false;
+    return true;
+}
+
+bool oneOf(const std::string &text, std::initializer_list<const char *> values)
+{
+    for (const char *value : values)
+        if (text == value) return true;
+    return false;
+}
+
+// A model of the CLI's field checks on a reply to the request sent (sentJson): the schema and
+// request ID it waits for, a boolean ok, the members it knows, each in its format, and no other. A
+// successful identify reply has its MAC, and may have the hardware ID, environment, session, guard
+// and device (older firmware sends fewer); a successful claim has its hardware ID and device ID;
+// any other reply has nothing more.
+bool fieldsAccept(const std::string &json, const std::string &sentJson)
+{
+    StaticJsonDocument<512> document, sentDocument;
+    if (deserializeJson(document, json.data(), json.size()) != DeserializationError::Ok || !document.is<JsonObject>() ||
+        deserializeJson(sentDocument, sentJson.data(), sentJson.size()) != DeserializationError::Ok)
+        return false;
+    const JsonObjectConst reply = document.as<JsonObjectConst>(), sent = sentDocument.as<JsonObjectConst>();
+    const std::string schema = sent["schema"] | "";
+    if (!reply["schema"].is<const char *>() || schema != (reply["schema"] | "") || !reply["requestId"].is<const char *>() ||
+        strcmp(reply["requestId"] | "", sent["requestId"] | "") != 0 || !reply["ok"].is<bool>())
+        return false;
+    std::vector<std::string> required, optional;
+    if (reply["ok"].as<bool>() && schema == NivaloCliIdentifySchema)
+    {
+        required = {"macAddress"};
+        optional = {"hardwareId", "environment", "session", "guard", "device"};
+    }
+    else if (reply["ok"].as<bool>() && schema == NivaloCliClaimSchema)
+        required = {"hardwareId", "deviceId"};
+    for (const std::string &name : required)
+        if (!reply.containsKey(name)) return false;
+    for (JsonObjectConst::iterator member = reply.begin(); member != reply.end(); ++member)
+    {
+        const std::string name = member->key().c_str();
+        if (name == "schema" || name == "requestId" || name == "ok") continue;
+        if (std::find(required.begin(), required.end(), name) == required.end() &&
+            std::find(optional.begin(), optional.end(), name) == optional.end())
+            return false;
+        if (!member->value().is<const char *>()) return false;
+        const std::string value = member->value().as<const char *>();
+        char prefix[9];
+        if ((name == "macAddress" && !macAddress(value)) ||
+            (name == "hardwareId" && !(value.compare(0U, 6U, "esp32-") == 0 && hexDigits(value.substr(6U), 12U, false))) ||
+            (name == "environment" && !oneOf(value, {"staging", "production", "developer"})) ||
+            (name == "session" && !oneOf(value, {"ok", "none", "other-environment", "unknown-environment"})) ||
+            (name == "guard" && value.empty()) || (name == "device" && !hexDigits(value, 8U, false)) ||
+            (name == "deviceId" && !nivaloCliDevicePrefix(value.c_str(), prefix)))
+            return false;
+    }
+    return true;
+}
+
+// #49: a reply that loses a piece of its middle can still be JSON with the right request ID and the
+// right members, one of them with a wrong value: a MAC without some of its digits, say. Before #49
+// only the CLI's field checks stood in the way. Now, whatever piece of a line is lost, the check
+// refuses every such line of these replies. Any damaged line gets past a CRC-16 with a chance of
+// about 2^-16: the CLI's field checks refuse each one that does here.
+void middleLossFailsTheCheck()
+{
+    unsigned stillJson = 0U, wrongValues = 0U, passedTheCheck = 0U;
+    for (int kind = 0; kind < 4; ++kind)
+    {
+        const Reply reply(kind, 9U);
+        for (size_t start = 0U; start < reply.line.size(); ++start)
+            for (size_t end = start + 1U; end <= reply.line.size(); ++end)
+            {
+                const std::string damaged = reply.line.substr(0U, start) + reply.line.substr(end);
+                const std::string json = withoutCheck(damaged);
+                // A piece of the check alone: the JSON is as sent.
+                if (json == reply.json || !parses(json)) continue;
+                ++stillJson;
+                const bool verified = verifies(damaged);
+                if (verified)
+                {
+                    ++passedTheCheck;
+                    require(!fieldsAccept(json, reply.json), "reply " + std::to_string(kind) + " without bytes " +
+                                                                 std::to_string(start) + " to " + std::to_string(end) +
+                                                                 " passes the check and the field checks: " + damaged);
+                }
+                if (!sameShape(json, reply.json)) continue;
+                ++wrongValues;
+                require(!verified, "reply " + std::to_string(kind) + " without bytes " + std::to_string(start) + " to " +
+                                       std::to_string(end) + " verifies with a wrong value: " + damaged);
+            }
+    }
+    require(wrongValues >= 100U, "test setup: too few damaged replies with a wrong value");
+    require(fieldsAccept(Reply(0, 9U).json, Reply(0, 9U).json) && fieldsAccept(Reply(1, 9U).json, Reply(1, 9U).json),
+            "test setup: the field checks refuse a reply as sent");
+    std::cout << "middle losses: " << stillJson << " damaged replies still JSON, " << wrongValues
+              << " of them with the right members and a wrong value, every one refused by its check; " << passedTheCheck
+              << " of another shape passed the check, and the field checks refused it\n";
+}
+
+// One reply written as the board writes it: the frame's length, which must be one whole write
+// within Capacity.
+size_t frameLength(const JsonDocument &document, const std::string &context)
+{
+    UsbPort port;
+    port.replying = true;
+    require(NivaloCliReplyWriter::write(port, document), context + ": doesn't fit one frame");
+    require(port.wire.size() <= NivaloCliReplyWriter::Capacity && port.wire.size() == measureJson(document) + 7U,
+            context + ": not one frame within Capacity");
+    return port.wire.size();
+}
+
+// #49: every reply, at its longest, is one frame of at most 256 bytes, both newlines and its check
+// included. Each is built by the members the board sends (NivaloCliReply.h), so a member added there
+// that doesn't fit fails here. The values are each member's longest: a request ID of 32 hex digits
+// (isRequestId()), the MAC's 17 characters, "esp32-" and 12 hex digits, a canonical device ID, every
+// environment and session, and every guard describe() gives, as well as the most its buffer holds.
+void worstCaseFrames()
+{
+    const std::string requestId(32U, 'f'), hardwareId = "esp32-" + std::string(12U, 'f');
+    const char *const mac = "FF:FF:FF:FF:FF:FF";
+    const char *const deviceId = "ffffffff-ffff-4fff-bfff-ffffffffffff";
+
+    // Every guard: each cause, for each claim record (NivaloProvisioningStoreCore::unreadableClaimRecord()),
+    // none cut by the buffer the identify reply describes it into; and the most that buffer holds.
+    std::vector<std::string> guards;
+    const NivaloClaimGuard::Cause causes[] = {NivaloClaimGuard::COMMIT_UNCONFIRMED, NivaloClaimGuard::RECORD_UNREADABLE,
+                                              NivaloClaimGuard::ERASE_UNVERIFIED, NivaloClaimGuard::STAGE_UNDISCARDED};
+    const char *const records[] = {"active", "slotA", "slotB", "pendingV2", "pending", "cliStage", NULL};
+    for (NivaloClaimGuard::Cause cause : causes)
+        for (const char *record : records)
+        {
+            NivaloClaimGuard guard;
+            guard.engage(cause, record);
+            char text[64] = {0};
+            const char *described = guard.describe(text, sizeof(text));
+            require(described != NULL && strlen(text) < NivaloClaimGuard::DescribeCapacity,
+                    std::string("a guard doesn't fit DescribeCapacity: ") + text);
+            guards.push_back(text);
+        }
+    guards.push_back(std::string(NivaloClaimGuard::DescribeCapacity - 1U, 'x'));
+
+    size_t identify = 0U, identifyWithDevice = 0U, claim = 0U, provision = 0U, setupCode = 0U;
+    for (int ok = 0; ok < 2; ++ok)
+    {
+        StaticJsonDocument<384> document;
+        nivaloCliReplyHead(document.to<JsonObject>(), NivaloCliIdentifySchema, requestId.c_str(), ok != 0);
+        identify = std::max(identify, frameLength(document, "an identify reply without members"));
+        nivaloCliReplyHead(document.to<JsonObject>(), NivaloCliClaimSchema, requestId.c_str(), ok != 0);
+        if (ok != 0) nivaloCliClaimMembers(document.as<JsonObject>(), hardwareId.c_str(), deviceId);
+        claim = std::max(claim, frameLength(document, "a claim reply"));
+        nivaloCliReplyHead(document.to<JsonObject>(), NivaloCliProvisionSchema, requestId.c_str(), ok != 0);
+        provision = std::max(provision, frameLength(document, "a provision reply"));
+        nivaloCliReplyHead(document.to<JsonObject>(), NivaloCliSetupCodeSchema, requestId.c_str(), ok != 0);
+        setupCode = std::max(setupCode, frameLength(document, "a setup-code reply"));
+    }
+    for (const char *environment : {"staging", "production", "developer"})
+        for (const char *session : {"ok", "none", "other-environment", "unknown-environment"})
+            for (size_t guard = 0U; guard <= guards.size(); ++guard)
+                for (const char *device : {static_cast<const char *>(NULL), deviceId})
+                {
+                    StaticJsonDocument<384> document;
+                    nivaloCliReplyHead(document.to<JsonObject>(), NivaloCliIdentifySchema, requestId.c_str(), true);
+                    nivaloCliIdentityMembers(document.as<JsonObject>(),
+                                             {mac, hardwareId.c_str(), environment, session,
+                                              guard == guards.size() ? NULL : guards[guard].c_str(), device});
+                    const size_t length = frameLength(document, std::string("an identify reply: ") + environment + ", " + session);
+                    identify = std::max(identify, length);
+                    if (document.containsKey("device")) identifyWithDevice = std::max(identifyWithDevice, length);
+                }
+    require(identifyWithDevice != 0U, "test setup: no identify reply with a device");
+    std::cout << "longest frames: identify " << identify << " (with a device " << identifyWithDevice << "), claim " << claim
+              << ", provision " << provision << ", setup code " << setupCode << ", of " << NivaloCliReplyWriter::Capacity << "\n";
+}
+
 int main()
 {
+    checkValue();
+    worstCaseFrames();
+    middleLossFailsTheCheck();
     acceptedTailLost();
     cutAtEveryByte();
     hostStillNotReading();
     cutConsoleLine();
     randomLossesWithTheConsole();
     identifyReplies();
-    std::cout << "CLI replies: every reply that reaches the host whole is a line of its own\n";
+    std::cout << "CLI replies: every reply that reaches the host whole is a line of its own, and every line the CLI verifies a reply as sent\n";
     return 0;
 }
