@@ -89,7 +89,10 @@ A composition names its environment. It's refused unless:
   path (`docs/browser-flash-artifact.md`);
 - the board profile is exactly the pack's (`featheresp32`). An application
   built without the Feather's profile, such as the `nodemcu-32s` build of the
-  same sketch, is refused even though it has the same chip and layout.
+  same sketch, is refused even though it has the same chip and layout. The
+  profile itself can't be wrong: a profile flag compiles only with its board's
+  own `ARDUINO_<board>` macro (README, "Build profile"), so a `nodemcu-32s`
+  build with the Feather's flag fails to compile.
 
 ## Composition
 

@@ -98,17 +98,29 @@ invalid or conflicting value:
 | `NIVALO_IOT_FIRMWARE_VERSION=\"<label>\"` | `0.0.0-dev` | 1-64 bytes of text, no control characters, no leading or trailing space. Shown in the boot banner and every birth. |
 | `NIVALO_IOT_HARDWARE_NAME=\"<name>\"` | the board profile's name | Same text rule. |
 | `NIVALO_ALLOW_PLAINTEXT_NVS=0` or `1` | `0` | `1` stores credentials in plain NVS (Credential storage). |
-| `NIVALO_BOARD_FEATHER_ESP32=1`, `NIVALO_BOARD_S3_DEVKITC_1_N8=1` or `NIVALO_BOARD_C3_DEVKITM_1=1` | none: a generic ESP32-family board | At most one, and only on its own chip. |
+| `NIVALO_BOARD_FEATHER_ESP32=1`, `NIVALO_BOARD_S3_DEVKITC_1_N8=1` or `NIVALO_BOARD_C3_DEVKITM_1=1` | none: a generic ESP32-family board | At most one, and only on its own chip and board. |
 
 The board profiles (`src/NivaloBoard.h`) name the hardware and the pins the SDK
 itself may use:
 
-| Profile flag | PlatformIO board | Hardware name | Setup button | Status pixel |
-| --- | --- | --- | --- | --- |
-| `NIVALO_BOARD_FEATHER_ESP32` | `featheresp32` | `featheresp32` | none: set up over USB | off |
-| `NIVALO_BOARD_S3_DEVKITC_1_N8` | `esp32-s3-devkitc-1` | `esp32-s3-devkitc-1` | BOOT (GPIO0), hold 3 s after startup | off |
-| `NIVALO_BOARD_C3_DEVKITM_1` | `esp32-c3-devkitm-1` | `esp32-c3-devkitm-1` | BOOT (GPIO9), hold 3 s after startup | off |
-| none | any ESP32, S3 or C3 | `esp32` | none | off |
+| Profile flag | PlatformIO board | Board macro | Hardware name | Setup button | Status pixel |
+| --- | --- | --- | --- | --- | --- |
+| `NIVALO_BOARD_FEATHER_ESP32` | `featheresp32` | `ARDUINO_FEATHER_ESP32` | `featheresp32` | none: set up over USB | off |
+| `NIVALO_BOARD_S3_DEVKITC_1_N8` | `esp32-s3-devkitc-1` | `ARDUINO_ESP32S3_DEV` | `esp32-s3-devkitc-1` | BOOT (GPIO0), hold 3 s after startup | off |
+| `NIVALO_BOARD_C3_DEVKITM_1` | `esp32-c3-devkitm-1` | `ARDUINO_ESP32C3_DEV` | `esp32-c3-devkitm-1` | BOOT (GPIO9), hold 3 s after startup | off |
+| none | any ESP32, S3 or C3 | any | `esp32` | none | off |
+
+A profile flag compiles only where its board macro is defined. PlatformIO sets
+the macro from the board manifest (`extra_flags`), and the Arduino IDE sets the
+same one from `boards.txt` (`build.board`: Adafruit ESP32 Feather, ESP32S3 Dev
+Module, ESP32C3 Dev Module). A profile flag left in a project for another board
+fails the build, even on the same chip: a NodeMCU-32S (`ARDUINO_NodeMCU_32S`)
+with `NIVALO_BOARD_FEATHER_ESP32` doesn't compile. The check is only as
+precise as the macro: a few boards reuse another board's macro (in the pinned
+platform, the unPhone 7 uses the Feather's, and several ESP32-S3 and ESP32-C3
+dev boards use `ARDUINO_ESP32S3_DEV` or `ARDUINO_ESP32C3_DEV`), and on those the
+build can't tell them apart. A build outside both, for example ESP-IDF with
+Arduino as a component, has no board macro, so it can't use a profile flag.
 
 The profile never drives the SDK's status pixel unless the build names it
 itself, with both `NIVALO_STATUS_NEOPIXEL_ENABLED=1` and
