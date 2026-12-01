@@ -352,7 +352,7 @@ if(NOT MSVC)
                 "-DSDK_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/build_identity_environment_probe.cpp"
                 "-DSUPPORT_SOURCES=${CMAKE_CURRENT_SOURCE_DIR}/../../src/NivaloUrlHost.cpp,${CMAKE_CURRENT_SOURCE_DIR}/../../src/NivaloBuildConfig.cpp"
                 "-DSDK_DEFINES=${sdk_defines}" "-DLINK_FLAGS=${link_flags}"
-                "-DIDENTITY_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/build_identity_source.cpp"
+                "-DIDENTITY_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/build_identity_probe_source.cpp"
                 "-DIDENTITY_DEFINES=NIVALO_IDENTITY_SOURCE=1,${identity}" "-DIDENTITY_COUNT=${count}"
                 "-DPROJECT_SOURCE=${project_source}" "-DLTO=${lto_flag}"
                 "-DMESSAGE=${message}" -P "${CMAKE_CURRENT_SOURCE_DIR}/link_must_fail.cmake")
@@ -417,7 +417,11 @@ if(NOT MSVC)
         "IDENTITY_FILE_WITHOUT_SOURCE=defines this build's identity only with -DNIVALO_IDENTITY_SOURCE=1"
         "IDENTITY_FILE_PRODUCT_UPPERCASE=NIVALO_PRODUCT_ID must be the product's firmware product ID"
         "IDENTITY_FILE_PRODUCT_WITHOUT_VERSION=Set NIVALO_PRODUCT_ID and NIVALO_SECURITY_VERSION"
-        "IDENTITY_FILE_FIRMWARE_VERSION_EMPTY=NIVALO_IOT_FIRMWARE_VERSION must be 1-64 bytes of text")
+        "IDENTITY_FILE_FIRMWARE_VERSION_EMPTY=NIVALO_IOT_FIRMWARE_VERSION must be 1-64 bytes of text"
+        "IDENTITY_FILE_PRODUCTION_IN_STAGING=was rendered for another environment than this build's"
+        "IDENTITY_FILE_STAGING_IN_PRODUCTION=was rendered for another environment than this build's"
+        "IDENTITY_FILE_UNNAMED_IN_PRODUCTION=was rendered for another environment than this build's"
+        "IDENTITY_FILE_ENVIRONMENT_TWO=NIVALO_IDENTITY_ENVIRONMENT_STAGING names the identity's environment")
     foreach(rejection IN LISTS NIVALO_BUILD_CONFIG_REJECTIONS)
         string(FIND "${rejection}" "=" separator)
         string(SUBSTRING "${rejection}" 0 ${separator} probe)
