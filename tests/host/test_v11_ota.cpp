@@ -5,6 +5,7 @@
 #include "NivaloDownlink.h"
 #include "NivaloJournal.h"
 #include "NivaloOtaPolicy.h"
+#include "NivaloUplink.h"
 #include "v11_test_support.h"
 
 #include <cctype>
@@ -273,6 +274,29 @@ int floorCases(JsonObjectConst root)
     return checked;
 }
 
+// #90: the writable slot is none when the next update partition is the running one (a layout with
+// one app slot) or there is none; then the precheck refuses every image, as esp_ota_begin() would,
+// and the birth reports no slot.
+int writableSlotCases(JsonObjectConst root)
+{
+    int checked = 0;
+    context() = "#90: no writable slot when the next update partition is the running one";
+    V11_CHECK(nivaloWritableOtaSlot(false, false, 0U) == 0U, "no next update partition");
+    V11_CHECK(nivaloWritableOtaSlot(true, true, 0x1E0000U) == 0U, "the next update partition is the running one");
+    V11_CHECK(nivaloWritableOtaSlot(true, false, 0x1E0000U) == 0x1E0000U, "the inactive slot");
+    V11_CHECK(nivaloReportableOtaSlot(nivaloWritableOtaSlot(true, true, 0x1E0000U)) == 0U, "the birth reports none");
+    JsonObjectConst mock = root["mockImage"].as<JsonObjectConst>();
+    NivaloOperation operation;
+    V11_CHECK(parseOta(mock["payload"], &operation), "mock job parses");
+    Device device(root["device"].as<JsonObjectConst>(), JsonObjectConst());
+    V11_CHECK(nivaloOtaPrecheck(device.ota, operation) == NIVALO_OTA_PRECHECK_OK, "control");
+    device.ota.maxImageBytes = nivaloWritableOtaSlot(true, true, device.ota.maxImageBytes);
+    V11_CHECK(nivaloOtaPrecheck(device.ota, operation) == NIVALO_OTA_PRECHECK_SIZE,
+              precheckName(nivaloOtaPrecheck(device.ota, operation)));
+    checked += 6;
+    return checked;
+}
+
 // A staging or production build takes a download only from its own environment's API: the URL is
 // not covered by the manifest signature, and the device's configured apiOrigin is the sketch's. A
 // sketch that configures another environment's origin cannot make a release image fetch from it.
@@ -420,6 +444,7 @@ int main()
     checked += precheckCases(root);
     checked += descriptorCases();
     checked += floorCases(root);
+    checked += writableSlotCases(root);
     checked += environmentCases(root);
     checked += recordCases();
     return finish("OTA vectors", checked);

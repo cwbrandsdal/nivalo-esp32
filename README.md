@@ -1301,7 +1301,15 @@ rebuilt (fresh envelope, `end`/`will`, QoS 1, retained). After CONNECT both
 SUBSCRIBE packets must be written (PubSubClient cannot observe SUBACK);
 otherwise the device disconnects and retries. Then it publishes the retained
 `birth` (with its firmware identity and `targets: ["esp32"]`), refreshes its
-capability catalog and repeats the last terminal ACK. While connected it sends
+capability catalog and repeats the last terminal ACK. The birth also reports
+`firmware.otaSlotBytes`, the size of the inactive OTA slot that an update is
+written to (`esp_ota_get_next_update_partition(NULL)->size`, the same limit the
+OTA precheck applies). The platform uses it to offer only images that fit the
+board's partition layout. The field is left out when there is no OTA partition,
+or when its size isn't whole 4 KiB sectors between 64 KiB and 16 MiB; without
+it, the birth is what it was before the field existed. It needs a platform
+that accepts it (nivalo-protocol#12): the v1.1 objects are closed, so an older
+gateway rejects a birth that carries it. While connected it sends
 a non-retained `heartbeat` every 600 ± 30 s with uptime, heap, RSSI and dropped
 telemetry batches. `device.shutdown()` publishes the retained `end`/`shutdown`
 and then sends DISCONNECT; if that end message could not be published it closes

@@ -300,6 +300,11 @@ bool nivaloParseHttpsOrigin(const char *url, bool requirePath, NivaloOrigin *ori
     return true;
 }
 
+uint32_t nivaloWritableOtaSlot(bool hasNextPartition, bool nextIsRunning, uint32_t nextPartitionBytes)
+{
+    return hasNextPartition && !nextIsRunning ? nextPartitionBytes : 0U;
+}
+
 NivaloOtaPrecheck nivaloOtaPrecheck(const NivaloOtaDevice &device, const NivaloOperation &operation)
 {
     const NivaloFirmwareSigningKey *key = NULL;

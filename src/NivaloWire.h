@@ -26,6 +26,10 @@ static const size_t MaxEventRawBytes = 1024U;
 static const size_t MaxAckMessageBytes = 95U;
 static const int64_t GenericLifetimeMs = 900000;
 static const int64_t OtaLifetimeMs = 7200000;
+// Section 3: firmware.otaSlotBytes on a birth (nivalo-protocol#12), whole 4 KiB sectors.
+static const uint32_t MinOtaSlotBytes = 65536U;
+static const uint32_t MaxOtaSlotBytes = 16777216U;
+static const uint32_t OtaSlotSectorBytes = 4096U;
 // Section 10.4 step 2.
 static const int64_t IssuedAheadMs = 2000;
 // Section 8.1.
