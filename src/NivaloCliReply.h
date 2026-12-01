@@ -29,33 +29,39 @@ struct NivaloCliIdentity
     const char *environment; // what the image is built for: staging, production or developer
     const char *session;     // ok (a saved session in use), none, other-environment or unknown-environment
     const char *guard;       // the claim guard's cause (NivaloClaimGuard::describe()), NULL while it doesn't hold
-    const char *deviceId;    // the saved session's device ID, NULL without one
+    const char *deviceId;    // the device ID a USB provision would be admitted for (the journal's), NULL for none
 };
 
-// The first 8 hex digits of a canonical device ID ("7c9e6679" of 7c9e6679-7425-...), or false
-// for anything that doesn't start like one.
+// The first 8 hex digits of a canonical device ID ("7c9e6679" of 7c9e6679-7425-...): 36 characters,
+// lower-case hex digits with dashes at 8, 13, 18 and 23, and nothing after them. False for anything
+// else, which then gives no prefix. It stops at the first character out of place, so it never reads
+// past the end of a shorter string.
 inline bool nivaloCliDevicePrefix(const char *deviceId, char (&prefix)[9])
 {
     if (deviceId == NULL) return false;
-    for (size_t i = 0U; i < 8U; i++)
+    for (size_t i = 0U; i < 36U; i++)
     {
         const char c = deviceId[i];
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
-        prefix[i] = c;
+        const bool dash = i == 8U || i == 13U || i == 18U || i == 23U;
+        if (dash ? c != '-' : !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
     }
+    if (deviceId[36] != '\0') return false;
+    memcpy(prefix, deviceId, 8U);
     prefix[8] = '\0';
-    return deviceId[8] == '-';
+    return true;
 }
 
 // The identify reply's members. Older CLIs ignore the optional ones; the console's installer checks
 // each: environment and session; guard only while the claim guard holds the board (#88); device
-// (#48) only while a saved session is in use and the guard doesn't hold the board, the one state in
-// which the board takes a USB provision, so the CLI can refuse to provision another device's board.
-// device is the first 8 hex digits of the session's device ID: a check against provisioning
-// mistakes, not security (the ID isn't secret, and two devices share a prefix with probability
-// 2^-32), at a third of the whole ID's bytes. An idle reply is as before. The longest is 251 bytes
-// with both newlines (unknown-environment, unreadable:pendingV2); with a device, 223; within Capacity.
-// The other strings are referenced, not copied: they must outlive the reply's serialisation.
+// (#48) whenever a USB provision would be admitted for a device ID, whatever the session, so the CLI
+// can refuse to provision another device's board. That ID is the journal's
+// (NivaloDeviceStore::provisionableDeviceId()), which provision compares a request's against; the
+// caller passes NULL when provision is off, and a guard holding the board refuses provision too.
+// device is the first 8 hex digits of that ID: a check against provisioning mistakes, not security
+// (the ID isn't secret, and two devices share a prefix with probability 2^-32), at a third of the
+// whole ID's bytes. An idle reply is as before. The longest is 251 bytes with both newlines
+// (unknown-environment, unreadable:pendingV2); with a device, 240 (unknown-environment); within
+// Capacity. The other strings are referenced, not copied: they must outlive the reply's serialisation.
 inline void nivaloCliIdentityMembers(JsonObject reply, const NivaloCliIdentity &identity)
 {
     reply["macAddress"] = identity.macAddress;
@@ -65,7 +71,7 @@ inline void nivaloCliIdentityMembers(JsonObject reply, const NivaloCliIdentity &
     char device[9];
     if (identity.guard != NULL)
         reply["guard"] = identity.guard;
-    else if (strcmp(identity.session, "ok") == 0 && nivaloCliDevicePrefix(identity.deviceId, device))
+    else if (nivaloCliDevicePrefix(identity.deviceId, device))
         reply["device"] = device; // a char array: the document keeps a copy
 }
 
