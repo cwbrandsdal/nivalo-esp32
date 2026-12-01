@@ -106,41 +106,63 @@ jobs:
           python scripts/inspect_firmware_image.py "$usb/.pio/build/esp32-s3-devkitc-1" --chip esp32s3
           python scripts/inspect_firmware_image.py "$usb/.pio/build/esp32-c3-devkitm-1" --chip esp32c3
       # docs/board-packs.md: each committed pack is exactly what the template's pinned toolchain makes.
-      # The Feather's composes each environment's product-bound template image, and refuses the other
-      # environment's and an image without the Feather's board profile (the advanced sketch's). The S3
-      # and C3 packs come from the template's USB-only builds above; a product-bound production render
-      # of each kit composes, and is refused for staging.
+      # The template's packs (featheresp32-r2, esp32-s3-devkitc-1-r1, esp32-c3-devkitm-1-r2) come from
+      # its builds above. The Feather's composes each environment's product-bound template image, and
+      # refuses the other environment's and an image without the Feather's board profile (the advanced
+      # sketch's). A product-bound production render of the S3 and the C3 composes, and is refused for
+      # staging. The 4 MiB kits' r1 (default.csv) stays released for the devices installed with it: it
+      # is regenerated from the template's bootloader and the pinned core's default.csv, and each kit's
+      # production image, built for r2, composes into it, since it fits r1's slot.
       - name: Regenerate and verify the board packs
         run: |
           framework="$HOME/.platformio/packages/framework-arduinoespressif32"
           refused() {
-            if output="$(python scripts/board_pack.py verify "$1" --pack-id "$(basename "$1")" --build "$2" --environment "$3" 2>&1)"; then return 1; fi
-            grep -qF "$4" <<<"$output"
+            if output="$(python scripts/board_pack.py verify "$1" --pack-id "$(basename "$1")" "$2" "$3" --environment "$4" 2>&1)"; then return 1; fi
+            grep -qF "$5" <<<"$output"
           }
-          pack=board-packs/featheresp32-r1
+          pack=board-packs/featheresp32-r2
           production="$RUNNER_TEMP/template-bound/.pio/build/featheresp32"
           staging_project="$RUNNER_TEMP/template-staging"
           staging="$staging_project/.pio/build/featheresp32"
           python scripts/render_template.py --output "$staging_project" --sdk-path "$GITHUB_WORKSPACE" --board featheresp32 \
             --environment staging --product-id 00000000-0000-4000-8000-000000000002 --security-version 1 --firmware-version 1.0.0
           pio run --project-dir "$staging_project"
-          python scripts/board_pack.py create --pack featheresp32-r1 --build "$production" --framework "$framework" \
-            --output "$RUNNER_TEMP/featheresp32-r1"
-          diff -r "$pack" "$RUNNER_TEMP/featheresp32-r1"
-          python scripts/board_pack.py verify "$pack" --pack-id featheresp32-r1 --build "$production" --environment production
-          python scripts/board_pack.py verify "$pack" --pack-id featheresp32-r1 --build "$staging" --environment staging
-          refused "$pack" "$production" staging "was built for production, not staging"
-          refused "$pack" "$staging" production "was built for staging, not production"
-          refused "$pack" examples/Esp32Only/.pio/build/featheresp32-production production "board profile (none), not featheresp32"
-          for board in esp32-s3-devkitc-1 esp32-c3-devkitm-1; do
-            pack="board-packs/$board-r1"
-            python scripts/board_pack.py create --pack "$board-r1" --build "$RUNNER_TEMP/template-usb/.pio/build/$board" \
-              --framework "$framework" --output "$RUNNER_TEMP/$board-r1"
-            diff -r "$pack" "$RUNNER_TEMP/$board-r1"
+          python scripts/board_pack.py create --pack featheresp32-r2 --build "$production" --framework "$framework" \
+            --output "$RUNNER_TEMP/featheresp32-r2"
+          diff -r "$pack" "$RUNNER_TEMP/featheresp32-r2"
+          python scripts/board_pack.py verify "$pack" --pack-id featheresp32-r2 --build "$production" --environment production
+          python scripts/board_pack.py verify "$pack" --pack-id featheresp32-r2 --build "$staging" --environment staging
+          refused "$pack" --build "$production" staging "was built for production, not staging"
+          refused "$pack" --build "$staging" production "was built for staging, not production"
+          refused "$pack" --app examples/Esp32Only/.pio/build/featheresp32-production/firmware.bin production "board profile (none), not featheresp32"
+          for kit in esp32-s3-devkitc-1:r1 esp32-c3-devkitm-1:r2; do
+            board="${kit%:*}"
+            pack="board-packs/$board-${kit#*:}"
+            python scripts/board_pack.py create --pack "$(basename "$pack")" --build "$RUNNER_TEMP/template-usb/.pio/build/$board" \
+              --framework "$framework" --output "$RUNNER_TEMP/$(basename "$pack")"
+            diff -r "$pack" "$RUNNER_TEMP/$(basename "$pack")"
             project="$RUNNER_TEMP/template-$board-production"
             python scripts/render_template.py --output "$project" --sdk-path "$GITHUB_WORKSPACE" --board "$board" \
               --environment production --product-id 00000000-0000-4000-8000-000000000003 --security-version 1 --firmware-version 1.0.0
             pio run --project-dir "$project"
-            python scripts/board_pack.py verify "$pack" --pack-id "$board-r1" --build "$project/.pio/build/$board" --environment production
-            refused "$pack" "$project/.pio/build/$board" staging "was built for production, not staging"
+            python scripts/board_pack.py verify "$pack" --pack-id "$(basename "$pack")" --build "$project/.pio/build/$board" --environment production
+            refused "$pack" --build "$project/.pio/build/$board" staging "was built for production, not staging"
           done
+          # r1's bootloader is the template build's (it doesn't depend on the layout), and its table is
+          # what the framework's own rule (tools/platformio-build.py) makes of the pinned default.csv.
+          declare -A template_build=([featheresp32]="$production" [esp32-c3-devkitm-1]="$RUNNER_TEMP/template-usb/.pio/build/esp32-c3-devkitm-1")
+          for board in featheresp32 esp32-c3-devkitm-1; do
+            r1_build="$RUNNER_TEMP/r1-build-$board"
+            mkdir -p "$r1_build"
+            cp "${template_build[$board]}/bootloader.bin" "$r1_build/bootloader.bin"
+            python "$framework/tools/gen_esp32part.py" -q "$framework/tools/partitions/default.csv" "$r1_build/partitions.bin"
+            python scripts/board_pack.py create --pack "$board-r1" --build "$r1_build" \
+              --framework "$framework" --output "$RUNNER_TEMP/$board-r1"
+            diff -r "board-packs/$board-r1" "$RUNNER_TEMP/$board-r1"
+          done
+          pack=board-packs/featheresp32-r1
+          python scripts/board_pack.py verify "$pack" --pack-id featheresp32-r1 --app "$production/firmware.bin" --environment production
+          python scripts/board_pack.py verify "$pack" --pack-id featheresp32-r1 --app "$staging/firmware.bin" --environment staging
+          refused "$pack" --build examples/Esp32Only/.pio/build/featheresp32-production production "board profile (none), not featheresp32"
+          python scripts/board_pack.py verify board-packs/esp32-c3-devkitm-1-r1 --pack-id esp32-c3-devkitm-1-r1 \
+            --app "$RUNNER_TEMP/template-esp32-c3-devkitm-1-production/.pio/build/esp32-c3-devkitm-1/firmware.bin" --environment production

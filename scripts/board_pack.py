@@ -57,7 +57,8 @@ EXTENSION_KINDS = {0: "application", 1: "browser-evaluation"}
 # or provenance. A pack is valid only when its descriptor is exactly its profile with its
 # components' hashes, so editing a committed descriptor can't widen what a pack allows. Each chip
 # family has its own offsets, read from the pinned toolchain (the original ESP32 boots its
-# bootloader at 0x1000, the S3 and C3 at 0x0); never derive one profile from another.
+# bootloader at 0x1000, the S3 and C3 at 0x0); never derive one chip's profile from another's. A
+# later revision of the same kit may take its r1 and change only the layout (min_spiffs_revision).
 # sourcePartitions and templateEnvironment say which template build makes the pack (create).
 FEATHER = {
     "packId": "featheresp32-r1",
@@ -179,14 +180,56 @@ ESP32_C3_DEVKITM_1 = {
     "sourcePartitions": "default.csv",
     "templateEnvironment": "esp32-c3-devkitm-1",
 }
-PROFILES = {profile["packId"]: profile for profile in (FEATHER, ESP32_S3_DEVKITC_1, ESP32_C3_DEVKITM_1)}
+# Revision 2 of the two 4 MiB kits (#79): the pinned core's min_spiffs.csv (framework-arduinoespressif32
+# 3.20017.241212, tools/partitions), with two 0x1E0000 application slots and a 128 KiB SPIFFS the SDK
+# doesn't use, so a sketch and its libraries have room. It is the same kit, chip and bootloader, so
+# only the layout differs from r1. r1 stays released: a device flashed with it keeps its 0x140000
+# slots (OTA can't change a partition table), and the platform checks each build against the pack it
+# recorded.
+MIN_SPIFFS_SLOTS = [
+    {"name": "app0", "offset": 0x10000, "size": 0x1E0000},
+    {"name": "app1", "offset": 0x1F0000, "size": 0x1E0000},
+]
+MIN_SPIFFS_PARTITIONS = [
+    ["nvs", 0x01, 0x02, 0x9000, 0x5000],
+    ["otadata", 0x01, 0x00, 0xE000, 0x2000],
+    ["app0", 0x00, 0x10, 0x10000, 0x1E0000],
+    ["app1", 0x00, 0x11, 0x1F0000, 0x1E0000],
+    ["spiffs", 0x01, 0x82, 0x3D0000, 0x20000],
+    ["coredump", 0x01, 0x03, 0x3F0000, 0x10000],
+]
+
+
+def min_spiffs_revision(r1: dict[str, Any], pack_id: str) -> dict[str, Any]:
+    """r1 of a 4 MiB kit with the min_spiffs.csv layout: the pack ID, the application's maximum
+    length, the OTA slots, the partition table and its source change; every other member, and the
+    order of the descriptor's keys, stays r1's."""
+
+    return {
+        **r1,
+        "packId": pack_id,
+        "application": {**r1["application"], "maximumLength": 0x1E0000},
+        "otaSlots": MIN_SPIFFS_SLOTS,
+        "partitions": MIN_SPIFFS_PARTITIONS,
+        "sourcePartitions": "min_spiffs.csv",
+    }
+
+
+FEATHER_R2 = min_spiffs_revision(FEATHER, "featheresp32-r2")
+ESP32_C3_DEVKITM_1_R2 = min_spiffs_revision(ESP32_C3_DEVKITM_1, "esp32-c3-devkitm-1-r2")
+PROFILES = {
+    profile["packId"]: profile
+    for profile in (FEATHER, FEATHER_R2, ESP32_S3_DEVKITC_1, ESP32_C3_DEVKITM_1, ESP32_C3_DEVKITM_1_R2)
+}
 # The released packs: each pack ID and the SHA-256 of its board-pack.json, which pins every
 # component (docs/board-packs.md, "Releases"). A caller names the pack it expects, and only a
 # descriptor with exactly that pack's digest is read: never one that names itself.
 PINNED_PACKS = {
     "featheresp32-r1": "206ac52e2b3f678ce01cbf75f84c181fe810cd3199ccf498d7f6a81d55a24938",
+    "featheresp32-r2": "77c55a916b832260e27b641e8933154441fce6790a317ca2cb8d7605d9ed7944",
     "esp32-s3-devkitc-1-r1": "412b24e26b1fc4af372cfad3d2a6a830a5adea4af9e4d225b20bdb699b0887e2",
     "esp32-c3-devkitm-1-r1": "4116a11db5831150f239b9f8d2d42081372205461bd85cf8f04406bd5c09ce48",
+    "esp32-c3-devkitm-1-r2": "a86b8ad9083aced245403cf9ea9079050baee825d88c780d0711d7d0babed14b",
 }
 COMPONENTS = (("bootloader", "bootloader.bin"), ("partition-table", "partitions.bin"), ("ota-selector", "otadata.bin"))
 SOURCE_KEYS = ["framework", "partitions", "platform", "template"]

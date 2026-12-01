@@ -13,19 +13,24 @@ uploads or writes to a device.
 
 ## Packs
 
-| Pack | Board | Chip | Revisions | Flash |
-| --- | --- | --- | --- | --- |
-| `featheresp32-r1` | Adafruit HUZZAH32 ESP32 Feather (`featheresp32`) | original ESP32: ESP32-D0WD, ESP32-D0WDQ6, ESP32-D0WD-V3 | (not declared) | 4 MiB |
-| `esp32-s3-devkitc-1-r1` | Espressif ESP32-S3-DevKitC-1-N8 (`esp32-s3-devkitc-1`): ESP32-S3-WROOM-1-N8, no PSRAM | `ESP32-S3 (QFN56)` | v0.0 to v0.99 | 8 MiB, quad, external |
-| `esp32-c3-devkitm-1-r1` | Espressif ESP32-C3-DevKitM-1 (`esp32-c3-devkitm-1`): ESP32-C3-MINI-1 | `ESP32-C3 (QFN32)`, the ESP32-C3FN4 | v0.3 to v1.99 | 4 MiB, in package |
+| Pack | Board | Chip | Revisions | Flash | Layout: each OTA slot |
+| --- | --- | --- | --- | --- | --- |
+| `featheresp32-r1` | Adafruit HUZZAH32 ESP32 Feather (`featheresp32`) | original ESP32: ESP32-D0WD, ESP32-D0WDQ6, ESP32-D0WD-V3 | (not declared) | 4 MiB | `default.csv`: 1,280 KiB |
+| `featheresp32-r2` | the same | the same | (not declared) | 4 MiB | `min_spiffs.csv`: 1,920 KiB |
+| `esp32-s3-devkitc-1-r1` | Espressif ESP32-S3-DevKitC-1-N8 (`esp32-s3-devkitc-1`): ESP32-S3-WROOM-1-N8, no PSRAM | `ESP32-S3 (QFN56)` | v0.0 to v0.99 | 8 MiB, quad, external | `default_8MB.csv`: 3,264 KiB |
+| `esp32-c3-devkitm-1-r1` | Espressif ESP32-C3-DevKitM-1 (`esp32-c3-devkitm-1`): ESP32-C3-MINI-1 | `ESP32-C3 (QFN32)`, the ESP32-C3FN4 | v0.3 to v1.99 | 4 MiB, in package | `default.csv`: 1,280 KiB |
+| `esp32-c3-devkitm-1-r2` | the same | the same | v0.3 to v1.99 | 4 MiB, in package | `min_spiffs.csv`: 1,920 KiB |
 
 Each pack is a directory under `board-packs/` with four files:
 `board-pack.json` (the descriptor), `bootloader.bin`, `partitions.bin` and
-`otadata.bin`. Every layout is the starter template's for that kit, and every
-offset was read from the pinned toolchain (`espressif32@7.0.1`, framework
-`3.20017.241212`: the SDK's `CONFIG_BOOTLOADER_OFFSET_IN_FLASH` and
-`CONFIG_PARTITION_TABLE_OFFSET`, and the template's partition CSV), never
-carried over from another chip.
+`otadata.bin`. The starter template's layout for each kit is its newest pack's:
+`featheresp32-r2`, `esp32-s3-devkitc-1-r1` and `esp32-c3-devkitm-1-r2` (see
+"The 4 MiB kits: r1 and r2"). Every offset was read from the pinned toolchain
+(`espressif32@7.0.1`, framework `3.20017.241212`: the SDK's
+`CONFIG_BOOTLOADER_OFFSET_IN_FLASH` and `CONFIG_PARTITION_TABLE_OFFSET`, and
+the pack's partition CSV in the core's `tools/partitions`), never carried over
+from another chip. The Feather packs declare no `chip.revisions`: r1 predates
+the member, and r2 keeps r1's chip.
 
 The chip variants are the descriptions the pinned esptool reports
 (`get_chip_description()`, without the revision). Only those the kit is known
@@ -34,7 +39,7 @@ to carry are listed. The revisions are the prebuilt SDK's
 `CONFIG_ESP32C3_REV_MIN_FULL` 3 and `REV_MAX_FULL` 199). The image headers the
 toolchain writes don't enforce them (minimum 0, maximum 65535), so the
 installer must check the revision the chip reports: a C3 below v0.3 would run
-code built for v0.3. The Feather pack predates the `chip.revisions` member.
+code built for v0.3.
 
 ### `featheresp32-r1` (`default.csv`)
 
@@ -70,15 +75,55 @@ evaluation artifact (`docs/browser-flash-artifact.md`).
 | Offset | Length | Content |
 | --- | --- | --- |
 | `0x0` | 13,248 | second-stage bootloader (DIO, 80 MHz, 4 MiB in its header; must end before `0x8000`) |
-| `0x8000` | `0xc00` | partition table: the same bytes as the Feather's |
+| `0x8000` | `0xc00` | partition table: the same bytes as `featheresp32-r1`'s |
 | `0x9000` | `0x5000` | `nvs`, the credential region: **always erased** |
 | `0xe000` | `0x2000` | `otadata`: boots `app0` |
 | `0x10000` | up to `0x140000` | `app0`: the application, exactly as OTA delivers it |
 | `0x150000` | `0x140000` | `app1` (not written) |
 | `0x290000`, `0x3f0000` | | `spiffs`, `coredump` (not written) |
 
+### `featheresp32-r2` and `esp32-c3-devkitm-1-r2` (`min_spiffs.csv`)
+
+Each is its kit's r1 with the core's `min_spiffs.csv` layout. Below `0x10000`
+nothing moves: the bootloader, the OTA selector and, on the Feather, the
+compatibility header are r1's bytes, and `nvs` and `otadata` keep their
+offsets. Both packs' partition tables are the same bytes.
+
+| Offset | Length | Content |
+| --- | --- | --- |
+| `0x10000` | up to `0x1e0000` | `app0`: the application, exactly as OTA delivers it |
+| `0x1f0000` | `0x1e0000` | `app1` (not written) |
+| `0x3d0000` | `0x20000` | `spiffs`, 128 KiB, which the SDK doesn't use (not written) |
+| `0x3f0000` | `0x10000` | `coredump` (not written) |
+
 The S3 and C3 packs have no compatibility header: their bootloader itself
 starts at `0x0`, so their descriptors have no `compatibilityHeader` member.
+
+## The 4 MiB kits: r1 and r2
+
+Hello fills 85.9 % of an r1 slot on the Feather and 89.3 % on the C3 ("RAM and
+slot headroom" below), which leaves too little for a sketch and its libraries.
+Since #79 the starter template
+and `examples/Esp32Only`'s Hello use r2's layout on both kits. The S3 keeps its
+8 MiB layout.
+
+r1 stays released and unchanged. OTA can't change a partition table, so a
+device installed with r1 keeps its 1,280 KiB slots, and the platform checks a
+build against the pack revision it recorded. The advanced sketch's targets in
+`examples/Esp32Only` (`featheresp32-production` among them) keep `default.csv`,
+r1's layout, for the same reason.
+
+- **An r2 image installs on an r1 device when it fits 1,280 KiB.** The
+  application doesn't depend on the layout: the build's partition table is a
+  separate file, and the firmware reads the table from flash when it runs. CI
+  composes each kit's r2-built production image into r1.
+- **A larger one is refused.** The device's OTA precheck compares the
+  manifest's size with its own inactive slot and refuses it before anything is
+  downloaded ("N bytes do not fit the M-byte update slot"). The platform refuses
+  it first, against the recorded pack's `application.maximumLength`, and so
+  does `compose` for an r1 USB install.
+- **A USB install erases the board**, so installing an r1 device with r2 moves
+  it to the larger slots.
 
 ## The kits: USB, reset and RAM
 
@@ -111,16 +156,19 @@ What the browser install (#522) has to handle:
   bench check, since the SDK prints its low-water mark once the claim and
   broker TLS handshakes have run (README, "Starter API").
 
-  | Kit | Static RAM | `firmware.bin` in `app0` | Free in the slot |
-  | --- | --- | --- | --- |
-  | Feather (original ESP32) | 51,392 of 327,680 bytes (15.7 %) | 1,122,112 of 1,310,720 bytes (85.6 %) | 188,608 bytes |
-  | ESP32-S3 | 50,352 of 327,680 bytes (15.4 %) | 1,072,800 of 3,342,336 bytes (32.1 %) | 2,269,536 bytes |
-  | ESP32-C3 | 44,492 of 327,680 bytes (13.6 %) | 1,165,728 of 1,310,720 bytes (88.9 %) | 144,992 bytes |
+  | Kit and pack | Static RAM | `firmware.bin` in `app0` | Free in the slot | In an r1 slot |
+  | --- | --- | --- | --- | --- |
+  | Feather, `featheresp32-r2` | 51,392 of 327,680 bytes (15.7 %) | 1,126,224 of 1,966,080 bytes (57.3 %) | 839,856 bytes | 85.9 % |
+  | ESP32-S3, `esp32-s3-devkitc-1-r1` | 50,352 of 327,680 bytes (15.4 %) | 1,076,816 of 3,342,336 bytes (32.2 %) | 2,265,520 bytes | |
+  | ESP32-C3, `esp32-c3-devkitm-1-r2` | 44,492 of 327,680 bytes (13.6 %) | 1,170,576 of 1,966,080 bytes (59.5 %) | 795,504 bytes | 89.3 % |
 
-  The C3's slot is the tight one, with about 142 KiB left for a sketch, since
-  its 4 MiB flash keeps the Feather's layout and its RISC-V code is larger. A
-  different C3 layout has to change the pack, the SDK template and the
-  platform's renderer together, so it's a separate decision.
+  On r2 the Feather has about 820 KiB left for a sketch and its libraries, and
+  the C3, whose RISC-V code is larger, about 777 KiB. Every Level 1 ladder
+  sketch (Hello, then nivalo-examples' Light, Button, Temperature, Timed blink
+  and Safe relay) builds product-bound for production on all three kits. The
+  largest, Temperature, fills 57.7 % of the Feather's slot, 32.5 % of the S3's
+  and 59.8 % of the C3's. It also still fits an r1 slot (86.6 % on the Feather,
+  89.7 % on the C3).
 
 ## Security and storage
 
@@ -218,7 +266,7 @@ image's SHA-256 and lengths, for the platform to compare against its own
 result:
 
 ```powershell
-python scripts/board_pack.py compose board-packs/featheresp32-r1 --pack-id featheresp32-r1 `
+python scripts/board_pack.py compose board-packs/featheresp32-r2 --pack-id featheresp32-r2 `
   --app firmware.bin --environment production --output factory.bin
 ```
 
@@ -238,12 +286,22 @@ python scripts/board_pack.py compose board-packs/featheresp32-r1 --pack-id feath
 With `--build <.pio/build/env>` (whose `partitions.bin` must equal the
 pack's) or `--app <firmware.bin>`, and `--environment`, it also composes the
 application and inspects every byte of the result. CI regenerates every
-pack from the starter template's builds and compares it byte for byte with the
-committed one. For the Feather, it composes a production and a staging release
-image and checks that each is refused for the other environment. For the S3
-and C3, it composes a production release image and checks that it's refused
-for staging.
-`tests/test_board_pack.py` covers the refusals.
+pack and compares it byte for byte with the committed one:
+
+- `featheresp32-r2`, `esp32-s3-devkitc-1-r1` and `esp32-c3-devkitm-1-r2` come
+  from the starter template's builds. For the Feather, CI composes a production
+  and a staging release image and checks that each is refused for the other
+  environment. For the S3 and C3, it composes a production release image and
+  checks that it's refused for staging.
+- The 4 MiB kits' r1 comes from the same build's bootloader, which doesn't
+  depend on the layout, and the table the framework's own build rule
+  (`gen_esp32part.py -q`) makes of the core's `default.csv`. Each kit's r2-built
+  production image must compose into it.
+
+Because a template build of r2 checks its table against the reviewed entries,
+CI fails if the pinned core's `min_spiffs.csv` ever moves an offset.
+`tests/test_board_pack.py` covers the refusals, including an r2 pack taken for
+r1 and an image larger than r1's slot.
 
 ## Releases
 
@@ -254,16 +312,19 @@ read at that commit (the repository is public), and checks the digest before
 use. There is no separate release asset.
 
 A released pack's bytes never change: the script pins each pack's digest
-(`PINNED_PACKS`), and `verify --pack-id <id>` fails if the files differ. If the toolchain, bootloader or layout
-changes, make a new pack ID (`featheresp32-r2`) with its own profile, and keep
-the old one. CI's regeneration fails when the pinned toolchain no longer
-produces a pack's bytes.
+(`PINNED_PACKS`), and `verify --pack-id <id>` fails if the files differ. If the
+toolchain, bootloader or layout changes, make a new pack ID (as
+`featheresp32-r2` was for the layout) with its own profile, and keep the old
+one. CI's regeneration fails when the pinned toolchain no longer produces a
+pack's bytes.
 
 | Pack | Descriptor SHA-256 |
 | --- | --- |
 | `featheresp32-r1` | `206ac52e2b3f678ce01cbf75f84c181fe810cd3199ccf498d7f6a81d55a24938` |
+| `featheresp32-r2` | `77c55a916b832260e27b641e8933154441fce6790a317ca2cb8d7605d9ed7944` |
 | `esp32-s3-devkitc-1-r1` | `412b24e26b1fc4af372cfad3d2a6a830a5adea4af9e4d225b20bdb699b0887e2` |
 | `esp32-c3-devkitm-1-r1` | `4116a11db5831150f239b9f8d2d42081372205461bd85cf8f04406bd5c09ce48` |
+| `esp32-c3-devkitm-1-r2` | `a86b8ad9083aced245403cf9ea9079050baee825d88c780d0711d7d0babed14b` |
 
 ## The evaluation artifact stays separate
 
@@ -279,6 +340,10 @@ On each stock kit, with a factory image of each environment:
   credential region was erased), then claims in its own environment.
 - An OTA update installs into `app1` and boots it; the next one returns to
   `app0`.
+- **Feather and C3, r2:** one OTA of an image larger than `0x140000` (close to
+  the `0x1e0000` slot) succeeds. On a board installed with r1, an r2-built
+  image that fits `0x140000` installs, and a larger one is refused before the
+  download.
 - **ESP32-S3-DevKitC-1:**
   - esptool reports `ESP32-S3 (QFN56)`, a revision from v0.0 to v0.99, and
     8 MiB of flash;
@@ -292,5 +357,4 @@ On each stock kit, with a factory image of each environment:
   - the port doesn't re-enumerate across the install's reset;
   - BOOT (GPIO9) held 3 s opens setup;
   - after the first MQTT connection, the console's `lowest free heap since
-    boot` line shows the TLS headroom;
-  - one OTA of a full-size image (close to the `0x140000` slot) succeeds.
+    boot` line shows the TLS headroom.

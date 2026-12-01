@@ -1,0 +1,92 @@
+{
+  "schema": "nivalo.board-pack.v1",
+  "packId": "esp32-c3-devkitm-1-r2",
+  "board": {
+    "id": "esp32-c3-devkitm-1",
+    "description": "Espressif ESP32-C3-DevKitM-1, ESP32-C3-MINI-1 module (ESP32-C3FN4), 4 MiB in-package flash"
+  },
+  "chip": {
+    "family": "ESP32-C3",
+    "imageChipId": 5,
+    "variants": [
+      "ESP32-C3 (QFN32)"
+    ],
+    "revisions": {
+      "minimum": "v0.3",
+      "maximum": "v1.99"
+    }
+  },
+  "flash": {
+    "sizeBytes": 4194304,
+    "imageSizeCode": 2
+  },
+  "security": {
+    "flashEncryption": "must-be-disabled",
+    "secureBoot": "must-be-disabled",
+    "efuseWrites": "never"
+  },
+  "storage": {
+    "credentials": "plaintext-nvs",
+    "productionEligible": true
+  },
+  "environments": [
+    "staging",
+    "production"
+  ],
+  "application": {
+    "offset": 65536,
+    "maximumLength": 1966080,
+    "imageDescriptor": {
+      "extension": 1,
+      "kind": "application",
+      "boardProfile": "esp32-c3-devkitm-1"
+    }
+  },
+  "components": [
+    {
+      "name": "bootloader",
+      "file": "bootloader.bin",
+      "offset": 0,
+      "length": 13248,
+      "sha256": "30d47ab1f344cfa69f6b2f718ffa72fc7baea6db047eaabefea162db29e6821c"
+    },
+    {
+      "name": "partition-table",
+      "file": "partitions.bin",
+      "offset": 32768,
+      "length": 3072,
+      "sha256": "0a8b5720e7b77ff11f1462458c3a509dee79224e5279898f26d6a2e3ae0517b7"
+    },
+    {
+      "name": "ota-selector",
+      "file": "otadata.bin",
+      "offset": 57344,
+      "length": 8192,
+      "sha256": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0"
+    }
+  ],
+  "credentialRegion": {
+    "name": "nvs",
+    "offset": 36864,
+    "length": 20480
+  },
+  "otaSlots": [
+    {
+      "name": "app0",
+      "offset": 65536,
+      "size": 1966080
+    },
+    {
+      "name": "app1",
+      "offset": 2031616,
+      "size": 1966080
+    }
+  ],
+  "erased": "every byte of the composed image that no component, header or application covers",
+  "source": {
+    "platform": "espressif32@7.0.1",
+    "framework": "framework-arduinoespressif32@3.20017.241212+sha.dcc1105b",
+    "partitions": "min_spiffs.csv",
+    "template": "templates/platformio, environment esp32-c3-devkitm-1"
+  }
+}

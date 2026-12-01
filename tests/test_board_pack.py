@@ -4,6 +4,7 @@ wrong environment's credentials path, or a preloaded credential region, so each 
 from __future__ import annotations
 
 import hashlib
+import itertools
 from pathlib import Path
 import re
 import shutil
@@ -99,10 +100,11 @@ class BoardPackTest(unittest.TestCase):
         (pack / DESCRIPTOR_FILE).write_bytes(encode_descriptor(descriptor_for(components, descriptor["source"])))
 
     def test_composes_the_exact_app_with_everything_else_erased(self) -> None:
-        for environment in ("staging", "production"):
+        for pack_id, environment in itertools.product((FEATHER_ID, "featheresp32-r2"), ("staging", "production")):
+            pack = ROOT / "board-packs" / pack_id
             app = app_for(environment)
-            merged, summary = compose_bytes(PACK, app, environment, pack_id=FEATHER_ID)
-            _, components, _ = load_pack(PACK, FEATHER_ID)
+            merged, summary = compose_bytes(pack, app, environment, pack_id=pack_id)
+            _, components, _ = load_pack(pack, pack_id)
             self.assertEqual(merged[0x10000:], app)
             self.assertEqual(merged[0x1000 : 0x1000 + len(components["bootloader"])], components["bootloader"])
             self.assertEqual(merged[0x8000:0x8C00], components["partition-table"])
@@ -184,7 +186,7 @@ class BoardPackTest(unittest.TestCase):
         with self.assertRaisesRegex(BoardPackError, "pinned"):
             load_pack(PACK, "esp32-c3-devkitm-1-r1")
         with self.assertRaisesRegex(BoardPackError, "not a released board pack"):
-            load_pack(PACK, "featheresp32-r2")
+            load_pack(PACK, "featheresp32-r3")
         # The same copy under its own expectation composes: the bytes are the C3 pack's.
         compose_bytes(swapped, app, "staging", pack_id="esp32-c3-devkitm-1-r1")
 
@@ -233,6 +235,7 @@ KITS = (
     # pack, image chip ID, header size byte (flash size code << 4 | 80 MHz), board profile, slot
     ("esp32-s3-devkitc-1-r1", 0x0009, 0x3F, b"esp32-s3-devkitc-1", 0x330000),
     ("esp32-c3-devkitm-1-r1", 0x0005, 0x2F, b"esp32-c3-devkitm-1", 0x140000),
+    ("esp32-c3-devkitm-1-r2", 0x0005, 0x2F, b"esp32-c3-devkitm-1", 0x1E0000),
 )
 
 
@@ -276,6 +279,39 @@ class KitPackTest(unittest.TestCase):
             over = app_of_length(slot + 16, chip, size, board)
             with self.assertRaisesRegex(BoardPackError, "OTA slot", msg=pack_id):
                 compose_bytes(pack, over, "staging", pack_id=pack_id)
+
+
+# The two layouts of the 4 MiB kits: r1 (default.csv, 0x140000 slots) and r2 (min_spiffs.csv,
+# 0x1E0000 slots). OTA can't change a partition table, so a device keeps the layout it was installed
+# with, and an image may go only where it fits.
+FOUR_MB = (
+    # board profile, image chip ID, header size byte, r1, r2
+    (b"featheresp32", 0x0000, 0x20, "featheresp32-r1", "featheresp32-r2"),
+    (b"esp32-c3-devkitm-1", 0x0005, 0x2F, "esp32-c3-devkitm-1-r1", "esp32-c3-devkitm-1-r2"),
+)
+
+
+class FourMegabyteLayoutTest(unittest.TestCase):
+    def test_an_image_that_fits_r1_installs_on_both_and_a_larger_one_only_on_r2(self) -> None:
+        for board, chip, size, r1, r2 in FOUR_MB:
+            fits_r1 = app_of_length(0x140000, chip, size, board)
+            larger = app_of_length(0x140000 + 16, chip, size, board)
+            for pack_id in (r1, r2):
+                compose_bytes(ROOT / "board-packs" / pack_id, fits_r1, "staging", pack_id=pack_id)
+            with self.assertRaisesRegex(BoardPackError, "OTA slot", msg=r1):
+                compose_bytes(ROOT / "board-packs" / r1, larger, "staging", pack_id=r1)
+            compose_bytes(ROOT / "board-packs" / r2, larger, "staging", pack_id=r2)
+            # r2's own slot: exactly full composes, 16 bytes more is refused.
+            compose_bytes(ROOT / "board-packs" / r2, app_of_length(0x1E0000, chip, size, board), "staging", pack_id=r2)
+            with self.assertRaisesRegex(BoardPackError, "OTA slot", msg=r2):
+                compose_bytes(ROOT / "board-packs" / r2, app_of_length(0x1E0000 + 16, chip, size, board), "staging", pack_id=r2)
+
+    def test_never_takes_one_revision_for_the_other(self) -> None:
+        # The r2 pack where r1 is expected, or the reverse, is refused before anything in it is used.
+        for _, _, _, r1, r2 in FOUR_MB:
+            for directory, expected in ((r1, r2), (r2, r1)):
+                with self.assertRaisesRegex(BoardPackError, "pinned", msg=f"{directory} as {expected}"):
+                    load_pack(ROOT / "board-packs" / directory, expected)
 
 
 def app_of_length(length: int, chip: int, size: int, board: bytes) -> bytes:
