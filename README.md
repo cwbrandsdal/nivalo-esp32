@@ -2065,8 +2065,10 @@ cmake --build build/host --parallel
 ctest --test-dir build/host --output-on-failure
 ```
 
-CMake downloads ArduinoJson 6.21.6 and mbedtls 2.28.7 (the version bundled
-with Arduino-ESP32 2.0.17) by pinned SHA-256. The reference-model test needs
+ArduinoJson 6.21.6's single header is vendored under
+`tests/host/third_party/arduinojson`, and CMake checks its pinned SHA-256
+before anything compiles it, after any edit too. CMake downloads mbedtls 2.28.7
+(the version bundled with Arduino-ESP32 2.0.17) by pinned SHA-256. The reference-model test needs
 Python with `jsonschema==4.25.1` and `rfc3339-validator==0.1.4`.
 
 CI is one Linux job for pull requests and pushes to `main`: the host CTest

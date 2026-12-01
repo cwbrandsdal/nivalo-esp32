@@ -29,6 +29,8 @@ message(STATUS "nivalo-protocol fixtures: ${NIVALO_PROTOCOL_DIR}")
 # failed CI now and then. It must be the release asset byte for byte.
 set(NIVALO_ARDUINOJSON_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/third_party/arduinojson/ArduinoJson-v6.21.6.h")
 set(NIVALO_ARDUINOJSON_SHA256 8e68afefdb56071b8a34415539818eae3c974b19c0fa7693017f8418d4c85fe0)
+# An edit to the header makes the next build configure again, so the check runs before anything compiles it.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NIVALO_ARDUINOJSON_HEADER}")
 file(SHA256 "${NIVALO_ARDUINOJSON_HEADER}" NIVALO_ARDUINOJSON_ACTUAL)
 if(NOT NIVALO_ARDUINOJSON_ACTUAL STREQUAL NIVALO_ARDUINOJSON_SHA256)
     message(FATAL_ERROR "${NIVALO_ARDUINOJSON_HEADER} isn't ArduinoJson 6.21.6's release header "
