@@ -834,16 +834,16 @@ void NivaloProvisioning::handleCliLine(char *line, size_t length)
     const String requestId = root["requestId"].as<String>();
     if (!NivaloCliProvisioningPolicy::isRequestId(requestId.c_str(), requestId.length())) return;
 
-    if (schema == "nivalo.cli.identify.v1")
+    if (schema == NivaloCliIdentifySchema)
     {
         if (root.size() != 2U)
         {
-            sendCliResponse("nivalo.cli.identify.v1", requestId, false);
+            sendCliResponse(NivaloCliIdentifySchema, requestId, false);
             return;
         }
-        sendCliResponse("nivalo.cli.identify.v1", requestId, true, true);
+        sendCliResponse(NivaloCliIdentifySchema, requestId, true, true);
     }
-    else if (schema == "nivalo.cli.provision.v1")
+    else if (schema == NivaloCliProvisionSchema)
     {
         // Admitted first (#82): refused, with nothing changed, while the board may hold a claim it
         // can't confirm.
@@ -869,15 +869,15 @@ void NivaloProvisioning::handleCliLine(char *line, size_t length)
         wipeCredentials(replacement);
         answerCliProvision(requestId, ok);
     }
-    else if (schema == "nivalo.cli.claim.v1")
+    else if (schema == NivaloCliClaimSchema)
     {
         if (!handleCliClaim(root, requestId))
             sendCliClaimResponse(requestId, false);
     }
-    else if (schema == "nivalo.cli.setup-code.v1")
+    else if (schema == NivaloCliSetupCodeSchema)
     {
         // The code is never echoed or logged; the response only says whether it is stored.
-        sendCliResponse("nivalo.cli.setup-code.v1", requestId, handleCliSetupCode(root));
+        sendCliResponse(NivaloCliSetupCodeSchema, requestId, handleCliSetupCode(root));
     }
 }
 
@@ -1048,7 +1048,7 @@ void NivaloProvisioning::releaseHeldCliProvision()
 
 void NivaloProvisioning::answerCliProvision(const String &requestId, bool ok)
 {
-    sendCliResponse("nivalo.cli.provision.v1", requestId, ok);
+    sendCliResponse(NivaloCliProvisionSchema, requestId, ok);
     if (ok)
     {
         _cliRestartAt = millis() + 500UL;
@@ -1126,12 +1126,10 @@ void NivaloProvisioning::sendCliResponse(const char *schema, const String &reque
 {
     if (_cliSerial == NULL) return;
     StaticJsonDocument<384> response;
-    response["schema"] = schema;
-    response["requestId"] = requestId;
-    response["ok"] = ok;
-    // Referenced by the reply until it is written (nivaloCliIdentityMembers()).
+    nivaloCliReplyHead(response.to<JsonObject>(), schema, requestId.c_str(), ok);
+    // Referenced by the reply until it is written (NivaloCliReply.h).
     char macAddress[18];
-    char guard[24];
+    char guard[NivaloClaimGuard::DescribeCapacity];
     String hardware;
     if (ok && includeIdentity)
     {
@@ -1168,26 +1166,16 @@ void NivaloProvisioning::sendCliClaimResponse(const String &requestId, bool ok)
 {
     if (_cliSerial == NULL) return;
     StaticJsonDocument<256> response;
-    response["schema"] = "nivalo.cli.claim.v1";
-    response["requestId"] = requestId;
-    response["ok"] = ok;
-    if (ok)
-    {
-        const String currentHardwareId = hardwareId();
-        if (!_credentials.valid() || !isCanonicalUuid(_credentials.deviceId) ||
-            !NivaloCliProvisioningPolicy::isHardwareId(
-                currentHardwareId.c_str(), currentHardwareId.length()))
-        {
-            response["ok"] = false;
-        }
-        else
-        {
-            response["hardwareId"] = currentHardwareId;
-            response["deviceId"] = _credentials.deviceId;
-        }
-    }
+    // Referenced by the reply until it is written (NivaloCliReply.h).
+    const String currentHardwareId = ok ? hardwareId() : String();
+    if (ok && (!_credentials.valid() || !isCanonicalUuid(_credentials.deviceId) ||
+               !NivaloCliProvisioningPolicy::isHardwareId(currentHardwareId.c_str(), currentHardwareId.length())))
+        ok = false;
+    nivaloCliReplyHead(response.to<JsonObject>(), NivaloCliClaimSchema, requestId.c_str(), ok);
+    if (ok) nivaloCliClaimMembers(response.as<JsonObject>(), currentHardwareId.c_str(), _credentials.deviceId.c_str());
+    // No flush() after it (#49): HWCDC's drops everything still queued, this acknowledgement
+    // included, once the host stops taking bytes, and it held up the loop meanwhile.
     writeCliReply(response);
-    _cliSerial->flush();
 }
 
 void NivaloProvisioning::writeCliReply(JsonVariantConst response)
