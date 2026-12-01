@@ -1533,6 +1533,82 @@ void probeRestartsOnce()
     require(nivaloGuardMayRestart(true, restarts), "the probe didn't restart once after a power cycle");
 }
 
+// A record the 4 KiB JSON document can't hold: valid JSON of 220 members, so the parse fails for want
+// of memory (ArduinoJson NoMemory, which a failed allocation of the document gives too), not
+// because it isn't a record.
+std::string tooLargeForTheParser()
+{
+    std::string json = "{";
+    for (int index = 0; index < 220; ++index) json += (index ? ",\"k" : "\"k") + std::to_string(index) + "\":0";
+    return json + "}";
+}
+
+// #84 final: a parse that runs out of memory on a claimed board (the selected slot, or the pending
+// claim) is STORAGE_FAULT, never no credentials or no claim, with nothing written and the cause (out
+// of memory) kept for the report.
+void parseOutOfMemory()
+{
+    const std::string large = tooLargeForTheParser();
+    require(large.size() < 4000U, "the test record must fit an NVS string");
+    const char *keys[] = {"slotB", NivaloPendingClaimKey};
+    for (size_t index = 0U; index < 2U; ++index)
+    {
+        prepareClaimedBoard();
+        nvs_handle_t handle = 0;
+        require(nvs_open(Space, NVS_READWRITE, &handle) == ESP_OK && nvs_set_str(handle, keys[index], large.c_str()) == ESP_OK,
+                "test setup write");
+        nvs_close(handle);
+        const std::map<std::string, std::string> before = snapshot();
+        Store store;
+        require(store.begin(true), "the store did not open");
+        store.usePendingClaimKeys(NivaloPendingClaimKey, NivaloOlderPendingClaimKey);
+        require(store.unreadableClaimRecord() == NULL, "the gate refused a record that reads");
+        NivaloDeviceStore deviceState;
+        NivaloRuntimeCredentials saved;
+        NivaloPendingClaimAttempt attempt;
+        NivaloBootOperations<Store> operations = {store, deviceState, saved, attempt, NivaloRuntimeCredentials(), ClaimUrl, false};
+        const NivaloProvisioningBoot::Start start = NivaloProvisioningBoot::decide(operations);
+        deviceState.end();
+        require(start == NivaloProvisioningBoot::STORAGE_FAULT,
+                std::string(keys[index]) + ": a parse out of memory went on as if there were no record");
+        require(store.readOutOfMemory(), std::string(keys[index]) + ": the cause (out of memory) isn't kept");
+        require(snapshot() == before, std::string(keys[index]) + ": the start wrote something");
+    }
+    // A record that isn't one (damaged) keeps #81's rules: no credentials, not a fault.
+    prepareClaimedBoard();
+    {
+        nvs_handle_t handle = 0;
+        require(nvs_open(Space, NVS_READWRITE, &handle) == ESP_OK && nvs_set_str(handle, "slotB", "not json") == ESP_OK, "test setup write");
+        nvs_close(handle);
+        Store store;
+        require(store.begin(true), "the store did not open");
+        NivaloRuntimeCredentials loaded;
+        require(!store.load(loaded) && !store.loadReadFailed() && store._loadedUnparsed, "a damaged slot isn't handled as before");
+    }
+}
+
+// #84 final: a refused admit() changes nothing but the guard. Once the guard holds, a request reads
+// nothing at all; the first refusal only reads (the gate).
+void refusedAdmitChangesNothingButTheGuard()
+{
+    prepareClaimedBoard();
+    Store store;
+    require(store.begin(true), "the store did not open");
+    store.usePendingClaimKeys(NivaloPendingClaimKey, NivaloOlderPendingClaimKey);
+    nvs().lookupErrors[std::string(Space) + "/slotA"] = ESP_FAIL;
+    const std::map<std::string, std::string> before = snapshot();
+    NivaloClaimGuard guard;
+    nvs().calls.clear();
+    require(!guard.admit(NivaloClaimGuard::USB_CLAIM, store), "admitted with a record unreadable");
+    for (size_t index = 0U; index < nvs().calls.size(); ++index)
+        require(nvs().calls[index].compare(0U, 6U, "write ") != 0 && nvs().calls[index].compare(0U, 7U, "commit ") != 0,
+                "a refused admit wrote: " + nvs().calls[index]);
+    nvs().calls.clear();
+    require(!guard.admit(NivaloClaimGuard::EXCHANGE_CLAIM, store), "a held guard admitted");
+    require(nvs().calls.empty(), "a held guard's refusal touched NVS");
+    require(snapshot() == before, "a refused admit changed NVS");
+}
+
 int main()
 {
     sameAsMain();
@@ -1540,6 +1616,8 @@ int main()
     guardedEntries();
     readFailingAfterTheGate();
     probeRestartsOnce();
+    parseOutOfMemory();
+    refusedAdmitChangesNothingButTheGuard();
     commitWithAnUnreadableSelector();
     commitReadBack();
     claimGuard();

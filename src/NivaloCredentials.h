@@ -35,9 +35,11 @@ namespace NivaloCredentialRecords
 bool isCanonicalUuid(const String &value);
 bool isLowerHexSha256(const String &value);
 String serializeCredentials(const NivaloRuntimeCredentials &c);
-bool parseCredentials(const String &json, NivaloRuntimeCredentials &c);
+// outOfMemory (when given) is set when the parse failed for want of memory (the JSON document, or a
+// field's copy), not because the text isn't a record: the record may be fine (#82).
+bool parseCredentials(const String &json, NivaloRuntimeCredentials &c, bool *outOfMemory = NULL);
 String serializePending(const NivaloPendingClaimAttempt &a);
-bool parsePending(const String &json, NivaloPendingClaimAttempt &a);
+bool parsePending(const String &json, NivaloPendingClaimAttempt &a, bool *outOfMemory = NULL);
 bool pendingIdentityWasCommitted(const NivaloRuntimeCredentials &credentials,
                                  const NivaloPendingClaimAttempt &attempt);
 // The origin of an HTTPS claim URL as "https://<lowercase host>:<port>" (nivaloUrlOrigin(): scheme

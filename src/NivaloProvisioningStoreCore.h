@@ -241,7 +241,15 @@ public:
             _unusedSlots = SELECTED_SLOT_MISSING;
             return false;
         }
-        const bool loaded = value.length() > 0U && NivaloCredentialRecords::parseCredentials(value, credentials);
+        // A parse that ran out of memory hasn't shown the slot to be anything but unread (#82).
+        bool outOfMemory = false;
+        const bool loaded = value.length() > 0U && NivaloCredentialRecords::parseCredentials(value, credentials, &outOfMemory);
+        if (!loaded && outOfMemory)
+        {
+            _loadReadFailed = true;
+            _readOutOfMemory = true;
+            return false;
+        }
         _loadedUnparsed = !loaded && value.length() > 0U;
         if (value.length() == 0U) _unusedSlots = SELECTED_SLOT_MISSING;
         return loaded;
@@ -362,10 +370,17 @@ public:
         _readOutOfMemory = false;
         const NivaloStoreRead read = nivaloReadNvsString("nivalo-prov", key, encoded, &_readOutOfMemory);
         if (read != NIVALO_STORE_OK) return read;
-        // Superseded (cleared) is absent; anything else that does not parse is not.
+        // Superseded (cleared) is absent; anything else that does not parse is not. A parse that ran
+        // out of memory hasn't shown it to be either: unread (#82).
         if (encoded == NivaloPendingClaimTombstone) return NIVALO_STORE_MISSING;
-        if (NivaloCredentialRecords::parsePending(encoded, a)) return NIVALO_STORE_OK;
+        bool outOfMemory = false;
+        if (NivaloCredentialRecords::parsePending(encoded, a, &outOfMemory)) return NIVALO_STORE_OK;
         a = NivaloPendingClaimAttempt();
+        if (outOfMemory)
+        {
+            _readOutOfMemory = true;
+            return NIVALO_STORE_UNREADABLE;
+        }
         return NIVALO_STORE_CORRUPT;
     }
     bool savePending(const NivaloPendingClaimAttempt &a)

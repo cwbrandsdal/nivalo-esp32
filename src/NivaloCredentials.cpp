@@ -47,17 +47,45 @@ String serializeCredentials(const NivaloRuntimeCredentials &c)
     String output; serializeJson(doc, output); return output;
 }
 
-bool parseCredentials(const String &json, NivaloRuntimeCredentials &c)
+// The JSON document failed for want of memory: its 4 KiB pool couldn't be allocated (capacity 0),
+// or the record doesn't fit it. Either way the record isn't shown to be anything but unread (#82).
+static bool deserializedOutOfMemory(DynamicJsonDocument &doc, const String &json, bool &ok)
+{
+    const DeserializationError error = deserializeJson(doc, json);
+    ok = error == DeserializationError::Ok;
+    return error == DeserializationError::NoMemory || doc.capacity() == 0U;
+}
+
+// Copies value into field; false when the String couldn't allocate it (its length then differs).
+static bool copyText(String &field, const char *value)
+{
+    field = value;
+    return field.length() == strlen(value);
+}
+
+bool parseCredentials(const String &json, NivaloRuntimeCredentials &c, bool *outOfMemory)
 {
     DynamicJsonDocument doc(4096);
-    if (deserializeJson(doc, json) != DeserializationError::Ok) return false;
-    c.wifiSsid = doc["wifiSsid"] | ""; c.wifiPassword = doc["wifiPassword"] | "";
-    c.deviceId = doc["deviceId"] | ""; c.mqttHost = doc["mqttHost"] | ""; c.mqttPort = doc["mqttPort"] | 0;
-    c.mqttClientId = doc["mqttClientId"] | ""; c.mqttUsername = doc["mqttUsername"] | "";
-    c.mqttPassword = doc["mqttPassword"] | ""; c.mqttCaCertificate = doc["mqttCaCertificate"] | "";
-    c.devicePrivateKeyPem = doc["devicePrivateKeyPem"] | "";
-    c.claimCodeSha256 = doc["claimCodeSha256"] | "";
-    c.environment = doc["environment"] | "";
+    bool ok = false;
+    if (deserializedOutOfMemory(doc, json, ok) && outOfMemory != NULL) *outOfMemory = true;
+    if (!ok) return false;
+    bool copied = copyText(c.wifiSsid, doc["wifiSsid"] | "");
+    copied = copyText(c.wifiPassword, doc["wifiPassword"] | "") && copied;
+    copied = copyText(c.deviceId, doc["deviceId"] | "") && copied;
+    copied = copyText(c.mqttHost, doc["mqttHost"] | "") && copied;
+    c.mqttPort = doc["mqttPort"] | 0;
+    copied = copyText(c.mqttClientId, doc["mqttClientId"] | "") && copied;
+    copied = copyText(c.mqttUsername, doc["mqttUsername"] | "") && copied;
+    copied = copyText(c.mqttPassword, doc["mqttPassword"] | "") && copied;
+    copied = copyText(c.mqttCaCertificate, doc["mqttCaCertificate"] | "") && copied;
+    copied = copyText(c.devicePrivateKeyPem, doc["devicePrivateKeyPem"] | "") && copied;
+    copied = copyText(c.claimCodeSha256, doc["claimCodeSha256"] | "") && copied;
+    copied = copyText(c.environment, doc["environment"] | "") && copied;
+    if (!copied)
+    {
+        if (outOfMemory != NULL) *outOfMemory = true;
+        return false;
+    }
     return c.valid();
 }
 
@@ -71,13 +99,25 @@ String serializePending(const NivaloPendingClaimAttempt &a)
     String out; serializeJson(d,out); return out;
 }
 
-bool parsePending(const String &json, NivaloPendingClaimAttempt &a)
+bool parsePending(const String &json, NivaloPendingClaimAttempt &a, bool *outOfMemory)
 {
-    DynamicJsonDocument d(4096); if(deserializeJson(d,json)!=DeserializationError::Ok)return false;
-    a.wifiSsid=d["wifiSsid"]|""; a.wifiPassword=d["wifiPassword"]|""; a.claimCode=d["claimCode"]|"";
-    a.attemptId=d["attemptId"]|""; a.nonce=d["nonce"]|""; a.publicKeyPem=d["publicKeyPem"]|""; a.privateKeyPem=d["privateKeyPem"]|"";
-    a.mqttCredential=d["mqttCredential"]|""; a.credentialSha256=d["credentialSha256"]|""; a.signatureBase64=d["signatureBase64"]|"";
-    a.claimOrigin=d["claimOrigin"]|""; return a.valid();
+    DynamicJsonDocument d(4096);
+    bool ok = false;
+    if (deserializedOutOfMemory(d, json, ok) && outOfMemory != NULL) *outOfMemory = true;
+    if (!ok) return false;
+    const char *const keys[] = {"wifiSsid", "wifiPassword", "claimCode", "attemptId", "nonce", "publicKeyPem",
+                                "privateKeyPem", "mqttCredential", "credentialSha256", "signatureBase64", "claimOrigin"};
+    String *const fields[] = {&a.wifiSsid, &a.wifiPassword, &a.claimCode, &a.attemptId, &a.nonce, &a.publicKeyPem,
+                              &a.privateKeyPem, &a.mqttCredential, &a.credentialSha256, &a.signatureBase64, &a.claimOrigin};
+    bool copied = true;
+    for (size_t index = 0U; index < sizeof(keys) / sizeof(keys[0]); ++index)
+        copied = copyText(*fields[index], d[keys[index]] | "") && copied;
+    if (!copied)
+    {
+        if (outOfMemory != NULL) *outOfMemory = true;
+        return false;
+    }
+    return a.valid();
 }
 
 bool claimOrigin(const char *claimUrl, String &origin)
