@@ -32,6 +32,7 @@
 #include "NivaloManualProvision.h"
 #include "NivaloProvisioningBoot.h"
 #include "NivaloProvisioningStoreCore.h"
+#include "NivaloQuietPreferences.h"
 #include "NivaloUrlHost.h"
 #include "main_15a7fbd_provisioning.h"
 #include "preferences_model.h"
@@ -56,7 +57,25 @@ const char NewId[] = "33333333-3333-4333-8333-333333333333";
 const char ClaimUrl[] = "https://iot-api.nivalo.io/v1/device-claims/exchange";
 const char OtherClaimUrl[] = "https://iot-api-staging.nivalo.io/v1/device-claims/exchange";
 
-typedef NivaloProvisioningStoreCore<PreferencesModel> Store;
+// The device's store reads through NivaloQuietPreferences (#45), over the model main's copy reads through.
+struct ModelTraits
+{
+    static String copy(const char *text) { return PreferencesModel::copy(text); }
+    static void readFailed(const char *, const char *key, esp_err_t error) { PreferencesModel::logged(key, error); }
+};
+
+// Main's logged lines, in order, less a read's line for a key that isn't there: what the quiet reads
+// log (#45). begin()'s lines ("nvs_open <namespace>") are the core's own on both sides, and stay.
+PreferencesModel::Log withoutNotFound(const PreferencesModel::Log &log)
+{
+    PreferencesModel::Log kept;
+    for (size_t index = 0U; index < log.size(); ++index)
+        if (log[index].second != ESP_ERR_NVS_NOT_FOUND || log[index].first.compare(0U, 9U, "nvs_open ") == 0)
+            kept.push_back(log[index]);
+    return kept;
+}
+typedef NivaloQuietPreferences<PreferencesModel, ModelTraits> QuietPreferences;
+typedef NivaloProvisioningStoreCore<QuietPreferences> Store;
 
 FakeNvs &nvs() { return FakeNvs::instance(); }
 
@@ -160,6 +179,9 @@ struct Outcome
     std::map<std::string, std::string> storage;
     std::vector<std::string> calls;
     int errors = 0;
+    int notFound = 0;
+    // Every logged line, in order: its key and the error it names.
+    PreferencesModel::Log log;
     // The device's reason for using no saved slot (Store::UnusedSlots), after begin().
     int unused = -1;
     // NVS as begin() left it, before the USB provisioning.
@@ -190,7 +212,7 @@ void prepare(const State &state)
     if (state.writeFails != NULL) nvs().writeErrors[state.writeFails] = ESP_FAIL;
     nvs().writes.clear();
     nvs().calls.clear();
-    PreferencesModel::errors() = 0;
+    PreferencesModel::reset();
 }
 
 std::map<std::string, std::string> snapshot()
@@ -212,6 +234,8 @@ void finish(Outcome &outcome)
     outcome.storage = snapshot();
     outcome.calls = nvs().calls;
     outcome.errors = PreferencesModel::errors();
+    outcome.notFound = PreferencesModel::notFound();
+    outcome.log = PreferencesModel::log();
 }
 
 std::string errorOf(const std::string &mainError)
@@ -571,6 +595,7 @@ void sameAsMain()
     std::set<int> starts;
     size_t untrusted = 0U;
     size_t unreadable = 0U;
+    size_t quieted = 0U;
     for (size_t index = 0U; index < sizeof(states) / sizeof(states[0]); ++index)
     {
         const State &state = states[index];
@@ -629,13 +654,61 @@ void sameAsMain()
                 name + ": USB provisioning differs");
         require(actual.committed == expected.committed, name + ": commit result differs");
         require(actual.calls == expected.calls, name + ": NVS calls differ (a read repeated, skipped or added)");
-        require(actual.errors == expected.errors, name + ": logged errors differ");
+        // The same lines as main's, key by key and in order, but for those of a key that isn't there (#45).
+        require(actual.notFound == 0 && actual.log == withoutNotFound(expected.log),
+                name + ": logged errors differ (other than main's NOT_FOUND lines)");
+        if (expected.notFound > 0) ++quieted;
         require(actual.storage == expected.storage, name + ": NVS differs afterwards");
     }
     // Every way begin() can go is among them, and every selector this start can't trust.
     require(starts.size() == 9U, "a boot path is never reached");
+    // Main logs a NOT_FOUND line on most of them (#45): an erased board's, a claimed board's.
+    require(quieted >= 10U, "few boards had main's NOT_FOUND lines to quiet");
     require(unreadable >= 15U, "the boards with a record that can't be read are not all among them");
     require(untrusted >= 20U, "the boards without a trusted selector are not all among them");
+}
+
+// #45: a key gone at the second call (erased between the length lookup and the read) gets no line
+// either, in both reads; any other failure there is logged as main logs it. Same results as main's.
+void secondCallSameAsMain()
+{
+    const esp_err_t failures[] = {ESP_ERR_NVS_NOT_FOUND, ESP_FAIL, ESP_ERR_NVS_INVALID_HANDLE};
+    for (size_t index = 0U; index < sizeof(failures) / sizeof(failures[0]); ++index)
+    {
+        const std::string name = "second call fails with " + std::to_string(failures[index]);
+        String strings[2];
+        size_t lengths[2] = {0U, 0U};
+        PreferencesModel::Log logs[2];
+        for (int side = 0; side < 2; ++side)
+        {
+            nvs().reset();
+            nvs_handle_t handle = 0;
+            require(nvs_open(Space, NVS_READWRITE, &handle) == ESP_OK && nvs_set_str(handle, "slotA", "{\"a\":1}") == ESP_OK,
+                    "test setup write");
+            nvs_close(handle);
+            nvs().readErrors["nivalo-prov/slotA"] = failures[index];
+            PreferencesModel::reset();
+            char buffer[32];
+            if (side == 0)
+            {
+                PreferencesModel preferences;
+                require(preferences.begin(Space, true), "test setup open");
+                strings[side] = preferences.getString("slotA", "default");
+                lengths[side] = preferences.getString("slotA", buffer, sizeof(buffer));
+            }
+            else
+            {
+                QuietPreferences preferences;
+                require(preferences.begin(Space, true), "test setup open");
+                strings[side] = preferences.getString("slotA", "default");
+                lengths[side] = preferences.getString("slotA", buffer, sizeof(buffer));
+            }
+            logs[side] = PreferencesModel::log();
+        }
+        require(strings[0] == strings[1] && strings[1] == "default" && lengths[0] == lengths[1] && lengths[1] == 0U,
+                name + ": a result differs from main's");
+        require(logs[0].size() == 2U && logs[1] == withoutNotFound(logs[0]), name + ": logged errors differ from main's");
+    }
 }
 
 void setupCodeSameAsMain()
@@ -648,6 +721,8 @@ void setupCodeSameAsMain()
         bool openFails;
         bool lookupFails;
         bool readFails;
+        // The read after the length lookup finds the key gone (erased in between).
+        bool vanishes = false;
     } cases[] = {
         {"namespace absent", false, NULL, false, false, false},
         {"namespace fails to open", true, "ABCDEFGHJKMNPQRS", true, false, false},
@@ -660,13 +735,14 @@ void setupCodeSameAsMain()
         {"code empty", true, "", false, false, false},
         {"code lookup fails", true, "ABCDEFGHJKMNPQRS", false, true, false},
         {"code read fails", true, "ABCDEFGHJKMNPQRS", false, false, true},
+        {"code gone between the length and the read", true, "ABCDEFGHJKMNPQRS", false, false, false, true},
     };
     for (size_t index = 0U; index < sizeof(cases) / sizeof(cases[0]); ++index)
     {
         const Case &item = cases[index];
         const std::string name = std::string("setup code, ") + item.name;
         bool results[2] = {false, false};
-        int errors[2] = {0, 0};
+        PreferencesModel::Log logs[2];
         std::string codes[2];
         std::vector<std::string> calls[2];
         for (int side = 0; side < 2; ++side)
@@ -682,8 +758,9 @@ void setupCodeSameAsMain()
             if (item.openFails) nvs().openErrors[Factory] = ESP_FAIL;
             if (item.lookupFails) nvs().lookupErrors["nivalo-fact/setupCode"] = ESP_FAIL;
             if (item.readFails) nvs().unreadable.insert("nivalo-fact/setupCode");
+            if (item.vanishes) nvs().readErrors["nivalo-fact/setupCode"] = ESP_ERR_NVS_NOT_FOUND;
             nvs().calls.clear();
-            PreferencesModel::errors() = 0;
+            PreferencesModel::reset();
             char code[17];
             memset(code, '#', sizeof(code));
             if (side == 0)
@@ -692,13 +769,18 @@ void setupCodeSameAsMain()
                 results[side] = provisioning.loadSetupCode(code);
             }
             else
-                results[side] = nivaloLoadSetupCode<PreferencesModel>(code);
+                results[side] = nivaloLoadSetupCode<QuietPreferences>(code);
             codes[side] = std::string(code, sizeof(code));
             calls[side] = nvs().calls;
-            errors[side] = PreferencesModel::errors();
+            logs[side] = PreferencesModel::log();
         }
         require(results[0] == results[1] && codes[0] == codes[1], name + ": differs from main");
-        require(calls[0] == calls[1] && errors[0] == errors[1], name + ": NVS calls or errors differ from main");
+        // The same calls as main's, and its lines, key by key and in order, but for those about a key
+        // that isn't there (#45).
+        require(calls[0] == calls[1] && logs[1] == withoutNotFound(logs[0]), name + ": NVS calls or logged errors differ from main");
+        if (item.vanishes)
+            require(logs[0].size() == 1U && logs[0][0].second == ESP_ERR_NVS_NOT_FOUND && logs[1].empty(),
+                    name + ": main's line for the key gone at the read isn't the one left out");
     }
 }
 
@@ -1748,6 +1830,7 @@ int main()
 {
     guardDescribed();
     sameAsMain();
+    secondCallSameAsMain();
     claimRecordGate();
     guardedEntries();
     readFailingAfterTheGate();

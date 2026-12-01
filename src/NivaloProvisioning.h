@@ -5,6 +5,8 @@
 #include <ArduinoJson.h>
 #include <DNSServer.h>
 #include <Preferences.h>
+
+#include "NivaloQuietPreferences.h"
 #include <WebServer.h>
 
 #include "NivaloCliProvisioningPolicy.h"
@@ -106,7 +108,7 @@ public:
     // partition, under flash encryption), never because of the flash-encryption eFuse alone.
     bool storageProtected() const { return _core.storageProtected(); }
 private:
-    NivaloProvisioningStoreCore<Preferences> _core;
+    NivaloProvisioningStoreCore<NivaloPreferences> _core;
     NivaloConsole *_console = NULL;
 };
 
