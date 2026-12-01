@@ -6,7 +6,7 @@ void nivaloApplyBuildProfile(NivaloProvisioningConfig &config)
 {
     config.claimUrl = NIVALO_BUILD_CLAIM_URL;
     config.hardwareType = NIVALO_BUILD_HARDWARE_NAME;
-    config.firmwareVersion = NIVALO_BUILD_FIRMWARE_VERSION;
+    config.firmwareVersion = nivaloBuildFirmwareVersion();
     config.allowPlaintextNvs = NIVALO_BUILD_ALLOW_PLAINTEXT_NVS != 0;
     config.setupButtonPin = NIVALO_BOARD_SETUP_BUTTON_PIN;
     config.setupButtonActiveLow = NIVALO_BOARD_SETUP_BUTTON_ACTIVE_LOW != 0;
@@ -25,7 +25,7 @@ void nivaloApplyBuildProfile(NivaloDeviceConfig &config, const NivaloRuntimeCred
     mqtt.transport = NIVALO_MQTT_TRANSPORT_TLS;
     // The claim's CA for the broker, else the built-in public bundle.
     mqtt.caCertificate = credentials.mqttCaCertificate.length() > 0U ? credentials.mqttCaCertificate.c_str() : NULL;
-    mqtt.firmwareVersion = NIVALO_BUILD_FIRMWARE_VERSION;
+    mqtt.firmwareVersion = nivaloBuildFirmwareVersion();
     mqtt.hardwareName = NIVALO_BUILD_HARDWARE_NAME;
     mqtt.apiOrigin = NIVALO_BUILD_API_ORIGIN;
     // The environment's release keys, current first (NivaloFirmwareTrust.cpp).

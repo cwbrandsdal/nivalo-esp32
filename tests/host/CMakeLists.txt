@@ -265,6 +265,27 @@ target_link_libraries(nivalo_build_config_tests PRIVATE nivalo_v11)
 nivalo_warnings(nivalo_build_config_tests)
 add_test(NAME nivalo_build_config_tests COMMAND nivalo_build_config_tests)
 
+# The image descriptor and the version label, set by the build flags (NivaloImageIdentity.cpp) and by
+# the starter template's generated src/nivalo_build_identity.cpp (NIVALO_IDENTITY_SOURCE=1): the same
+# bytes for the same identity, environment and board profile (#80).
+foreach(mode FLAGS SOURCE)
+    string(TOLOWER "nivalo_build_identity_${mode}_tests" target)
+    add_executable(${target} test_build_identity.cpp ../../src/NivaloImageIdentity.cpp ../../src/NivaloOtaPolicy.cpp
+        ../../src/NivaloWire.cpp ../../src/NivaloJsonStrict.cpp ../../src/NivaloDownlink.cpp ../../src/NivaloUrlHost.cpp)
+    target_include_directories(${target} PRIVATE ../../src "${NIVALO_HOST_INCLUDE}")
+    target_compile_features(${target} PRIVATE cxx_std_11)
+    target_compile_definitions(${target} PRIVATE ARDUINOJSON_USE_LONG_LONG=1 ARDUINOJSON_USE_DOUBLE=1
+        CONFIG_IDF_TARGET="esp32s3" CONFIG_IDF_TARGET_ESP32S3=1 ARDUINO_ESP32S3_DEV=1
+        NIVALO_ENVIRONMENT_STAGING=1 NIVALO_BOARD_S3_DEVKITC_1_N8=1)
+    target_link_libraries(${target} PRIVATE nivalo_host_mbedtls)
+    nivalo_warnings(${target})
+    add_test(NAME ${target} COMMAND ${target})
+endforeach()
+target_compile_definitions(nivalo_build_identity_flags_tests PRIVATE
+    NIVALO_PRODUCT_ID="0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c" NIVALO_SECURITY_VERSION=2147483647 NIVALO_IOT_FIRMWARE_VERSION="1.2.0")
+target_sources(nivalo_build_identity_source_tests PRIVATE build_identity_source.cpp)
+target_compile_definitions(nivalo_build_identity_source_tests PRIVATE NIVALO_IDENTITY_SOURCE=1)
+
 # Every firmware trust anchor the SDK ships is an ECDSA P-256 public key the device's mbedtls parses.
 add_executable(nivalo_firmware_trust_tests test_firmware_trust.cpp ../../src/NivaloFirmwareTrust.cpp)
 target_include_directories(nivalo_firmware_trust_tests PRIVATE ../../src)
@@ -316,7 +337,14 @@ if(NOT MSVC)
         "TWO_BOARDS=Select one board profile"
         "BOARD_ZERO=NIVALO_BOARD_C3_DEVKITM_1 selects the ESP32-C3-DevKitM-1 board profile: set it to 1"
         "BOARD_ON_OTHER_CHIP=NIVALO_BOARD_FEATHER_ESP32 is for the original ESP32 Feather"
-        "BOARD_ON_OTHER_BOARD=NIVALO_BOARD_FEATHER_ESP32 is for the Adafruit ESP32 Feather")
+        "BOARD_ON_OTHER_BOARD=NIVALO_BOARD_FEATHER_ESP32 is for the Adafruit ESP32 Feather"
+        "IDENTITY_SOURCE_TWO=NIVALO_IDENTITY_SOURCE=1 takes this build's identity from src/nivalo_build_identity.cpp: set it to 1"
+        "IDENTITY_SOURCE_WITH_PRODUCT_FLAG=this build's identity comes from src/nivalo_build_identity.cpp only"
+        "IDENTITY_SOURCE_WITH_VERSION_FLAG=this build's identity comes from src/nivalo_build_identity.cpp only"
+        "IDENTITY_FILE_WITHOUT_SOURCE=defines this build's identity only with -DNIVALO_IDENTITY_SOURCE=1"
+        "IDENTITY_FILE_PRODUCT_UPPERCASE=NIVALO_PRODUCT_ID must be the product's firmware product ID"
+        "IDENTITY_FILE_PRODUCT_WITHOUT_VERSION=Set NIVALO_PRODUCT_ID and NIVALO_SECURITY_VERSION"
+        "IDENTITY_FILE_FIRMWARE_VERSION_EMPTY=NIVALO_IOT_FIRMWARE_VERSION must be 1-64 bytes of text")
     foreach(rejection IN LISTS NIVALO_BUILD_CONFIG_REJECTIONS)
         string(FIND "${rejection}" "=" separator)
         string(SUBSTRING "${rejection}" 0 ${separator} probe)

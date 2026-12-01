@@ -2,10 +2,11 @@
 """Render the starter PlatformIO template (templates/platformio) into a project that builds.
 
 Fills in the template's [nivalo] values: the SDK (a pinned commit of this repository, or a local
-checkout for CI and development), the environment and, for an image that can update over the air,
-the product's firmware identity. Optionally keeps only one board's environment. The SDK itself
+checkout for CI and development) and the environment. Writes the build's identity into
+src/nivalo_build_identity.cpp: for an image that can update over the air the product's firmware
+identity, and the version label. Optionally keeps only one board's environment. The SDK itself
 checks every value while it builds (src/NivaloBuildConfig.h); this script only refuses values it
-could not write into platformio.ini safely.
+could not write safely.
 
 The repository's template names its SDK by a placeholder. A release archive's template already
 names its release commit; it renders only with that commit (--sdk-commit may be left out), never
@@ -27,6 +28,10 @@ import shutil
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = ROOT / "templates" / "platformio"
+# The build's identity (NIVALO_IDENTITY_SOURCE=1): the template's file, with the values defined
+# right before its include of the SDK's NivaloBuildIdentity.h.
+IDENTITY_SOURCE = Path("src") / "nivalo_build_identity.cpp"
+IDENTITY_INCLUDE = "#include <NivaloBuildIdentity.h>\n"
 REPOSITORY = "https://github.com/cwbrandsdal/nivalo-esp32.git"
 PLACEHOLDER = "@NIVALO_SDK_COMMIT@"
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -87,7 +92,9 @@ def template_commit(text: str) -> str | None:
     )
 
 
-def render(arguments: argparse.Namespace) -> str:
+def render(arguments: argparse.Namespace) -> tuple[str, str]:
+    """The rendered platformio.ini and src/nivalo_build_identity.cpp."""
+
     text = (TEMPLATE / "platformio.ini").read_text(encoding="utf-8")
     released = template_commit(text)
     if released is not None:
@@ -106,7 +113,7 @@ def render(arguments: argparse.Namespace) -> str:
     text = replace_value(text, "sdk", sdk)
     text = replace_value(text, "environment_flag", f" -DNIVALO_ENVIRONMENT_{arguments.environment.upper()}=1")
 
-    identity = ""
+    defines = ""
     if (arguments.product_id is None) != (arguments.security_version is None):
         raise RenderError("give --product-id and --security-version together, or neither for a USB-only image")
     if arguments.product_id is not None:
@@ -117,18 +124,21 @@ def render(arguments: argparse.Namespace) -> str:
             raise RenderError("--product-id must be the product's lowercase firmware product UUID")
         if not 1 <= arguments.security_version <= 2147483647:
             raise RenderError("--security-version must be from 1 to 2147483647")
-        identity += f'\n    -DNIVALO_PRODUCT_ID=\\"{arguments.product_id}\\"'
-        identity += f"\n    -DNIVALO_SECURITY_VERSION={arguments.security_version}"
+        defines += f'#define NIVALO_PRODUCT_ID "{arguments.product_id}"\n'
+        defines += f"#define NIVALO_SECURITY_VERSION {arguments.security_version}\n"
     if arguments.firmware_version is not None:
-        # A space, quote or backslash would split or break the build flag.
+        # The console and Nivalo Build take the same labels: no space, quote or backslash.
         if not VERSION.match(arguments.firmware_version):
             raise RenderError("--firmware-version takes 1-64 letters, digits and . _ + -, such as 1.2.0")
-        identity += f'\n    -DNIVALO_IOT_FIRMWARE_VERSION=\\"{arguments.firmware_version}\\"'
-    text = replace_value(text, "identity_flags", identity)
+        defines += f'#define NIVALO_IOT_FIRMWARE_VERSION "{arguments.firmware_version}"\n'
+    identity = (TEMPLATE / IDENTITY_SOURCE).read_text(encoding="utf-8")
+    if identity.count(IDENTITY_INCLUDE) != 1 or not identity.endswith(IDENTITY_INCLUDE):
+        raise RenderError(f"the template's {IDENTITY_SOURCE.as_posix()} must end with its one {IDENTITY_INCLUDE.strip()}")
+    identity = identity[: -len(IDENTITY_INCLUDE)] + defines + IDENTITY_INCLUDE
 
     if arguments.board is not None:
         text = keep_board(text, arguments.board)
-    return text
+    return text, identity
 
 
 def main() -> int:
@@ -144,13 +154,14 @@ def main() -> int:
     parser.add_argument("--board", help="keep only this PlatformIO environment, for example featheresp32")
     arguments = parser.parse_args()
     try:
-        text = render(arguments)
+        text, identity = render(arguments)
     except (RenderError, OSError) as error:
         raise SystemExit(f"render_template: {error}")
     if arguments.output.exists():
         raise SystemExit(f"render_template: {arguments.output} already exists")
     shutil.copytree(TEMPLATE, arguments.output, ignore=shutil.ignore_patterns(".pio"))
     (arguments.output / "platformio.ini").write_text(text, encoding="utf-8", newline="\n")
+    (arguments.output / IDENTITY_SOURCE).write_text(identity, encoding="utf-8", newline="\n")
     if arguments.board is not None:
         manifest = json.loads((TEMPLATE / "nivalo.json").read_text(encoding="utf-8"))
         manifest["board"] = arguments.board

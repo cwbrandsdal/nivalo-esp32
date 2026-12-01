@@ -124,7 +124,7 @@ jobs:
         run: |
           inputs=(board-packs scripts/board_pack.py scripts/inspect_firmware_image.py scripts/render_template.py
             tests/test_board_pack.py templates/platformio examples/Esp32Only/platformio.ini
-            src/NivaloImageIdentity.cpp src/NivaloBoard.h src/NivaloBuildConfig.h .github/workflows/ci.yml)
+            src/NivaloBuildIdentity.h src/NivaloImageIdentity.cpp src/NivaloBoard.h src/NivaloBuildConfig.h .github/workflows/ci.yml)
           if [ "$GITHUB_REF" = refs/heads/main ]; then
             echo "regenerate=true" >> "$GITHUB_OUTPUT"
             echo "Board packs: main regenerates them on every push."

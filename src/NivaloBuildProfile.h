@@ -6,7 +6,8 @@
 #include "NivaloProvisioning.h"
 
 // SDK settings from this build's profile (NivaloBuildConfig.h, README "Build profile"): the
-// environment, firmware trust, firmware identity and board come from the project-wide build flags,
+// environment, firmware trust and board come from the project-wide build flags, and the firmware
+// identity from them or from the project's src/nivalo_build_identity.cpp (NivaloBuildIdentity.h),
 // resolved inside the SDK, so nothing in the sketch can disagree with the image descriptor.
 // Settings the profile does not cover keep their values.
 

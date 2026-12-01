@@ -47,7 +47,7 @@ DESCRIPTOR_FILE = "board-pack.json"
 ENVIRONMENTS = ("staging", "production")
 ERASED = 0xFF
 
-# Extension 1 of the image descriptor (src/NivaloImageIdentity.cpp), right after its 64 bytes.
+# Extension 1 of the image descriptor (src/NivaloBuildIdentity.h), right after its 64 bytes.
 EXTENSION_MAGIC = bytes([0x4E, 0x56, 0x4C, 0x58, 0x8E, 0x31, 0xC7, 0x5A])
 EXTENSION_BYTES = 48
 EXTENSION_ENVIRONMENTS = {0: None, 1: "staging", 2: "production"}
@@ -420,7 +420,7 @@ def segment_ranges(app: bytes) -> list[tuple[int, int]]:
 
 
 def image_profile(app: bytes) -> dict[str, Any]:
-    """Extension 1 of the application's one image descriptor (src/NivaloImageIdentity.cpp): the build
+    """Extension 1 of the application's one image descriptor (src/NivaloBuildIdentity.h): the build
     profile's environment, the image kind and the board profile. Call after read_descriptor."""
 
     start = app.find(DESCRIPTOR_MAGIC)
