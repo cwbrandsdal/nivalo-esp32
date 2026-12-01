@@ -64,6 +64,10 @@ public:
     // deviceId and the boot counter read back; anything else, an empty unit included, is REFUSED.
     // A board with empty NVS cannot prove that a supplied, previously used ID never executed.
     NivaloIdentityAdmission admitManualCredentials(const char *deviceId);
+    // The one device ID admitManualCredentials() keeps, if any: the journal's, when the journal and the
+    // boot counter read back and that ID is a UUID. False otherwise, with deviceId empty: no USB
+    // credentials are admitted then. USB identification reports it (#48). Only reads.
+    bool provisionableDeviceId(char (&deviceId)[sizeof(NivaloJournal::deviceId)]);
     // The compiled local developer fixture: as admitManualCredentials(), and FIRST_ENROLLMENT when
     // neither a journal nor a boot counter exists (both genuinely not found).
     NivaloIdentityAdmission admitDeveloperFixture(const char *deviceId);

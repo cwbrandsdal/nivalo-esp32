@@ -834,16 +834,16 @@ void NivaloProvisioning::handleCliLine(char *line, size_t length)
     const String requestId = root["requestId"].as<String>();
     if (!NivaloCliProvisioningPolicy::isRequestId(requestId.c_str(), requestId.length())) return;
 
-    if (schema == "nivalo.cli.identify.v1")
+    if (schema == NivaloCliIdentifySchema)
     {
         if (root.size() != 2U)
         {
-            sendCliResponse("nivalo.cli.identify.v1", requestId, false);
+            sendCliResponse(NivaloCliIdentifySchema, requestId, false);
             return;
         }
-        sendCliResponse("nivalo.cli.identify.v1", requestId, true, true);
+        sendCliResponse(NivaloCliIdentifySchema, requestId, true, true);
     }
-    else if (schema == "nivalo.cli.provision.v1")
+    else if (schema == NivaloCliProvisionSchema)
     {
         // Admitted first (#82): refused, with nothing changed, while the board may hold a claim it
         // can't confirm.
@@ -869,15 +869,15 @@ void NivaloProvisioning::handleCliLine(char *line, size_t length)
         wipeCredentials(replacement);
         answerCliProvision(requestId, ok);
     }
-    else if (schema == "nivalo.cli.claim.v1")
+    else if (schema == NivaloCliClaimSchema)
     {
         if (!handleCliClaim(root, requestId))
             sendCliClaimResponse(requestId, false);
     }
-    else if (schema == "nivalo.cli.setup-code.v1")
+    else if (schema == NivaloCliSetupCodeSchema)
     {
         // The code is never echoed or logged; the response only says whether it is stored.
-        sendCliResponse("nivalo.cli.setup-code.v1", requestId, handleCliSetupCode(root));
+        sendCliResponse(NivaloCliSetupCodeSchema, requestId, handleCliSetupCode(root));
     }
 }
 
@@ -1048,7 +1048,7 @@ void NivaloProvisioning::releaseHeldCliProvision()
 
 void NivaloProvisioning::answerCliProvision(const String &requestId, bool ok)
 {
-    sendCliResponse("nivalo.cli.provision.v1", requestId, ok);
+    sendCliResponse(NivaloCliProvisionSchema, requestId, ok);
     if (ok)
     {
         _cliRestartAt = millis() + 500UL;
@@ -1126,9 +1126,12 @@ void NivaloProvisioning::sendCliResponse(const char *schema, const String &reque
 {
     if (_cliSerial == NULL) return;
     StaticJsonDocument<384> response;
-    response["schema"] = schema;
-    response["requestId"] = requestId;
-    response["ok"] = ok;
+    nivaloCliReplyHead(response.to<JsonObject>(), schema, requestId.c_str(), ok);
+    // Referenced by the reply until it is written (NivaloCliReply.h).
+    char macAddress[18];
+    char guard[NivaloClaimGuard::DescribeCapacity];
+    char journalId[sizeof(NivaloJournal::deviceId)];
+    String hardware;
     if (ok && includeIdentity)
     {
         uint8_t mac[6] = {0};
@@ -1138,26 +1141,29 @@ void NivaloProvisioning::sendCliResponse(const char *schema, const String &reque
         }
         else
         {
-            char macAddress[18];
             snprintf(macAddress, sizeof(macAddress), "%02X:%02X:%02X:%02X:%02X:%02X",
                      mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-            response["macAddress"] = macAddress;
-            response["hardwareId"] = hardwareId();
-            // Optional members (older CLIs ignore them): the environment this image is built for,
-            // and whether a saved session is in use or set aside (another environment's, or one
-            // of no environment it can tell). Within the 256-byte reply at their longest.
+            hardware = hardwareId();
             const char *build = buildEnvironment();
-            response["environment"] = build == NULL ? "developer" : build;
-            response["session"] = _credentials.valid() ? "ok"
-                                  : _storedSession == NivaloSessionEnvironment::REFUSE_OTHER_ENVIRONMENT
-                                      ? "other-environment"
-                                  : _storedSession == NivaloSessionEnvironment::REFUSE_UNKNOWN_ENVIRONMENT
-                                      ? "unknown-environment"
-                                      : "none";
-            // Optional too (#88): the claim guard holding the board, and why. Absent while idle; at
-            // most 20 characters, so the reply stays within 256 bytes.
-            char guard[24];
-            if (_claimGuard.describe(guard, sizeof(guard)) != NULL) response["guard"] = guard;
+            NivaloCliIdentity identity;
+            identity.macAddress = macAddress;
+            identity.hardwareId = hardware.c_str();
+            identity.environment = build == NULL ? "developer" : build;
+            identity.session = _credentials.valid() ? "ok"
+                               : _storedSession == NivaloSessionEnvironment::REFUSE_OTHER_ENVIRONMENT
+                                   ? "other-environment"
+                               : _storedSession == NivaloSessionEnvironment::REFUSE_UNKNOWN_ENVIRONMENT
+                                   ? "unknown-environment"
+                                   : "none";
+            identity.guard = _claimGuard.describe(guard, sizeof(guard));
+            // The ID a USB provision would be admitted for: the journal's, which admitCliProvision()
+            // compares a request's against, whatever the session (one set aside keeps the journal).
+            // None while USB provisioning is off (a developer fixture's build) or a claim is running.
+            const bool provisionable = _cliProvisioningAllowed && _cliClaimRequestId.length() == 0U &&
+                                       _deviceState.provisionableDeviceId(journalId);
+            _deviceState.end();
+            identity.deviceId = provisionable ? journalId : NULL;
+            nivaloCliIdentityMembers(response.as<JsonObject>(), identity);
         }
     }
     writeCliReply(response);
@@ -1167,26 +1173,16 @@ void NivaloProvisioning::sendCliClaimResponse(const String &requestId, bool ok)
 {
     if (_cliSerial == NULL) return;
     StaticJsonDocument<256> response;
-    response["schema"] = "nivalo.cli.claim.v1";
-    response["requestId"] = requestId;
-    response["ok"] = ok;
-    if (ok)
-    {
-        const String currentHardwareId = hardwareId();
-        if (!_credentials.valid() || !isCanonicalUuid(_credentials.deviceId) ||
-            !NivaloCliProvisioningPolicy::isHardwareId(
-                currentHardwareId.c_str(), currentHardwareId.length()))
-        {
-            response["ok"] = false;
-        }
-        else
-        {
-            response["hardwareId"] = currentHardwareId;
-            response["deviceId"] = _credentials.deviceId;
-        }
-    }
+    // Referenced by the reply until it is written (NivaloCliReply.h).
+    const String currentHardwareId = ok ? hardwareId() : String();
+    if (ok && (!_credentials.valid() || !isCanonicalUuid(_credentials.deviceId) ||
+               !NivaloCliProvisioningPolicy::isHardwareId(currentHardwareId.c_str(), currentHardwareId.length())))
+        ok = false;
+    nivaloCliReplyHead(response.to<JsonObject>(), NivaloCliClaimSchema, requestId.c_str(), ok);
+    if (ok) nivaloCliClaimMembers(response.as<JsonObject>(), currentHardwareId.c_str(), _credentials.deviceId.c_str());
+    // No flush() after it (#49): HWCDC's drops everything still queued, this acknowledgement
+    // included, once the host stops taking bytes, and it held up the loop meanwhile.
     writeCliReply(response);
-    _cliSerial->flush();
 }
 
 void NivaloProvisioning::writeCliReply(JsonVariantConst response)
@@ -1442,7 +1438,10 @@ void NivaloProvisioning::checkClaimGuard()
     }
     _log.line(NIVALO_LOG_INFO, "storage: the credential store reads again; restarting to finish the claim");
     _log.service();
+    // What is queued goes out first, the restart would drop it: the console's lines, and on the CLI's
+    // port (when it isn't Serial) a reply just written, such as a refused claim's.
     Serial.flush();
+    if (_cliSerial != NULL && _cliSerial != &Serial) _cliSerial->flush();
     ESP.restart();
 }
 

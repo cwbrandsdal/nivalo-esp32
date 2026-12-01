@@ -85,7 +85,9 @@ public:
 
     // The guard as USB identification reports it (member "guard", #88): NULL while idle, else
     // "unconfirmed", "unreadable:<record>", "erase-unverified" or "stage-undiscarded". At most 20
-    // characters (the longest record name is pendingV2), so it fits the 256-byte identify reply.
+    // characters (the longest record name is pendingV2). The identify reply describes it into
+    // DescribeCapacity bytes, so a longer one would be cut, never overflow the 256-byte frame (#49).
+    static const size_t DescribeCapacity = 21U;
     const char *describe(char *text, size_t capacity) const
     {
         if (text == NULL || capacity == 0U) return NULL;

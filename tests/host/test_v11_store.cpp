@@ -23,6 +23,24 @@ const char ProductId[] = "11111111-1111-4111-8111-111111111111";
 
 FakeNvs &nvs() { return FakeNvs::instance(); }
 
+size_t protocolWrites();
+
+// #48: the device ID USB identification reports is exactly the one admitManualCredentials() keeps
+// (expected, or none), and reading it writes nothing.
+bool reportsWhatProvisionKeeps(NivaloDeviceStore &store, const char *expected)
+{
+    const size_t before = protocolWrites();
+    char reported[sizeof(NivaloJournal::deviceId)];
+    std::memset(reported, 'x', sizeof(reported));
+    const bool present = store.provisionableDeviceId(reported);
+    if (present != (expected != NULL) || (present ? std::strcmp(reported, expected) != 0 : reported[0] != '\0'))
+        return false;
+    for (const char *id : {DeviceId, OtherDeviceId, "00000000-0000-0000-0000-000000000000"})
+        if ((store.admitManualCredentials(id) == NIVALO_IDENTITY_KEEP) != (present && std::strcmp(reported, id) == 0))
+            return false;
+    return protocolWrites() == before;
+}
+
 // The executor's platform on the real store; everything else is recorded.
 class StorePlatform : public NivaloExecutorPlatform
 {
@@ -135,12 +153,14 @@ int identityCases()
         const size_t before = protocolWrites();
         V11_CHECK(store.admitManualCredentials(DeviceId) == NIVALO_IDENTITY_REFUSED, "an empty unit admitted");
         V11_CHECK(protocolWrites() == before && !store.identityReady(DeviceId), "protocol state written");
+        V11_CHECK(reportsWhatProvisionKeeps(store, NULL), "an empty unit reported a device ID");
     }
     checked++;
 
     context() = "the developer fixture (or a claim) initializes the protocol state";
     V11_CHECK(store.admitDeveloperFixture(DeviceId) == NIVALO_IDENTITY_FIRST_ENROLLMENT, "admission");
     V11_CHECK(store.initializeIdentity(DeviceId) && store.identityReady(DeviceId), "initialized");
+    V11_CHECK(reportsWhatProvisionKeeps(store, DeviceId), "the journal's device ID isn't reported");
     checked++;
 
     context() = "an executed operation whose terminal ACK was lost";
@@ -178,6 +198,7 @@ int identityCases()
         V11_CHECK(store.admitManualCredentials(DeviceId) == NIVALO_IDENTITY_REFUSED, "credentials admitted");
         V11_CHECK(store.admitDeveloperFixture(DeviceId) == NIVALO_IDENTITY_REFUSED, "fixture admitted");
         V11_CHECK(protocolWrites() == before && nvs().entries.count("nivalo-dev/journal") == 0U, "journal reseeded");
+        V11_CHECK(reportsWhatProvisionKeeps(store, NULL), "a device ID reported without its journal");
         NivaloExecutor executor(platform);
         boot(store, platform, executor, DeviceId);
         executor.deliver(command(DeviceId, 41U));
@@ -191,11 +212,13 @@ int identityCases()
     {
         nvs().unreadable.insert("nivalo-dev/journal");
         V11_CHECK(store.admitManualCredentials(DeviceId) == NIVALO_IDENTITY_REFUSED, "unreadable journal admitted");
+        V11_CHECK(reportsWhatProvisionKeeps(store, NULL), "a device ID reported from an unreadable journal");
         nvs().unreadable.clear();
         nvs().lookupErrors["nivalo-dev/journal"] = ESP_FAIL;
         nvs().lookupErrors["nivalo-dev/boot"] = ESP_FAIL;
         V11_CHECK(store.admitDeveloperFixture(DeviceId) == NIVALO_IDENTITY_REFUSED,
                   "failed lookups taken as a unit without protocol state");
+        V11_CHECK(reportsWhatProvisionKeeps(store, NULL), "a device ID reported after failed lookups");
         const size_t beforeInitialization = protocolWrites();
         V11_CHECK(!store.initializeIdentity(DeviceId) && protocolWrites() == beforeInitialization,
                   "initialization wrote over records that did not read");
@@ -205,7 +228,20 @@ int identityCases()
         const size_t before = protocolWrites();
         V11_CHECK(store.admitManualCredentials(DeviceId) == NIVALO_IDENTITY_REFUSED, "missing boot counter admitted");
         V11_CHECK(protocolWrites() == before && nvs().entries.count("nivalo-dev/boot") == 0U, "boot counter reseeded");
+        V11_CHECK(reportsWhatProvisionKeeps(store, NULL), "a device ID reported without its boot counter");
         nvs().entries["nivalo-dev/boot"] = bootEntry;
+        V11_CHECK(reportsWhatProvisionKeeps(store, DeviceId), "the journal's device ID isn't reported again");
+    }
+    checked++;
+
+    context() = "#48: a journal whose device ID isn't a UUID doesn't decode: no USB credentials are admitted, and no ID is reported";
+    {
+        const FakeNvs::Entry journalEntry = nvs().entries["nivalo-dev/journal"];
+        NivaloJournal nil;
+        std::strcpy(nil.deviceId, "00000000-0000-0000-0000-000000000000");
+        V11_CHECK(store.writeJournal(nil), "test setup: the journal wasn't written");
+        V11_CHECK(reportsWhatProvisionKeeps(store, NULL), "a journal's device ID that isn't a UUID was reported");
+        nvs().entries["nivalo-dev/journal"] = journalEntry;
     }
     checked++;
 
@@ -217,6 +253,7 @@ int identityCases()
     context() = "a claim of a new device ID starts its journal and keeps the boot counter";
     {
         V11_CHECK(store.initializeIdentity(OtherDeviceId), "claim initialization");
+        V11_CHECK(reportsWhatProvisionKeeps(store, OtherDeviceId), "the claimed device ID isn't reported");
         NivaloJournal journal;
         V11_CHECK(store.loadJournal(&journal) == NIVALO_STORE_OK && std::strcmp(journal.deviceId, OtherDeviceId) == 0 &&
                       journal.highWater == 0U && !journal.hasLast,
