@@ -265,6 +265,100 @@ target_link_libraries(nivalo_build_config_tests PRIVATE nivalo_v11)
 nivalo_warnings(nivalo_build_config_tests)
 add_test(NAME nivalo_build_config_tests COMMAND nivalo_build_config_tests)
 
+# The image descriptor and the version label, set by the build flags (NivaloImageIdentity.cpp) and by
+# the starter template's generated src/nivalo_build_identity.cpp (NIVALO_IDENTITY_SOURCE=1): the same
+# bytes for the same identity, environment and board profile (#80).
+foreach(mode FLAGS SOURCE)
+    string(TOLOWER "nivalo_build_identity_${mode}_tests" target)
+    add_executable(${target} test_build_identity.cpp ../../src/NivaloImageIdentity.cpp ../../src/NivaloOtaPolicy.cpp
+        ../../src/NivaloWire.cpp ../../src/NivaloJsonStrict.cpp ../../src/NivaloDownlink.cpp ../../src/NivaloUrlHost.cpp)
+    target_include_directories(${target} PRIVATE ../../src "${NIVALO_HOST_INCLUDE}")
+    target_compile_features(${target} PRIVATE cxx_std_11)
+    target_compile_definitions(${target} PRIVATE ARDUINOJSON_USE_LONG_LONG=1 ARDUINOJSON_USE_DOUBLE=1
+        CONFIG_IDF_TARGET="esp32s3" CONFIG_IDF_TARGET_ESP32S3=1 ARDUINO_ESP32S3_DEV=1
+        NIVALO_ENVIRONMENT_STAGING=1 NIVALO_BOARD_S3_DEVKITC_1_N8=1)
+    target_link_libraries(${target} PRIVATE nivalo_host_mbedtls)
+    nivalo_warnings(${target})
+    add_test(NAME ${target} COMMAND ${target})
+endforeach()
+target_compile_definitions(nivalo_build_identity_flags_tests PRIVATE
+    NIVALO_PRODUCT_ID="0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c" NIVALO_SECURITY_VERSION=2147483647 NIVALO_IOT_FIRMWARE_VERSION="1.2.0")
+target_sources(nivalo_build_identity_source_tests PRIVATE build_identity_source.cpp)
+target_compile_definitions(nivalo_build_identity_source_tests PRIVATE NIVALO_IDENTITY_SOURCE=1)
+
+# With NIVALO_IDENTITY_SOURCE=1 the identity's environment is bound to the SDK's at link time
+# (NIVALO_BUILD_IDENTITY_FUNCTION): an identity of another environment (one set only for the sketch's
+# files, as build_src_flags would), none, or two don't link, on the version label's path and on the
+# claim check's, also with NIVALO_IDENTITY_TRANSLATION_UNIT set project-wide; an identity of the SDK's own
+# environment does (link_must_fail.cmake). The starter template's --require-defined=nivalo_build_identity
+# (REQUIRED) makes an image without the identity fail to link even when its sketch never reaches the SDK.
+# Each case: name, the identity's defines, the SDK's defines (- for none), how many identities, the
+# message its link must fail with (- for a link that must succeed), whether it links as the
+# template does (REQUIRED) or not (-), whether a project file defines the claim check itself (PROJECT, the
+# provisioning path binds the claim all the same), and whether it compiles and links with LTO and
+# --gc-sections (LTO).
+if(NOT MSVC)
+    set(NIVALO_IDENTITY_LINKS
+        "AGREE_STAGING|NIVALO_ENVIRONMENT_STAGING=1|NIVALO_ENVIRONMENT_STAGING=1|1|-|REQUIRED|-|-"
+        "AGREE_PRODUCTION_CLAIM|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_PRODUCTION=1,NIVALO_PROBE_CLAIM_ONLY=1|1|-|REQUIRED|-|-"
+        "AGREE_PRODUCTION_CLAIM_LTO|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_PRODUCTION=1,NIVALO_PROBE_CLAIM_ONLY=1|1|-|REQUIRED|-|LTO"
+        "PRODUCTION_IDENTITY_STAGING_SDK|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_STAGING=1|1|nivalo_build_identity_staging|-|-|-"
+        "PRODUCTION_IDENTITY_STAGING_CLAIM|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_STAGING=1,NIVALO_PROBE_CLAIM_ONLY=1|1|nivalo_build_identity_staging|-|-|-"
+        "PRODUCTION_IDENTITY_STAGING_CLAIM_LTO|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_STAGING=1,NIVALO_PROBE_CLAIM_ONLY=1|1|nivalo_build_identity_staging|-|-|LTO"
+        "STAGING_IDENTITY_PRODUCTION_SDK|NIVALO_ENVIRONMENT_STAGING=1|NIVALO_ENVIRONMENT_PRODUCTION=1|1|nivalo_build_identity_production|-|-|-"
+        "ENVIRONMENT_ONLY_FOR_THE_IDENTITY|NIVALO_ENVIRONMENT_PRODUCTION=1|-|1|nivalo_build_identity_developer|-|-|-"
+        "MARKER_PROJECT_WIDE|NIVALO_ENVIRONMENT_PRODUCTION=1,NIVALO_IDENTITY_TRANSLATION_UNIT=1|NIVALO_ENVIRONMENT_STAGING=1,NIVALO_IDENTITY_TRANSLATION_UNIT=1|1|nivalo_build_identity_staging|-|-|-"
+        "MARKER_PROJECT_WIDE_CLAIM|NIVALO_ENVIRONMENT_PRODUCTION=1,NIVALO_IDENTITY_TRANSLATION_UNIT=1|NIVALO_ENVIRONMENT_STAGING=1,NIVALO_IDENTITY_TRANSLATION_UNIT=1,NIVALO_PROBE_CLAIM_ONLY=1|1|nivalo_build_identity_staging|-|-|-"
+        "PROJECT_CLAIM_CHECK|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_STAGING=1,NIVALO_PROBE_PROVISIONING=1|1|nivalo_build_identity_staging|-|PROJECT|-"
+        "PROJECT_CLAIM_CHECK_LTO|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_STAGING=1,NIVALO_PROBE_PROVISIONING=1|1|nivalo_build_identity_staging|-|PROJECT|LTO"
+        "PROJECT_CLAIM_CHECK_AGREE_LTO|NIVALO_ENVIRONMENT_STAGING=1|NIVALO_ENVIRONMENT_STAGING=1,NIVALO_PROBE_PROVISIONING=1|1|-|REQUIRED|PROJECT|LTO"
+        "NO_IDENTITY|NIVALO_ENVIRONMENT_STAGING=1|NIVALO_ENVIRONMENT_STAGING=1|0|nivalo_build_identity_staging|-|-|-"
+        "TWO_IDENTITIES|NIVALO_ENVIRONMENT_STAGING=1|NIVALO_ENVIRONMENT_STAGING=1|2|multiple definition|-|-|-"
+        "EMPTY_SKETCH_WITH_IDENTITY|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_PRODUCTION=1,NIVALO_PROBE_EMPTY=1|1|-|REQUIRED|-|-"
+        "EMPTY_SKETCH_WITHOUT_IDENTITY|NIVALO_ENVIRONMENT_PRODUCTION=1|NIVALO_ENVIRONMENT_PRODUCTION=1,NIVALO_PROBE_EMPTY=1|0|nivalo_build_identity|REQUIRED|-|-")
+    foreach(case IN LISTS NIVALO_IDENTITY_LINKS)
+        string(REPLACE "|" ";" fields "${case}")
+        list(GET fields 0 probe)
+        list(GET fields 1 identity)
+        list(GET fields 2 sdk)
+        list(GET fields 3 count)
+        list(GET fields 4 message)
+        list(GET fields 5 required)
+        list(GET fields 6 own_claim_check)
+        list(GET fields 7 lto)
+        set(project_source "")
+        if(own_claim_check STREQUAL "PROJECT")
+            set(project_source "${CMAKE_CURRENT_SOURCE_DIR}/build_identity_project_claim_check.cpp")
+        endif()
+        set(lto_flag OFF)
+        if(lto STREQUAL "LTO")
+            set(lto_flag ON)
+        endif()
+        set(link_flags "")
+        if(required STREQUAL "REQUIRED")
+            set(link_flags "-Wl,--require-defined=nivalo_build_identity")
+        endif()
+        set(sdk_defines "NIVALO_IDENTITY_SOURCE=1")
+        if(NOT sdk STREQUAL "-")
+            string(APPEND sdk_defines ",${sdk}")
+        endif()
+        if(message STREQUAL "-")
+            set(message "")
+        endif()
+        string(TOLOWER "nivalo_build_identity_link_${probe}" name)
+        add_test(NAME ${name}
+            COMMAND ${CMAKE_COMMAND} "-DCOMPILER=${CMAKE_CXX_COMPILER}" "-DARCHIVER=${CMAKE_AR}"
+                "-DINCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/../../src" "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/identity-links/${probe}"
+                "-DSDK_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/build_identity_environment_probe.cpp"
+                "-DSUPPORT_SOURCES=${CMAKE_CURRENT_SOURCE_DIR}/../../src/NivaloUrlHost.cpp,${CMAKE_CURRENT_SOURCE_DIR}/../../src/NivaloBuildConfig.cpp"
+                "-DSDK_DEFINES=${sdk_defines}" "-DLINK_FLAGS=${link_flags}"
+                "-DIDENTITY_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/build_identity_source.cpp"
+                "-DIDENTITY_DEFINES=NIVALO_IDENTITY_SOURCE=1,${identity}" "-DIDENTITY_COUNT=${count}"
+                "-DPROJECT_SOURCE=${project_source}" "-DLTO=${lto_flag}"
+                "-DMESSAGE=${message}" -P "${CMAKE_CURRENT_SOURCE_DIR}/link_must_fail.cmake")
+    endforeach()
+endif()
+
 # Every firmware trust anchor the SDK ships is an ECDSA P-256 public key the device's mbedtls parses.
 add_executable(nivalo_firmware_trust_tests test_firmware_trust.cpp ../../src/NivaloFirmwareTrust.cpp)
 target_include_directories(nivalo_firmware_trust_tests PRIVATE ../../src)
@@ -316,7 +410,14 @@ if(NOT MSVC)
         "TWO_BOARDS=Select one board profile"
         "BOARD_ZERO=NIVALO_BOARD_C3_DEVKITM_1 selects the ESP32-C3-DevKitM-1 board profile: set it to 1"
         "BOARD_ON_OTHER_CHIP=NIVALO_BOARD_FEATHER_ESP32 is for the original ESP32 Feather"
-        "BOARD_ON_OTHER_BOARD=NIVALO_BOARD_FEATHER_ESP32 is for the Adafruit ESP32 Feather")
+        "BOARD_ON_OTHER_BOARD=NIVALO_BOARD_FEATHER_ESP32 is for the Adafruit ESP32 Feather"
+        "IDENTITY_SOURCE_TWO=NIVALO_IDENTITY_SOURCE=1 takes this build's identity from src/nivalo_build_identity.cpp: set it to 1"
+        "IDENTITY_SOURCE_WITH_PRODUCT_FLAG=this build's identity comes from src/nivalo_build_identity.cpp only"
+        "IDENTITY_SOURCE_WITH_VERSION_FLAG=this build's identity comes from src/nivalo_build_identity.cpp only"
+        "IDENTITY_FILE_WITHOUT_SOURCE=defines this build's identity only with -DNIVALO_IDENTITY_SOURCE=1"
+        "IDENTITY_FILE_PRODUCT_UPPERCASE=NIVALO_PRODUCT_ID must be the product's firmware product ID"
+        "IDENTITY_FILE_PRODUCT_WITHOUT_VERSION=Set NIVALO_PRODUCT_ID and NIVALO_SECURITY_VERSION"
+        "IDENTITY_FILE_FIRMWARE_VERSION_EMPTY=NIVALO_IOT_FIRMWARE_VERSION must be 1-64 bytes of text")
     foreach(rejection IN LISTS NIVALO_BUILD_CONFIG_REJECTIONS)
         string(FIND "${rejection}" "=" separator)
         string(SUBSTRING "${rejection}" 0 ${separator} probe)

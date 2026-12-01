@@ -162,11 +162,29 @@ NivaloStoreRead NivaloProvisioningStore::loadCliStaged(NivaloRuntimeCredentials 
 // only there, never on the station's LAN address.
 static IPAddress setupNetworkAddress() { return IPAddress(192, 168, 4, 1); }
 
+// RTC memory: survives esp_restart(), not a power cycle (NivaloGuardRestarts).
+RTC_NOINIT_ATTR static NivaloGuardRestarts nivaloGuardRestarts;
+
+// Why the chip reset, as the guard's restart budget counts it. On the ESP32-C3 and ESP32-S3 a chip-level
+// brown-out and a super watchdog reset read as ESP_RST_POWERON (NivaloGuardRestarts).
+static NivaloGuardReset guardReset()
+{
+    switch (esp_reset_reason())
+    {
+    case ESP_RST_POWERON: return NivaloGuardReset::POWER_ON;
+    case ESP_RST_BROWNOUT: return NivaloGuardReset::BROWNOUT;
+    case ESP_RST_DEEPSLEEP: return NivaloGuardReset::DEEP_SLEEP;
+    default: return NivaloGuardReset::OTHER;
+    }
+}
+
 NivaloProvisioning::NivaloProvisioning() : _web(setupNetworkAddress(), 80) {}
 NivaloProvisioning::~NivaloProvisioning() { delete[] _cliLine; }
 
 bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
 {
+    // The probe's budget for this start, settled first, before any allocation or early return (#87).
+    nivaloGuardRestartsAtBoot(nivaloGuardRestarts, guardReset());
     _config = config;
     _log.configure(_config.log);
     // Scheme and host lower-cased once here, so admission, attempts and the claim exchange agree.
@@ -180,6 +198,11 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
         return false;
     }
     if (config.claimUrl != NULL) _config.claimUrl = _claimUrl.c_str();
+#if defined(NIVALO_IDENTITY_SOURCE)
+    // The claim path links only with an identity of this build's environment (NivaloBuildConfig.h,
+    // NIVALO_BUILD_IDENTITY_FUNCTION), whichever claim check the image links.
+    (void)NIVALO_BUILD_IDENTITY_FUNCTION();
+#endif
     _store.setConsole(&_log);
     _cliSerial = _config.enableCliSerial ? (_config.cliSerial == NULL ? &Serial : _config.cliSerial) : NULL;
     if (_cliSerial != NULL && _cliLine == NULL)
@@ -1344,8 +1367,6 @@ bool NivaloProvisioning::factoryReset()
     _credentials = NivaloRuntimeCredentials(); _outagePortal = false; _changingWifiOnly = false; startPortal(); return true;
 }
 
-// RTC memory: survives esp_restart(), not a power cycle (NivaloGuardRestarts).
-RTC_NOINIT_ATTR static NivaloGuardRestarts nivaloGuardRestarts;
 
 // Every guarded entry's first statement. A refusal changes nothing but the guard: no invocation is
 // withdrawn, no claim failed, no state or error set. When the gate engages the guard here, its probe
@@ -1414,8 +1435,9 @@ void NivaloProvisioning::checkClaimGuard()
     {
         if (!readable) return;
         _claimGuardRestartSpent = true;
-        _log.line(NIVALO_LOG_ERROR, "storage: the claim records read again, but the board already restarted for them "
-                                    "once since it was powered on; power-cycle it, or erase it");
+        _log.line(NIVALO_LOG_ERROR, "storage: the claim records read again, but the board restarts for them only once "
+                                    "per power-on (it did, or a brown-out reset lost the count); power-cycle it, or "
+                                    "erase it");
         return;
     }
     _log.line(NIVALO_LOG_INFO, "storage: the credential store reads again; restarting to finish the claim");

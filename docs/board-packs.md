@@ -196,7 +196,7 @@ Origin and trust live only in the application, in its build profile
 (README, "Build profile"). The pack doesn't repeat them, so there's no second
 place where they could disagree. The application states its build profile in
 its image descriptor, the one structured identity block the SDK writes
-(`src/NivaloImageIdentity.cpp`), which the device and the platform already
+(`src/NivaloBuildIdentity.h`), which the device and the platform already
 find exactly once in an image.
 
 **Extension 1** follows the descriptor's 64 bytes, in the same object. It's

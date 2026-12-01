@@ -89,6 +89,38 @@
 #define ARDUINO_NodeMCU_32S 1
 #define NIVALO_BOARD_FEATHER_ESP32 1
 
+// --- Rejected: the identity's own source file (NIVALO_IDENTITY_SOURCE=1, NivaloBuildIdentity.h) ----
+#elif defined(NIVALO_PROBE_REJECT_IDENTITY_SOURCE_TWO)
+#define NIVALO_IDENTITY_SOURCE 2
+// An identity flag left in a project that takes it from src/nivalo_build_identity.cpp: every other
+// translation unit would see it.
+#elif defined(NIVALO_PROBE_REJECT_IDENTITY_SOURCE_WITH_PRODUCT_FLAG)
+#define NIVALO_IDENTITY_SOURCE 1
+#define NIVALO_PRODUCT_ID "0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c"
+#define NIVALO_SECURITY_VERSION 1
+#elif defined(NIVALO_PROBE_REJECT_IDENTITY_SOURCE_WITH_VERSION_FLAG)
+#define NIVALO_IDENTITY_SOURCE 1
+#define NIVALO_IOT_FIRMWARE_VERSION "1.0.0"
+// The generated file in a build that takes the identity from its flags: two descriptors.
+#elif defined(NIVALO_PROBE_REJECT_IDENTITY_FILE_WITHOUT_SOURCE)
+#define NIVALO_PROBE_IDENTITY_FILE 1
+#define NIVALO_PRODUCT_ID "0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c"
+#define NIVALO_SECURITY_VERSION 1
+// The generated file's values are checked as the flags are.
+#elif defined(NIVALO_PROBE_REJECT_IDENTITY_FILE_PRODUCT_UPPERCASE)
+#define NIVALO_PROBE_IDENTITY_FILE 1
+#define NIVALO_IDENTITY_SOURCE 1
+#define NIVALO_PRODUCT_ID "0B6F3C1E-8F0A-4D2B-9C3E-5A7D1F2E4B6C"
+#define NIVALO_SECURITY_VERSION 1
+#elif defined(NIVALO_PROBE_REJECT_IDENTITY_FILE_PRODUCT_WITHOUT_VERSION)
+#define NIVALO_PROBE_IDENTITY_FILE 1
+#define NIVALO_IDENTITY_SOURCE 1
+#define NIVALO_PRODUCT_ID "0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c"
+#elif defined(NIVALO_PROBE_REJECT_IDENTITY_FILE_FIRMWARE_VERSION_EMPTY)
+#define NIVALO_PROBE_IDENTITY_FILE 1
+#define NIVALO_IDENTITY_SOURCE 1
+#define NIVALO_IOT_FIRMWARE_VERSION ""
+
 // --- Accepted ----------------------------------------------------------------------------------
 #elif defined(NIVALO_PROBE_ACCEPT_DEFAULTS)
 // A generic board, unbound staging without an environment flag (a developer build), strict storage.
@@ -194,7 +226,12 @@
 #error "Select a probe: NIVALO_PROBE_REJECT_* or NIVALO_PROBE_ACCEPT_*"
 #endif
 
+#if defined(NIVALO_PROBE_IDENTITY_FILE)
+// As src/nivalo_build_identity.cpp includes it.
+#include "NivaloBuildIdentity.h"
+#else
 #include "NivaloBuildConfig.h"
+#endif
 
 #if defined(EXPECT_PRODUCTION)
 // The SDK's trust, compiled with this probe's flags.

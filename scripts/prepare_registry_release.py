@@ -242,7 +242,7 @@ def ensure_template_stage(stage: Path, sdk_commit: str) -> None:
     """The packaged starter template: every reference kit, Hello, and the release commit as its SDK."""
 
     template = stage / "templates/platformio"
-    for name in ("platformio.ini", "nivalo.json", "src/main.cpp"):
+    for name in ("platformio.ini", "nivalo.json", "src/main.cpp", "src/nivalo_build_identity.cpp"):
         if not (template / name).is_file():
             raise ValueError(f"device stage is missing templates/platformio/{name}")
     for name in ("render_template.py", "inspect_firmware_image.py"):

@@ -3,7 +3,7 @@
 
 Checks the application image (firmware.bin) against its partition table (partitions.bin):
 - an Espressif application image for the expected chip, with a valid checksum and SHA-256;
-- exactly one Nivalo image descriptor (src/NivaloImageIdentity.cpp) carrying the expected
+- exactly one Nivalo image descriptor (src/NivaloBuildIdentity.h) carrying the expected
   firmware product ID and security version, or none and 0 for a USB-only image;
 - an OTA data partition and at least two OTA application slots, each large enough for the image.
 """

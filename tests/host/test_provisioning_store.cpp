@@ -1548,17 +1548,65 @@ void readFailingAfterTheGate()
     }
 }
 
-// #84 round 3: the probe restarts once per power-on, then holds; a new power-on (RTC without the
-// magic) may restart once again.
+// #84 round 3: the probe restarts once per power-on, then holds; a new power-on may restart once
+// again. #87: the RTC record counts only with its check, and every start settles it by the reset.
 void probeRestartsOnce()
 {
-    NivaloGuardRestarts restarts = {0xDEADBEEFU, 7U};  // RTC memory after a power-on: anything
+    // RTC memory after a power-on holds anything, a spent record that looks valid included.
+    NivaloGuardRestarts restarts = {0xDEADBEEFU, 7U, 0U};
+    nivaloGuardRestartsAtBoot(restarts, NivaloGuardReset::POWER_ON);
     require(!nivaloGuardMayRestart(false, restarts), "the probe restarted while a record failed");
     require(nivaloGuardMayRestart(true, restarts), "the probe didn't restart once the records read");
     require(!nivaloGuardMayRestart(true, restarts) && !nivaloGuardMayRestart(true, restarts),
             "the probe restarted a second time in one power-on");
-    restarts.magic = 0U;  // a power cycle
-    require(nivaloGuardMayRestart(true, restarts), "the probe didn't restart once after a power cycle");
+
+    // The restart it made (a software reset) keeps the count.
+    nivaloGuardRestartsAtBoot(restarts, NivaloGuardReset::OTHER);
+    require(!nivaloGuardMayRestart(true, restarts), "the probe restarted again after its own restart");
+
+    // Bytes left from before that look like a spent record don't cost a power-on its restart.
+    NivaloGuardRestarts leftover;
+    nivaloGuardRestartsSet(leftover, 1U);
+    nivaloGuardRestartsAtBoot(leftover, NivaloGuardReset::POWER_ON);
+    require(nivaloGuardMayRestart(true, leftover), "a power-on with a spent-looking record didn't restart");
+
+    // A brown-out is no power-on: a record that survived carries on, spent or not...
+    nivaloGuardRestartsAtBoot(restarts, NivaloGuardReset::BROWNOUT);
+    require(!nivaloGuardMayRestart(true, restarts), "a brown-out gave the board another restart");
+    NivaloGuardRestarts unspent;
+    nivaloGuardRestartsSet(unspent, 0U);
+    nivaloGuardRestartsAtBoot(unspent, NivaloGuardReset::BROWNOUT);
+    require(nivaloGuardMayRestart(true, unspent), "a brown-out cost the board its restart");
+
+    // ...and one it lost leaves none: the board can't tell whether it restarted already.
+    NivaloGuardRestarts damaged = restarts;
+    damaged.count = 0U;  // the magic intact, the check no longer the fields'
+    nivaloGuardRestartsAtBoot(damaged, NivaloGuardReset::BROWNOUT);
+    require(!nivaloGuardMayRestart(true, damaged), "a brown-out that lost the record re-armed the budget");
+    NivaloGuardRestarts cleared = {0U, 0U, 0U};
+    nivaloGuardRestartsAtBoot(cleared, NivaloGuardReset::BROWNOUT);
+    require(!nivaloGuardMayRestart(true, cleared), "a brown-out that cleared the record re-armed the budget");
+
+    // A wake from deep sleep likewise: a sketch that powers RTC memory down mustn't earn a restart per wake.
+    NivaloGuardRestarts slept;
+    nivaloGuardRestartsSet(slept, 0U);
+    nivaloGuardRestartsAtBoot(slept, NivaloGuardReset::DEEP_SLEEP);
+    require(nivaloGuardMayRestart(true, slept), "a wake from deep sleep cost the board its restart");
+    nivaloGuardRestartsAtBoot(slept, NivaloGuardReset::DEEP_SLEEP);
+    require(!nivaloGuardMayRestart(true, slept), "a wake from deep sleep gave the board another restart");
+    NivaloGuardRestarts sleptAway = {0U, 0U, 0U};
+    nivaloGuardRestartsAtBoot(sleptAway, NivaloGuardReset::DEEP_SLEEP);
+    require(!nivaloGuardMayRestart(true, sleptAway), "a wake that lost the record re-armed the budget");
+
+    // Any other reset with a record that doesn't check starts a budget, as before.
+    damaged = restarts;
+    damaged.count = 0U;
+    nivaloGuardRestartsAtBoot(damaged, NivaloGuardReset::OTHER);
+    require(nivaloGuardMayRestart(true, damaged), "a software reset with a damaged record didn't restart");
+
+    // A record that doesn't check, without a start settling it, allows nothing.
+    NivaloGuardRestarts unsettled = {NivaloGuardRestartsMagic, 0U, 0U};
+    require(!nivaloGuardMayRestart(true, unsettled), "an unchecked record allowed a restart");
 }
 
 // A record the 4 KiB JSON document can't hold: valid JSON of 220 members, so the parse fails for want
