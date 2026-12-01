@@ -96,6 +96,15 @@ the DAP manifests that decide the archived bridge's dependency.
 `--release-commit` must be the checkout's `HEAD`, the commit the rest of the
 run built; check out the release commit, pushed to GitHub, to stage it.
 
+Staging builds each package in a new directory inside `--output`, verifies it,
+and only then swaps it in for `<output>/<package>`. A failure at any point,
+such as an invalid tag or a commit without the template, removes only the new
+directory: a previous stage stays as it was. The script replaces only a real
+directory it staged for the same package, which it recognizes by its
+`.nivalo-registry-stage` marker. The packer never archives that marker. It
+refuses a symlinked `--output` or destination, and any other existing
+destination: move it away and stage again.
+
 The device package carries the starter template for the three reference kits
 (`templates/platformio`) with `scripts/render_template.py` and
 `scripts/inspect_firmware_image.py`. Staging **stamps the release commit** into

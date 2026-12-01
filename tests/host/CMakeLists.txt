@@ -300,7 +300,8 @@ if(NOT MSVC)
         "PLAINTEXT_NVS_TWO=NIVALO_ALLOW_PLAINTEXT_NVS must be 0 or 1"
         "TWO_BOARDS=Select one board profile"
         "BOARD_ZERO=NIVALO_BOARD_C3_DEVKITM_1 selects the ESP32-C3-DevKitM-1 board profile: set it to 1"
-        "BOARD_ON_OTHER_CHIP=NIVALO_BOARD_FEATHER_ESP32 is for the original ESP32 Feather")
+        "BOARD_ON_OTHER_CHIP=NIVALO_BOARD_FEATHER_ESP32 is for the original ESP32 Feather"
+        "BOARD_ON_OTHER_BOARD=NIVALO_BOARD_FEATHER_ESP32 is for the Adafruit ESP32 Feather")
     foreach(rejection IN LISTS NIVALO_BUILD_CONFIG_REJECTIONS)
         string(FIND "${rejection}" "=" separator)
         string(SUBSTRING "${rejection}" 0 ${separator} probe)

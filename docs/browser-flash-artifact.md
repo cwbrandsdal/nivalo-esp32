@@ -14,6 +14,10 @@ descriptor, and remain application-only PlatformIO outputs. In particular,
 the NodeMCU build must never be offered through the browser-flash trust
 map as if it were the separately described Feather artifact.
 
+The factory board packs (`docs/board-packs.md`) are separate: the platform
+composes their install images around signed OTA applications. They neither
+use nor widen this evaluation artifact, its restrictions or its validation.
+
 ## Evaluation storage policy
 
 A normally erased Feather has flash/NVS encryption disabled. The current

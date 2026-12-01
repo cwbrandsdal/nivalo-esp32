@@ -53,6 +53,19 @@
 #if defined(NIVALO_BOARD_C3_DEVKITM_1) && !defined(CONFIG_IDF_TARGET_ESP32C3)
 #error "NIVALO_BOARD_C3_DEVKITM_1 is for the ESP32-C3-DevKitM-1 (board = esp32-c3-devkitm-1), but this build is for another chip"
 #endif
+// ...and only on its own board: the board's ARDUINO_<board> macro, which PlatformIO's board
+// manifest (extra_flags) and the Arduino IDE's boards.txt (build.board) both define, must be set.
+// A profile flag left in a project for another board of the same chip (a NodeMCU-32S has the
+// Feather's chip) fails here, so the image never records the wrong board profile.
+#if defined(NIVALO_BOARD_FEATHER_ESP32) && !defined(ARDUINO_FEATHER_ESP32)
+#error "NIVALO_BOARD_FEATHER_ESP32 is for the Adafruit ESP32 Feather (board = featheresp32, ARDUINO_FEATHER_ESP32), but this build is for another board"
+#endif
+#if defined(NIVALO_BOARD_S3_DEVKITC_1_N8) && !defined(ARDUINO_ESP32S3_DEV)
+#error "NIVALO_BOARD_S3_DEVKITC_1_N8 is for the ESP32-S3-DevKitC-1 (board = esp32-s3-devkitc-1, ARDUINO_ESP32S3_DEV), but this build is for another board"
+#endif
+#if defined(NIVALO_BOARD_C3_DEVKITM_1) && !defined(ARDUINO_ESP32C3_DEV)
+#error "NIVALO_BOARD_C3_DEVKITM_1 is for the ESP32-C3-DevKitM-1 (board = esp32-c3-devkitm-1, ARDUINO_ESP32C3_DEV), but this build is for another board"
+#endif
 #endif
 
 #if defined(NIVALO_BOARD_FEATHER_ESP32)
