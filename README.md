@@ -1143,7 +1143,9 @@ Recovery:
    record reads, it restarts once, and that start finishes from what the store
    holds: the claimed identity, or the same pending claim.
 2. **Power-cycle it.** It restarts by itself for this at most once per
-   power-on. A store that read again after that waits for a power cycle.
+   power-on. A store that read again after that waits for a power cycle. A
+   brown-out reset is no power-on: it doesn't give the board another restart,
+   and one that lost the count leaves it none.
 3. **Free memory** if the console says there wasn't memory to read a record.
    That fault can hold a board whose flash is healthy: the sketch leaves too
    little heap. Free memory in the sketch, or power-cycle the board, before you

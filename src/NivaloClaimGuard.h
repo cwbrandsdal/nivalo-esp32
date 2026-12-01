@@ -120,27 +120,65 @@ private:
 
 // The guard's probe restarts the board when every claim record reads again, but at most once per
 // power-on: a store that reads, while the start still fails (out of memory, say), must not restart it
-// every minute. The count lives in RTC memory that survives esp_restart() but not a power cycle
-// (RTC_NOINIT_ATTR on the device), marked by a magic value; after the one restart the board stays held
-// until a power cycle or a verified erase.
+// every minute. The count lives in RTC memory that survives esp_restart() (RTC_NOINIT_ATTR on the
+// device); after the one restart the board stays held until a power-on or a verified erase.
+//
+// That memory holds anything after a power-on, and a reset can leave it damaged, so the record is
+// valid only with its magic and the complement of both fields (#87). Every start settles it first,
+// by why the chip reset (nivaloGuardRestartsAtBoot()):
+//   - a power-on: a new budget, whatever the memory holds, so leftover bytes that look valid can't
+//     cost the board its one restart;
+//   - a brown-out: a valid record carries on. One the brown-out lost leaves no restart: a failing
+//     supply is no power-on, and the board can't tell whether it restarted already;
+//   - any other reset (software, watchdog, panic, deep sleep): a valid record carries on, and an
+//     invalid one is a new budget.
 struct NivaloGuardRestarts
 {
     uint32_t magic;
     uint32_t count;
+    uint32_t check;
 };
-static const uint32_t NivaloGuardRestartsMagic = 0x4E474431U;
+static const uint32_t NivaloGuardRestartsMagic = 0x4E474432U;
+
+enum class NivaloGuardReset : uint8_t
+{
+    POWER_ON,
+    BROWNOUT,
+    OTHER
+};
+
+inline uint32_t nivaloGuardRestartsCheck(const NivaloGuardRestarts &restarts)
+{
+    return ~(restarts.magic ^ restarts.count);
+}
+
+inline bool nivaloGuardRestartsValid(const NivaloGuardRestarts &restarts)
+{
+    return restarts.magic == NivaloGuardRestartsMagic && restarts.check == nivaloGuardRestartsCheck(restarts);
+}
+
+inline void nivaloGuardRestartsSet(NivaloGuardRestarts &restarts, uint32_t count)
+{
+    restarts.magic = NivaloGuardRestartsMagic;
+    restarts.count = count;
+    restarts.check = nivaloGuardRestartsCheck(restarts);
+}
+
+// Once per start, before the probe may restart.
+inline void nivaloGuardRestartsAtBoot(NivaloGuardRestarts &restarts, NivaloGuardReset reset)
+{
+    if (reset == NivaloGuardReset::POWER_ON)
+        nivaloGuardRestartsSet(restarts, 0U);
+    else if (!nivaloGuardRestartsValid(restarts))
+        nivaloGuardRestartsSet(restarts, reset == NivaloGuardReset::BROWNOUT ? 1U : 0U);
+}
 
 // Whether the probe restarts now (the gate passes, and this power-on hasn't restarted for the guard
-// yet); counts the restart when it does. A record without the magic is a new power-on.
+// yet); counts the restart when it does. A record that isn't valid here allows none.
 inline bool nivaloGuardMayRestart(bool gatePasses, NivaloGuardRestarts &restarts)
 {
-    if (restarts.magic != NivaloGuardRestartsMagic)
-    {
-        restarts.magic = NivaloGuardRestartsMagic;
-        restarts.count = 0U;
-    }
-    if (!gatePasses || restarts.count >= 1U) return false;
-    ++restarts.count;
+    if (!gatePasses || !nivaloGuardRestartsValid(restarts) || restarts.count >= 1U) return false;
+    nivaloGuardRestartsSet(restarts, restarts.count + 1U);
     return true;
 }
 
