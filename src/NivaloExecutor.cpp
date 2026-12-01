@@ -279,9 +279,11 @@ void NivaloExecutor::deliver(const NivaloOperation &operation)
         // Not consumed; the server redelivers once this operation has ended.
         return;
     }
-    if (!_platform.roomForResults())
+    if (!_platform.roomForResults() ||
+        (operation.operationClass == NIVALO_OPERATION_OTA && !_platform.roomForOtaPhases()))
     {
-        // Not consumed either: the server redelivers once earlier results have been sent.
+        // Not consumed either: the server redelivers once earlier results have been sent, or the
+        // application has heard earlier updates' phases.
         return;
     }
     execute(operation);
@@ -395,7 +397,13 @@ void NivaloExecutor::execute(const NivaloOperation &operation)
 
     if (operation.operationClass == NIVALO_OPERATION_OTA)
     {
-        _platform.otaPhase(NIVALO_OTA_PHASE_STARTING);
+        if (!_platform.otaPhase(NIVALO_OTA_PHASE_STARTING))
+        {
+            // The application was not told in time, so its outputs may not be safe: nothing is
+            // downloaded, and the job ends as an aborted download does (from a fresh reading).
+            afterDownload(NIVALO_DOWNLOAD_ABORTED);
+            return;
+        }
         const NivaloDownloadOutcome outcome = _platform.downloadImage(operation, _token);
         if (outcome != NIVALO_DOWNLOAD_PENDING)
         {

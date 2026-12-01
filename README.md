@@ -415,6 +415,73 @@ void loop() { Nivalo.loop(); }
   limit of its own: a reset after the claim reports "may have run" and never
   starts the action again.
 
+### Updates
+
+`Nivalo.onOta(callback)` (set during `setup()`; `nullptr` removes it) hears an
+update's progress on the sketch's task, inside `Nivalo.loop()`, in order. It
+goes through the same handoff as function handlers: one callback per pass, and
+a phase before any command that comes after it. It must return within
+milliseconds, under the same 30 s budget as a handler. `Nivalo.loop()` called
+from inside a callback does nothing (the console says so once). The design's
+light, with its update latch:
+
+```cpp
+#include <Nivalo.h>
+
+constexpr int ledPin = 4;
+bool lightOn = false;
+bool updating = false;
+
+NivaloReply setLight(NivaloArgs args) {
+    bool on;
+    if (!args.getBool("on", on)) return NivaloReply::fail("Expected on to be true or false");
+    if (on && updating) return NivaloReply::fail("Updating firmware; try again later");
+    digitalWrite(ledPin, on ? HIGH : LOW);
+    lightOn = on;
+    return NivaloReply::ok(on ? "Light on" : "Light off");
+}
+
+void onOta(NivaloOtaPhase phase) {
+    // Safe whatever the phase. A failed update never turns the light back on by itself.
+    digitalWrite(ledPin, LOW);
+    lightOn = false;
+    updating = phase != NIVALO_OTA_PHASE_FAILED;
+}
+
+void setup() {
+    digitalWrite(ledPin, LOW);  // safe from the start, after every restart too
+    pinMode(ledPin, OUTPUT);
+    Nivalo.function("setLight", setLight);
+    Nivalo.onOta(onOta);
+    Nivalo.begin();
+}
+
+void loop() { Nivalo.loop(); }
+```
+
+- `NIVALO_OTA_PHASE_STARTING`: latch the outputs safe. Nothing is downloaded
+  until this has returned. Meanwhile the service keeps its session, answers
+  duplicates and rechecks the job's deadline. A job that can no longer be
+  activated before the sketch runs the callback is never downloaded, and fails.
+- `NIVALO_OTA_PHASE_FAILED`: the update ended without a restart (refused,
+  rejected, expired). Keep the outputs safe: a failed update alone never rearms
+  anything.
+- `NIVALO_OTA_PHASE_RESTARTING`: the board restarts next. The restart waits up
+  to 2 s for the callback, feeding only the watchdog meanwhile; `setup()` brings
+  the outputs up safe again either way.
+
+Every STARTING the callback hears is followed by its job's end (FAILED or
+RESTARTING), and no phase is ever dropped: an update is taken only while the
+handoff has room for both of its phases. Otherwise it waits at the broker until
+the sketch has heard earlier ones.
+
+The update itself (download, verification, the pending record, the fresh clock
+check and the single activation) runs on the service task, as before. The
+sketch's own timers keep running throughout. The template's board profiles
+leave the SDK's status LED and status pixel off. On a standalone board the
+update touches no pin: only a secondary MCU's programming pins are ever
+configured, and only in bridge builds.
+
 ## Configuration
 
 Copy the example config in an example project:
@@ -1122,6 +1189,8 @@ ACK message:
     against the task watchdog of that loop pass.
   - It returns nothing and cannot change any OTA decision. The download
     itself then blocks `loop()` until it ends.
+  - The starter API's `Nivalo.onOta()` runs on the sketch's task instead
+    ("Updates", above).
 - `device.setFunctionMessage(text)`: 1-95 bytes of text sent as the `message`
   of the invocation's terminal ACK (spec 10.5), for example why a call failed
   and when it can work. The code stays `handler_failed`; the platform stores
@@ -1472,6 +1541,13 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
     its drain stays queued and applies;
   - an identity change withdraws an offer (never taken, `handler_failed`) and
     waits while a handler runs;
+  - OTA phases: the download waits for the sketch's STARTING callback while the
+    sketch stalls; a job that can no longer be activated meanwhile is never
+    downloaded, and its phases still arrive in order; FAILED isn't waited for,
+    and a command offered after it runs after it; RESTARTING is waited for
+    only 2 s, feeding only the watchdog; an update is taken only with room for
+    both its phases; `Nivalo.loop()` inside a callback does nothing and is
+    reported once; a callback that doesn't return is bounded like a handler;
   - a command isn't consumed while there is no room for its ACKs (a repeat is
     still answered), and the last free ACK slot is kept for the active
     command's result; after shutdown a command is refused until a full start;

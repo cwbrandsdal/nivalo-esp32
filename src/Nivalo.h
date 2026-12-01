@@ -80,6 +80,12 @@ struct NivaloFunctionOptions {
 };
 
 using NivaloHandler = NivaloReply (*)(NivaloArgs);
+// An update's progress, in order, on the sketch's task (Nivalo.loop()); it must return within
+// milliseconds. NIVALO_OTA_PHASE_STARTING: latch the outputs safe; nothing is downloaded until this
+// has returned. NIVALO_OTA_PHASE_FAILED: the update ended without a restart (keep them safe; a
+// failed update alone never rearms anything). NIVALO_OTA_PHASE_RESTARTING: the board restarts
+// next; setup() brings the outputs up safe again.
+using NivaloOtaCallback = void (*)(NivaloOtaPhase);
 
 class NivaloClass {
 public:
@@ -92,6 +98,8 @@ public:
     void loop();
     /// Last observed live, confirmed MQTT session with a valid clock.
     bool connected() const;
+    /// Set during setup. nullptr removes the hook.
+    bool onOta(NivaloOtaCallback callback);
 
     /// Nonzero only inside this sketch's active function call.
     uint32_t functionToken() const;

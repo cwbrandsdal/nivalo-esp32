@@ -378,8 +378,10 @@ public:
     NivaloDownloadOutcome downloadImage(const NivaloOperation &, uint32_t token) override
     {
         lastToken = token;
+        downloads++;
         return download(handler);
     }
+    int downloads = 0;
 
     NivaloDownloadOutcome download(const std::string &name)
     {
@@ -426,7 +428,7 @@ public:
 
     void restart() override { throw PowerCut(); }
 
-    void otaPhase(NivaloOtaPhase phase) override
+    bool otaPhase(NivaloOtaPhase phase) override
     {
         otaPhases.push_back(phase == NIVALO_OTA_PHASE_STARTING   ? "starting"
                             : phase == NIVALO_OTA_PHASE_FAILED   ? "failed"
@@ -435,8 +437,15 @@ public:
         if (phase == NIVALO_OTA_PHASE_STARTING)
         {
             V11_CHECK(stage != STAGE_DOWNLOADED && activations == 0, "starting reported after the download");
+            return startingTold;
         }
+        return true;
     }
+    // The application was told STARTING in time (the starter API's handoff waits for the sketch).
+    bool startingTold = true;
+    // Room to hand an OTA job's phases over (the starter API's handoff).
+    bool otaPhaseRoom = true;
+    bool roomForOtaPhases() override { return otaPhaseRoom; }
 };
 
 std::string ackText(const NivaloAck &ack)
@@ -1441,6 +1450,37 @@ int otaPhaseCases(JsonObjectConst root)
         focus.step((std::string("{") + Now + "}").c_str());
         V11_CHECK(focus.executor().completeDownload(token, NIVALO_DOWNLOAD_REJECTED) &&
                       phasesText(focus.device().otaPhases) == "starting failed",
+                  phasesText(focus.device().otaPhases));
+        checked++;
+    }
+
+    context() = "OTA hook: the application is not told STARTING in time: nothing is downloaded, and the job fails";
+    {
+        Focus focus(root);
+        focus.step((std::string("{\"handler\":\"installed\",") + Now + "}").c_str());
+        focus.device().startingTold = false;
+        focus.executor().deliver(parsed("ota", id, payload));
+        V11_CHECK(focus.device().downloads == 0 && focus.device().activations == 0 && !focus.device().pendingStored &&
+                      phasesText(focus.device().otaPhases) == "starting failed" &&
+                      focus.acks() == "{43 accepted}{43 failed ota_rejected}" && !focus.executor().busy(),
+                  phasesText(focus.device().otaPhases) << " " << focus.acks() << ", " << focus.device().downloads
+                                                       << " downloads");
+        checked++;
+    }
+
+    context() = "OTA hook: a job is not consumed while its phases have no room; it runs once they do";
+    {
+        Focus focus(root);
+        focus.step((std::string("{\"handler\":\"imageRejected\",") + Now + "}").c_str());
+        focus.device().otaPhaseRoom = false;
+        const uint32_t highWater = focus.executor().journal().highWater;
+        focus.executor().deliver(parsed("ota", id, payload));
+        V11_CHECK(focus.acks().empty() && focus.device().otaPhases.empty() && focus.device().downloads == 0 &&
+                      !focus.executor().busy() && focus.executor().journal().highWater == highWater,
+                  "consumed without room: " << focus.acks() << " " << phasesText(focus.device().otaPhases));
+        focus.device().otaPhaseRoom = true;
+        focus.executor().deliver(parsed("ota", id, payload));
+        V11_CHECK(phasesText(focus.device().otaPhases) == "starting failed" && focus.device().downloads == 1,
                   phasesText(focus.device().otaPhases));
         checked++;
     }

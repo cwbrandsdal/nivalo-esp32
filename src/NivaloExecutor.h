@@ -112,6 +112,10 @@ public:
     // sent. False: the operation is not consumed and waits at the broker, so no queued result is
     // ever pushed out by a newer one.
     virtual bool roomForResults() { return true; }
+    // Room to hand an OTA job's phases to the application (otaPhase()): STARTING and the phase that
+    // ends the job. False: the job is not consumed and waits at the broker, so no phase it reports
+    // is ever lost.
+    virtual bool roomForOtaPhases() { return true; }
     // Generic commands. prepareFunction() runs before the claim: it parses the operation's
     // original argument bytes once into the object the handler will receive (refusing values
     // that object cannot represent) and runs the handler's own argument check. armPrepared()
@@ -134,8 +138,15 @@ public:
     virtual bool hashRunningSlot(uint32_t sizeBytes, char sha256Hex[65]) = 0;
     // Restarts the device; does not return on hardware.
     virtual void restart() = 0;
-    // OTA progress (NivaloOtaPhase), reported synchronously on the executor's task.
-    virtual void otaPhase(NivaloOtaPhase phase) { (void)phase; }
+    // OTA progress (NivaloOtaPhase), on the executor's task, in order. For STARTING, true once the
+    // application has been told (its outputs latched safe); false when it could not be told while
+    // the job could still be activated, and then nothing is downloaded. The other phases' results
+    // are not used.
+    virtual bool otaPhase(NivaloOtaPhase phase)
+    {
+        (void)phase;
+        return true;
+    }
 
     // Handoff only (NivaloExecutor::handOffInvocations()): the outcome the handler returned (and
     // the message invokePrepared() kept with it) becomes the invocation's, on the executor's task,

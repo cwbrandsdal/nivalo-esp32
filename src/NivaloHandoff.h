@@ -37,6 +37,14 @@
 // with outcome and message as one record (complete()); the service applies the record while the
 // token is still the executor's active invocation. An early completion (made before the handler
 // returned PENDING) waits for that; one made by a handler that then returned a result is dropped.
+//
+// OTA phases (execution model, step 4) reach the sketch's OTA callback the same way, in order:
+// one callback per sketch pass, a phase before any invocation offered after it (runOffered() takes
+// nothing while a phase waits), under the same handler budget. STARTING is waited for: nothing is
+// downloaded until the callback has run (its outputs latched safe), while the service goes on
+// with its session and rechecks the job's deadline. RESTARTING is waited for a short while;
+// FAILED, which comes after the job has ended, is not. A phase the sketch runs late is still run,
+// in its place: a late safe latch is harmless.
 
 #include <stdint.h>
 
@@ -52,6 +60,21 @@ struct NivaloHandoffCompletion
     NivaloFunctionOutcome outcome;
     // The terminal ACK's message: 1-95 bytes of text, or empty for none.
     char message[NivaloV11::MaxAckMessageBytes + 1U];
+};
+
+// What the service does while it waits for an OTA phase (NivaloHandoff::handOffPhase()), inside the
+// executor's OTA step.
+class NivaloHandoffWait
+{
+public:
+    virtual ~NivaloHandoffWait() {}
+    // A fresh reading against the job's deadline (NivaloExecutor::deadlinePermits()).
+    virtual bool permitted() = 0;
+    // The service's own work between looks for phase, then a yield to the sketch's task. For
+    // STARTING: the watchdog, the session and answers to duplicates, as during a download. For
+    // RESTARTING: the watchdog only, so nothing (a reconnect) holds the restart.
+    virtual void service(NivaloOtaPhase phase) = 0;
+    virtual uint32_t nowMs() = 0;
 };
 
 // The one-shot timer that bounds a handler (on the board an esp_timer, whose callback runs on the
@@ -71,6 +94,9 @@ class NivaloHandoff
 {
 public:
     static const uint32_t HandlerBudgetMs = 30000U;
+    // How long a restart waits for the sketch to hear RESTARTING (its outputs are safe since
+    // STARTING either way).
+    static const uint32_t RestartingWaitMs = 2000U;
 
     NivaloHandoff() {}
     NivaloHandoff(const NivaloHandoff &) = delete;
@@ -98,6 +124,22 @@ public:
     // take an offer of the previous identity. True once nothing is offered or running; until then
     // the change waits for the running handler, which returns or hits its budget.
     bool readyForIdentityChange();
+    // Before an OTA job is claimed (NivaloExecutorPlatform::roomForOtaPhases()): the mailbox holds
+    // both of its phases, STARTING and the one that ends it. Only this task posts, so they stay
+    // reserved until the job reports them: no phase is ever dropped.
+    bool roomForOtaJob() const { return _phases.room(2U); }
+    // Inside the executor's OTA step (NivaloExecutorPlatform::otaPhase()): hands phase to the
+    // sketch's OTA callback, after any phase before it.
+    // - STARTING: true once the sketch has run it; until then wait.service() between looks. False,
+    //   at once, when wait.permitted() fails: the job can no longer be activated, so nothing may be
+    //   downloaded.
+    // - RESTARTING: waits up to RestartingWaitMs.
+    // - FAILED: not waited for (the job has ended, and wait.service() must not run).
+    // Room for every phase of a job was reserved before its claim (roomForOtaJob()).
+    bool handOffPhase(NivaloOtaPhase phase, NivaloHandoffWait &wait);
+    // Once, the first time the sketch called Nivalo.loop() from inside one of its callbacks (which
+    // did nothing): for a console line.
+    bool takeReentryNotice();
 
     // --- The timer's callback --------------------------------------------------------------------
     // True, once, when the invocation the sketch is running has been running for HandlerBudgetMs
@@ -106,9 +148,14 @@ public:
     bool handlerOverdue();
 
     // --- The sketch's task ------------------------------------------------------------------------
-    // Takes the offered invocation, if any, starts the handler timer, and runs its final check and,
-    // only when that passes, its handler; the timer stops when that returns. Never waits. True when
-    // it took one.
+    // Both do nothing (false) when called from inside a callback either of them runs (a handler or
+    // an OTA callback that calls Nivalo.loop()), so one callback never replaces another's budget.
+    // Runs the oldest OTA phase not yet run, if any, through callback (NULL: none registered),
+    // under the handler budget. Never waits. True when it ran one.
+    bool runPhase(void (*callback)(NivaloOtaPhase phase));
+    // Takes the offered invocation, if any and no OTA phase waits, starts the handler timer, and
+    // runs its final check and, only when that passes, its handler; the timer stops when that
+    // returns. Never waits. True when it took one.
     bool runOffered();
     // The invocation's token while its handler runs; 0 otherwise.
     uint32_t callToken() const { return _inCall ? _callToken : 0U; }
@@ -156,6 +203,20 @@ private:
     bool _inCall = false;
     bool _completionAdmitted = false;
     NivaloMailbox<NivaloHandoffCompletion, 2U> _completions;
+    // OTA phases for the sketch, numbered by the service from 1; the last number the sketch has run.
+    struct Phase
+    {
+        NivaloOtaPhase phase;
+        uint32_t number;
+    };
+    NivaloMailbox<Phase, 4U> _phases;
+    uint32_t _phasesNumbered = 0U;
+    std::atomic<uint32_t> _phaseDone{0U};
+    // The sketch's own: one of its callbacks is running. A nested Nivalo.loop() sets reentered,
+    // which the service reports once.
+    bool _inCallback = false;
+    std::atomic<bool> _reentered{false};
+    bool _reentryReported = false;
 };
 
 #endif

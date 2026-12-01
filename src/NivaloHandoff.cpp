@@ -119,6 +119,83 @@ bool NivaloHandoff::readyForIdentityChange()
     return _state.load(std::memory_order_acquire) == IDLE;
 }
 
+bool NivaloHandoff::handOffPhase(NivaloOtaPhase phase, NivaloHandoffWait &wait)
+{
+    _phasesNumbered++;
+    if (_phasesNumbered == 0U)
+    {
+        _phasesNumbered = 1U;
+    }
+    const Phase record = {phase, _phasesNumbered};
+    // Room for STARTING and the phase that ends its job was reserved before the claim
+    // (roomForOtaJob()); STARTING still goes in only with room for both, so its end always fits.
+    const uint32_t needed = phase == NIVALO_OTA_PHASE_STARTING ? 2U : 1U;
+    bool posted = _phases.room(needed) && _phases.post(record);
+    if (phase == NIVALO_OTA_PHASE_FAILED)
+    {
+        // Not waited for; it fits, as reserved.
+        return posted;
+    }
+    const uint32_t startedMs = wait.nowMs();
+    for (;;)
+    {
+        if (!posted)
+        {
+            posted = _phases.room(needed) && _phases.post(record);
+        }
+        if (posted && static_cast<int32_t>(_phaseDone.load(std::memory_order_acquire) - record.number) >= 0)
+        {
+            return true;
+        }
+        if (phase == NIVALO_OTA_PHASE_STARTING && !wait.permitted())
+        {
+            return false;
+        }
+        if (phase == NIVALO_OTA_PHASE_RESTARTING &&
+            static_cast<uint32_t>(wait.nowMs() - startedMs) >= RestartingWaitMs)
+        {
+            return false;
+        }
+        wait.service(phase);
+    }
+}
+
+bool NivaloHandoff::takeReentryNotice()
+{
+    if (_reentryReported || !_reentered.load(std::memory_order_relaxed))
+    {
+        return false;
+    }
+    _reentryReported = true;
+    return true;
+}
+
+bool NivaloHandoff::runPhase(void (*callback)(NivaloOtaPhase phase))
+{
+    if (_inCallback)
+    {
+        _reentered.store(true, std::memory_order_relaxed);
+        return false;
+    }
+    Phase record;
+    if (!_phases.take(record))
+    {
+        return false;
+    }
+    // Bounded like a handler; its own token, so it never matches an invocation's.
+    const uint32_t budgetToken = 0x80000000U | (record.number & 0x7FFFFFFFU);
+    armBudget(budgetToken);
+    if (callback != NULL)
+    {
+        _inCallback = true;
+        callback(record.phase);
+        _inCallback = false;
+    }
+    disarmBudget(budgetToken);
+    _phaseDone.store(record.number, std::memory_order_release);
+    return true;
+}
+
 bool NivaloHandoff::completionApplies(const NivaloHandoffCompletion &completion) const
 {
     return _executor != NULL && completion.token != 0U && completion.token == _executor->activeToken() &&
@@ -127,10 +204,23 @@ bool NivaloHandoff::completionApplies(const NivaloHandoffCompletion &completion)
 
 bool NivaloHandoff::runOffered()
 {
+    if (_inCallback)
+    {
+        _reentered.store(true, std::memory_order_relaxed);
+        return false;
+    }
     uint8_t expected = OFFERED;
     if (_executor == NULL ||
         !_state.compare_exchange_strong(expected, (uint8_t)TAKEN, std::memory_order_acquire, std::memory_order_relaxed))
     {
+        return false;
+    }
+    // Taken (acquire), every phase posted before this offer is visible. One that waits runs first,
+    // on a later pass: the offer is put back untouched. While it is TAKEN, the service cannot
+    // withdraw it, and nothing has started yet.
+    if (!_phases.empty())
+    {
+        _state.store(OFFERED, std::memory_order_release);
         return false;
     }
     Returned returned;
@@ -141,7 +231,9 @@ bool NivaloHandoff::runOffered()
         _callToken = token;
         _completionAdmitted = false;
         _inCall = true;
+        _inCallback = true;
         returned.outcome = _executor->invokeOffered();
+        _inCallback = false;
         _inCall = false;
         returned.invoked = true;
         // A result is final: a later completion is refused, and one made during the call is dropped.
