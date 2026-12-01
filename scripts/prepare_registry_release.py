@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -279,16 +280,22 @@ def stage_marker(package: str) -> bytes:
     return f"nivalo registry stage v1: {package}\n".encode("ascii")
 
 
+def is_link(path: Path) -> bool:
+    """A symlink, or on Windows a directory junction (which `is_symlink()` doesn't report)."""
+
+    return path.is_symlink() or os.path.isjunction(path)
+
+
 def ensure_replaceable(destination: Path, package: str) -> None:
     """Only a real directory this script staged for the same package is ever replaced or removed."""
 
-    if not destination.is_symlink() and not destination.exists():
+    if not is_link(destination) and not destination.exists():
         return
     marker = destination / STAGE_MARKER
     if (
-        destination.is_symlink()
+        is_link(destination)
         or not destination.is_dir()
-        or marker.is_symlink()
+        or is_link(marker)
         or not marker.is_file()
         or marker.read_bytes() != stage_marker(package)
     ):
@@ -307,8 +314,8 @@ def stage_package(
 
     if package == "device" and dap_owner is None:
         raise ValueError("--dap-owner is required when staging the device package")
-    if output.is_symlink():
-        raise ValueError(f"the stage output {output} is a symlink: name a real directory")
+    if is_link(output):
+        raise ValueError(f"the stage output {output} is a symlink or junction: name a real directory")
     destination = output / package
     ensure_replaceable(destination, package)
     output.mkdir(parents=True, exist_ok=True)
@@ -411,8 +418,9 @@ def main() -> None:
     head = git("rev-parse", "HEAD")
     if args.release_commit != head:
         parser.error(f"--release-commit must be this checkout's HEAD ({head})")
+    # Absolute, but not resolved: resolving would follow a linked --output before stage_package can refuse it.
     stage = stage_package(
-        args.package, args.tag, args.output.resolve(), args.release_commit, dap_owner=args.dap_owner
+        args.package, args.tag, Path(os.path.abspath(args.output)), args.release_commit, dap_owner=args.dap_owner
     )
     print(stage)
 

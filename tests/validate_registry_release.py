@@ -183,6 +183,13 @@ def main() -> None:
         else:
             assert "symlink" in stage_fails("device", device_identity["tag"], linked_output, "nivalo-ci", ValueError)
             assert "is not a" in stage_fails("device", device_identity["tag"], linked_destination, "nivalo-ci", ValueError)
+            # The command line refuses a linked --output too: it must not resolve the link first.
+            cli = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/prepare_registry_release.py"), "--package", "dap",
+                 "--tag", dap_identity["tag"], "--release-commit", RELEASE_COMMIT, "--output", str(linked_output)],
+                capture_output=True, text=True,
+            )
+            assert cli.returncode != 0 and "symlink" in cli.stderr, cli.stderr
             assert sorted(path.name for path in real.iterdir()) == ["keep.txt"]
             assert snapshot(device) == before["device"]
             assert_no_temporaries(linked_destination)
@@ -190,6 +197,21 @@ def main() -> None:
             for link in (linked_output, linked_destination / "device"):
                 if link.is_symlink():
                     link.unlink()
+
+        # On Windows a directory junction isn't a symlink to Path.is_symlink(); it is refused the same way.
+        if os.name == "nt":
+            junction_output = output / "junction-destination"
+            junction_output.mkdir()
+            junction = junction_output / "device"
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(junction), str(device)], check=True, capture_output=True)
+            try:
+                assert "is not a" in stage_fails("device", device_identity["tag"], junction_output, "nivalo-ci", ValueError)
+                assert os.path.isjunction(junction)
+                assert snapshot(device) == before["device"]
+                assert_no_temporaries(junction_output)
+            finally:
+                if os.path.isjunction(junction):
+                    os.rmdir(junction)  # removes the junction only, never its target
 
         assert (device / "LICENSE").is_file()
         assert (device / "src/NivaloDevice.h").is_file()
