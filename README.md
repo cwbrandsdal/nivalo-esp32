@@ -1324,10 +1324,15 @@ before). The changes to the previous code are the slot selection and the
 commit refusal above (issue #44), which the host test checks against the
 previous version without its slots.
 
-**Known limitations, unchanged:** an erased or ordinarily claimed board still
-prints Arduino `Preferences` errors such as `nvs_get_str len fail: cliStage
-NOT_FOUND` for optional keys that are not there (issue #45 tracks quieting them
-without changing any outcome).
+**Quiet reads (#45):** an erased or ordinarily claimed board no longer prints
+`nvs_get_str len fail: cliStage NOT_FOUND` and the like for optional keys that
+are not there (the USB stage, the selector, a slot, the setup code). The store
+reads them through `NivaloQuietPreferences`: the same `nvs_get_str()` calls as
+Arduino's `Preferences::getString()`, in the same order on its own handle, with
+the same result and fallback for every error, and only the line for a missing
+key left out. Every other read failure is still logged. The host test holds
+the calls and outcomes to the previous version's, and its logged errors to the
+previous version's less those lines.
 
 ## MQTT session (protocol v1.1)
 

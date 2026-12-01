@@ -128,14 +128,14 @@ bool NivaloProvisioningStore::load(NivaloRuntimeCredentials &credentials)
         _console->line(NIVALO_LOG_ERROR, "storage: the saved credentials (%s) could not be parsed, so this start has none",
                        _core._loadedSlot);
     // Each line fits one console line (126 bytes with its prefix).
-    else if (_core._unusedSlots == NivaloProvisioningStoreCore<Preferences>::SELECTOR_MISSING)
+    else if (_core._unusedSlots == NivaloProvisioningStoreCore<NivaloPreferences>::SELECTOR_MISSING)
         _console->line(NIVALO_LOG_ERROR,
                        "storage: saved credentials unused: slot selector missing or unreadable; claim again or provision "
                        "over USB");
-    else if (_core._unusedSlots == NivaloProvisioningStoreCore<Preferences>::SELECTOR_INVALID)
+    else if (_core._unusedSlots == NivaloProvisioningStoreCore<NivaloPreferences>::SELECTOR_INVALID)
         _console->line(NIVALO_LOG_ERROR,
                        "storage: saved credentials unused: slot selector is not A or B; claim again or provision over USB");
-    else if (_core._unusedSlots == NivaloProvisioningStoreCore<Preferences>::SELECTED_SLOT_MISSING)
+    else if (_core._unusedSlots == NivaloProvisioningStoreCore<NivaloPreferences>::SELECTED_SLOT_MISSING)
         _console->line(NIVALO_LOG_ERROR,
                        "storage: no credentials: selected %s is missing or unreadable; claim again or provision over USB",
                        _core._loadedSlot);
@@ -1084,7 +1084,7 @@ bool NivaloProvisioning::loadSetupCode(char code[17], const char **problem)
     // main's read (NivaloProvisioningStoreCore.h). Absent, unreadable and invalid look the same
     // to it (all mean no setup code), so the console says so.
     *problem = "no valid setup code could be read (none is stored yet, or it is unreadable or invalid)";
-    return nivaloLoadSetupCode<Preferences>(code);
+    return nivaloLoadSetupCode<NivaloPreferences>(code);
 }
 
 bool NivaloProvisioning::handleCliSetupCode(JsonObject root)
@@ -1096,7 +1096,7 @@ bool NivaloProvisioning::handleCliSetupCode(JsonObject root)
     const String expectedHardwareId = root["expectedHardwareId"].as<String>();
     const char *code = root["setupCode"].as<const char *>();
     if (expectedHardwareId != hardwareId() || !NivaloCliProvisioningPolicy::isSetupCode(code, strlen(code))) return false;
-    Preferences factory;
+    NivaloPreferences factory;
     if (!factory.begin("nivalo-fact", false)) return false;
     char stored[17] = {0};
     const bool written = factory.putString("setupCode", code) == 16U &&

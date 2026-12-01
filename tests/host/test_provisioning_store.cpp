@@ -32,6 +32,7 @@
 #include "NivaloManualProvision.h"
 #include "NivaloProvisioningBoot.h"
 #include "NivaloProvisioningStoreCore.h"
+#include "NivaloQuietPreferences.h"
 #include "NivaloUrlHost.h"
 #include "main_15a7fbd_provisioning.h"
 #include "preferences_model.h"
@@ -56,7 +57,14 @@ const char NewId[] = "33333333-3333-4333-8333-333333333333";
 const char ClaimUrl[] = "https://iot-api.nivalo.io/v1/device-claims/exchange";
 const char OtherClaimUrl[] = "https://iot-api-staging.nivalo.io/v1/device-claims/exchange";
 
-typedef NivaloProvisioningStoreCore<PreferencesModel> Store;
+// The device's store reads through NivaloQuietPreferences (#45), over the model main's copy reads through.
+struct ModelTraits
+{
+    static String copy(const char *text) { return PreferencesModel::copy(text); }
+    static void readFailed(const char *, const char *, esp_err_t) { PreferencesModel::errors()++; }
+};
+typedef NivaloQuietPreferences<PreferencesModel, ModelTraits> QuietPreferences;
+typedef NivaloProvisioningStoreCore<QuietPreferences> Store;
 
 FakeNvs &nvs() { return FakeNvs::instance(); }
 
@@ -160,6 +168,7 @@ struct Outcome
     std::map<std::string, std::string> storage;
     std::vector<std::string> calls;
     int errors = 0;
+    int notFound = 0;
     // The device's reason for using no saved slot (Store::UnusedSlots), after begin().
     int unused = -1;
     // NVS as begin() left it, before the USB provisioning.
@@ -191,6 +200,7 @@ void prepare(const State &state)
     nvs().writes.clear();
     nvs().calls.clear();
     PreferencesModel::errors() = 0;
+    PreferencesModel::notFound() = 0;
 }
 
 std::map<std::string, std::string> snapshot()
@@ -212,6 +222,7 @@ void finish(Outcome &outcome)
     outcome.storage = snapshot();
     outcome.calls = nvs().calls;
     outcome.errors = PreferencesModel::errors();
+    outcome.notFound = PreferencesModel::notFound();
 }
 
 std::string errorOf(const std::string &mainError)
@@ -571,6 +582,7 @@ void sameAsMain()
     std::set<int> starts;
     size_t untrusted = 0U;
     size_t unreadable = 0U;
+    size_t quieted = 0U;
     for (size_t index = 0U; index < sizeof(states) / sizeof(states[0]); ++index)
     {
         const State &state = states[index];
@@ -629,11 +641,16 @@ void sameAsMain()
                 name + ": USB provisioning differs");
         require(actual.committed == expected.committed, name + ": commit result differs");
         require(actual.calls == expected.calls, name + ": NVS calls differ (a read repeated, skipped or added)");
-        require(actual.errors == expected.errors, name + ": logged errors differ");
+        // The same errors as main's, but for the lines of a key that isn't there (#45).
+        require(actual.notFound == 0 && actual.errors == expected.errors - expected.notFound,
+                name + ": logged errors differ (other than main's NOT_FOUND lines)");
+        if (expected.notFound > 0) ++quieted;
         require(actual.storage == expected.storage, name + ": NVS differs afterwards");
     }
     // Every way begin() can go is among them, and every selector this start can't trust.
     require(starts.size() == 9U, "a boot path is never reached");
+    // Main logs a NOT_FOUND line on most of them (#45): an erased board's, a claimed board's.
+    require(quieted >= 10U, "few boards had main's NOT_FOUND lines to quiet");
     require(unreadable >= 15U, "the boards with a record that can't be read are not all among them");
     require(untrusted >= 20U, "the boards without a trusted selector are not all among them");
 }
@@ -667,6 +684,7 @@ void setupCodeSameAsMain()
         const std::string name = std::string("setup code, ") + item.name;
         bool results[2] = {false, false};
         int errors[2] = {0, 0};
+        int notFound[2] = {0, 0};
         std::string codes[2];
         std::vector<std::string> calls[2];
         for (int side = 0; side < 2; ++side)
@@ -684,6 +702,7 @@ void setupCodeSameAsMain()
             if (item.readFails) nvs().unreadable.insert("nivalo-fact/setupCode");
             nvs().calls.clear();
             PreferencesModel::errors() = 0;
+    PreferencesModel::notFound() = 0;
             char code[17];
             memset(code, '#', sizeof(code));
             if (side == 0)
@@ -692,13 +711,15 @@ void setupCodeSameAsMain()
                 results[side] = provisioning.loadSetupCode(code);
             }
             else
-                results[side] = nivaloLoadSetupCode<PreferencesModel>(code);
+                results[side] = nivaloLoadSetupCode<QuietPreferences>(code);
             codes[side] = std::string(code, sizeof(code));
             calls[side] = nvs().calls;
-            errors[side] = PreferencesModel::errors();
+            errors[side] = PreferencesModel::errors() - (side == 0 ? PreferencesModel::notFound() : 0);
+            notFound[side] = PreferencesModel::notFound();
         }
         require(results[0] == results[1] && codes[0] == codes[1], name + ": differs from main");
-        require(calls[0] == calls[1] && errors[0] == errors[1], name + ": NVS calls or errors differ from main");
+        // The same calls and errors as main's, but for its line about a key that isn't there (#45).
+        require(calls[0] == calls[1] && errors[0] == errors[1] && notFound[1] == 0, name + ": NVS calls or errors differ from main");
     }
 }
 

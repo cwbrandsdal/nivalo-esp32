@@ -20,6 +20,28 @@ public:
         static int count = 0;
         return count;
     }
+    // The error lines for a key that isn't there (ESP_ERR_NVS_NOT_FOUND), among errors(): the ones
+    // NivaloQuietPreferences doesn't write (#45).
+    static int &notFound()
+    {
+        static int count = 0;
+        return count;
+    }
+    // The String a read returns, as on the device, where its allocation can fail after a good read:
+    // an empty, invalid String (copiesBeforeFailure()).
+    static String copy(const char *text)
+    {
+        int &remaining = copiesBeforeFailure();
+        if (remaining == 0)
+        {
+            remaining = -1;
+            String lost;
+            lost.invalidate();
+            return lost;
+        }
+        if (remaining > 0) --remaining;
+        return String(text);
+    }
 
     ~PreferencesModel() { end(); }
     bool begin(const char *name, bool readOnly = false, const char *partition = NULL)
@@ -62,9 +84,11 @@ public:
     {
         size_t len = 0U;
         if (!_started || !key) return String(defaultValue);
-        if (nvs_get_str(_handle, key, NULL, &len) != ESP_OK)
+        const esp_err_t lookup = nvs_get_str(_handle, key, NULL, &len);
+        if (lookup != ESP_OK)
         {
             errors()++;
+            if (lookup == ESP_ERR_NVS_NOT_FOUND) notFound()++;
             return String(defaultValue);
         }
         std::vector<char> buf(len > 0U ? len : 1U, '\0');
@@ -74,16 +98,7 @@ public:
             return String(defaultValue);
         }
         // As on the device, a copy that cannot be allocated after a good read: an empty, invalid String.
-        int &remaining = copiesBeforeFailure();
-        if (remaining == 0)
-        {
-            remaining = -1;
-            String lost;
-            lost.invalidate();
-            return lost;
-        }
-        if (remaining > 0) --remaining;
-        return String(buf.data());
+        return copy(buf.data());
     }
     // Tests make a later getString() copy fail: copiesBeforeFailure() successful reads first, then one
     // whose copy fails; -1 never fails.
@@ -96,9 +111,11 @@ public:
     {
         size_t len = 0U;
         if (!_started || !key || !value) return 0U;
-        if (nvs_get_str(_handle, key, NULL, &len) != ESP_OK)
+        const esp_err_t lookup = nvs_get_str(_handle, key, NULL, &len);
+        if (lookup != ESP_OK)
         {
             errors()++;
+            if (lookup == ESP_ERR_NVS_NOT_FOUND) notFound()++;
             return 0U;
         }
         if (len > maxLen)
@@ -130,10 +147,13 @@ public:
     }
     size_t putString(const char *key, const String value) { return putString(key, value.c_str()); }
 
-private:
+protected:
+    // Arduino's names, which NivaloQuietPreferences reads.
     nvs_handle_t _handle = 0;
-    std::string _space;
     bool _started = false;
+
+private:
+    std::string _space;
     bool _readOnly = false;
 };
 
