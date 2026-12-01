@@ -11,11 +11,14 @@
 // step begin() adds to main's decision: a pending claim made for another claim service (another
 // environment's image was flashed over USB) or by older firmware is discarded, never sent.
 //
-// One deliberate difference (issue #44): when begin() reads the saved credentials and the selector
-// is not A or B (missing, which is how NVS reads an entry it erased after a failed CRC check,
-// unreadable, or another value), main used slot A; the device uses neither slot. On those boards
-// the device must start exactly as main does on the same board without its slots, log no more NVS
-// errors, report why, and from the USB provisioning on behave as main: the same commits and bytes.
+// Deliberate differences (issue #44): when the selector is not A or B (missing, which is how NVS
+// reads an entry it erased after a failed CRC check, unreadable, or another value), main used slot
+// A; the device uses neither slot. On those boards the device must start exactly as main does on
+// the same board without its slots, log no more NVS errors, report why, and write at boot exactly
+// what main writes there, the saved slots and selector left as they were. Later steps may differ
+// (main may have prepared the protocol state for slot A's identity), and a commit that succeeds
+// leaves a selector. And commit() writes no slot when the selector is there but can't be read
+// (commitWithAnUnreadableSelector()).
 
 #include <nvs.h>
 
@@ -152,6 +155,8 @@ struct Outcome
     int errors = 0;
     // The device's reason for using no saved slot (Store::UnusedSlots), after begin().
     int unused = -1;
+    // NVS as begin() left it, before the USB provisioning.
+    std::map<std::string, std::string> afterBoot;
 };
 
 void prepare(const State &state)
@@ -181,16 +186,23 @@ void prepare(const State &state)
     PreferencesModel::errors() = 0;
 }
 
-void finish(Outcome &outcome)
+std::map<std::string, std::string> snapshot()
 {
+    std::map<std::string, std::string> storage;
     for (std::map<std::string, FakeNvs::Entry>::const_iterator entry = nvs().entries.begin(); entry != nvs().entries.end();
          ++entry)
     {
         std::string value = entry->second.isBlob ? "blob:" : entry->second.isText ? "text:" : "u32:";
         value += std::to_string(entry->second.number) + ":";
         value.append(entry->second.bytes.begin(), entry->second.bytes.end());
-        outcome.storage[entry->first] = value;
+        storage[entry->first] = value;
     }
+    return storage;
+}
+
+void finish(Outcome &outcome)
+{
+    outcome.storage = snapshot();
     outcome.calls = nvs().calls;
     outcome.errors = PreferencesModel::errors();
 }
@@ -221,6 +233,7 @@ Outcome runMain(const State &state)
         outcome.attempt = main_15a7fbd::serializePending(provisioning._claimAttempt).c_str();
         outcome.claimCode = provisioning._pendingClaimCode.c_str();
         outcome.pendingWifi = std::string(provisioning._pending.wifiSsid.c_str()) + "/" + provisioning._pending.wifiPassword.c_str();
+        outcome.afterBoot = snapshot();
         outcome.provisioned = provisioning.finishCliProvisioning(
             credentials<main_15a7fbd::NivaloRuntimeCredentials>(Id, "usb-wifi", 'p'), true);
         outcome.provisionedCredentials = main_15a7fbd::serializeCredentials(provisioning._credentials).c_str();
@@ -248,6 +261,7 @@ Outcome runDevice(const State &state)
         const NivaloProvisioningBoot::Start start = NivaloProvisioningBoot::decide(operations);
         outcome.start = start;
         outcome.unused = store._unusedSlots;
+        outcome.afterBoot = snapshot();
         // What NivaloProvisioning::begin() does on each start.
         outcome.started = true;
         switch (start)
@@ -303,14 +317,9 @@ bool failsAt(const State &state, const char *where)
            (state.readFails != NULL && std::string(state.readFails) == where);
 }
 
-// begin() reads the saved credentials with a selector that is not A or B: no USB stage it finishes
-// instead (one that parses and reads), and a selector missing, unreadable or another value.
+// The selector doesn't read as A or B: missing, unreadable or another value.
 bool selectorUntrusted(const State &state)
 {
-    NivaloRuntimeCredentials staged;
-    const bool stageUsed = state.stage != NULL && !failsAt(state, "nivalo-prov/cliStage") &&
-                           NivaloCredentialRecords::parseCredentials(state.stage, staged);
-    if (stageUsed) return false;
     const bool trusted = state.active != NULL && (std::string(state.active) == "A" || std::string(state.active) == "B") &&
                          !failsAt(state, "nivalo-prov/active");
     return !trusted;
@@ -325,6 +334,32 @@ State withoutSlots(const State &state)
     if (isSlot(bare.lookupFails)) bare.lookupFails = NULL;
     if (isSlot(bare.readFails)) bare.readFails = NULL;
     return bare;
+}
+
+// What the device's boot may leave: what main's boot leaves on the bare board, with the saved slots
+// back as they were (unless that boot wrote one, finishing a USB stage).
+std::map<std::string, std::string> bootStorage(const State &state, const Outcome &bare)
+{
+    std::map<std::string, std::string> expected = bare.afterBoot;
+    const char *slots[] = {state.slotA, state.slotB};
+    const char *keys[] = {"nivalo-prov/slotA", "nivalo-prov/slotB"};
+    for (size_t index = 0U; index < 2U; ++index)
+    {
+        if (slots[index] == NULL || expected.count(keys[index]) > 0U) continue;
+        std::string value = "text:0:";
+        value += slots[index];
+        value.push_back('\0');
+        expected[keys[index]] = value;
+    }
+    return expected;
+}
+
+// The selector a commit left, or 0.
+char selectorAfter(const Outcome &outcome)
+{
+    const std::map<std::string, std::string>::const_iterator found = outcome.storage.find("nivalo-prov/active");
+    if (found == outcome.storage.end() || found->second.compare(0U, 7U, "text:0:") != 0 || found->second.size() < 8U) return 0;
+    return found->second[7];
 }
 
 // Why the device uses no saved slot on this board, as it reports it.
@@ -408,6 +443,8 @@ void sameAsMain()
         {"no selector, slot B damaged", NULL, O, "not json", NULL, NULL, STATE_OF_OLD_ID, NULL, NULL, NULL},
         {"no selector, slot B lookup fails", NULL, NULL, I, NULL, NULL, STATE_OF_ID, "nivalo-prov/slotB", NULL, NULL},
         {"selector C, another claim pending", "C", O, I, PN, NULL, STATE_OF_ID, NULL, NULL, NULL},
+        {"no selector, slot A matches the pending claim, no protocol state", NULL, I, NULL, PI, NULL, NO_STATE, NULL, NULL,
+         NULL},
         {"USB stage to finish", "B", O, I, T, R, STATE_OF_ID, NULL, NULL, NULL},
         {"USB stage to finish, pending claim to supersede", "B", O, I, PI, R, STATE_OF_ID, NULL, NULL, NULL},
         {"USB stage to finish, no protocol state", "B", O, I, T, R, NO_STATE, NULL, NULL, NULL},
@@ -464,14 +501,12 @@ void sameAsMain()
             require(actual.attempt == bare.attempt && actual.claimCode == bare.claimCode && actual.pendingWifi == bare.pendingWifi,
                     name + ": pending claim in memory differs from main's without saved slots");
             require(actual.errors <= expected.errors, name + ": more NVS errors logged than main");
-            // From the USB provisioning on, as main: the same commits and the same bytes left. A
-            // provisioning that fails leaves the credentials begin() had: none.
-            require(actual.provisioned == expected.provisioned &&
-                        actual.provisionedCredentials ==
-                            (expected.provisioned ? expected.provisionedCredentials : actual.credentials),
-                    name + ": USB provisioning differs");
-            require(actual.committed == expected.committed, name + ": commit result differs");
-            require(actual.storage == expected.storage, name + ": NVS differs afterwards");
+            // The boot writes what main's boot writes on the bare board, and leaves the saved slots
+            // and the selector as they were.
+            require(actual.afterBoot == bootStorage(state, bare), name + ": the boot wrote something main wouldn't");
+            // A commit that succeeds leaves a selector a later start trusts.
+            if (actual.committed)
+                require(selectorAfter(actual) == 'A' || selectorAfter(actual) == 'B', name + ": a commit left no selector");
             continue;
         }
         require(actual.started == expected.started && actual.error == expected.error,
@@ -999,9 +1034,47 @@ void foreignCliStage()
             "the undiscarded stage is not left as it was");
 }
 
+// Issue #44: with the selector there but unreadable when a commit reads it, commit() writes no
+// slot (main's default A would overwrite the live slot B) and says why; a missing one is main's A.
+void commitWithAnUnreadableSelector()
+{
+    const std::string old = text(credentials<NivaloRuntimeCredentials>(OldId, "office", 'o'));
+    const std::string live = text(credentials<NivaloRuntimeCredentials>(Id, "office", 'p'));
+    const NivaloRuntimeCredentials replacement = credentials<NivaloRuntimeCredentials>(NewId, "later", 'n');
+    const char *failures[] = {"lookup", "data read"};
+    for (size_t failure = 0U; failure < 2U; ++failure)
+    {
+        const State state = {"commit", "B", old.c_str(), live.c_str(), Tombstone, NULL, STATE_OF_ID, NULL, NULL, NULL};
+        prepare(state);
+        Store store;
+        require(store.begin(true), "the store did not open");
+        NivaloRuntimeCredentials loaded;
+        require(store.load(loaded) && text(loaded) == live, "slot B is not the one loaded");
+        const std::map<std::string, std::string> before = snapshot();
+        if (failure == 0U)
+            nvs().lookupErrors["nivalo-prov/active"] = ESP_FAIL;
+        else
+            nvs().unreadable.insert("nivalo-prov/active");
+        require(!store.commit(replacement), std::string(failures[failure]) + ": a commit with an unreadable selector succeeded");
+        require(store._commitSelectorUnreadable, std::string(failures[failure]) + ": the refusal is not reported");
+        require(snapshot() == before, std::string(failures[failure]) + ": a commit with an unreadable selector wrote something");
+    }
+
+    // A missing selector (fresh, erased) is main's A: the commit writes slot B and the selector.
+    const State fresh = {"fresh", NULL, NULL, NULL, NULL, NULL, NO_STATE, NULL, NULL, NULL};
+    prepare(fresh);
+    Store store;
+    require(store.begin(true), "the store did not open");
+    require(store.commit(replacement) && !store._commitSelectorUnreadable, "a fresh board's first commit failed");
+    NivaloRuntimeCredentials committed;
+    require(store.load(committed) && text(committed) == text(replacement) && std::string(store._loadedSlot) == "slotB",
+            "a fresh board's first commit is not slot B");
+}
+
 int main()
 {
     sameAsMain();
+    commitWithAnUnreadableSelector();
     foreignCliStage();
     setupCodeSameAsMain();
     consoleUrls();

@@ -126,21 +126,26 @@ bool NivaloProvisioningStore::load(NivaloRuntimeCredentials &credentials)
     if (_core._loadedUnparsed)
         _console->line(NIVALO_LOG_ERROR, "storage: the saved credentials (%s) could not be parsed, so this start has none",
                        _core._loadedSlot);
-    else if (_core._unusedSlots == NivaloProvisioningStoreCore<Preferences>::SELECTOR_MISSING ||
-             _core._unusedSlots == NivaloProvisioningStoreCore<Preferences>::SELECTOR_INVALID)
+    // Each line fits one console line (126 bytes with its prefix).
+    else if (_core._unusedSlots == NivaloProvisioningStoreCore<Preferences>::SELECTOR_MISSING)
         _console->line(NIVALO_LOG_ERROR,
-                       "storage: credentials are saved, but the selector that names the current slot %s, so neither "
-                       "slot can be proven current and this start uses none; claim the board again or provision it "
-                       "over USB to replace them",
-                       _core._unusedSlots == NivaloProvisioningStoreCore<Preferences>::SELECTOR_MISSING
-                           ? "is missing or unreadable"
-                           : "is neither A nor B");
+                       "storage: saved credentials unused: slot selector missing or unreadable; claim again or provision "
+                       "over USB");
+    else if (_core._unusedSlots == NivaloProvisioningStoreCore<Preferences>::SELECTOR_INVALID)
+        _console->line(NIVALO_LOG_ERROR,
+                       "storage: saved credentials unused: slot selector is not A or B; claim again or provision over USB");
     else if (_core._unusedSlots == NivaloProvisioningStoreCore<Preferences>::SELECTED_SLOT_MISSING)
         _console->line(NIVALO_LOG_ERROR,
-                       "storage: the selector names %s, which is missing or unreadable; the other slot can't be proven "
-                       "current, so this start has no credentials; claim the board again or provision it over USB",
+                       "storage: no credentials: selected %s is missing or unreadable; claim again or provision over USB",
                        _core._loadedSlot);
     return loaded;
+}
+bool NivaloProvisioningStore::commit(const NivaloRuntimeCredentials &credentials)
+{
+    const bool committed = _core.commit(credentials);
+    if (_core._commitSelectorUnreadable && _console != NULL)
+        _console->line(NIVALO_LOG_ERROR, "storage: slot selector unreadable, so the new credentials were not written");
+    return committed;
 }
 bool NivaloProvisioningStore::loadCliStaged(NivaloRuntimeCredentials &credentials)
 {

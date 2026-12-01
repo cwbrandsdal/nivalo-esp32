@@ -5,8 +5,9 @@
 // provisioning recovery run on it: the code of nivalo-esp32 main at 15a7fbd, as templates over the
 // Preferences type. The device instantiates them with Arduino Preferences; the host tests
 // instantiate the same code with a model of it and compare it, NVS call for NVS call, with a copy
-// of main (tests/host/main_15a7fbd_provisioning.h). One deliberate change (issue #44): load() uses
-// a saved slot only when the selector names it, never slot A by default (see load()).
+// of main (tests/host/main_15a7fbd_provisioning.h). Deliberate changes (issue #44): load() uses a
+// saved slot only when the selector names it, never slot A by default, and commit() writes no slot
+// when the selector is there but can't be read (see both).
 
 #include <new>
 #include <nvs.h>
@@ -29,6 +30,9 @@
 #include "NivaloSessionEnvironment.h"
 
 static const char NivaloCliStageTombstone[] = "superseded";
+// The default commit() reads the selector with: never a stored selector (commit() writes only A or
+// B), so getting it back means the read returned nothing.
+static const char NivaloSelectorUnread[] = "<unread>";
 static const char NivaloPendingClaimTombstone[] = "superseded";
 // The device's pending claim key. Firmware before it used "pending" and never reads this one, so it
 // cannot resend an attempt made for another environment after a downgrade.
@@ -134,6 +138,8 @@ public:
     bool _loadedUnparsed = false;
     UnusedSlots _unusedSlots = SLOTS_USED_OR_NONE_SAVED;
     bool _cliStageUnparsed = false;
+    // The last commit() wrote nothing because the selector is there but couldn't be read.
+    bool _commitSelectorUnreadable = false;
 
     // The selector is the commit point: commit() switches it only once the new slot reads back, so
     // the slot it names is the current one, and only that slot is used. Without a selector this
@@ -164,10 +170,26 @@ public:
         if (value.length() == 0U) _unusedSlots = SELECTED_SLOT_MISSING;
         return loaded;
     }
+    // main's commit: the slot the selector doesn't name is written and read back, then the selector
+    // switches to it. One change: a selector that is there but can't be read may name either slot,
+    // so writing "the other one" could overwrite the live credentials, and a reset before the
+    // selector write would leave the replacement looking committed. Then nothing is written and the
+    // commit fails. A missing selector (a fresh or erased board, or an entry NVS erased after a failed
+    // CRC check) is main's A, as before.
     bool commit(const NivaloRuntimeCredentials &credentials)
     {
+        _commitSelectorUnreadable = false;
         if (!_opened || !credentials.valid()) return false;
-        String current = _preferences.getString("active", "A");
+        String current = _preferences.getString("active", NivaloSelectorUnread);
+        if (current == NivaloSelectorUnread)
+        {
+            if (nivaloNvsStringPresent("nivalo-prov", "active") != NIVALO_STORE_MISSING)
+            {
+                _commitSelectorUnreadable = true;
+                return false;
+            }
+            current = "A";
+        }
         const char *next = current == "A" ? "B" : "A";
         const char *key = next[0] == 'B' ? "slotB" : "slotA";
         String encoded = NivaloCredentialRecords::serializeCredentials(credentials);

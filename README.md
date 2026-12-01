@@ -779,7 +779,10 @@ one without credentials (a pending claim continues, otherwise setup opens)
 rather than connecting with credentials that may be stale, and the console says
 so once. Nothing is erased: a claim or a USB provision commits again and writes
 a selector. A selected slot that is missing, unreadable or damaged also means
-no credentials, and the other slot isn't used either.
+no credentials, and the other slot isn't used either. A commit writes no slot
+when the selector is there but can't be read: it could name either slot, so
+writing "the other one" could overwrite the live credentials. The commit fails,
+and the console says why.
 The pending attempt is read with the native NVS API: only "not found" counts as
 no attempt. A pending record that cannot be read is never taken as absent or
 cleared; the unit runs only if its active identity's protocol state already
@@ -1168,9 +1171,9 @@ through a copy of the previous version and compares every NVS call. The
 console only reports from values already read: a selected slot whose text is
 damaged ("this start has none") or that is missing, saved credentials no
 selector names, and a damaged USB provisioning stage (ignored and kept, as
-before). The one change to the previous code is the slot selection above (issue
-#44), which the host test checks against the previous version without its
-slots.
+before). The changes to the previous code are the slot selection and the
+commit refusal above (issue #44), which the host test checks against the
+previous version without its slots.
 
 **Known limitations, unchanged:** an erased or ordinarily claimed board still
 prints Arduino `Preferences` errors such as `nvs_get_str len fail: cliStage
@@ -1710,9 +1713,10 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   unreadable, write failures): the same NVS calls in the same order, the same
   results, logged errors and bytes. Where the selector doesn't read as `A` or
   `B`, no slot is used: the start is the previous version's on the same board
-  without its slots, with no more NVS errors, the reason reported, and the same
-  commits and bytes from the USB provisioning on; also console URLs reduced to
-  their host and
+  without its slots, with no more NVS errors, the reason reported, and the boot
+  writing what the previous version writes there, the saved slots and selector
+  left as they were; a commit with a selector that can't be read writes nothing;
+  also console URLs reduced to their host and
   MQTT hosts that are URLs refused; and, on the device's versioned pending key,
   that a pending claim made for another claim service (another environment,
   another port) or recorded without one (older firmware's `pending` key) is
