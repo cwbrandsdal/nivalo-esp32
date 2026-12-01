@@ -88,8 +88,8 @@ public:
     bool selectorUnreadable() const { return _core._selectorUnreadable; }
     // After clear(): every record reads as absent (#82).
     bool erased() const { return _core.erased(); }
-    // A start would read the store cleanly now (#82).
-    bool readsCleanly() { return _core.readsCleanly(); }
+    // The readability gate (#82): the first claim record there but unreadable, or NULL.
+    const char *unreadableClaimRecord() const { return _core.unreadableClaimRecord(); }
     // The pending claim attempt, which is also the recovery marker of a claim commit: OK, MISSING
     // (never written, or superseded), CORRUPT or UNREADABLE (a failed read is never absence).
     NivaloStoreRead loadPending(NivaloPendingClaimAttempt &attempt) { return _core.loadPending(attempt); }

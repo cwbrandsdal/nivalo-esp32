@@ -261,12 +261,31 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
     // A saved session of another environment is never used: not connected to, and its claim
     // receipt never acknowledged.
     const NivaloProvisioningBoot::Start start = admitStoredSession(admitted);
+    if (NivaloProvisioningBoot::holdsClaimGuard(start))
+    {
+        // #82: a claim record may hold or name a committed claim. Nothing claims, provisions or opens
+        // setup until every record reads.
+        const char *record = _store.unreadableClaimRecord();
+        char why[176];
+        snprintf(why, sizeof(why), "The claim record %s can't be read, so the board may be claimed; it waits for the "
+                 "storage to read again (no claim, no setup)", record == NULL ? "(read failed once)" : record);
+        engageClaimGuard(NivaloClaimGuard::RECORD_UNREADABLE, why);
+        return false;
+    }
     switch (start)
     {
     case NivaloProvisioningBoot::PENDING_DISCARD_FAILED:
         setError("Pending claim for another environment could not be discarded; restart the board");
         return false;
     case NivaloProvisioningBoot::USB_RECOVERY_FAILED:
+        // Its commit may have switched the selector: hold the board like an unconfirmed claim (#82).
+        if (_store.commitFault() != NULL)
+        {
+            engageClaimGuard(NivaloClaimGuard::COMMIT_UNCONFIRMED,
+                             "Interrupted USB provisioning may be committed, but its credentials can't be confirmed in "
+                             "storage; the board waits for the storage to read again (no claim, no setup)");
+            return false;
+        }
         setError("Interrupted CLI provisioning recovery failed; restart the board");
         return false;
     case NivaloProvisioningBoot::USB_RECOVERED:
@@ -275,12 +294,6 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
         break;
     case NivaloProvisioningBoot::PENDING_UNREADABLE:
         setError("Pending claim record unreadable; restart the unit, or hold the setup button to claim it again");
-        return false;
-    case NivaloProvisioningBoot::STORAGE_FAULT:
-        // #82: the selector may name a committed slot. Nothing claims or opens setup until it reads.
-        engageClaimGuard(NivaloClaimGuard::SELECTOR_UNREADABLE,
-                         "The credential slot selector can't be read, so the board may be claimed; it waits for the "
-                         "storage to read again (no claim, no setup)");
         return false;
     case NivaloProvisioningBoot::CLAIM_CLEANUP_FAILED:
         // A restart finishes the committed claim again.
@@ -1273,36 +1286,44 @@ bool NivaloProvisioning::factoryReset()
 {
     // Verified: every record reads as absent afterwards. Only that lifts the claim guard (#82).
     const bool ok = _store.clear() && _store.erased();
-    _log.line(ok ? NIVALO_LOG_INFO : NIVALO_LOG_ERROR, ok ? "setup: credentials erased" : "setup: erasing the credentials failed");
+    if (!ok)
+    {
+        // The identity may have survived: the guard holds the board, whatever held before (erased()
+        // engages it). The RAM state stays, no portal opens, and the failure is the board's error.
+        _claimGuard.erased(false);
+        engageClaimGuard(NivaloClaimGuard::ERASE_UNVERIFIED,
+                         "Erasing the credentials failed or couldn't be verified, so the board may still be claimed; "
+                         "no claim and no setup until the storage reads again");
+        return false;
+    }
+    _log.line(NIVALO_LOG_INFO, "setup: credentials erased");
     // A session begin() set aside is gone with them, so USB identification no longer reports it.
-    if (ok) _storedSession = NivaloSessionEnvironment::USE;
-    _claimGuard.erased(ok);
-    // A failed erase leaves a possibly committed claim in place: setup stays closed (startPortal()).
-    if (!_claimGuard.allows(NivaloClaimGuard::OPEN_SETUP)) return false;
-    _credentials = NivaloRuntimeCredentials(); _outagePortal = false; _changingWifiOnly = false; startPortal(); return ok;
+    _storedSession = NivaloSessionEnvironment::USE;
+    _claimGuard.erased(true);
+    _credentials = NivaloRuntimeCredentials(); _outagePortal = false; _changingWifiOnly = false; startPortal(); return true;
 }
 
 void NivaloProvisioning::engageClaimGuard(NivaloClaimGuard::Cause cause, const char *why)
 {
-    const bool first = !_claimGuard.engaged();
     _claimGuard.engage(cause);
     failCliClaim();
     if (_portalRunning || _outagePortal) stopPortal();
     _outagePortal = false;
     _claimGuardCheckAt = millis() + NivaloClaimGuardCheckMs;
-    // One line, when it engages: the cause and what the board does now.
-    if (first) setError(why);
-    else { _lastError = why; _state = NIVALO_PROVISIONING_ERROR; }
+    // One line per fault: its cause and what the board does now. Each caller is one event (a held
+    // board makes no further claim, so none repeats).
+    setError(why);
 }
 
-// While the guard holds, the store is read again now and then; once a start would read it cleanly,
-// the board restarts and that start finishes from it (the committed identity, or the same pending
-// claim). It never restarts while the store still fails, so a broken store can't loop.
+// While the guard holds, the store is read again now and then; once every claim record reads (the
+// gate a start passes first), the board restarts and that start finishes from it (the committed
+// identity, or the same pending claim). It never restarts while a record still fails, so a broken
+// store can't loop.
 void NivaloProvisioning::checkClaimGuard()
 {
     if (!_claimGuard.engaged() || (long)(millis() - _claimGuardCheckAt) < 0) return;
     _claimGuardCheckAt = millis() + NivaloClaimGuardCheckMs;
-    if (!_store.readsCleanly()) return;
+    if (_store.unreadableClaimRecord() != NULL) return;
     _log.line(NIVALO_LOG_INFO, "storage: the credential store reads again; restarting to finish the claim");
     _log.service();
     Serial.flush();

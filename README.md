@@ -789,14 +789,19 @@ could name either slot, so writing "the other one" could overwrite the live
 credentials. The commit fails, and the console says why. Once a commit has
 written the selector, a selector or credentials that don't read back are read
 twice more; if they still don't, the commit is unconfirmed rather than failed,
-because the board may already be committed to the new slot. In both cases the claim stops instead of retrying or opening setup. A selector
-that is present but can't be read at boot, even when read again, also stops the
-start: no pending claim is resumed and setup doesn't open. Until then the board
-may hold a claim it can't confirm, so it takes no claim, USB claim or USB
+because the board may already be committed to the new slot. In both cases the claim stops instead of retrying or opening setup. Every start
+also passes a readability gate first, before it recovers a USB stage or resumes
+anything. The gate reads each claim record: the selector, both slots, the
+pending claim's key and the older one it falls back to, and the USB stage. If
+any of them is present but can't be read, the start stops: nothing is written,
+no stage is recovered, no pending claim is resumed and setup doesn't open. A
+missing or invalid record keeps the rules above. A failed or unverified
+`factoryReset()` erase holds the board the same way. Until then the board may
+hold a claim it can't confirm, so it takes no claim, USB claim or USB
 provision and opens no setup. That covers the setup button too. USB
 identification still answers. It logs the cause once and keeps its pending
-record. It reads the store again every minute, and once a start would read it
-cleanly, it restarts, and that start finishes the claim from what the store
+record. It reads the store again every minute, and once every claim record
+reads (the same gate), it restarts, and that start finishes the claim from what the store
 holds: the committed identity if the selector names it, otherwise the same
 pending attempt. Only `factoryReset()` with an erase it can verify (every
 record reads as absent) lifts the guard sooner. A failed erase leaves setup

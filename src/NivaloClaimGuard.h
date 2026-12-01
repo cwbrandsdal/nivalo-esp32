@@ -3,12 +3,15 @@
 
 // Issue #82: while the board may hold committed credentials it can't confirm, nothing may treat it
 // as unclaimed. That is the case when a claim's commit switched the slot selector but couldn't read
-// it, or the credentials it names, back, or when the selector is there at boot but can't be read.
+// it, or the credentials it names, back; when a claim record is there at boot but can't be read
+// (NivaloProvisioningStoreCore::unreadableClaimRecord()); or when an erase failed or couldn't be
+// verified.
 // Then no claim is exchanged, no setup portal opens (the setup button included), and no USB claim or
 // USB provision is taken. USB identification still answers. Only an erase of the credential store
 // that verifies (every record reads as absent afterwards) lifts it. Otherwise the board restarts
-// once the store reads cleanly again, or someone restarts it, and the start finishes from what the
-// store then holds: the committed identity, or the same pending claim.
+// once every claim record reads again (the same gate a start passes first), or someone restarts it,
+// and the start finishes from what the store then holds: the committed identity, or the same
+// pending claim.
 //
 // NivaloProvisioning consults it on every path that could start a claim or open setup; the host
 // tests (tests/host/test_provisioning_store.cpp, claimGuard()) cover what each path may do.
@@ -22,10 +25,13 @@ public:
     enum Cause
     {
         NONE = 0,
-        // A claim's commit wrote the selector, or found it unreadable, and couldn't confirm the result.
+        // A claim's commit (or a USB recovery's) wrote the selector, or found it unreadable, and
+        // couldn't confirm the result.
         COMMIT_UNCONFIRMED,
-        // At boot the selector is there but can't be read (NivaloProvisioningBoot::STORAGE_FAULT).
-        SELECTOR_UNREADABLE
+        // At boot a claim record is there but can't be read (NivaloProvisioningBoot::STORAGE_FAULT).
+        RECORD_UNREADABLE,
+        // An erase failed or couldn't be verified: the identity may survive it.
+        ERASE_UNVERIFIED
     };
     enum Request
     {
@@ -45,11 +51,14 @@ public:
     bool engaged() const { return _cause != NONE; }
     Cause cause() const { return _cause; }
     bool allows(Request request) const { return !engaged() || request == USB_IDENTIFY; }
-    // After an erase of the credential store: lifted only when the erase verified. A failed one keeps
-    // it, so setup stays closed.
+    // After an erase of the credential store: lifted only when the erase verified. A failed or
+    // unverified one engages it, whatever held before: the identity may have survived.
     void erased(bool verified)
     {
-        if (verified) _cause = NONE;
+        if (verified)
+            _cause = NONE;
+        else
+            engage(ERASE_UNVERIFIED);
     }
 
 private:

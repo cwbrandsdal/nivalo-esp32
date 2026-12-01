@@ -46,6 +46,33 @@ static const char NivaloPendingClaimTombstone[] = "superseded";
 static const char NivaloPendingClaimKey[] = "pendingV2";
 static const char NivaloOlderPendingClaimKey[] = "pending";
 
+// Whether key's string can be read in full, without keeping its text (a credential slot's is
+// secret): OK when it can (an empty string included), MISSING when it isn't there (also how NVS
+// reads an entry it erased after a failed CRC check), UNREADABLE when the namespace, the lookup or
+// the data read fails, or the buffer can't be had.
+inline NivaloStoreRead nivaloNvsStringReadable(const char *space, const char *key)
+{
+    nvs_handle_t handle = 0;
+    const esp_err_t opened = nvs_open(space, NVS_READONLY, &handle);
+    if (opened != ESP_OK) return opened == ESP_ERR_NVS_NOT_FOUND ? NIVALO_STORE_MISSING : NIVALO_STORE_UNREADABLE;
+    size_t length = 0U;
+    const esp_err_t lookup = nvs_get_str(handle, key, NULL, &length);
+    NivaloStoreRead result = lookup == ESP_ERR_NVS_NOT_FOUND ? NIVALO_STORE_MISSING : NIVALO_STORE_UNREADABLE;
+    if (lookup == ESP_OK && length > 0U)
+    {
+        char *buffer = new (std::nothrow) char[length];
+        if (buffer != NULL)
+        {
+            size_t read = length;
+            if (nvs_get_str(handle, key, buffer, &read) == ESP_OK && read == length) result = NIVALO_STORE_OK;
+            memset(buffer, 0, length);
+            delete[] buffer;
+        }
+    }
+    nvs_close(handle);
+    return result;
+}
+
 // A string of the namespace, read with the native API: Preferences reports a failed read as an
 // absent key. Only ESP_ERR_NVS_NOT_FOUND is MISSING.
 inline NivaloStoreRead nivaloReadNvsString(const char *space, const char *key, String &value)
@@ -266,20 +293,20 @@ public:
             if (nivaloNvsStringPresent("nivalo-prov", keys[index]) != NIVALO_STORE_MISSING) return false;
         return true;
     }
-    // Whether a start would now read the store cleanly (#82): the selector reads (or is absent, or
-    // isn't A or B, which a start decides as before), and the slot it names loads. Then a restart
-    // finishes from what it holds; until then the board stays as it is.
-    bool readsCleanly()
+    // The readability gate (#82): the first claim record that is there but can't be read, or NULL
+    // when each reads or is absent. The records are what a start reads: the slot selector, both
+    // credential slots, the pending claim's key and the older one it falls back to, and the USB
+    // provisioning stage. A start goes on only when this is NULL (NivaloProvisioningBoot::decide(),
+    // first of all), and a board the claim guard holds restarts only then
+    // (NivaloProvisioning::checkClaimGuard()): one gate for both. Whether a record that reads is
+    // also valid is the start's own rules, as before.
+    const char *unreadableClaimRecord() const
     {
-        String selector;
-        const NivaloStoreRead read = nivaloReadNvsString("nivalo-prov", "active", selector);
-        if (read == NIVALO_STORE_MISSING) return true;
-        if (read != NIVALO_STORE_OK) return false;
-        if (selector != "A" && selector != "B") return true;
-        NivaloRuntimeCredentials probe;
-        const bool loaded = load(probe);
-        probe = NivaloRuntimeCredentials();
-        return loaded;
+        const char *keys[] = {"active", "slotA", "slotB", _pendingKey, _olderPendingKey, "cliStage"};
+        for (size_t index = 0U; index < sizeof(keys) / sizeof(keys[0]); ++index)
+            if (keys[index] != NULL && nivaloNvsStringReadable("nivalo-prov", keys[index]) == NIVALO_STORE_UNREADABLE)
+                return keys[index];
+        return NULL;
     }
 
     // The key of the pending claim: main's "pending" unless usePendingClaimKeys() set the
@@ -470,6 +497,7 @@ struct NivaloBootOperations
     const char *claimUrl;
     bool credentialsLoaded;
 
+    bool claimRecordsReadable() { return store.unreadableClaimRecord() == NULL; }
     bool loadCliStaged() { return store.loadCliStaged(cliStaged); }
     bool finishCliStage() { return nivaloFinishCliProvisioning(store, deviceState, cliStaged, false, credentials); }
     bool loadCredentials()
