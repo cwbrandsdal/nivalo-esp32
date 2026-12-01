@@ -32,7 +32,7 @@ permissions:
   contents: read
 
 env:
-  NIVALO_PROTOCOL_REF: 5530ea195ae97f5d3ea9e7a24509206ed80cea86
+  NIVALO_PROTOCOL_REF: 3baa7cb069cb628fafd5fbc396fe66802fb8b208
   NIVALO_PROTOCOL_DIR: ${{ github.workspace }}/.ci/nivalo-protocol
 
 concurrency:

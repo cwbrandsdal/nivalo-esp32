@@ -214,15 +214,22 @@ bool nivaloValidCommandArguments(JsonVariantConst arguments)
 
 bool nivaloValidFirmware(JsonVariantConst value)
 {
-    static const char *const Members[] = {"version", "hardware", "targets"};
+    static const char *const Members[] = {"version", "hardware", "targets", "otaSlotBytes"};
     if (!value.is<JsonObjectConst>())
     {
         return false;
     }
     JsonObjectConst firmware = value.as<JsonObjectConst>();
-    if (!onlyMembers(firmware, Members, 3U) || !has(firmware, "version") || !has(firmware, "hardware") ||
+    if (!onlyMembers(firmware, Members, 4U) || !has(firmware, "version") || !has(firmware, "hardware") ||
         !has(firmware, "targets") || !nivaloValidTextValue(firmware["version"], 64U) ||
         !nivaloValidTextValue(firmware["hardware"], 64U) || !firmware["targets"].is<JsonArrayConst>())
+    {
+        return false;
+    }
+    // Optional (nivalo-protocol#12): whole 4 KiB sectors, 64 KiB to 16 MiB.
+    if (has(firmware, "otaSlotBytes") &&
+        (!integerIn(firmware["otaSlotBytes"], NivaloV11::MinOtaSlotBytes, NivaloV11::MaxOtaSlotBytes) ||
+         firmware["otaSlotBytes"].as<int64_t>() % NivaloV11::OtaSlotSectorBytes != 0))
     {
         return false;
     }
