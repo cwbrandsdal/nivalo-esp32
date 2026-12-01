@@ -20,10 +20,13 @@
 // leaves a selector. And commit() writes no slot when the selector is there but can't be read
 // (commitWithAnUnreadableSelector()). Issue #82: a read commit() makes that fails is made again, and
 // a selector written but not read back leaves the commit unconfirmed (commitReadBack()); a commit
-// whose reads succeed makes main's calls, as every state here shows.
+// whose reads succeed makes main's calls, as every state here shows. And a selector that is there
+// but can't be read at boot stops the start (STORAGE_FAULT) instead of being taken for a missing
+// one: no pending claim resumes, setup doesn't open, and the boot writes nothing.
 
 #include <nvs.h>
 
+#include "NivaloClaimGuard.h"
 #include "NivaloManualProvision.h"
 #include "NivaloProvisioningBoot.h"
 #include "NivaloProvisioningStoreCore.h"
@@ -280,6 +283,10 @@ Outcome runDevice(const State &state)
             outcome.started = false;
             outcome.error = "claim cleanup failed";
             break;
+        case NivaloProvisioningBoot::STORAGE_FAULT:
+            outcome.started = false;
+            outcome.error = "storage fault";
+            break;
         case NivaloProvisioningBoot::CLAIM_FINISHED:
             attempt = NivaloPendingClaimAttempt();
             outcome.wifiSsid = saved.wifiSsid.c_str();
@@ -327,6 +334,9 @@ bool selectorUntrusted(const State &state)
     return !trusted;
 }
 
+// The selector is there but can't be read (#82): a storage fault, not a missing selector.
+bool selectorUnreadable(const State &state) { return state.active != NULL && failsAt(state, "nivalo-prov/active"); }
+
 // The same board without its slots (and without failures on them): main's start there is the device's.
 State withoutSlots(const State &state)
 {
@@ -369,6 +379,7 @@ int expectedUnused(const State &state)
 {
     const bool slotA = (state.slotA != NULL && state.slotA[0] != '\0') || (state.lookupFails != NULL && std::string(state.lookupFails) == "nivalo-prov/slotA");
     const bool slotB = (state.slotB != NULL && state.slotB[0] != '\0') || (state.lookupFails != NULL && std::string(state.lookupFails) == "nivalo-prov/slotB");
+    if (selectorUnreadable(state)) return Store::SELECTOR_UNREADABLE;
     if (selectorUntrusted(state))
     {
         if (!slotA && !slotB) return Store::SLOTS_USED_OR_NONE_SAVED;
@@ -481,6 +492,7 @@ void sameAsMain()
     };
     std::set<int> starts;
     size_t untrusted = 0U;
+    size_t unreadable = 0U;
     for (size_t index = 0U; index < sizeof(states) / sizeof(states[0]); ++index)
     {
         const State &state = states[index];
@@ -490,6 +502,23 @@ void sameAsMain()
         starts.insert(actual.start);
         if (expectedUnused(state) != -2)
             require(actual.unused == expectedUnused(state), name + ": the reason for using no saved slot differs");
+        if (selectorUnreadable(state))
+        {
+            ++unreadable;
+            // Issue #82 (#84 review): the selector may name a committed slot. The start stops: no
+            // pending claim resumes (it may be committed), setup doesn't open, nothing is in memory,
+            // and the boot writes nothing.
+            require(actual.start == NivaloProvisioningBoot::STORAGE_FAULT, name + ": an unreadable selector didn't stop the start");
+            require(!actual.started && !actual.portal && actual.wifiSsid.empty(), name + ": the start went on");
+            require(actual.claimCode.empty() && actual.attempt == NivaloCredentialRecords::serializePending(NivaloPendingClaimAttempt()).c_str(),
+                    name + ": a pending claim was taken up");
+            require(actual.credentials == NivaloCredentialRecords::serializeCredentials(NivaloRuntimeCredentials()).c_str(),
+                    name + ": credentials were loaded");
+            require(actual.errors <= expected.errors, name + ": more NVS errors logged than main");
+            prepare(state);
+            require(actual.afterBoot == snapshot(), name + ": the boot wrote something");
+            continue;
+        }
         if (selectorUntrusted(state))
         {
             ++untrusted;
@@ -526,7 +555,8 @@ void sameAsMain()
         require(actual.storage == expected.storage, name + ": NVS differs afterwards");
     }
     // Every way begin() can go is among them, and every selector this start can't trust.
-    require(starts.size() == 8U, "a boot path is never reached");
+    require(starts.size() == 9U, "a boot path is never reached");
+    require(unreadable >= 3U, "the boards whose selector can't be read are not all among them");
     require(untrusted >= 20U, "the boards without a trusted selector are not all among them");
 }
 
@@ -1073,6 +1103,20 @@ void commitWithAnUnreadableSelector()
             "a fresh board's first commit is not slot B");
 }
 
+// A start's decision on the store as it is now (what begin() does first).
+NivaloProvisioningBoot::Start bootOnce()
+{
+    Store store;
+    NivaloDeviceStore deviceState;
+    NivaloRuntimeCredentials saved;
+    NivaloPendingClaimAttempt attempt;
+    require(store.begin(true), "the store did not open");
+    NivaloBootOperations<Store> operations = {store, deviceState, saved, attempt, NivaloRuntimeCredentials(), ClaimUrl, false};
+    const NivaloProvisioningBoot::Start start = NivaloProvisioningBoot::decide(operations);
+    deviceState.end();
+    return start;
+}
+
 // Issue #82: the selector switch took, but reading it back failed. Read once more, the commit
 // succeeds; when it keeps failing, the commit is unconfirmed, not failed: the selector names the new
 // slot, so a start that reads it again uses the claimed credentials, never setup as if unclaimed.
@@ -1095,25 +1139,35 @@ void commitReadBack()
                 "the commit read back once more is not slot A");
     }
 
-    // Keeps failing: unconfirmed, and the selector names the new slot once it reads again.
-    prepare(state);
+    // Keeps failing, in the middle of a claim (its pending attempt is the recovery marker):
+    // unconfirmed; every restart while it still fails stops, with no claim and no setup; once it
+    // reads, the start finishes the committed claim instead of exchanging it again (#84 review).
+    const std::string pending = pendingText('n');
+    const NivaloRuntimeCredentials claimed = credentials<NivaloRuntimeCredentials>(NewId, "office", 'n', true);
+    const State claiming = {"claim commit", "B", NULL, live.c_str(), pending.c_str(), NULL, STATE_OF_ID, NULL, NULL, NULL};
+    prepare(claiming);
     {
         Store store;
         require(store.begin(true), "the store did not open");
         nvs().failingReadsAfterWrite["nivalo-prov/active"] = 1000;
-        require(!store.commit(replacement), "a commit whose selector never read back succeeded");
+        require(!store.commit(claimed), "a commit whose selector never read back succeeded");
         require(store._commitUnconfirmed && !store._commitSelectorUnreadable, "the unconfirmed commit is not reported as such");
+        require(store._commitFault != NULL && std::string(store._commitFault).find("selector") != std::string::npos,
+                "the unconfirmed commit doesn't say the selector didn't read back");
         require(nvs().failingReads["nivalo-prov/active"] == 1000 - static_cast<int>(NivaloCommitReadAttempts),
                 "the read-back was not tried a bounded number of times");
+        require(!store.readsCleanly(), "the store reads cleanly while the selector still fails");
     }
+    for (int restart = 0; restart < 2; ++restart)
+        require(bootOnce() == NivaloProvisioningBoot::STORAGE_FAULT,
+                "a restart with the selector still unreadable resumed the claim or opened setup");
     nvs().failingReads.clear();
     {
-        Store restarted;
-        require(restarted.begin(true), "the store did not open again");
-        NivaloRuntimeCredentials loaded;
-        require(restarted.load(loaded) && text(loaded) == text(replacement),
-                "after the unconfirmed commit, a start that reads the selector doesn't find the claimed credentials");
+        Store store;
+        require(store.begin(true) && store.readsCleanly(), "the store doesn't read cleanly once the selector reads");
     }
+    require(bootOnce() == NivaloProvisioningBoot::CLAIM_FINISHED,
+            "once the selector reads, the start doesn't finish the committed claim");
 
     // The credentials the switched selector names fail to read once: read again, committed.
     prepare(state);
@@ -1138,11 +1192,59 @@ void commitReadBack()
     }
 }
 
+// Issue #82 (#84 review): while the board may hold a claim it can't confirm, nothing may treat it
+// as unclaimed. NivaloProvisioning asks the guard on each path: the claim exchange, every way into
+// setup (the setup button's enterSetupMode(), factoryReset()'s portal, an unclaimed start, a claim
+// given up, the portal form), a USB claim and a USB provision. Only a verified erase lifts it.
+void claimGuard()
+{
+    NivaloClaimGuard guard;
+    const NivaloClaimGuard::Request all[] = {NivaloClaimGuard::EXCHANGE_CLAIM, NivaloClaimGuard::OPEN_SETUP,
+                                             NivaloClaimGuard::USB_CLAIM, NivaloClaimGuard::USB_PROVISION,
+                                             NivaloClaimGuard::USB_IDENTIFY};
+    for (size_t index = 0U; index < 5U; ++index) require(guard.allows(all[index]), "an idle guard refuses something");
+
+    guard.engage(NivaloClaimGuard::COMMIT_UNCONFIRMED);
+    require(!guard.allows(NivaloClaimGuard::OPEN_SETUP), "the setup button opens setup after an unconfirmed first claim");
+    require(!guard.allows(NivaloClaimGuard::EXCHANGE_CLAIM) && !guard.allows(NivaloClaimGuard::USB_CLAIM) &&
+                !guard.allows(NivaloClaimGuard::USB_PROVISION),
+            "a claim or provision can replace a claim that may be committed");
+    require(guard.allows(NivaloClaimGuard::USB_IDENTIFY), "USB identification is refused");
+    guard.engage(NivaloClaimGuard::SELECTOR_UNREADABLE);
+    require(guard.cause() == NivaloClaimGuard::COMMIT_UNCONFIRMED, "a later cause replaced the first");
+
+    // factoryReset(): a failed or unverified erase keeps it, so setup stays closed; a verified one lifts it.
+    guard.erased(false);
+    require(guard.engaged() && !guard.allows(NivaloClaimGuard::OPEN_SETUP), "a failed erase lifted the guard");
+    guard.erased(true);
+    require(!guard.engaged() && guard.allows(NivaloClaimGuard::OPEN_SETUP), "a verified erase didn't lift the guard");
+
+    // What factoryReset() verifies: every record reads as absent after the erase.
+    const std::string live = text(credentials<NivaloRuntimeCredentials>(Id, "office", 'p'));
+    const std::string pending = pendingText('n');
+    const State claimedBoard = {"claimed", "B", live.c_str(), live.c_str(), pending.c_str(), NULL, STATE_OF_ID, NULL, NULL, NULL};
+    prepare(claimedBoard);
+    {
+        Store store;
+        require(store.begin(true), "the store did not open");
+        require(!store.erased(), "a claimed board reads as erased");
+        require(store.clear() && store.erased(), "a cleared store doesn't read as erased");
+    }
+    prepare(claimedBoard);
+    nvs().lookupErrors["nivalo-prov/active"] = ESP_FAIL;
+    {
+        Store store;
+        require(store.begin(true), "the store did not open");
+        require(store.clear() && !store.erased(), "an erase that can't be verified reads as erased");
+    }
+}
+
 int main()
 {
     sameAsMain();
     commitWithAnUnreadableSelector();
     commitReadBack();
+    claimGuard();
     foreignCliStage();
     setupCodeSameAsMain();
     consoleUrls();

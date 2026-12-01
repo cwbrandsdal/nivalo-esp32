@@ -9,7 +9,8 @@
 // saved slot only when the selector names it, never slot A by default, and commit() writes no slot
 // when the selector is there but can't be read (see both). And issue #82: a read commit() makes that
 // fails is made again, a few times, and a commit whose selector was written but can't be read back
-// is reported as unconfirmed, not as failed (see commit()).
+// is reported as unconfirmed, not as failed (see commit()); a selector that is there but can't be
+// read at boot is a storage fault, not a missing one (see load()).
 
 #include <new>
 #include <nvs.h>
@@ -133,7 +134,10 @@ public:
         // A slot holds something, but the selector is neither A nor B.
         SELECTOR_INVALID,
         // The selector names a slot that holds nothing or can't be read.
-        SELECTED_SLOT_MISSING
+        SELECTED_SLOT_MISSING,
+        // The selector is there but can't be read, even read again (#82): it may name a committed
+        // slot, so the start stops (NivaloProvisioningBoot::STORAGE_FAULT) rather than use none.
+        SELECTOR_UNREADABLE
     };
 
     // For reporting only, set from what the last load() and loadCliStaged() already hold (no
@@ -150,6 +154,12 @@ public:
     // (#82): the board may be committed to the new slot, so its caller must not take it for an
     // unclaimed one. A restart reads the store again and finishes from what it finds.
     bool _commitUnconfirmed = false;
+    // Why the last commit() failed where the board may hold committed credentials (the selector
+    // unreadable, or the commit unconfirmed), in words for the one line that reports it; NULL otherwise.
+    const char *_commitFault = NULL;
+    // The last load() found the selector there but couldn't read it (#82).
+    bool _selectorUnreadable = false;
+    bool selectorUnreadable() const { return _selectorUnreadable; }
 
     // The selector is the commit point: commit() switches it only once the new slot reads back, so
     // the slot it names is the current one, and only that slot is used. Without a selector this
@@ -159,12 +169,24 @@ public:
     // board starts as one without credentials (a pending claim continues; otherwise setup opens)
     // rather than connecting with credentials that may be stale. Nothing is erased: a claim or a
     // USB provision commits again and writes a selector. (main 15a7fbd read slot A then.)
+    //
+    // Issue #82: a selector that is there but whose read failed is read again (natively, so nothing
+    // more is logged). One that still can't be read isn't taken for a missing one: it may name a
+    // committed slot, so load() reports it (_selectorUnreadable) and the start stops.
     bool load(NivaloRuntimeCredentials &credentials)
     {
         _loadedUnparsed = false;
         _unusedSlots = SLOTS_USED_OR_NONE_SAVED;
+        _selectorUnreadable = false;
         if (!_opened) return false;
-        const String active = _preferences.getString("active", "");
+        String active = _preferences.getString("active", "");
+        if (active.length() == 0U && nivaloNvsStringPresent("nivalo-prov", "active") != NIVALO_STORE_MISSING &&
+            !readSelectorAgain(active))
+        {
+            _selectorUnreadable = true;
+            _unusedSlots = SELECTOR_UNREADABLE;
+            return false;
+        }
         if (active != "A" && active != "B")
         {
             // A fresh or erased board has neither slot: nothing to report.
@@ -196,6 +218,7 @@ public:
     {
         _commitSelectorUnreadable = false;
         _commitUnconfirmed = false;
+        _commitFault = NULL;
         if (!_opened || !credentials.valid()) return false;
         String current = _preferences.getString("active", NivaloSelectorUnread);
         if (current == NivaloSelectorUnread)
@@ -205,6 +228,7 @@ public:
             else if (!readSelectorAgain(current))
             {
                 _commitSelectorUnreadable = true;
+                _commitFault = "the slot selector can't be read, so nothing was written";
                 return false;
             }
         }
@@ -222,6 +246,8 @@ public:
             loaded = load(committed);
         if (loaded && NivaloCredentialRecords::serializeCredentials(committed) == encoded) return true;
         _commitUnconfirmed = true;
+        _commitFault = selected == next ? "the new credentials don't read back from the slot the selector names"
+                                        : "the slot selector was switched but doesn't read back";
         return false;
     }
     // The selector read again after a read that failed, up to NivaloCommitReadAttempts reads in all.
@@ -232,6 +258,29 @@ public:
         return false;
     }
     bool clear() { return _opened && _preferences.clear(); }
+    // After clear(): whether every record it held reads as absent, so the erase is verified (#82).
+    bool erased() const
+    {
+        const char *keys[] = {"active", "slotA", "slotB", NivaloPendingClaimKey, NivaloOlderPendingClaimKey, "cliStage"};
+        for (size_t index = 0U; index < sizeof(keys) / sizeof(keys[0]); ++index)
+            if (nivaloNvsStringPresent("nivalo-prov", keys[index]) != NIVALO_STORE_MISSING) return false;
+        return true;
+    }
+    // Whether a start would now read the store cleanly (#82): the selector reads (or is absent, or
+    // isn't A or B, which a start decides as before), and the slot it names loads. Then a restart
+    // finishes from what it holds; until then the board stays as it is.
+    bool readsCleanly()
+    {
+        String selector;
+        const NivaloStoreRead read = nivaloReadNvsString("nivalo-prov", "active", selector);
+        if (read == NIVALO_STORE_MISSING) return true;
+        if (read != NIVALO_STORE_OK) return false;
+        if (selector != "A" && selector != "B") return true;
+        NivaloRuntimeCredentials probe;
+        const bool loaded = load(probe);
+        probe = NivaloRuntimeCredentials();
+        return loaded;
+    }
 
     // The key of the pending claim: main's "pending" unless usePendingClaimKeys() set the
     // versioned one, with the older key read only when the versioned one holds nothing. The key a
@@ -428,6 +477,7 @@ struct NivaloBootOperations
         credentialsLoaded = store.load(credentials);
         return credentialsLoaded;
     }
+    bool selectorUnreadable() { return store.selectorUnreadable(); }
     // Made for this image's claim service, which this build may use.
     bool pendingMadeForThisImage()
     {

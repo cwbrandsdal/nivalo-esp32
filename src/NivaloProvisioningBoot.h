@@ -28,18 +28,25 @@ enum Start
     // No saved credentials and no pending claim: open setup.
     UNCLAIMED,
     // admitPendingClaim(): a pending claim made for another claim service could not be discarded.
-    PENDING_DISCARD_FAILED
+    PENDING_DISCARD_FAILED,
+    // The slot selector is there but can't be read (#82): it may name a committed slot. No claim is
+    // exchanged and setup doesn't open until the store reads again (NivaloClaimGuard).
+    STORAGE_FAULT
 };
 
-// Operations: loadCliStaged(), finishCliStage(), loadCredentials(), protocolStateReady(),
-// pendingWasCommitted(), prepareClaimedState() and clearPending() return bool; loadPending()
-// returns NivaloStoreRead. Each is called only where the decision needs it, in this order.
+// Operations: loadCliStaged(), finishCliStage(), loadCredentials(), selectorUnreadable(),
+// protocolStateReady(), pendingWasCommitted(), prepareClaimedState() and clearPending() return bool;
+// loadPending() returns NivaloStoreRead. Each is called only where the decision needs it, in this
+// order. One change to main's decision (#82): an unreadable selector stops the start.
 template <typename Operations>
 Start decide(Operations &operations)
 {
     // A USB provisioning stage left by a reset comes first, and is all this start does.
     if (operations.loadCliStaged()) return operations.finishCliStage() ? USB_RECOVERED : USB_RECOVERY_FAILED;
     const bool hasCredentials = operations.loadCredentials();
+    // The selector may name a committed slot: neither resume a pending claim (it may be committed)
+    // nor start as an unclaimed board.
+    if (operations.selectorUnreadable()) return STORAGE_FAULT;
     const NivaloStoreRead pending = operations.loadPending();
     const bool hasPending = pending == NIVALO_STORE_OK;
     if (pending == NIVALO_STORE_UNREADABLE || pending == NIVALO_STORE_CORRUPT)

@@ -789,11 +789,18 @@ could name either slot, so writing "the other one" could overwrite the live
 credentials. The commit fails, and the console says why. Once a commit has
 written the selector, a selector or credentials that don't read back are read
 twice more; if they still don't, the commit is unconfirmed rather than failed,
-because the board may already be committed to the new slot. In both cases a
-claim stops instead of retrying or opening setup. It keeps its pending record,
-logs once that the board needs a restart, and refuses a new USB claim until
-then. The restart finishes the claim from what the store reads: the committed
-identity if the selector names it, otherwise the same pending attempt again.
+because the board may already be committed to the new slot. In both cases the claim stops instead of retrying or opening setup. A selector
+that is present but can't be read at boot, even when read again, also stops the
+start: no pending claim is resumed and setup doesn't open. Until then the board
+may hold a claim it can't confirm, so it takes no claim, USB claim or USB
+provision and opens no setup. That covers the setup button too. USB
+identification still answers. It logs the cause once and keeps its pending
+record. It reads the store again every minute, and once a start would read it
+cleanly, it restarts, and that start finishes the claim from what the store
+holds: the committed identity if the selector names it, otherwise the same
+pending attempt. Only `factoryReset()` with an erase it can verify (every
+record reads as absent) lifts the guard sooner. A failed erase leaves setup
+closed.
 The pending attempt is read with the native NVS API: only "not found" counts as
 no attempt. A pending record that cannot be read is never taken as absent or
 cleared; the unit runs only if its active identity's protocol state already
