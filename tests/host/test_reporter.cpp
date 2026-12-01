@@ -865,6 +865,36 @@ int refusedReading()
     return 1;
 }
 
+// #65: after the refused sample is dropped, the sample at 1000 ms is open again with its own time,
+// so a reading at 1000 ms keeps the batch's last time at 1000 ms and a later one at 1100 ms opens
+// its own sample instead of being refused.
+int refusedReadingKeepsLastTime()
+{
+    context() = "refused reading, then later readings";
+    Variables variables;
+    std::unique_ptr<NivaloReporter> reporter = makeReporter();
+    Sink sink;
+    for (int index = 0; index < 4; ++index) V11_CHECK(reporter->publish("tick", NULL, "info", online(0U)), "event");
+    const std::string text(380U, 'x');
+    for (uint32_t ms = 950U; ms <= 1000U; ms += 10U)
+        V11_CHECK(reporter->telemetryRaw("note", text.c_str(), NULL, online(ms)), "note at " << ms);
+    V11_CHECK(!reporter->telemetryRaw("note", std::string(390U, 'y').c_str(), NULL, online(1200U)),
+              "a reading past the bytes admitted");
+    V11_CHECK(reporter->telemetry("level", 1.0, NULL, online(1000U)), "reading at 1000 ms");
+    V11_CHECK(reporter->telemetry("level", 2.0, NULL, online(1100U)), "reading at 1100 ms refused");
+    for (uint32_t ms = 1100U; ms < 8000U; ms += 100U)
+    {
+        drain(*reporter, sink);
+        reporter->service(variables.registry, online(ms));
+    }
+    const std::vector<Reading> readings = readingsOf(sink.sent);
+    V11_CHECK(readings.size() == 8U && countNamed(readings, "level") == 2U && readings.back().name == "level" &&
+                  readings.back().number == 2.0 && readings.back().atMs == BaseUtcMs + 1100 &&
+                  readings[readings.size() - 2U].atMs == BaseUtcMs + 1000,
+              readings.size() << " readings");
+    return 1;
+}
+
 // --- No String copies; a String without a buffer --------------------------------------------------
 
 int noCopies()
@@ -960,6 +990,7 @@ int main()
     checked += failedWrite();
     checked += envelopeLimits();
     checked += refusedReading();
+    checked += refusedReadingKeepsLastTime();
     checked += noCopies();
     checked += twoThreads();
     return finish("reporter", checked);
