@@ -305,15 +305,18 @@ find exactly once in an image.
 **Extension 1** follows the descriptor's 64 bytes, in the same object. It's
 additive: the platform's signer reads the original descriptor and stops at
 byte 64. The device's OTA reads the extension too, once an update is
-downloaded (`src/NivaloUpdateCheck.h`). Without one (the 8 bytes after the
-descriptor aren't its magic) the image is an older SDK's and takes the legacy
-path. A valid one gives its board profile field, and when that names a chip
-target (only the four chip-target recipes write one, `NIVALO_PORTABLE_TARGET`)
-the image must be for the device's own chip and needs its measured
-`min4m-v1` layout ("Chip packs", "On the device"). One with the magic but a
-wrong check, another version, a field that isn't a board profile, or cut off
-by the end of the image is refused, never taken for an older image: the
-signer doesn't check those bytes.
+downloaded (`src/NivaloUpdateCheck.h`). Without one (no bytes after the
+descriptor, or ones that aren't its magic) the image is an older SDK's and
+takes the legacy path. A valid one has every field as v1 defines it (below)
+and a board profile that is none, a known kit's (`featheresp32`,
+`esp32-s3-devkitc-1`, `esp32-c3-devkitm-1`: the legacy path too) or a chip
+target. A chip target is written only by the four chip-target recipes
+(`NIVALO_PORTABLE_TARGET`), and such an image must be for the device's own
+chip and needs its measured `min4m-v1` layout ("Chip packs", "On the device").
+One with the magic (or the start of it) but a wrong check, another version, an
+environment, kind or reserved byte v1 doesn't define, a board profile this SDK
+doesn't know, or cut off by the end of the image is refused, never taken for
+an older image: the signer doesn't check those bytes.
 
 | Offset | Bytes | Field |
 | --- | --- | --- |

@@ -1,8 +1,9 @@
 // Whether a downloaded update may become the boot target (NivaloUpdateCheck.h), on images scanned as
-// a download is: an image whose descriptor extension is there but invalid, of another version or cut
-// off is refused on every layout, also one the device couldn't measure, while an image without an
-// extension (an SDK's before it) stays a legacy update. A chip-target recipe's image installs only on
-// its chip and its measured layout's other slot. Built for an ESP32-S3 chip-target image
+// a download is: an image whose descriptor extension is there but invalid (a field value v1 doesn't
+// define, a board profile the SDK doesn't know), of another version or cut off is refused on every
+// layout, also one the device couldn't measure, while an image without an extension (an SDK's before
+// it) or one that names a known kit or nothing stays a legacy update. A chip-target recipe's image
+// installs only on its chip and its measured layout's other slot. Built for an ESP32-S3 chip-target image
 // (CMakeLists.txt), whose own descriptor is the template.
 #include <cstdio>
 #include <cstring>
@@ -98,7 +99,17 @@ int main()
     reseal(bad);
     invalid.push_back(bad); // another version
     invalid.push_back(descriptorFor("ESP32S3")); // a field that isn't a board profile
-    const char *names[] = {"a wrong check", "another version", "an invalid board profile field"};
+    invalid.push_back(descriptorFor("esp32-s3-devkitc-2")); // a board profile this SDK doesn't know
+    // A field value v1 doesn't define: environment 3, kind 2, a reserved byte that isn't 0.
+    for (size_t field : {73U, 74U, 75U})
+    {
+        bad = descriptorFor("esp32-s3-devkitc-1");
+        bad[field] = field == 73U ? 3U : field == 74U ? 2U : 1U;
+        reseal(bad);
+        invalid.push_back(bad);
+    }
+    const char *names[] = {"a wrong check", "another version", "an invalid board profile field", "an unknown board profile",
+                           "an undefined environment", "an undefined kind", "a reserved byte set"};
     for (size_t index = 0U; index < invalid.size(); index++)
     {
         const NivaloImageDescriptorScanner scanner = scanned(invalid[index], false);
@@ -109,12 +120,16 @@ int main()
     }
     // Cut off by the end of the image: inside the extension, and inside its magic.
     const std::vector<uint8_t> whole = descriptorFor("esp32s3");
-    for (size_t keep : {100U, 68U, 64U})
+    for (size_t keep : {100U, 68U, 65U})
     {
         const std::vector<uint8_t> cut(whole.begin(), whole.begin() + keep);
         check(decide(scanned(cut, true), NULL, App1) == NIVALO_UPDATE_INVALID_EXTENSION,
               "an extension cut off " + std::to_string(keep - 64U) + " bytes after its descriptor");
     }
+    // An image that ends right at its descriptor has no extension: a legacy image.
+    const std::vector<uint8_t> base(whole.begin(), whole.begin() + 64);
+    check(decide(scanned(base, true), NULL, App1, &portable) == NIVALO_UPDATE_ALLOWED && !portable,
+          "an image that ends at its descriptor");
 
     // No extension: an image of an SDK before it, a legacy update as before, also at the image's end.
     std::vector<uint8_t> legacy(whole.begin(), whole.begin() + 64);
@@ -126,10 +141,16 @@ int main()
     legacy.push_back(0x11U);
     check(decide(scanned(legacy, true), NULL, App1) == NIVALO_UPDATE_ALLOWED,
           "a legacy image that ends 2 bytes after its descriptor");
-    // A valid extension that names a kit or nothing: legacy too.
-    check(decide(scanned(descriptorFor("esp32-s3-devkitc-1"), false), NULL, App1, &portable) == NIVALO_UPDATE_ALLOWED &&
-              !portable,
-          "a kit image on an unknown layout");
+    // A valid extension that names a kit or nothing: legacy too, whatever its environment and kind.
+    for (const char *kit : {"featheresp32", "esp32-s3-devkitc-1", "esp32-c3-devkitm-1"})
+        check(decide(scanned(descriptorFor(kit), false), NULL, App1, &portable) == NIVALO_UPDATE_ALLOWED && !portable,
+              std::string("a kit image on an unknown layout: ") + kit);
+    std::vector<uint8_t> evaluation = descriptorFor("featheresp32");
+    evaluation[73] = 1U;
+    evaluation[74] = 1U;
+    reseal(evaluation);
+    check(decide(scanned(evaluation, false), NULL, App1) == NIVALO_UPDATE_ALLOWED,
+          "a staging browser evaluation image, which v1 defines");
     check(decide(scanned(descriptorFor(""), false), NULL, App1, &portable) == NIVALO_UPDATE_ALLOWED && !portable,
           "an unprofiled image on an unknown layout");
 

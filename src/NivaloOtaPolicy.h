@@ -104,13 +104,15 @@ const uint8_t *nivaloRunningImageDescriptorBytes();
 // Extension 1 after an image's descriptor (src/NivaloBuildIdentity.h), as an update is judged.
 enum NivaloDescriptorExtension
 {
-    // The 8 bytes after the descriptor aren't the extension's magic: an image of an SDK before it.
+    // The bytes after the descriptor aren't the extension's magic, or there are none: an image of an
+    // SDK before it.
     NIVALO_EXTENSION_ABSENT,
-    // A valid extension 1: its board profile field is read.
+    // A valid extension 1: every field one v1 defines, and a board profile field that is none, a chip
+    // target or a kit this SDK knows; that field is read.
     NIVALO_EXTENSION_VALID,
-    // Its magic, but a wrong check, another version, a board profile field that isn't one, or cut off
-    // by the end of the image; also no single valid descriptor. Such an image is refused, never taken
-    // for an older one.
+    // Its magic (or the start of it), but a wrong check, another version, a field value v1 doesn't
+    // define, a board profile this SDK doesn't know, or cut off by the end of the image; also no single
+    // valid descriptor. Such an image is refused, never taken for an older one.
     NIVALO_EXTENSION_INVALID
 };
 
