@@ -9,7 +9,10 @@
 //   it never writes to the port, waits or calls back;
 // - service() (from loop()) and pump() write a line to Serial in one write, and only once
 //   availableForWrite() can take all of it; until then it waits in the queue. So nothing waits
-//   for the port or a USB host, and no line is ever half written. A full queue drops its oldest
+//   for the port or a USB host, and no line is ever half written. Where the SDK serves the chip's
+//   USB and UART0 (USB CDC on boot, or the S2 with NIVALO_SDK_USB_CDC), UART0 gets the same lines
+//   through a queue of its own while the SDK owns it (nivaloConsoleMirrorUart0(),
+//   NivaloSerialPorts.h). A full queue drops its oldest
 //   line; once the queue drains the number dropped is printed, with the banner and the current
 //   phases again;
 // - once a provisioning CLI request starts on a port, nothing more of the console's is written
@@ -87,7 +90,11 @@ private:
 };
 
 // A provisioning CLI request started on port: nothing more of the console's is written there
-// until reboot (NivaloLineQueue::cliStarted()).
+// until reboot (NivaloLineQueue::cliStarted()), from any queue.
 void nivaloConsoleCliStarted(Print *port);
+// Where UART0 is served besides the chip's USB: whether lines for the USB port also go to UART0,
+// which only the stream's owner decides (NivaloProvisioning serves UART0 by default). Off until it
+// is set.
+void nivaloConsoleMirrorUart0(bool mirror);
 
 #endif

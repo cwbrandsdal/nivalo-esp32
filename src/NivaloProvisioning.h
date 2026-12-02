@@ -10,8 +10,8 @@
 #include <WebServer.h>
 
 #include "NivaloCliProvisioningPolicy.h"
-#include "NivaloCliFrame.h"
 #include "NivaloCliReply.h"
+#include "NivaloCliSession.h"
 #include "NivaloClaimGuard.h"
 #include "NivaloCliTransaction.h"
 #include "NivaloConsole.h"
@@ -20,6 +20,7 @@
 #include "NivaloProvisioningBoot.h"
 #include "NivaloProvisioningStoreCore.h"
 #include "NivaloSessionEnvironment.h"
+#include "NivaloSetupButton.h"
 
 enum NivaloProvisioningState
 {
@@ -38,6 +39,7 @@ struct NivaloProvisioningConfig
     const char *hardwareType = "esp32";
     const char *claimCaCertificate = NULL;
     const char *softApPrefix = "Nivalo-Setup";
+    // The setup button (NivaloSetupButton.h): -1, the default, uses no pin at all.
     int setupButtonPin = -1;
     bool setupButtonActiveLow = true;
     unsigned long setupButtonHoldMs = 3000UL;
@@ -57,6 +59,11 @@ struct NivaloProvisioningConfig
     // runs only where NVS encryption is actually active.
     bool allowPlaintextNvs = false;
     const NivaloRuntimeCredentials *localDeveloperFixture = NULL;
+    // The setup protocol (README, "Setup over USB"). By default on Serial and, in a build with USB
+    // CDC on boot, on Serial0 (UART0) too; on an S2 with NIVALO_SDK_USB_CDC on its USB and Serial
+    // (UART0) (NivaloSerialPorts.h); the sketch starts them. cliSerial
+    // replaces them with that one stream; enableCliSerial = false turns the protocol off. The
+    // starter API starts the stock streams; a sketch that uses this class directly starts them itself.
     bool enableCliSerial = true;
     Stream *cliSerial = NULL;
     // Shown in the boot banner only (the device reports its own in every birth).
@@ -112,6 +119,20 @@ private:
     NivaloConsole *_console = NULL;
 };
 
+// The CLI session's clock: the service task's, which wait() lets other tasks run on for a tick.
+struct NivaloCliDeviceClock
+{
+    uint32_t nowMs() const { return millis(); }
+    void wait() const { delay(1); }
+};
+
+// The setup button's pin, through Arduino.
+struct NivaloSetupButtonPin
+{
+    void configure(int pin, bool activeLow) { pinMode(pin, activeLow ? INPUT_PULLUP : INPUT_PULLDOWN); }
+    bool pressed(int pin, bool activeLow) { return digitalRead(pin) == (activeLow ? LOW : HIGH); }
+};
+
 class NivaloProvisioning
 {
 public:
@@ -137,6 +158,9 @@ public:
     // not. The stored ones may then differ from credentials() until a restart, which finishes or
     // retries an unfinished one (its stage is the recovery marker).
     bool storedCredentialsChanged() const { return _storedCredentialsChanged; }
+    // Before the caller restarts the board: replies queued for the CLI leave within their deadline,
+    // and the stock streams get a moment when this provisioning serves them. Never waits longer.
+    void settleBeforeRestart() { settleCliStreams(); }
     // Before USB provisioning replaces the device's identity (a manual provision, or a claim's
     // exchange), gate(context) must return true; until it does, the change waits and is tried again
     // each loop(). A provision request is kept, validated and with its ID, and answered once it has
@@ -150,20 +174,38 @@ public:
     }
 
 private:
+    friend struct NivaloProvisioningCli;
+    // What a held CLI mutation is (NivaloCliSession::hold()).
+    enum CliHeld
+    {
+        // A claim: over USB (answered there), from the setup page, or resumed from storage at boot.
+        CLI_HELD_CLAIM = 1,
+        // A USB provision waiting for the identity gate.
+        CLI_HELD_PROVISION = 2,
+        // A Wi-Fi change from the setup page.
+        CLI_HELD_WIFI = 3
+    };
+    typedef NivaloCliSession<Stream, NivaloCliDeviceClock> CliSession;
     bool identityChangeAllowed() { return _identityGate == NULL || _identityGate(_identityGateContext); }
     void handleCliSerial();
-    void handleCliLine(char *line, size_t length);
+    // The session's requests (NivaloCliSession::poll()), each with the stream it came on.
+    void handleCliRead(size_t stream, const char *schema, const char *requestId, JsonObject root);
+    void handleCliMutation(size_t stream, const char *schema, const char *requestId, JsonObject root);
+    bool cliClaimPending() const { return _cli.held() && _cli.heldKind() == CLI_HELD_CLAIM; }
+    bool cliProvisionHeld() const { return _cli.held() && _cli.heldKind() == CLI_HELD_PROVISION; }
     // A manual provision: validated into replacement (and admitted) once; committed, or held while
     // the identity gate is closed (holdCliProvision(), a verified copy with its request ID), and
     // answered exactly once. Every copy of the credentials is wiped after use.
     bool parseCliProvision(JsonObject root, NivaloRuntimeCredentials &replacement);
     bool admitCliProvision(const NivaloRuntimeCredentials &replacement);
     bool commitCliProvision(const NivaloRuntimeCredentials &replacement);
-    bool holdCliProvision(const NivaloRuntimeCredentials &replacement, const String &requestId);
+    bool holdCliProvision(size_t stream, const NivaloRuntimeCredentials &replacement, const char *requestId);
     void releaseHeldCliProvision();
-    void answerCliProvision(const String &requestId, bool ok);
-    bool handleCliClaim(JsonObject root, const String &requestId);
+    void answerCliProvision(size_t stream, const char *requestId, bool ok);
+    void serviceHeldCliProvision();
+    bool handleCliClaim(size_t stream, JsonObject root, const char *requestId);
     bool handleCliSetupCode(JsonObject root);
+    void sendCliInfo(size_t stream, const char *requestId, JsonObject root);
     // The per-unit setup code from the factory namespace, which no reset clears. When there is
     // none, *problem says why (for the serial console only).
     bool loadSetupCode(char code[17], const char **problem);
@@ -174,12 +216,20 @@ private:
     // The protocol state of deviceId (journal and boot counter) reads back: the condition for any
     // claim recovery ACK or pending-marker cleanup.
     bool protocolStateReady(const String &deviceId);
-    void sendCliResponse(const char *schema, const String &requestId, bool ok, bool includeIdentity = false);
-    void sendCliClaimResponse(const String &requestId, bool ok);
-    // One reply to the CLI's port, on a line of its own whatever the port lost before (NivaloCliReply.h).
-    void writeCliReply(JsonVariantConst response);
+    void sendCliResponse(size_t stream, const char *schema, const char *requestId, bool ok,
+                         bool includeIdentity = false);
+    // The claim reply for requestId on stream.
+    void sendCliClaimResponse(size_t stream, const char *requestId, bool ok);
+    // The held claim or Wi-Fi change is over (a USB claim is answered on its stream); failCliClaim()
+    // is finishCliMutation(false).
+    void finishCliMutation(bool ok);
     void failCliClaim();
-    void resetCliFrame();
+    void forgetUnsavedClaim(bool storeMayDiffer);
+    // One reply on a stream, on a line of its own whatever the stream lost before (NivaloCliReply.h).
+    void writeCliReply(size_t stream, JsonVariantConst response);
+    // Before a restart: queued replies, then the stock streams when they are this provisioning's,
+    // each with a deadline.
+    void settleCliStreams();
     void startWifi(const String &ssid, const String &password);
     void startTimeSync(bool resetAttempts);
     void continueAfterTimeSync();
@@ -252,7 +302,8 @@ private:
     unsigned long _wifiRetryAt = 0U;
     unsigned long _wifiRetryDelayMs = 0U;
     unsigned long _stateStartedAt = 0U;
-    unsigned long _buttonPressedAt = 0U;
+    NivaloSetupButton<NivaloSetupButtonPin> _setupButton;
+    NivaloSetupButtonPin _setupButtonPin;
     unsigned long _wifiLostAt = 0U;
     uint8_t _timeSyncFailures = 0U;
     unsigned long _timeSyncRetryAt = 0U;
@@ -261,22 +312,26 @@ private:
     uint8_t _claimFailures = 0U;
     unsigned long _claimRetryAt = 0U;
     String _lastError;
-    String _cliClaimRequestId;
-    Stream *_cliSerial = NULL;
-    char *_cliLine = NULL;
-    NivaloCliFrame _cliFrame = NivaloCliFrame(
-        NivaloCliProvisioningPolicy::MaximumLineLength,
-        NivaloCliProvisioningPolicy::FrameTimeoutMs);
+    // The setup protocol's streams, their frame buffers, and the change in progress.
+    CliSession _cli;
+    char *_cliLines[CliSession::Capacity] = {NULL, NULL};
     unsigned long _cliRestartAt = 0U;
+    // The CLI serves the stock streams (no cliSerial): this provisioning owns them.
+    bool _cliOwnsStockStreams = false;
+
+    // begin() ran: a second one is refused.
+    bool _begun = false;
+    // info.state: begin() read storage and decided; a pending claim may have been written in part.
+    bool _stateKnown = false;
+    bool _claimStateUncertain = false;
     bool _cliProvisioningAllowed = false;
     bool _storedCredentialsChanged = false;
     NivaloSessionEnvironment::Decision _storedSession = NivaloSessionEnvironment::USE;
     bool (*_identityGate)(void *context) = NULL;
     void *_identityGateContext = NULL;
-    // A provision request the identity gate holds back, validated, with its ID (holdCliProvision()).
-    bool _cliHeld = false;
+    // A provision request the identity gate holds back, validated (holdCliProvision()); its stream
+    // and request ID are the session's.
     NivaloRuntimeCredentials _cliHeldCredentials;
-    String _cliHeldRequestId;
 };
 
 #endif

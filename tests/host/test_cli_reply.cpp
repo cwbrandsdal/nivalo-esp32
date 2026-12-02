@@ -738,12 +738,16 @@ void worstCaseFrames()
         StaticJsonDocument<384> document;
         nivaloCliReplyHead(document.to<JsonObject>(), NivaloCliIdentifySchema, requestId.c_str(), ok != 0);
         identify = std::max(identify, frameLength(document, "an identify reply without members"));
+        // A refusal on a port that takes no changes names its reason (NivaloCliSession.h).
         nivaloCliReplyHead(document.to<JsonObject>(), NivaloCliClaimSchema, requestId.c_str(), ok != 0);
         if (ok != 0) nivaloCliClaimMembers(document.as<JsonObject>(), hardwareId.c_str(), deviceId);
+        else document["reason"] = NivaloCliReasonReadOnlyPort;
         claim = std::max(claim, frameLength(document, "a claim reply"));
         nivaloCliReplyHead(document.to<JsonObject>(), NivaloCliProvisionSchema, requestId.c_str(), ok != 0);
+        if (ok == 0) document["reason"] = NivaloCliReasonReadOnlyPort;
         provision = std::max(provision, frameLength(document, "a provision reply"));
         nivaloCliReplyHead(document.to<JsonObject>(), NivaloCliSetupCodeSchema, requestId.c_str(), ok != 0);
+        if (ok == 0) document["reason"] = NivaloCliReasonReadOnlyPort;
         setupCode = std::max(setupCode, frameLength(document, "a setup-code reply"));
     }
     for (const char *environment : {"staging", "production", "developer"})
@@ -761,8 +765,56 @@ void worstCaseFrames()
                     if (document.containsKey("device")) identifyWithDevice = std::max(identifyWithDevice, length);
                 }
     require(identifyWithDevice != 0U, "test setup: no identify reply with a device");
+
+    // nivalo.cli.info.v1, every part at its longest: a product ID and the largest security version, a
+    // 32-byte layout (the protocol's limit), the longest chip target and environment, and an API
+    // origin at the most an origin part carries. A longer origin is left out, never cut.
+    size_t info = 0U;
+    const std::string longestOrigin = "https://" + std::string(NivaloCliMaxInfoOriginLength - 8U, 'x');
+    const std::string tooLongOrigin = longestOrigin + "x";
+    const std::string layout(32U, 'x');
+    for (const char *part : {"image", "hardware", "origin", "state", "other"})
+        for (int ok = 0; ok < 2; ++ok)
+        {
+            const char *selected = nivaloCliInfoPart(part);
+            require((selected == NULL) == (strcmp(part, "other") == 0), std::string("info part not selected: ") + part);
+            StaticJsonDocument<384> document;
+            nivaloCliReplyHead(document.to<JsonObject>(), NivaloCliInfoSchema, requestId.c_str(), ok != 0 && selected != NULL);
+            if (ok != 0 && selected != NULL)
+            {
+                NivaloCliInfo values;
+                values.hardwareId = hardwareId.c_str();
+                values.productId = deviceId;
+                values.securityVersion = 2147483647U;
+                values.chipTarget = "esp32s3";
+                values.layoutId = layout.c_str();
+                values.environment = "production";
+                values.apiOrigin = longestOrigin.c_str();
+                values.setupCode = true;
+                values.claim = "claiming";
+                values.port = NivaloCliPortReadOnly;
+                values.usb = "unavailable";
+                nivaloCliInfoMembers(document.as<JsonObject>(), selected, values);
+                require(document["part"] == selected && document["hardwareId"] == hardwareId.c_str(),
+                        std::string("an info part without its part or hardware ID: ") + part);
+                if (strcmp(part, "state") == 0)
+                    require(document["usb"] == "unavailable", "the state part doesn't say the USB setup is unavailable");
+                if (strcmp(part, "origin") == 0)
+                {
+                    require(document["apiOrigin"] == longestOrigin.c_str(), "the longest API origin was left out");
+                    StaticJsonDocument<384> longer;
+                    nivaloCliReplyHead(longer.to<JsonObject>(), NivaloCliInfoSchema, requestId.c_str(), true);
+                    values.apiOrigin = tooLongOrigin.c_str();
+                    nivaloCliInfoMembers(longer.as<JsonObject>(), selected, values);
+                    require(!longer.containsKey("apiOrigin") && longer["environment"] == "production",
+                            "an API origin over the limit wasn't left out whole");
+                }
+            }
+            info = std::max(info, frameLength(document, std::string("an info reply: ") + part));
+        }
     std::cout << "longest frames: identify " << identify << " (with a device " << identifyWithDevice << "), claim " << claim
-              << ", provision " << provision << ", setup code " << setupCode << ", of " << NivaloCliReplyWriter::Capacity << "\n";
+              << ", provision " << provision << ", setup code " << setupCode << ", info " << info << ", of "
+              << NivaloCliReplyWriter::Capacity << "\n";
 }
 
 int main()

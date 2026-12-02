@@ -8,7 +8,9 @@ void nivaloApplyBuildProfile(NivaloProvisioningConfig &config)
     config.hardwareType = NIVALO_BUILD_HARDWARE_NAME;
     config.firmwareVersion = NIVALO_BUILD_FIRMWARE_VERSION;
     config.allowPlaintextNvs = NIVALO_BUILD_ALLOW_PLAINTEXT_NVS != 0;
-    config.setupButtonPin = NIVALO_BOARD_SETUP_BUTTON_PIN;
+    // The SDK owns no pin unless the sketch opts in (Nivalo.setupButton(NIVALO_BOOT_BUTTON)), also on
+    // a board profile that has a BOOT button.
+    config.setupButtonPin = -1;
     config.setupButtonActiveLow = NIVALO_BOARD_SETUP_BUTTON_ACTIVE_LOW != 0;
     config.localDeveloperFixture = NULL;
 }

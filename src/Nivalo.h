@@ -1,5 +1,6 @@
 #pragma once
 #include <Arduino.h>
+#include "NivaloBoard.h"                    // NIVALO_BOARD_SETUP_BUTTON_PIN
 #include "NivaloExecutor.h"                 // NivaloOtaPhase
 
 // The starter API (README, "Starter API"): one global Nivalo object for a standalone sketch.
@@ -10,9 +11,23 @@
 //
 // The build profile (platformio.ini, README "Build profile") supplies the environment, firmware
 // identity and board. begin() starts one service task that claims the board, keeps it online and
-// owns the serial port. The sketch's own task never waits for the network, USB or flash. Call
-// every method from the sketch's task (setup() and loop()); function handlers run there too, from
+// owns the serial ports: Serial and, in a build with USB CDC on boot, UART0 (Serial0) as well; with
+// NIVALO_SDK_USB_CDC (the esp32s2 chip target) UART0, which is Serial there, and the S2's USB, which
+// begin() starts (README, "Setup over USB"; write to that USB with Nivalo.log()). The sketch's own
+// task never waits for the network, USB or flash. Call every
+// method from the sketch's task (setup() and loop()); function handlers run there too, from
 // Nivalo.loop().
+
+// The board's BOOT button, for Nivalo.setupButton(): under a board profile its setup button (none
+// on the Feather), otherwise the chip's BOOT pin, GPIO9 on the ESP32-C3 and GPIO0 on the ESP32,
+// ESP32-S2 and ESP32-S3, active low.
+#if NIVALO_BOARD_PROFILE_SELECTED
+#define NIVALO_BOOT_BUTTON NIVALO_BOARD_SETUP_BUTTON_PIN
+#elif defined(CONFIG_IDF_TARGET_ESP32C3)
+#define NIVALO_BOOT_BUTTON 9
+#else
+#define NIVALO_BOOT_BUTTON 0
+#endif
 
 // Only the SDK can make these, so Nivalo is the only NivaloClass and an argument view is always
 // the SDK's (NivaloSketchFunctions.cpp).
@@ -101,6 +116,11 @@ public:
     bool variable(const char *name, double &value, const char *unit = nullptr);
     bool variable(const char *name, String &value, const char *unit = nullptr);
 
+    /// Before begin: hold this pin (active low) for 3 s, once the board is running, to open the
+    /// setup Wi-Fi. Without a call the SDK uses no pin at all, also on a board profile with a BOOT
+    /// button: opt in with Nivalo.setupButton(NIVALO_BOOT_BUTTON), the board's BOOT button. -1 uses
+    /// no pin. False after begin or for a pin that isn't a GPIO, which changes nothing.
+    bool setupButton(int pin);
     /// Start the service. True means started locally. Setup or connection may still be pending.
     bool begin();
     /// Service one ready sketch callback and bounded local work, then return.

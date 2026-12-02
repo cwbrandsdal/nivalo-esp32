@@ -1,6 +1,7 @@
 #include <WiFi.h>
 #include <NivaloDevice.h>
 #include <NivaloProvisioning.h>
+#include <NivaloSerialPorts.h>
 
 #if __has_include("nivalo_config.h")
 #include "nivalo_config.h"
@@ -15,6 +16,8 @@ namespace
 {
 NivaloDevice device;
 NivaloProvisioning provisioning;
+// A problem at start is said on the SDK's console, written from provisioning.loop().
+NivaloConsole console;
 bool deviceStartAttempted = false;
 bool deviceStarted = false;
 
@@ -55,7 +58,8 @@ bool startDevice(const NivaloRuntimeCredentials &runtime)
 
 void setup()
 {
-    Serial.begin(115200);
+    // Serial with a receive buffer for a whole setup request (README, "Setup over USB").
+    (void)nivaloBeginStockSerial();
 
     NivaloProvisioningConfig config;
     config.claimUrl = NIVALO_DEVICE_CLAIM_URL;
@@ -80,6 +84,9 @@ void setup()
 #endif
 
     provisioning.begin(config);
+    // Of the ports provisioning serves (it may leave the USB port out).
+    const char *serialProblem = nivaloStockSerialProblem();
+    if (serialProblem != NULL) console.line(NIVALO_LOG_WARNING, "serial: %s", serialProblem);
 }
 
 void loop()
