@@ -1,5 +1,6 @@
 #include "NivaloProvisioning.h"
 #include "NivaloBuildConfig.h"
+#include "NivaloChip.h"
 #include "NivaloClaimResponse.h"
 #include "NivaloCliClaimRecoveryPolicy.h"
 #include "NivaloConnection.h"
@@ -1258,7 +1259,11 @@ void NivaloProvisioning::sendCliInfo(size_t stream, const char *requestId, JsonO
             info.productId = image.productId;
             info.securityVersion = image.securityVersion;
         }
-        info.chipTarget = CONFIG_IDF_TARGET;
+        // The chip target the image was built for, and the flash layout measured at boot (none on
+        // another table), as the birth reports them (NivaloChip.h).
+        info.chipTarget = nivaloRunningChipTarget();
+        const NivaloLayout *layout = info.chipTarget != NULL ? nivaloRunningLayout() : NULL;
+        if (layout != NULL) info.layoutId = layout->id;
         const char *build = buildEnvironment();
         info.environment = build == NULL ? "developer" : build;
         // Where this image sends a claim code: its claim URL's origin, as a claim attempt records it.
