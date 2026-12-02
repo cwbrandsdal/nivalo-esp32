@@ -190,8 +190,10 @@ fails closed: the device selects it only when it names the device's own chip
 target and the device measured `min4m-v1` and updates from one of its slots
 into the other. On a device whose layout is unknown it's refused after the
 download, before it's selected. An update that names no chip target (a kit's,
-or any other build's) keeps the earlier rule: on a device without a measured
-layout, the running table's OTA logic picks the slot.
+or any other build's, or one without the extension) keeps the earlier rule: on
+a device without a measured layout, the running table's OTA logic picks the
+slot. An update whose extension is there but isn't valid ("Environment and
+board: the image descriptor") is refused on every board.
 
 The device also refuses an update whose header names another chip, after its
 first 16 bytes. That compares with the chip target the device was built for,
@@ -301,8 +303,17 @@ its image descriptor, the one structured identity block the SDK writes
 find exactly once in an image.
 
 **Extension 1** follows the descriptor's 64 bytes, in the same object. It's
-additive: a reader of the original descriptor (the device's OTA checks, the
-platform's signer) stops at byte 64 and is unaffected.
+additive: the platform's signer reads the original descriptor and stops at
+byte 64. The device's OTA reads the extension too, once an update is
+downloaded (`src/NivaloUpdateCheck.h`). Without one (the 8 bytes after the
+descriptor aren't its magic) the image is an older SDK's and takes the legacy
+path. A valid one gives its board profile field, and when that names a chip
+target (only the four chip-target recipes write one, `NIVALO_PORTABLE_TARGET`)
+the image must be for the device's own chip and needs its measured
+`min4m-v1` layout ("Chip packs", "On the device"). One with the magic but a
+wrong check, another version, a field that isn't a board profile, or cut off
+by the end of the image is refused, never taken for an older image: the
+signer doesn't check those bytes.
 
 | Offset | Bytes | Field |
 | --- | --- | --- |

@@ -381,7 +381,8 @@ void NivaloImageDescriptorScanner::reset()
     _count = 0U;
     _conflict = false;
     _identity = NivaloImageIdentity();
-    _hasExtension = false;
+    _awaitingExtension = false;
+    _extension = NIVALO_EXTENSION_INVALID;
     memset(_boardProfile, 0, sizeof(_boardProfile));
 }
 
@@ -417,7 +418,11 @@ void NivaloImageDescriptorScanner::update(const uint8_t *data, size_t length)
                 candidate();
             else if (_collected == sizeof(_buffer))
             {
-                extension();
+                if (_awaitingExtension)
+                {
+                    _extension = judgeExtension(sizeof(_buffer) - NivaloImageDescriptorBytes, _boardProfile);
+                    _awaitingExtension = false;
+                }
                 _collected = 0U;
             }
         }
@@ -432,6 +437,7 @@ void NivaloImageDescriptorScanner::update(const uint8_t *data, size_t length)
 
 void NivaloImageDescriptorScanner::candidate()
 {
+    _awaitingExtension = false;
     if (readLe32(_buffer + 60) != fnv1a(_buffer, 60U))
     {
         return;
@@ -462,37 +468,48 @@ void NivaloImageDescriptorScanner::candidate()
     }
     _identity = found;
     _count++;
+    _awaitingExtension = true;
 }
 
-// Extension 1 after the descriptor just checked (src/NivaloBuildIdentity.h): its magic, version 1 and
-// FNV-1a-32 of the 108 bytes before its check. Its board profile field is lowercase letters, digits and
-// hyphens, NUL padded.
-void NivaloImageDescriptorScanner::extension()
+// Extension 1 after the valid descriptor in _buffer (src/NivaloBuildIdentity.h): its magic, version 1
+// and FNV-1a-32 of the 108 bytes before its check. Its board profile field is lowercase letters, digits
+// and hyphens, NUL padded. collected bytes of it are in _buffer: fewer than 48 when the image ended.
+NivaloDescriptorExtension NivaloImageDescriptorScanner::judgeExtension(size_t collected, char (&profile)[33]) const
 {
     static const uint8_t ExtensionMagic[8] = {0x4E, 0x56, 0x4C, 0x58, 0x8E, 0x31, 0xC7, 0x5A};
+    memset(profile, 0, sizeof(profile));
     const uint8_t *extension = _buffer + NivaloImageDescriptorBytes;
-    if (readLe32(_buffer + 60) != fnv1a(_buffer, 60U) || memcmp(extension, ExtensionMagic, sizeof(ExtensionMagic)) != 0 ||
-        extension[8] != 1U || readLe32(_buffer + 108) != fnv1a(_buffer, 108U))
-        return;
-    const char *profile = reinterpret_cast<const char *>(extension + 12);
-    const size_t length = strnlen(profile, 32U);
+    const size_t magicBytes = collected < sizeof(ExtensionMagic) ? collected : sizeof(ExtensionMagic);
+    if (memcmp(extension, ExtensionMagic, magicBytes) != 0) return NIVALO_EXTENSION_ABSENT;
+    // Its magic (or as much of it as the image has) but not all of it.
+    if (collected < sizeof(_buffer) - NivaloImageDescriptorBytes) return NIVALO_EXTENSION_INVALID;
+    if (extension[8] != 1U || readLe32(_buffer + 108) != fnv1a(_buffer, 108U)) return NIVALO_EXTENSION_INVALID;
+    const char *field = reinterpret_cast<const char *>(extension + 12);
+    const size_t length = strnlen(field, 32U);
     for (size_t i = 0U; i < 32U; i++)
     {
-        const char c = profile[i];
+        const char c = field[i];
         const bool allowed = i < length ? ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') : c == '\0';
-        if (!allowed) return;
+        if (!allowed) return NIVALO_EXTENSION_INVALID;
     }
-    if (length == 32U) return;
-    memcpy(_boardProfile, profile, length);
-    _boardProfile[length] = '\0';
-    _hasExtension = true;
+    if (length == 32U) return NIVALO_EXTENSION_INVALID;
+    memcpy(profile, field, length);
+    return NIVALO_EXTENSION_VALID;
+}
+
+NivaloDescriptorExtension NivaloImageDescriptorScanner::extension(char (&profile)[33]) const
+{
+    memset(profile, 0, sizeof(profile));
+    if (!identity(NULL)) return NIVALO_EXTENSION_INVALID;
+    // The image ended less than 48 bytes after the descriptor.
+    if (_awaitingExtension) return judgeExtension(_collected - NivaloImageDescriptorBytes, profile);
+    if (_extension == NIVALO_EXTENSION_VALID) memcpy(profile, _boardProfile, sizeof(profile));
+    return _extension;
 }
 
 bool NivaloImageDescriptorScanner::boardProfile(char (&profile)[33]) const
 {
-    if (!identity(NULL) || !_hasExtension) return false;
-    memcpy(profile, _boardProfile, sizeof(profile));
-    return true;
+    return extension(profile) == NIVALO_EXTENSION_VALID;
 }
 
 bool NivaloImageDescriptorScanner::identity(NivaloImageIdentity *identity) const

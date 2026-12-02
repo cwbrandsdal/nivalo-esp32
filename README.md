@@ -145,9 +145,13 @@ keeps the old default (`statusPixel = true`, GPIO27 without a profile).
 
 The image descriptor records the profile, in its extension after the original
 64 bytes: the environment (none for a build without an environment flag), the
-kind (application or browser evaluation artifact) and the board profile ID
-(empty without one). A factory board pack composes only an application whose
-environment and board profile are its own (`docs/board-packs.md`).
+kind (application or browser evaluation artifact) and the board profile ID, or
+for a build of the four chip-target recipes (`NIVALO_PORTABLE_TARGET=1`) its
+chip target; any other build without a board profile leaves it empty. A
+factory board pack composes only an application whose environment and board
+profile are its own, and the device's OTA takes a chip-target image only on
+its chip and measured layout, and refuses an extension that isn't valid
+(`docs/board-packs.md`).
 
 These checks catch **misconfiguration**: the wrong environment, test keys in a
 release, mismatched or partial values, a template copied with stale settings.
@@ -2118,23 +2122,23 @@ CI is one Linux job for pull requests and pushes to `main`: the host CTest
 suite against the pinned protocol commit (`NIVALO_PROTOCOL_REF`), the claim and
 DAP provenance checks, the Python tooling tests, Arduino Lint (specification),
 and cached PlatformIO builds of the standalone example (Hello on the Feather,
-`featheresp32`, and production Hello on the three kits, each inspected as a
-USB-only image; the advanced sketch's
-`featheresp32-production`, inspected with its product identity, and its ESP32-S3
-staging build `esp32-s3-devkitc-1-staging`), of the bridge
-(`featheresp32`) and of the starter template, rendered by
-`scripts/render_template.py` with this checkout as the SDK (the Feather
-product-bound for production, the S3 and C3 kits USB-only, each image inspected
-with `scripts/inspect_firmware_image.py`). On every push to `main`, and on a
-pull request that changes the packs' inputs, it then regenerates the five
-board packs and compares each with the committed one: the template's packs from
-its builds, and the 4 MB kits' r1 from the same bootloader and the core's
-`default.csv`. It composes the product-bound Feather template for staging and
-for production into r2, each refused for the other environment, and refuses
-the advanced sketch's `featheresp32-production`, which has no board profile. It
-also composes a product-bound production template for the S3 and for the C3,
-each refused for staging, and composes each 4 MB kit's r2-built production
-image into its r1 (`docs/board-packs.md`).
+`featheresp32`, inspected, and the advanced sketch's ESP32-S3 staging build
+`esp32-s3-devkitc-1-staging`), of the bridge (`featheresp32`) and of the four
+chip targets from one render of the starter template
+(`scripts/render_template.py`, this checkout as the SDK), each inspected with
+`scripts/inspect_firmware_image.py` and its bootloader and partition table
+compared byte for byte with its chip pack's. When the packs' inputs differ from
+the base (a pull request's base, or the previous head of a push to `main`; the
+same path filter for both), it also regenerates all nine board packs and
+compares each with the committed one, and runs the template's own checks: the
+kit renders, the product-bound Feather composed for staging and production and
+refused for the other environment, the advanced sketch's
+`featheresp32-production` (inspected with its product identity) refused by
+the Feather packs and the ESP32 chip pack, the S3 and C3 kits' production
+images composed and refused for staging, each 4 MB kit's r2-built production
+image composed into its r1, and each chip target's product-bound production
+image composed into its chip pack and refused for staging
+(`docs/board-packs.md`, "Validation").
 The PlatformIO cache also keeps
 PlatformIO's build cache, so unchanged objects are not compiled again. Every other example environment
 (the browser-provisioning, staging and NodeMCU builds), the Arduino-sketch build,

@@ -317,6 +317,19 @@ foreach(mode PORTABLE UNPROFILED)
     nivalo_warnings(${target})
     add_test(NAME ${target} COMMAND ${target})
 endforeach()
+# The OTA decision on a downloaded image (NivaloUpdateCheck.h): an invalid descriptor extension is refused,
+# a missing one is a legacy update, a chip-target image needs its chip and its measured layout.
+add_executable(nivalo_update_check_tests test_update_check.cpp ../../src/NivaloImageIdentity.cpp ../../src/NivaloOtaPolicy.cpp
+    ../../src/NivaloLayout.cpp ../../src/NivaloWire.cpp ../../src/NivaloJsonStrict.cpp ../../src/NivaloDownlink.cpp
+    ../../src/NivaloUrlHost.cpp)
+target_include_directories(nivalo_update_check_tests PRIVATE ../../src "${NIVALO_HOST_INCLUDE}")
+target_compile_features(nivalo_update_check_tests PRIVATE cxx_std_11)
+target_compile_definitions(nivalo_update_check_tests PRIVATE ARDUINOJSON_USE_LONG_LONG=1 ARDUINOJSON_USE_DOUBLE=1
+    CONFIG_IDF_TARGET="esp32s3" CONFIG_IDF_TARGET_ESP32S3=1 NIVALO_ENVIRONMENT_PRODUCTION=1 NIVALO_PORTABLE_TARGET=1
+    NIVALO_PRODUCT_ID="0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c" NIVALO_SECURITY_VERSION=1)
+target_link_libraries(nivalo_update_check_tests PRIVATE nivalo_host_mbedtls)
+nivalo_warnings(nivalo_update_check_tests)
+add_test(NAME nivalo_update_check_tests COMMAND nivalo_update_check_tests)
 target_compile_definitions(nivalo_portable_identity_portable_tests PRIVATE NIVALO_PORTABLE_TARGET=1 EXPECT_BOARD_PROFILE="esp32s3")
 target_compile_definitions(nivalo_portable_identity_unprofiled_tests PRIVATE EXPECT_BOARD_PROFILE="")
 target_compile_definitions(nivalo_build_identity_source_tests PRIVATE NIVALO_IDENTITY_SOURCE=1)

@@ -406,10 +406,12 @@ class ChipPackTest(unittest.TestCase):
             board = target.encode()
             descriptor = image_descriptor(environment="staging", board=board)
             compose_bytes(pack, make_app(b"code" + descriptor, chip, size), "staging", pack_id=pack_id)
+            # (legacy byte, full minimum, full maximum), by esptool 4.11's and ESP-IDF 4.4.7's rules.
             for revisions, reason in (
-                ((0, 300, 0xFFFF), "above the pack's minimum"),
-                ((1, 0, 0xFFFF), "above the pack's minimum"),
-                ((0, 0, 50), "up to the pack's maximum"),
+                ((0, 300, 0xFFFF), r"refused on chip revision v0\.\d+ by esptool"),
+                # Only the legacy byte: the major revision, on the C3 the minor one (v1.0's is 0).
+                ((1, 0, 0xFFFF), r"refused on chip revision v[01]\.\d+ by esptool"),
+                ((0, 0, 50), r"refused on chip revision v0\.51 by esptool"),
             ):
                 with self.assertRaisesRegex(BoardPackError, reason, msg=f"{pack_id} {revisions}"):
                     compose_bytes(pack, make_app(b"code" + descriptor, chip, size, revisions=revisions), "staging",
@@ -418,8 +420,33 @@ class ChipPackTest(unittest.TestCase):
             loader = bytearray(components["bootloader"])
             loader[15:17] = (300).to_bytes(2, "little")
             loader[-32:] = hashlib.sha256(bytes(loader[:-32])).digest()
-            with self.assertRaisesRegex(BoardPackError, "bootloader requires a chip revision above", msg=pack_id):
+            with self.assertRaisesRegex(BoardPackError, "bootloader is refused on chip revision", msg=pack_id):
                 check_bootloader(bytes(loader), PROFILES[pack_id])
+
+    def test_composes_an_image_whose_revisions_cover_the_packs(self) -> None:
+        # Headers that admit every revision the pack serves, though not the toolchain's 0/0/0xffff: no
+        # full fields at all (all zero; esptool reads a maximum of 0 as no full fields, the loader as
+        # unset), and on the C3 its exact range with the legacy byte at its minor revision, 3.
+        cases = [(target, pack_id, chip, size, (0, 0, 0)) for target, pack_id, chip, size, _ in CHIP_TARGETS]
+        cases.append(("esp32c3", "esp32c3-min4m-r1", 0x0005, 0x2F, (3, 3, 199)))
+        for target, pack_id, chip, size, revisions in cases:
+            descriptor = image_descriptor(environment="staging", board=target.encode())
+            compose_bytes(ROOT / "board-packs" / pack_id, make_app(b"code" + descriptor, chip, size, revisions=revisions),
+                          "staging", pack_id=pack_id)
+        # The C3 kit packs serve the same range.
+        for pack_id in ("esp32-c3-devkitm-1-r1", "esp32-c3-devkitm-1-r2"):
+            _, components, _ = load_pack(ROOT / "board-packs" / pack_id, pack_id)
+            loader = bytearray(components["bootloader"])
+            loader[14:19] = bytes([3]) + (3).to_bytes(2, "little") + (199).to_bytes(2, "little")
+            loader[-32:] = hashlib.sha256(bytes(loader[:-32])).digest()
+            check_bootloader(bytes(loader), PROFILES[pack_id])
+        # But the C3's legacy byte alone (full fields unset) is a minor revision on every major: v1.0
+        # (minor 0) refuses an image that requires 3.
+        with self.assertRaisesRegex(BoardPackError, r"refused on chip revision v1\.0 by esptool"):
+            compose_bytes(ROOT / "board-packs" / "esp32c3-min4m-r1",
+                          make_app(b"code" + image_descriptor(environment="staging", board=b"esp32c3"), 0x0005, 0x2F,
+                                   revisions=(3, 0, 0xFFFF)),
+                          "staging", pack_id="esp32c3-min4m-r1")
 
     def test_refuses_a_table_that_is_not_the_layout(self) -> None:
         profile = PROFILES["esp32-min4m-r1"]

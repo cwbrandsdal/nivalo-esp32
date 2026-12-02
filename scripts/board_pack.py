@@ -331,23 +331,50 @@ def revision_full(text: str) -> int:
     return int(match.group(1)) * 100 + int(match.group(2))
 
 
-def check_revision_header(header: bytes, chip: dict[str, Any], what: str) -> None:
-    """The revisions an image header lets run (byte 14, the legacy minimum major revision; bytes 15-16
-    and 17-18, the minimum and maximum full revision) cover every revision the pack advertises: the
-    installer checks the chip against the pack's range, so a narrower header would let it erase a
-    board whose bootloader or application then refuses to run."""
+UNSET_REVISION = 0xFFFF
+ESP32C3_IMAGE_CHIP_ID = 0x0005
+
+
+def revision_refused_by(header: bytes, image_chip_id: int, revision: int, application: bool) -> str | None:
+    """Who refuses an image header on a chip of the full revision (major * 100 + minor), or None.
+    Header byte 14 is the legacy minimum revision, bytes 15-16 and 17-18 the minimum and maximum full
+    revision."""
+
+    legacy = header[14]
+    minimum = int.from_bytes(header[15:17], "little")
+    maximum = int.from_bytes(header[17:19], "little")
+    # esptool 4.11 (write_flash): a maximum of 0 means the image has no full fields, and an unset
+    # maximum with a minimum of 0 means only the legacy byte is set. The legacy byte is the minor
+    # revision on the C3 and the major revision on the other chips.
+    if maximum == 0 or (maximum == UNSET_REVISION and minimum == 0 and legacy != 0):
+        if (revision % 100 if image_chip_id == ESP32C3_IMAGE_CHIP_ID else revision // 100) < legacy:
+            return "esptool"
+    elif not minimum <= revision <= maximum:
+        return "esptool"
+    # ESP-IDF 4.4.7's loader (bootloader_common_check_chip_validity): the full minimum for both
+    # images, and the full maximum for an application when it is set (neither 0 nor 0xffff).
+    if revision < minimum:
+        return "the loader"
+    if application and maximum not in (0, UNSET_REVISION) and revision > maximum:
+        return "the loader"
+    return None
+
+
+def check_revision_header(header: bytes, chip: dict[str, Any], what: str, application: bool) -> None:
+    """The image installs and runs on every revision the pack advertises, by esptool's and the
+    loader's rules: the installer checks the chip against the pack's range, so a header that admits
+    fewer would let it erase a board whose bootloader or application then refuses to run."""
 
     revisions = chip.get("revisions")
     if revisions is None:
         return
-    minimum, maximum = revision_full(revisions["minimum"]), revision_full(revisions["maximum"])
-    legacy_minimum = header[14] * 100
-    minimum_full = int.from_bytes(header[15:17], "little")
-    maximum_full = int.from_bytes(header[17:19], "little")
-    if legacy_minimum > minimum or minimum_full > minimum:
-        raise BoardPackError(f"{what} requires a chip revision above the pack's minimum {revisions['minimum']}")
-    if maximum_full < maximum:
-        raise BoardPackError(f"{what} refuses chip revisions up to the pack's maximum {revisions['maximum']}")
+    for revision in range(revision_full(revisions["minimum"]), revision_full(revisions["maximum"]) + 1):
+        refuser = revision_refused_by(header, chip["imageChipId"], revision, application)
+        if refuser is not None:
+            raise BoardPackError(
+                f"{what} is refused on chip revision v{revision // 100}.{revision % 100} by {refuser}'s revision "
+                f"check, and the pack serves {revisions['minimum']} to {revisions['maximum']}"
+            )
 
 
 def check_flash_header(header: bytes, profile: dict[str, Any], what: str) -> None:
@@ -377,7 +404,7 @@ def check_bootloader(image: bytes, profile: dict[str, Any]) -> None:
     if image[3] >> 4 != profile["flash"]["imageSizeCode"]:
         raise BoardPackError("bootloader does not declare the board's flash size")
     check_flash_header(image, profile, "bootloader")
-    check_revision_header(image, profile["chip"], "bootloader")
+    check_revision_header(image, profile["chip"], "bootloader", application=False)
     if not 0x40000000 <= int.from_bytes(image[4:8], "little") < 0x50000000:
         raise BoardPackError("bootloader entry point is not executable")
     if image[8] != 0xEE:
@@ -602,7 +629,7 @@ def check_application_for(app: bytes, environment: str, descriptor: dict[str, An
     if app[3] >> 4 != descriptor["flash"]["imageSizeCode"]:
         raise BoardPackError("the application declares another flash size")
     check_flash_header(app, descriptor, "the application")
-    check_revision_header(app, descriptor["chip"], "the application")
+    check_revision_header(app, descriptor["chip"], "the application", application=True)
     if len(app) > descriptor["application"]["maximumLength"]:
         raise BoardPackError("the application does not fit an OTA slot")
     built = image_profile(app)
