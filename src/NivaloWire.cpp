@@ -168,6 +168,27 @@ bool nivaloIsUuid(const char *value)
     return value != NULL && nivaloIsUuid(value, strlen(value));
 }
 
+bool nivaloIsChipTarget(const char *value)
+{
+    static const char *const Targets[] = {"esp32", "esp32s2", "esp32s3", "esp32c3"};
+    for (size_t index = 0U; value != NULL && index < sizeof(Targets) / sizeof(Targets[0]); ++index)
+        if (strcmp(value, Targets[index]) == 0) return true;
+    return false;
+}
+
+bool nivaloIsLayoutId(const char *value)
+{
+    if (value == NULL) return false;
+    const size_t length = strlen(value);
+    if (length == 0U || length > 32U || value[0] == '-' || value[length - 1U] == '-') return false;
+    for (size_t index = 0U; index < length; ++index)
+    {
+        const char c = value[index];
+        if (!((c >= 'a' && c <= 'z') || isDigit(c) || c == '-')) return false;
+    }
+    return true;
+}
+
 bool nivaloIsName(const char *value)
 {
     if (value == NULL)

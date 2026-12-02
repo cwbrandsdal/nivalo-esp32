@@ -263,6 +263,16 @@ target_compile_features(nivalo_cli_reply_tests PRIVATE cxx_std_11)
 nivalo_warnings(nivalo_cli_reply_tests)
 add_test(NAME nivalo_cli_reply_tests COMMAND nivalo_cli_reply_tests)
 
+# The flash layout (NivaloLayout.h): the committed chip packs' tables are min4m-v1, nothing else is,
+# the running and next partitions must be its slots, and an update stays in them.
+add_executable(nivalo_layout_tests test_layout.cpp ../../src/NivaloLayout.cpp)
+target_include_directories(nivalo_layout_tests PRIVATE ../../src)
+target_compile_features(nivalo_layout_tests PRIVATE cxx_std_11)
+target_compile_definitions(nivalo_layout_tests PRIVATE NIVALO_BOARD_PACKS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../board-packs")
+target_link_libraries(nivalo_layout_tests PRIVATE nivalo_host_mbedtls)
+nivalo_warnings(nivalo_layout_tests)
+add_test(NAME nivalo_layout_tests COMMAND nivalo_layout_tests)
+
 # The build profile (NivaloBuildConfig.h): the text and UUIDs it accepts at compile time are the ones
 # the device accepts at runtime.
 add_executable(nivalo_build_config_tests test_build_config.cpp)

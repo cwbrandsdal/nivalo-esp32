@@ -21,6 +21,7 @@
 #include "NivaloHandoff.h"
 #include "NivaloInvocation.h"
 #include "NivaloLinkManager.h"
+#include "NivaloLayout.h"
 #include "NivaloLinkSpiTransport.h"
 #include "NivaloOta.h"
 #include "NivaloOtaPolicy.h"
@@ -434,6 +435,9 @@ private:
 
     // OTA: the inactive slot written by the current job, for the single activation call.
     const esp_partition_t *_otaTarget = NULL;
+    // The flash layout measured at boot (NivaloChip.h), or NULL: an update is written and selected only
+    // within it.
+    const NivaloLayout *_layout = NULL;
 
     // Serial console: what was last reported, so each change prints once.
     NivaloConsole _log;

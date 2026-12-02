@@ -214,13 +214,14 @@ bool nivaloValidCommandArguments(JsonVariantConst arguments)
 
 bool nivaloValidFirmware(JsonVariantConst value)
 {
-    static const char *const Members[] = {"version", "hardware", "targets", "otaSlotBytes"};
+    static const char *const Members[] = {"version",  "hardware", "targets",           "otaSlotBytes",
+                                          "chipTarget", "layoutId", "firmwareProductId", "securityVersion"};
     if (!value.is<JsonObjectConst>())
     {
         return false;
     }
     JsonObjectConst firmware = value.as<JsonObjectConst>();
-    if (!onlyMembers(firmware, Members, 4U) || !has(firmware, "version") || !has(firmware, "hardware") ||
+    if (!onlyMembers(firmware, Members, 8U) || !has(firmware, "version") || !has(firmware, "hardware") ||
         !has(firmware, "targets") || !nivaloValidTextValue(firmware["version"], 64U) ||
         !nivaloValidTextValue(firmware["hardware"], 64U) || !firmware["targets"].is<JsonArrayConst>())
     {
@@ -230,6 +231,16 @@ bool nivaloValidFirmware(JsonVariantConst value)
     if (has(firmware, "otaSlotBytes") &&
         (!integerIn(firmware["otaSlotBytes"], NivaloV11::MinOtaSlotBytes, NivaloV11::MaxOtaSlotBytes) ||
          firmware["otaSlotBytes"].as<int64_t>() % NivaloV11::OtaSlotSectorBytes != 0))
+    {
+        return false;
+    }
+    // nivalo-protocol#14: the chip target, the measured layout (only with a chip target), and the
+    // running image's product with its security version (both or neither).
+    if ((has(firmware, "chipTarget") && !nivaloIsChipTarget(text(firmware["chipTarget"]))) ||
+        (has(firmware, "layoutId") && (!has(firmware, "chipTarget") || !nivaloIsLayoutId(text(firmware["layoutId"])))) ||
+        has(firmware, "firmwareProductId") != has(firmware, "securityVersion") ||
+        (has(firmware, "firmwareProductId") && (!nivaloValidUuidValue(firmware["firmwareProductId"]) ||
+                                                !integerIn(firmware["securityVersion"], 1, 2147483647LL))))
     {
         return false;
     }

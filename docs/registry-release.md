@@ -105,8 +105,8 @@ directory it staged for the same package, which it recognizes by its
 refuses a symlinked `--output` or destination, and any other existing
 destination: move it away and stage again.
 
-The device package carries the starter template for the three reference kits
-(`templates/platformio`) with `scripts/render_template.py` and
+The device package carries the starter template for the four chip targets and
+the three reference kits (`templates/platformio`) with `scripts/render_template.py` and
 `scripts/inspect_firmware_image.py`. Staging **stamps the release commit** into
 the archived template: its `sdk` is
 `https://github.com/cwbrandsdal/nivalo-esp32.git#<release commit>`, so a project
@@ -130,7 +130,7 @@ Pull-request CI runs the registry staging validator and the packer/verifier
 unit tests but does not build archives. The release workflow packs both release
 candidates and builds clean consumers from those exact archives: the
 browser-provisioning artifact, the standalone example's default (Hello), the
-archived starter template exactly as shipped on each reference kit, and a bridge
+archived starter template exactly as shipped on each chip target and reference kit, and a bridge
 with the maintained DAP package. The verifier inspects the packaged browser
 build's merged binary directly. The archived template resolves its SDK from
 GitHub at the stamped commit; every kit's build must have resolved exactly that

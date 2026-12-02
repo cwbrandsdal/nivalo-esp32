@@ -36,7 +36,9 @@
 //          73  environment      0 none (developer profile, its own origin and keys), 1 staging, 2 production
 //          74  kind             0 application, 1 browser evaluation artifact (NIVALO_BROWSER_FLASH_ARTIFACT)
 //          75  reserved         0
-//          76  boardProfile[32] the board profile's ID (NivaloBoard.h), NUL padded; empty without a profile
+//          76  boardProfile[32] the board profile's ID (NivaloBoard.h), or without one the chip target
+//                               (esp32, esp32s2, esp32s3, esp32c3); NUL padded. Images from SDKs before
+//                               chip targets leave it empty without a profile.
 //         108  check            FNV-1a-32, little endian, of bytes 0-107
 //
 // Light on purpose (no NivaloOtaPolicy.h, which brings ArduinoJson): the identity's translation unit
@@ -94,8 +96,12 @@ struct NivaloImageDescriptorLayout
 static_assert(offsetof(NivaloImageDescriptorLayout, extensionMagic) == 64U, "descriptor layout");
 static_assert(sizeof(NivaloImageDescriptorLayout) == 64U + 48U, "descriptor extension layout");
 
+// A chip target's pack (docs/board-packs.md, "Chip packs") takes an image whose field is that chip
+// target; a board profile's pack one whose field is that profile. A host build has neither.
 #if NIVALO_BOARD_PROFILE_SELECTED
 #define NIVALO_IMAGE_BOARD_PROFILE NIVALO_BOARD_NAME
+#elif defined(NIVALO_CHIP_TARGET)
+#define NIVALO_IMAGE_BOARD_PROFILE NIVALO_CHIP_TARGET
 #else
 #define NIVALO_IMAGE_BOARD_PROFILE ""
 #endif

@@ -36,7 +36,7 @@ DEVICE_RELEASE_SCRIPTS = (
 )
 # The starter template's reference kits (templates/platformio, README "Starter template"). The
 # repository's copy names the SDK by a placeholder; the release archive's names the release commit.
-TEMPLATE_KITS = ("featheresp32", "esp32-s3-devkitc-1", "esp32-c3-devkitm-1")
+TEMPLATE_KITS = ("esp32", "esp32s2", "esp32s3", "esp32c3", "featheresp32", "esp32-s3-devkitc-1", "esp32-c3-devkitm-1")
 TEMPLATE_REPOSITORY = "https://github.com/cwbrandsdal/nivalo-esp32.git"
 TEMPLATE_PLACEHOLDER = "@NIVALO_SDK_COMMIT@"
 COMMIT = re.compile(r"[0-9a-f]{40}")

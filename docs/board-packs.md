@@ -1,9 +1,13 @@
 # Factory board packs
 
-A board pack is the boot side of a factory image for one reviewed reference
-kit: the bootloader, the partition table and the OTA selector initializer,
-with their exact offsets and hashes, the allowed chip, flash and security
-configuration, the storage policy and the environments it may serve. The
+A board pack is the boot side of a factory image: the bootloader, the partition
+table and the OTA selector initializer, with their exact offsets and hashes,
+the allowed chip, flash and security configuration, the storage policy and the
+environments it may serve. A **chip pack** (schema `nivalo.board-pack.v2`,
+"Chip packs" below) is one for a chip target and its layout, for any board that
+carries the chip: the default path. A **kit pack** (`nivalo.board-pack.v1`) is
+one for a reviewed reference kit, kept for the devices and projects that use
+them. The
 platform composes a USB install image from a pack and the **exact** signed
 application that OTA delivers, with no PlatformIO or Python of its own.
 
@@ -15,6 +19,10 @@ uploads or writes to a device.
 
 | Pack | Board | Chip | Revisions | Flash | Layout: each OTA slot |
 | --- | --- | --- | --- | --- | --- |
+| `esp32-min4m-r1` | any (chip target `esp32`) | original ESP32, dual-core | v0.0 to v3.99 | at least 4 MiB; DIO, 40 MHz | `min4m-v1`: 1,920 KiB |
+| `esp32s2-min4m-r1` | any (`esp32s2`) | ESP32-S2 | v0.0 to v1.99 | at least 4 MiB; DIO, 40 MHz | `min4m-v1`: 1,920 KiB |
+| `esp32s3-min4m-r1` | any (`esp32s3`) | ESP32-S3 | v0.0 to v0.99 | at least 4 MiB; DIO, 80 MHz | `min4m-v1`: 1,920 KiB |
+| `esp32c3-min4m-r1` | any (`esp32c3`) | ESP32-C3 | v0.3 to v1.99 | at least 4 MiB; DIO, 40 MHz | `min4m-v1`: 1,920 KiB |
 | `featheresp32-r1` | Adafruit HUZZAH32 ESP32 Feather (`featheresp32`) | original ESP32: ESP32-D0WD, ESP32-D0WDQ6, ESP32-D0WD-V3 | (not declared) | 4 MiB | `default.csv`: 1,280 KiB |
 | `featheresp32-r2` | the same | the same | (not declared) | 4 MiB | `min_spiffs.csv`: 1,920 KiB |
 | `esp32-s3-devkitc-1-r1` | Espressif ESP32-S3-DevKitC-1-N8 (`esp32-s3-devkitc-1`): ESP32-S3-WROOM-1-N8, no PSRAM | `ESP32-S3 (QFN56)` | v0.0 to v0.99 | 8 MiB, quad, external | `default_8MB.csv`: 3,264 KiB |
@@ -98,6 +106,73 @@ offsets. Both packs' partition tables are the same bytes.
 
 The S3 and C3 packs have no compatibility header: their bootloader itself
 starts at `0x0`, so their descriptors have no `compatibilityHeader` member.
+
+## Chip packs
+
+One pack per chip target of the starter template (`templates/platformio`,
+environments `esp32`, `esp32s2`, `esp32s3`, `esp32c3`; README, "Starter
+template"), made from that environment's build. It holds for any board that
+carries the chip: a board with more flash or PSRAM runs the same bytes, and the
+pack names no board, LED, button or USB connector.
+
+**What differs from a kit pack (v1).** The descriptor's schema is
+`nivalo.board-pack.v2`, and:
+
+- `target` (`id`, `label`) replaces `board`;
+- `chip` has no `variants` (the package name is display text): its
+  `imageChipId`, its `revisions` (the prebuilt SDK's `CONFIG_<CHIP>_REV_MIN_FULL`
+  and `REV_MAX_FULL`, which the image headers don't enforce, so the installer
+  checks the revision the chip reports) and `cores`, the cores its FreeRTOS was
+  built for: 2 on the ESP32 and S3, whose stock libraries are dual-core, so the
+  installer refuses a single-core ESP32 (ESP32-S0WD, SOLO);
+- `flash` has `minimumSizeBytes` (4 MiB) instead of an exact `sizeBytes`, and the
+  `mode` (`dio`) and `frequencyMHz` (40, 80 on the S3: the pinned core has no
+  40 MHz DIO bootloader for it) that the bootloader's **and** the application's
+  image headers must declare, with the 4 MiB size code;
+- `layout` names the partition table (`id`, `partitionTableSha256`): the SHA-256
+  of the whole 0x0c00-byte `partitions.bin`, MD5 entry and erased padding
+  included, which is what the device measures at 0x8000 and reports as
+  `firmware.layoutId` (`src/NivaloLayout.cpp`);
+- `application.imageDescriptor.boardProfile` is the chip target. Without a
+  board profile, an image of this SDK names its chip target in extension 1's
+  `boardProfile` field (`src/NivaloBuildIdentity.h`). An image of an SDK before
+  chip targets leaves it empty, and a kit image names its kit, so neither
+  composes into a chip pack, and a new target image never composes into a kit
+  pack: the two stay apart without a new descriptor version.
+
+Everything else (security, storage, environments, credential region, OTA
+selector, composition and its byte-for-byte inspection) is as for kit packs.
+
+**Layout `min4m-v1`** is the pinned core's `min_spiffs.csv`, the same bytes on
+every chip (and those of `featheresp32-r2` and `esp32-c3-devkitm-1-r2`, whose
+devices report it too):
+
+| Offset | Length | Content |
+| --- | --- | --- |
+| `0x0` (ESP32, S2) | 16 | compatibility header: the bootloader's first 16 bytes; the rest of the sector is erased |
+| `0x1000` (ESP32, S2) or `0x0` (S3, C3) | up to `0x8000` | second-stage bootloader |
+| `0x8000` | `0xc00` | partition table, SHA-256 `0a8b5720e7b77ff11f1462458c3a509dee79224e5279898f26d6a2e3ae0517b7` |
+| `0x9000` | `0x5000` | `nvs`, the credential region: **always erased** |
+| `0xe000` | `0x2000` | `otadata`: boots `app0` |
+| `0x10000` | up to `0x1e0000` | `app0`: the application, exactly as OTA delivers it |
+| `0x1f0000` | `0x1e0000` | `app1` (not written) |
+| `0x3d0000`, `0x3f0000` | `0x20000`, `0x10000` | `spiffs` (unused), `coredump` (not written) |
+
+The S2, like the original ESP32, boots its loader at `0x1000`
+(`CONFIG_BOOTLOADER_OFFSET_IN_FLASH`), so its composed image has the same
+16-byte compatibility header at `0x0`; `tests/test_board_pack.py` checks the S2
+packing as it checks the ESP32's.
+
+**Installing** checks, besides a kit pack's: the chip's image chip ID and
+revision, `cores`, and flash of at least `minimumSizeBytes`. The image keeps
+its headers' 4 MiB size; the browser's full erase clears the whole detected
+flash, so anything in flash beyond 4 MiB is lost too.
+
+**On the device.** The application reads the 0x0c00 bytes at 0x8000 once per
+boot, and reports `min4m-v1` only when their digest is its digest and it runs
+from one of the layout's OTA slots and would update into the other. It refuses
+an update image whose header names another chip after its first 16 bytes, and
+writes and selects an update only in the layout's other slot.
 
 ## The 4 MiB kits: r1 and r2
 
@@ -302,6 +377,9 @@ scripts and tests, the template, `examples/Esp32Only/platformio.ini`, the image
 descriptor code and the workflow file), CI regenerates every pack and compares
 it byte for byte with the committed one. Otherwise it says so in a notice:
 
+- The chip packs come from the starter template's production builds of the
+  four chip targets: each must be exactly what its build makes, compose that
+  image, refuse it for staging, and the ESP32 pack refuses the S3's image.
 - `featheresp32-r2`, `esp32-s3-devkitc-1-r1` and `esp32-c3-devkitm-1-r2` come
   from the starter template's builds. For the Feather, CI composes a production
   and a staging release image and checks that each is refused for the other
@@ -339,6 +417,10 @@ pack's bytes.
 | `esp32-s3-devkitc-1-r1` | `412b24e26b1fc4af372cfad3d2a6a830a5adea4af9e4d225b20bdb699b0887e2` |
 | `esp32-c3-devkitm-1-r1` | `4116a11db5831150f239b9f8d2d42081372205461bd85cf8f04406bd5c09ce48` |
 | `esp32-c3-devkitm-1-r2` | `a86b8ad9083aced245403cf9ea9079050baee825d88c780d0711d7d0babed14b` |
+| `esp32-min4m-r1` | `5aa8bfd1de82d539837e3254f8a9b565a17846f69c5b7a8d804eb9e34f67dc67` |
+| `esp32s2-min4m-r1` | `d9c697f8af85ca36cae659411bea9d4e310ebcc186b6202b43b68e0051af5962` |
+| `esp32s3-min4m-r1` | `7666e7fc0b2de38858fbc87721a4f3744a99ef6fc9f9332a4d9d949af7ba53be` |
+| `esp32c3-min4m-r1` | `5f559a87f6b361703bbd8d52fda8907164316f1b1cfbad62f957e9c6c3ccec15` |
 
 ## The evaluation artifact stays separate
 

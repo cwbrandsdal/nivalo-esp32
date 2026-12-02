@@ -39,7 +39,8 @@ src/
   NivaloImageIdentity.cpp  the running image's identity, read from its descriptor
   NivaloCatalog.*     capability revision, tombstones and refresh packets
   NivaloUplink.*      envelope, availability, ACK, telemetry batch, event, state builders
-  NivaloBuildConfig.h, NivaloBoard.h  the build profile: environment, identity, board (checked while building)
+  NivaloBuildConfig.h, NivaloBoard.h  the build profile: environment, identity, chip target, board (checked while building)
+  NivaloLayout.*      the flash layout: known partition tables by digest, the OTA slots an update may use
   NivaloFirmwareTrust.*  release firmware-signing public keys per environment
   NivaloServicePolicy.h  when the starter API's service starts its device or restarts the board
   NivaloMailbox.h     bounded mailbox between the sketch's task and the service
@@ -48,6 +49,7 @@ src/
   NivaloSketchFunctions.*  the starter API's arguments, replies and handler adapter
   -- Arduino --
   NivaloBuildProfile.*  the build profile as provisioning and MQTT settings
+  NivaloChip.*        the chip and the layout the device runs on, measured once per boot
   NivaloLink*, NivaloOta.*, NivaloStatusPixel.*  bridge transport, pins, status LED
 examples/
   Esp32Only/           Hello (src/main.cpp, the default) on the reference kits, and the
@@ -57,7 +59,9 @@ examples/
 templates/
   platformio/          starter template for the reference kits (Build profile)
 board-packs/
-  featheresp32-r1/     factory board pack of the original-ESP32 Feather, default.csv (docs/board-packs.md)
+  esp32-min4m-r1/      chip pack of the ESP32 target, layout min4m-v1, for any board (docs/board-packs.md)
+  esp32s2-min4m-r1/ esp32s3-min4m-r1/ esp32c3-min4m-r1/   ... of the S2, S3 and C3 targets
+  featheresp32-r1/     factory board pack of the original-ESP32 Feather, default.csv
   featheresp32-r2/     ... the same Feather with min_spiffs.csv, the template's layout
   esp32-s3-devkitc-1-r1/  ... of the ESP32-S3-DevKitC-1-N8
   esp32-c3-devkitm-1-r1/  ... of the ESP32-C3-DevKitM-1, default.csv
@@ -106,7 +110,7 @@ invalid or conflicting value:
 | `NIVALO_IDENTITY_SOURCE=1` | not set: the identity comes from the flags above | The three flags above come from the project's `src/nivalo_build_identity.cpp` instead, and none of them may be a flag (Build identity). |
 | `NIVALO_IOT_HARDWARE_NAME=\"<name>\"` | the board profile's name | Same text rule. |
 | `NIVALO_ALLOW_PLAINTEXT_NVS=0` or `1` | `0` | `1` stores credentials in plain NVS (Credential storage). |
-| `NIVALO_BOARD_FEATHER_ESP32=1`, `NIVALO_BOARD_S3_DEVKITC_1_N8=1` or `NIVALO_BOARD_C3_DEVKITM_1=1` | none: a generic ESP32-family board | At most one, and only on its own chip and board. |
+| `NIVALO_BOARD_FEATHER_ESP32=1`, `NIVALO_BOARD_S3_DEVKITC_1_N8=1` or `NIVALO_BOARD_C3_DEVKITM_1=1` | none: the chip target (any ESP32, S2, S3 or C3 board) | At most one, and only on its own chip and board. |
 
 The board profiles (`src/NivaloBoard.h`) name the hardware and the pins the SDK
 itself may use:
@@ -116,7 +120,7 @@ itself may use:
 | `NIVALO_BOARD_FEATHER_ESP32` | `featheresp32` | `ARDUINO_FEATHER_ESP32` | `featheresp32` | none: set up over USB | off |
 | `NIVALO_BOARD_S3_DEVKITC_1_N8` | `esp32-s3-devkitc-1` | `ARDUINO_ESP32S3_DEV` | `esp32-s3-devkitc-1` | BOOT (GPIO0), hold 3 s after startup | off |
 | `NIVALO_BOARD_C3_DEVKITM_1` | `esp32-c3-devkitm-1` | `ARDUINO_ESP32C3_DEV` | `esp32-c3-devkitm-1` | BOOT (GPIO9), hold 3 s after startup | off |
-| none | any ESP32, S3 or C3 | any | `esp32` | none | off |
+| none (the chip targets) | any ESP32, S2, S3 or C3 | any | the chip target: `esp32`, `esp32s2`, `esp32s3` or `esp32c3` | none | off |
 
 A profile flag compiles only where its board macro is defined. PlatformIO sets
 the macro from the board manifest (`extra_flags`), and the Arduino IDE sets the
@@ -244,8 +248,11 @@ environment, image kind and board profile.
 
 ### Starter template
 
-`templates/platformio/` is the PlatformIO project for the three reference kits:
-`platformio.ini` with one environment per kit, `src/main.cpp` (Hello, the
+`templates/platformio/` is the PlatformIO project for any ESP32, ESP32-S2,
+ESP32-S3 or ESP32-C3 board, and for the three reference kits: `platformio.ini`
+with one environment per chip target (`esp32`, `esp32s2`, `esp32s3`, `esp32c3`,
+the default path) and one per kit (the board profiles, kept for the projects
+that use them), `src/main.cpp` (Hello, the
 two-line sketch of "Starter API"), `src/nivalo_build_identity.cpp` (Build
 identity: none, a USB-only image), and `nivalo.json`
 (`{"board":"featheresp32","libraries":[]}`), the board and libraries an
@@ -291,18 +298,30 @@ resolve exactly the stamped commit from GitHub and the release's version, and
 produce a USB-only image for its chip that fits both OTA slots
 (`docs/registry-release.md`).
 
-A product-bound render needs `--board`: a firmware identity belongs to one board
-and its wiring. Without `--product-id` and `--security-version`, the render
+**Chip targets.** Each target environment is the reviewed recipe for its chip,
+and Nivalo Build and the chip packs (`docs/board-packs.md`, "Chip packs") use
+exactly its values: the PlatformIO board only selects the chip (`esp32dev`,
+`esp32-s2-saola-1`, `esp32-s3-devkitc-1`, `esp32-c3-devkitm-1`); 4 MiB of
+address space, DIO at 40 MHz (80 MHz on the S3, the only DIO bootloader the
+pinned core has for it), the core's `min_spiffs.csv` (layout `min4m-v1`: two
+1,920 KiB OTA slots), the `dio_qspi` libraries and no PSRAM. A board with more
+flash or PSRAM runs the same bytes. The S2, S3 and C3 serve the setup protocol
+on UART0 and on the chip's own USB (Setup over USB). No board profile: the
+hardware name is the chip target, and the SDK uses no pin of its own. The
+original ESP32's stock libraries are dual-core, so a single-core part
+(ESP32-S0WD, SOLO) can't run its image.
+
+A product-bound render needs `--board` (a chip target or a kit): a firmware
+identity belongs to one build. Without `--product-id` and `--security-version`, the render
 builds an image that installs over USB only. Every
 template environment pins Espressif32 7.0.1 (Arduino-ESP32 2.0.17), uses a
-partition table with two OTA slots (on the 4 MB Feather and C3, the core's
-`min_spiffs.csv`: 1,920 KB each, beside a 128 KB SPIFFS the SDK doesn't use; on the S3,
-`default_8MB.csv`: 3,264 KB each), stores credentials in plain NVS (the stock
-kits have no flash encryption) and turns the status pixel off. The S3 and C3
-kits upload and talk to the CLI over their USB-to-UART port. Build and flash
-with `pio run -e <board> -t upload`.
+partition table with two OTA slots (on every chip target and the 4 MB Feather
+and C3, the core's `min_spiffs.csv`: 1,920 KB each, beside a 128 KB SPIFFS the
+SDK doesn't use; on the S3 kit, `default_8MB.csv`: 3,264 KB each), stores
+credentials in plain NVS (stock boards have no flash encryption) and turns the
+status pixel off. Build and flash with `pio run -e <environment> -t upload`.
 
-`scripts/inspect_firmware_image.py <.pio/build/<board>> --chip <esp32|esp32s3|esp32c3> [--product-id <id> --security-version <n>]`
+`scripts/inspect_firmware_image.py <.pio/build/<environment>> --chip <esp32|esp32s2|esp32s3|esp32c3> [--product-id <id> --security-version <n>]`
 checks a build before anyone flashes it: an application image for that chip,
 exactly one image descriptor with the expected identity, and two OTA slots that
 each fit the image.
@@ -1414,7 +1433,16 @@ board's partition layout. The field is left out when there is no OTA partition,
 or when its size isn't whole 4 KiB sectors between 64 KiB and 16 MiB; without
 it, the birth is what it was before the field existed. It needs a platform
 that accepts it (nivalo-protocol#12): the v1.1 objects are closed, so an older
-gateway rejects a birth that carries it. While connected it sends
+gateway rejects a birth that carries it. After it come (nivalo-protocol#14),
+each left out when unknown: `firmware.chipTarget`, the chip target the image
+was built for once the chip it runs on is that one; `firmware.layoutId`, the
+layout measured at boot (`src/NivaloLayout.h`: the SHA-256 of the 0x0c00 bytes
+of flash at 0x8000 is a known layout's, `min4m-v1`, and the device runs from
+one of its OTA slots and would update into the other; an older table, as on the
+r1 packs or the S3 kit's 8 MB layout, reports none); and
+`firmware.firmwareProductId` with `firmware.securityVersion`, the running
+image's descriptor (none for a USB-only image). They too need a platform that
+accepts them before an image that sends them is shipped. While connected it sends
 a non-retained `heartbeat` every 600 ± 30 s with uptime, heap, RSSI and dropped
 telemetry batches. `device.shutdown()` publishes the retained `end`/`shutdown`
 and then sends DISCONNECT; if that end message could not be published it closes
@@ -1789,7 +1817,10 @@ download (`ota_rejected`, and the console names the environment's host).
 The image then streams over certificate-validating HTTPS without redirects
 straight into the inactive slot; exactly `sizeBytes` bytes (an exact
 Content-Length is required), the SHA-256 and the embedded product ID and
-security version must match, and `esp_ota_end()` validates it. The image must
+security version must match, and `esp_ota_end()` validates it. An image whose
+header names another chip is refused after its first 16 bytes. On a measured
+layout the update is written only to the layout's other OTA slot, and that is
+checked again just before the slot is selected. The image must
 contain the descriptor magic exactly once at any byte offset, overlapping
 occurrences included. The download starts only while the clock is valid and the
 deadline allows it, and stops as soon as a fresh reading shows the job can no

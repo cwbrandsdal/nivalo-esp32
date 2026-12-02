@@ -20,6 +20,13 @@ struct NivaloFirmwareInfo
     // The inactive OTA slot's size in bytes (firmware.otaSlotBytes, nivalo-protocol#12), or 0, which
     // leaves the field out: then the birth is byte for byte what it was before the field existed.
     uint32_t otaSlotBytes = 0U;
+    // nivalo-protocol#14, each left out when NULL (or 0): the chip target the image runs on (esp32,
+    // esp32s2, esp32s3, esp32c3), the flash layout measured at boot (only with a chip target), and the
+    // running image's firmware product ID with its security version (both or neither).
+    const char *chipTarget = NULL;
+    const char *layoutId = NULL;
+    const char *firmwareProductId = NULL;
+    uint32_t securityVersion = 0U;
 };
 
 bool nivaloValidFirmwareInfo(const NivaloFirmwareInfo &firmware);

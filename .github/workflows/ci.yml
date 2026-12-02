@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 env:
-  NIVALO_PROTOCOL_REF: 45e91405347dbc1d35c3afc3a02bff901dbe6583
+  NIVALO_PROTOCOL_REF: 456564c60ad4d867f94706a1fd3032f908ea8a42
   NIVALO_PROTOCOL_DIR: ${{ github.workspace }}/.ci/nivalo-protocol
 
 concurrency:
@@ -83,26 +83,32 @@ jobs:
             platformio-6.1.19-${{ runner.os }}-
       - name: Share compiled objects between PlatformIO builds
         run: echo "PLATFORMIO_BUILD_CACHE_DIR=$HOME/.platformio/build-cache" >> "$GITHUB_ENV"
-      - name: Build standalone example (Hello on the Feather, production Hello on the three kits, the advanced sketch's Feather production and ESP32-S3 staging)
+      # Production Hello for each chip target is the template's (below), so the kits' Hello is built for staging only.
+      - name: Build standalone example (Hello on the Feather, the advanced sketch's Feather production and ESP32-S3 staging)
         run: |
-          pio run --project-dir examples/Esp32Only --environment featheresp32 --environment featheresp32-production --environment esp32-s3-devkitc-1-staging \
-            --environment featheresp32-hello-production --environment esp32-s3-devkitc-1-hello-production --environment esp32-c3-devkitm-1-hello-production
+          pio run --project-dir examples/Esp32Only --environment featheresp32 --environment featheresp32-production --environment esp32-s3-devkitc-1-staging
           build=examples/Esp32Only/.pio/build
           python scripts/inspect_firmware_image.py "$build/featheresp32" --chip esp32
           python scripts/inspect_firmware_image.py "$build/featheresp32-production" --chip esp32 \
             --product-id 66f13a6e-6d3c-48ef-845c-86f18297e55b --security-version 2
-          python scripts/inspect_firmware_image.py "$build/featheresp32-hello-production" --chip esp32
-          python scripts/inspect_firmware_image.py "$build/esp32-s3-devkitc-1-hello-production" --chip esp32s3
-          python scripts/inspect_firmware_image.py "$build/esp32-c3-devkitm-1-hello-production" --chip esp32c3
       - name: Build ESP32-STM32 bridge example
         run: pio run --project-dir examples/Esp32Stm32Bridge --environment featheresp32
       # Rendered as a user's project would be, with this checkout as the SDK instead of a commit. The USB-only
       # render's sketch is empty: it never reaches the SDK, and its images must still carry exactly one image
       # descriptor (src/nivalo_build_identity.cpp keeps it; the inspector counts them), and without that file
       # the project must not link.
-      - name: Build and inspect the starter template (Feather product-bound production, ESP32-S3 and ESP32-C3 USB-only with an empty sketch)
+      # The four chip targets: production Hello, product-bound, each from its own render (one firmware identity per
+      # target), as Nivalo Build makes it; the chip packs are made from these builds below.
+      - name: Build and inspect the starter template (production Hello for each chip target, Feather product-bound production, ESP32-S3 and ESP32-C3 USB-only with an empty sketch)
         run: |
           product_id=00000000-0000-4000-8000-000000000001
+          for target in esp32 esp32s2 esp32s3 esp32c3; do
+            python scripts/render_template.py --output "$RUNNER_TEMP/template-$target" --sdk-path "$GITHUB_WORKSPACE" --board "$target" \
+              --environment production --product-id "$product_id" --security-version 1 --firmware-version 1.0.0
+            pio run --project-dir "$RUNNER_TEMP/template-$target"
+            python scripts/inspect_firmware_image.py "$RUNNER_TEMP/template-$target/.pio/build/$target" --chip "$target" \
+              --product-id "$product_id" --security-version 1
+          done
           bound="$RUNNER_TEMP/template-bound"
           usb="$RUNNER_TEMP/template-usb"
           python scripts/render_template.py --output "$bound" --sdk-path "$GITHUB_WORKSPACE" --board featheresp32 \
@@ -137,7 +143,7 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PACKS_BASE: ${{ inputs.packs_base }}
         run: |
-          inputs=(board-packs scripts/board_pack.py scripts/inspect_firmware_image.py scripts/render_template.py
+          inputs=(board-packs scripts/board_pack.py scripts/inspect_firmware_image.py scripts/render_template.py src/NivaloLayout.cpp
             tests/test_board_pack.py templates/platformio examples/Esp32Only/platformio.ini
             src/NivaloBuildIdentity.h src/NivaloImageIdentity.cpp src/NivaloBoard.h src/NivaloBuildConfig.h .github/workflows/ci.yml)
           if [ "$GITHUB_REF" = refs/heads/main ]; then
@@ -216,6 +222,18 @@ jobs:
               --framework "$framework" --output "$RUNNER_TEMP/$board-r1"
             diff -r "board-packs/$board-r1" "$RUNNER_TEMP/$board-r1"
           done
+          # The chip packs come from the chip targets' production builds above: each is exactly what its build makes,
+          # composes its own production image and refuses it for staging, and refuses another target's image.
+          for target in esp32 esp32s2 esp32s3 esp32c3; do
+            pack="board-packs/$target-min4m-r1"
+            build="$RUNNER_TEMP/template-$target/.pio/build/$target"
+            python scripts/board_pack.py create --pack "$target-min4m-r1" --build "$build" --framework "$framework" \
+              --output "$RUNNER_TEMP/$target-min4m-r1"
+            diff -r "$pack" "$RUNNER_TEMP/$target-min4m-r1"
+            python scripts/board_pack.py verify "$pack" --pack-id "$target-min4m-r1" --build "$build" --environment production
+            refused "$pack" --build "$build" staging "was built for production, not staging"
+          done
+          refused board-packs/esp32-min4m-r1 --app "$RUNNER_TEMP/template-esp32s3/.pio/build/esp32s3/firmware.bin" production "chip ID 0x0009, not esp32"
           pack=board-packs/featheresp32-r1
           python scripts/board_pack.py verify "$pack" --pack-id featheresp32-r1 --app "$production/firmware.bin" --environment production
           python scripts/board_pack.py verify "$pack" --pack-id featheresp32-r1 --app "$staging/firmware.bin" --environment staging
