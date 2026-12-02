@@ -131,7 +131,7 @@ void setup()
 #endif
     // Serial and, with USB CDC on boot (the S3 staging target), UART0 too, each with a receive buffer for a
     // whole setup request: provisioning serves both (README, "Setup over USB").
-    const bool serialReady = nivaloBeginStockSerial();
+    (void)nivaloBeginStockSerial();
 #ifdef NIVALO_SET_LED_PIN
     pinMode(NIVALO_SET_LED_PIN, OUTPUT);
     // Start off, matching ledState: an RGB LED keeps its last colour through a warm reset.
@@ -164,8 +164,10 @@ void setup()
     provision.localDeveloperFixture = &fixture;
 #endif
     provisioning.begin(provision);
-    // After provisioning.begin(), which decides whether the console writes to UART0 as well.
-    if (!serialReady) console.line(NIVALO_LOG_WARNING, "serial: %s", nivaloStockSerialProblem());
+    // After provisioning.begin(), which decides whether the console writes to UART0 as well and which
+    // ports it serves (it may leave the USB port out).
+    const char *serialProblem = nivaloStockSerialProblem();
+    if (serialProblem != NULL) console.line(NIVALO_LOG_WARNING, "serial: %s", serialProblem);
     if (!registered) console.line(NIVALO_LOG_ERROR, "SDK function/variable registration failed");
 }
 

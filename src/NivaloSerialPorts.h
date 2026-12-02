@@ -58,9 +58,12 @@ Stream *nivaloStockStreamFor(Stream *stream);
 // Serial.begin(). With NIVALO_SDK_USB_CDC it starts the S2's USB too, unless the sketch started USB
 // first. False when a port isn't served as it should be; nivaloStockSerialProblem() says why.
 bool nivaloBeginStockSerial();
-// Why the last nivaloBeginStockSerial() returned false, as one console line (the USB port's reason
-// first); NULL when it didn't.
+// Why the ports aren't served as they should be, as one console line (the USB port's reason first):
+// since the last nivaloBeginStockSerial(), and nivaloStockSerialUsbLeftOut(). NULL when they are.
 const char *nivaloStockSerialProblem();
+// NivaloProvisioning had no frame buffer for the chip's USB beside UART0, so setup is served on UART0
+// alone: nivaloStockSerialProblem() and nivaloUsbSetupStatus() say so from now on.
+void nivaloStockSerialUsbLeftOut();
 // The chip's USB setup as nivalo.cli.info.v1 reports it to any port: "read-only" (a receive queue too
 // small for a whole request), "unavailable" (the build serves the S2's USB, but it couldn't start, has
 // no receive queue or USB task, or is the sketch's), or NULL (served as it should be, or not served by

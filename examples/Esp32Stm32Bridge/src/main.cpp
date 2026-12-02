@@ -59,7 +59,7 @@ bool startDevice(const NivaloRuntimeCredentials &runtime)
 void setup()
 {
     // Serial with a receive buffer for a whole setup request (README, "Setup over USB").
-    const bool serialReady = nivaloBeginStockSerial();
+    (void)nivaloBeginStockSerial();
 
     NivaloProvisioningConfig config;
     config.claimUrl = NIVALO_DEVICE_CLAIM_URL;
@@ -84,7 +84,9 @@ void setup()
 #endif
 
     provisioning.begin(config);
-    if (!serialReady) console.line(NIVALO_LOG_WARNING, "serial: %s", nivaloStockSerialProblem());
+    // Of the ports provisioning serves (it may leave the USB port out).
+    const char *serialProblem = nivaloStockSerialProblem();
+    if (serialProblem != NULL) console.line(NIVALO_LOG_WARNING, "serial: %s", serialProblem);
 }
 
 void loop()

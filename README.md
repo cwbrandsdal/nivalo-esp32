@@ -1176,7 +1176,8 @@ An S2 build with CDC on boot gets the core's CDC as `Serial`, started before
 `setup()` with a 256-byte receive queue that a host may already be sending
 into, so the SDK leaves the queue alone and the port is read-only, as above: a
 claim longer than the queue that arrives while the service is busy would lose
-bytes. A native-USB-only board such as the LOLIN S2 Mini is set up over its
+bytes. As with the SDK's own start, the port isn't served without the core's
+USB task, and info's `usb` then says `unavailable`. A native-USB-only board such as the LOLIN S2 Mini is set up over its
 USB with the `esp32s2` chip target, or another build with
 `NIVALO_SDK_USB_CDC=1` and CDC, MSC and DFU on boot off.
 

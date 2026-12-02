@@ -318,8 +318,7 @@ private:
     unsigned long _cliRestartAt = 0U;
     // The CLI serves the stock streams (no cliSerial): this provisioning owns them.
     bool _cliOwnsStockStreams = false;
-    // The chip's USB beside UART0 got no frame buffer, so setup is served on UART0 alone.
-    bool _cliUsbLeftOut = false;
+
     // begin() ran: a second one is refused.
     bool _begun = false;
     // info.state: begin() read storage and decided; a pending claim may have been written in part.

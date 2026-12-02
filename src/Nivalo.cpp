@@ -136,9 +136,7 @@ private:
 // Set once the service task exists. Read and written on the sketch's task only.
 Service *service = NULL;
 bool serialStarted = false;
-// Why a stock port isn't served as it should be (nivaloBeginStockSerial()), or NULL; the service says
-// so once.
-const char *serialProblem = NULL;
+
 // Functions and variables registered before begin(), checked by the registry's own rules. Made by the
 // first registration. begin() hands the functions and the variables' definitions to the device; the
 // registry stays, as the sketch's task reads the variables from it (reportChanges()).
@@ -247,7 +245,9 @@ void Service::run()
     // A refusal (credentials need encrypted NVS, an unreadable record) is on the console. The loop
     // still answers the CLI over USB, so the board can be identified.
     (void)_provisioning.begin(config);
-    // After provisioning.begin(), which decides whether the console writes to UART0 as well.
+    // After provisioning.begin(), which decides whether the console writes to UART0 as well and which
+    // ports it serves (nivaloStockSerialProblem() then says it of those).
+    const char *serialProblem = nivaloStockSerialProblem();
     if (serialProblem != NULL) _log.line(NIVALO_LOG_WARNING, "serial: %s", serialProblem);
     for (;;)
     {
@@ -480,7 +480,7 @@ bool NivaloClass::begin()
     {
         // Serial, and UART0 when the chip's USB is served too (on the S2 the SDK starts its USB): none
         // waits for a USB host.
-        serialProblem = nivaloBeginStockSerial() ? NULL : nivaloStockSerialProblem();
+        (void)nivaloBeginStockSerial();
         serialStarted = true;
     }
     // The application's catalog is never published without a function the sketch registered.

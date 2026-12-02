@@ -41,7 +41,7 @@ void setup()
   // Serial, and the chip's USB with UART0 where the SDK serves both (on the S2 it starts the USB), each
   // with a receive buffer for a whole setup request: provisioning serves them all (README, "Setup over
   // USB").
-  const bool serialReady = nivaloBeginStockSerial();
+  (void)nivaloBeginStockSerial();
 
 #ifdef LED_BUILTIN
   pinMode(LED_BUILTIN, OUTPUT);
@@ -62,8 +62,10 @@ void setup()
   NivaloProvisioningConfig config;
   const bool provisioningStarted = provisioning.begin(config);
 
-  // After provisioning.begin(), which decides whether the console writes to UART0 as well.
-  if (!serialReady) console.line(NIVALO_LOG_WARNING, "serial: %s", nivaloStockSerialProblem());
+  // After provisioning.begin(), which decides whether the console writes to UART0 as well and which
+  // ports it serves (it may leave the USB port out).
+  const char *serialProblem = nivaloStockSerialProblem();
+  if (serialProblem != NULL) console.line(NIVALO_LOG_WARNING, "serial: %s", serialProblem);
   if (!registered) console.line(NIVALO_LOG_ERROR, "SDK registration failed");
   if (!provisioningStarted) console.line(NIVALO_LOG_ERROR, "provisioning could not start");
 }

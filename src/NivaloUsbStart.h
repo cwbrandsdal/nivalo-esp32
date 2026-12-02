@@ -61,4 +61,36 @@ NivaloUsbStart nivaloStartUsbCdc(Usb &usb, typename Usb::Cdc *&cdc, size_t recei
     return sized ? NIVALO_USB_START_SIZED : queued ? NIVALO_USB_START_SMALL_QUEUE : NIVALO_USB_START_NO_QUEUE;
 }
 
+// What a start means for setup over the chip's USB (NivaloSerialPorts.cpp): whether the port is a
+// setup stream, whether it takes changes (claim, provision, setup code), and what info's "usb" says.
+struct NivaloUsbSetup
+{
+    bool served;
+    bool takesChanges;
+    // NULL (as it should be), "read-only" or "unavailable".
+    const char *status;
+};
+
+inline NivaloUsbSetup nivaloUsbSetupFor(NivaloUsbStart start)
+{
+    switch (start)
+    {
+    case NIVALO_USB_START_SIZED:
+        return {true, true, NULL};
+    case NIVALO_USB_START_SMALL_QUEUE:
+        return {true, false, "read-only"};
+    default:
+        return {false, false, "unavailable"};
+    }
+}
+
+// The S2's USB when the core started it before setup() (CDC on boot: Serial is its CDC). Its queue is
+// the core's 256 bytes, which the SDK leaves alone (a host may be sending into it), so it takes no
+// changes; and the core ignores whether it created its USB task, without which nothing enumerates.
+// Usb: bool taskRunning().
+template <typename Usb>
+NivaloUsbStart nivaloCoreStartedUsb(Usb &usb)
+{
+    return usb.taskRunning() ? NIVALO_USB_START_SMALL_QUEUE : NIVALO_USB_START_NO_TASK;
+}
 #endif

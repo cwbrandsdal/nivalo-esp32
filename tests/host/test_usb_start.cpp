@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <iostream>
 #include <memory>
@@ -305,6 +306,35 @@ void missingUsbTaskIsReported()
     }
 }
 
+// The core started USB before setup() (CDC on boot) and its CDC has a working 256-byte receive
+// queue: with the core's USB task the port is served read-only; without it nothing enumerates, so it
+// isn't served at all and info says USB setup is unavailable. Nothing of the core's USB is touched.
+void coreStartedUsbNeedsItsTask()
+{
+    for (int task = 0; task < 2; ++task)
+    {
+        FakeUsb usb;
+        usb.running = true;
+        usb.taskCreated = task == 1;
+        std::vector<std::string> coreCalls;
+        FakeCdc core(coreCalls, usb.running);
+        core.begin();
+        require(core.available() == 0 && core.capacity == 256U, "test setup: the core's CDC has no working queue");
+        const NivaloUsbSetup setup = nivaloUsbSetupFor(nivaloCoreStartedUsb(usb));
+        if (task == 1)
+            require(setup.served && !setup.takesChanges && std::strcmp(setup.status, "read-only") == 0,
+                    "the core's USB with its task isn't served read-only");
+        else
+            require(!setup.served && !setup.takesChanges && std::strcmp(setup.status, "unavailable") == 0,
+                    "the core's USB without its task was served, or not reported unavailable");
+        require(usb.made == 0U && usb.calls.empty(), "the core's running USB was touched");
+    }
+    // The SDK's own start maps the same way: only a sized queue takes changes, and no task means none.
+    const NivaloUsbSetup sized = nivaloUsbSetupFor(NIVALO_USB_START_SIZED);
+    require(sized.served && sized.takesChanges && sized.status == NULL && !nivaloUsbSetupFor(NIVALO_USB_START_NO_TASK).served,
+            "the SDK's start outcomes map to the wrong setup");
+}
+
 void usbStartedBySketchIsLeftAlone()
 {
     for (int elsewhere = 0; elsewhere < 2; ++elsewhere)
@@ -341,6 +371,7 @@ int main()
     burstAfterEnumerationIsReceivedWhole();
     noQueueIsReportedAsNone();
     missingUsbTaskIsReported();
+    coreStartedUsbNeedsItsTask();
     usbStartedBySketchIsLeftAlone();
     failedStartKeepsItsCdc();
     std::cout << "usb start: the S2's CDC is sized before USB enumerates, and a whole request sent at once arrives\n";

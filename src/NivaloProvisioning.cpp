@@ -259,9 +259,9 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
     streamCount = nivaloCliStockBuffers(streams, _cliLines, streamCount, []() -> char * {
         return new (std::nothrow) char[NivaloCliProvisioningPolicy::MaximumLineLength + 1U];
     });
-    _cliUsbLeftOut = wanted == 2U && streamCount == 1U;
-    if (_cliUsbLeftOut)
-        _log.line(NIVALO_LOG_WARNING, "USB: no memory for the USB port's frame buffer; setup is served on UART0 only");
+    // Said where the ports' problems are (nivaloStockSerialProblem(), info's usb), for the warning the
+    // caller writes once this returns, the console then writing to UART0 as well.
+    if (_cliOwnsStockStreams && wanted == 2U && streamCount == 1U) nivaloStockSerialUsbLeftOut();
     if (wanted > 0U && streamCount == 0U)
     {
         _cli.reset();
@@ -1280,7 +1280,7 @@ void NivaloProvisioning::sendCliInfo(size_t stream, const char *requestId, JsonO
                      : claiming                                                     ? "claiming"
                                                                                     : "none";
         if (_cli.changesRefused(stream) != NULL) info.port = NivaloCliPortReadOnly;
-        info.usb = _cliUsbLeftOut ? "unavailable" : nivaloUsbSetupStatus();
+        info.usb = nivaloUsbSetupStatus();
         nivaloCliInfoMembers(response.as<JsonObject>(), part, info);
     }
     writeCliReply(stream, response);
