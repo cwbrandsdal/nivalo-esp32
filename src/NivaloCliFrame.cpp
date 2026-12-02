@@ -23,6 +23,7 @@ NivaloCliFrameResult NivaloCliFrame::push(char character, uint32_t now, char *bu
     }
     if (_sawCarriageReturn || character == '\0' || _discarding || _length >= _maximumLength)
     {
+        if (!_discarding && !_sawCarriageReturn && character != '\0' && _length >= _maximumLength) _overflowed = true;
         _discarding = true;
         return NIVALO_CLI_FRAME_NONE;
     }
@@ -49,4 +50,5 @@ void NivaloCliFrame::reset(char *buffer)
     _active = false;
     _discarding = false;
     _sawCarriageReturn = false;
+    _overflowed = false;
 }

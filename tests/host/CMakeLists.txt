@@ -263,6 +263,70 @@ target_compile_features(nivalo_cli_reply_tests PRIVATE cxx_std_11)
 nivalo_warnings(nivalo_cli_reply_tests)
 add_test(NAME nivalo_cli_reply_tests COMMAND nivalo_cli_reply_tests)
 
+# The setup protocol on two streams (UART0 and the chip's USB): partial frames that interleave, replies
+# routed to the stream and request that started them, one mutation at a time, a stream unplugged
+# during a held mutation.
+add_executable(nivalo_cli_session_tests
+    test_cli_session.cpp
+    ../../src/NivaloCliFrame.cpp
+    ../../src/NivaloCliProvisioningPolicy.cpp
+)
+target_include_directories(nivalo_cli_session_tests PRIVATE ../../src "${NIVALO_HOST_INCLUDE}")
+target_compile_features(nivalo_cli_session_tests PRIVATE cxx_std_11)
+nivalo_warnings(nivalo_cli_session_tests)
+add_test(NAME nivalo_cli_session_tests COMMAND nivalo_cli_session_tests)
+
+# The S2's USB flags (NivaloSerialFlags.h): the esp32s2 chip target's selects the SDK's own USB, and
+# NIVALO_SDK_USB_CDC with a core that starts USB before setup(), another chip or hardware USB mode fails.
+add_executable(nivalo_serial_flags_tests serial_flags_probe.cpp)
+target_include_directories(nivalo_serial_flags_tests PRIVATE ../../src)
+target_compile_definitions(nivalo_serial_flags_tests PRIVATE NIVALO_PROBE_ACCEPT_SDK_USB)
+nivalo_warnings(nivalo_serial_flags_tests)
+add_test(NAME nivalo_serial_flags_tests COMMAND nivalo_serial_flags_tests)
+if(NOT MSVC)
+    foreach(rejection
+            "CDC_ON_BOOT=NIVALO_SDK_USB_CDC needs ARDUINO_USB_CDC_ON_BOOT=0"
+            "MSC_ON_BOOT=NIVALO_SDK_USB_CDC needs ARDUINO_USB_MSC_ON_BOOT=0"
+            "DFU_ON_BOOT=NIVALO_SDK_USB_CDC needs ARDUINO_USB_DFU_ON_BOOT=0"
+            "HARDWARE_USB_MODE=NIVALO_SDK_USB_CDC needs ARDUINO_USB_MODE=0"
+            "OTHER_CHIP=NIVALO_SDK_USB_CDC is for the ESP32-S2")
+        string(FIND "${rejection}" "=" separator)
+        string(SUBSTRING "${rejection}" 0 ${separator} probe)
+        math(EXPR start "${separator} + 1")
+        string(SUBSTRING "${rejection}" ${start} -1 message)
+        string(TOLOWER "nivalo_serial_flags_rejects_${probe}" name)
+        add_test(NAME ${name}
+            COMMAND ${CMAKE_COMMAND} "-DCOMPILER=${CMAKE_CXX_COMPILER}" "-DINCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/../../src"
+                "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/serial_flags_probe.cpp" "-DPROBE=NIVALO_PROBE_REJECT_${probe}"
+                "-DMESSAGE=${message}" -P "${CMAKE_CURRENT_SOURCE_DIR}/compile_must_fail.cmake")
+    endforeach()
+endif()
+
+# The S2's USB as the SDK starts it: the CDC sized before USB enumerates, a whole request sent at once arrives.
+add_executable(nivalo_usb_start_tests
+    test_usb_start.cpp
+    ../../src/NivaloCliFrame.cpp
+    ../../src/NivaloCliProvisioningPolicy.cpp
+)
+target_include_directories(nivalo_usb_start_tests PRIVATE ../../src "${NIVALO_HOST_INCLUDE}")
+target_compile_features(nivalo_usb_start_tests PRIVATE cxx_std_11)
+nivalo_warnings(nivalo_usb_start_tests)
+add_test(NAME nivalo_usb_start_tests COMMAND nivalo_usb_start_tests)
+
+# The S2's TinyUSB CDC as the SDK writes it: ready bus, suspend and resume, deadlines, a new host.
+add_executable(nivalo_usb_tx_queue_tests test_usb_tx_queue.cpp)
+target_include_directories(nivalo_usb_tx_queue_tests PRIVATE ../../src)
+target_compile_features(nivalo_usb_tx_queue_tests PRIVATE cxx_std_11)
+nivalo_warnings(nivalo_usb_tx_queue_tests)
+add_test(NAME nivalo_usb_tx_queue_tests COMMAND nivalo_usb_tx_queue_tests)
+
+# The setup button: off touches no pin; on, a stable release arms it and a debounced 3 s hold opens setup.
+add_executable(nivalo_setup_button_tests test_setup_button.cpp)
+target_include_directories(nivalo_setup_button_tests PRIVATE ../../src)
+target_compile_features(nivalo_setup_button_tests PRIVATE cxx_std_11)
+nivalo_warnings(nivalo_setup_button_tests)
+add_test(NAME nivalo_setup_button_tests COMMAND nivalo_setup_button_tests)
+
 # The build profile (NivaloBuildConfig.h): the text and UUIDs it accepts at compile time are the ones
 # the device accepts at runtime.
 add_executable(nivalo_build_config_tests test_build_config.cpp)

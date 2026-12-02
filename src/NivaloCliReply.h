@@ -32,6 +32,12 @@ static const char NivaloCliIdentifySchema[] = "nivalo.cli.identify.v1";
 static const char NivaloCliProvisionSchema[] = "nivalo.cli.provision.v1";
 static const char NivaloCliClaimSchema[] = "nivalo.cli.claim.v1";
 static const char NivaloCliSetupCodeSchema[] = "nivalo.cli.setup-code.v1";
+static const char NivaloCliInfoSchema[] = "nivalo.cli.info.v1";
+
+// A port that takes no changes (NivaloCliSession::refuseChanges()): the reason its refusals give, and
+// what info's state part says of it.
+static const char NivaloCliReasonReadOnlyPort[] = "read-only-port";
+static const char NivaloCliPortReadOnly[] = "read-only";
 
 // The members every reply starts with. requestId is 32 hex digits (isRequestId()).
 inline void nivaloCliReplyHead(JsonObject reply, const char *schema, const char *requestId, bool ok)
@@ -102,6 +108,87 @@ inline void nivaloCliClaimMembers(JsonObject reply, const char *hardwareId, cons
 {
     reply["hardwareId"] = hardwareId;
     reply["deviceId"] = deviceId;
+}
+
+// nivalo.cli.info.v1 (README, "Setup over USB"): read-only facts about the running image, one part
+// per request, {"schema","requestId","part"} with part image, hardware, origin or state. Each reply
+// repeats part and the board's hardware ID, so a client can tell that every part came from the same
+// board. A member the image doesn't know is left out. The longest frames are well under Capacity
+// (test_cli_reply.cpp builds each at its longest).
+static const char NivaloCliInfoImage[] = "image";
+static const char NivaloCliInfoHardware[] = "hardware";
+static const char NivaloCliInfoOrigin[] = "origin";
+static const char NivaloCliInfoState[] = "state";
+
+// The part a request names, as the SDK's constant, or NULL for anything else.
+inline const char *nivaloCliInfoPart(const char *part)
+{
+    static const char *const Parts[] = {NivaloCliInfoImage, NivaloCliInfoHardware, NivaloCliInfoOrigin,
+                                        NivaloCliInfoState};
+    for (size_t index = 0U; part != NULL && index < sizeof(Parts) / sizeof(Parts[0]); ++index)
+        if (strcmp(part, Parts[index]) == 0) return Parts[index];
+    return NULL;
+}
+
+struct NivaloCliInfo
+{
+    const char *hardwareId = NULL; // "esp32-" and 12 hex digits
+    // image: the running image's descriptor; productId NULL for an image that installs over USB only.
+    const char *productId = NULL;
+    uint32_t securityVersion = 0U;
+    // hardware: the chip target the image was built for (esp32, esp32s2, esp32s3 or esp32c3) and the
+    // flash layout measured at boot (NULL until measured).
+    const char *chipTarget = NULL;
+    const char *layoutId = NULL;
+    // origin: what the image is built for (staging, production or developer) and the canonical origin
+    // a claim is sent to; NULL when it has none, or it is longer than MaxInfoOriginLength.
+    const char *environment = NULL;
+    const char *apiOrigin = NULL;
+    // state: a valid setup code is stored; claim is claimed, claiming (a claim attempt is pending)
+    // or none; port is NivaloCliPortReadOnly when the port the request came on takes no changes,
+    // else NULL (left out); usb is the chip's USB setup when it isn't as it should be ("read-only"
+    // or "unavailable", nivaloUsbSetupStatus()), else NULL (left out).
+    bool setupCode = false;
+    const char *claim = NULL;
+    const char *port = NULL;
+    const char *usb = NULL;
+};
+
+// The longest API origin an origin part carries; a longer one is left out.
+static const size_t NivaloCliMaxInfoOriginLength = 64U;
+
+// The members of one part (as nivaloCliInfoPart() returns it) after schema, requestId and ok.
+// Referenced, not copied: the strings must outlive the reply's serialisation.
+inline void nivaloCliInfoMembers(JsonObject reply, const char *part, const NivaloCliInfo &info)
+{
+    reply["part"] = part;
+    reply["hardwareId"] = info.hardwareId;
+    if (strcmp(part, NivaloCliInfoImage) == 0)
+    {
+        if (info.productId != NULL)
+        {
+            reply["firmwareProductId"] = info.productId;
+            reply["securityVersion"] = info.securityVersion;
+        }
+    }
+    else if (strcmp(part, NivaloCliInfoHardware) == 0)
+    {
+        if (info.chipTarget != NULL) reply["chipTarget"] = info.chipTarget;
+        if (info.layoutId != NULL) reply["layoutId"] = info.layoutId;
+    }
+    else if (strcmp(part, NivaloCliInfoOrigin) == 0)
+    {
+        if (info.environment != NULL) reply["environment"] = info.environment;
+        if (info.apiOrigin != NULL && strlen(info.apiOrigin) <= NivaloCliMaxInfoOriginLength)
+            reply["apiOrigin"] = info.apiOrigin;
+    }
+    else if (strcmp(part, NivaloCliInfoState) == 0)
+    {
+        reply["setupCode"] = info.setupCode;
+        if (info.claim != NULL) reply["claim"] = info.claim;
+        if (info.port != NULL) reply["port"] = info.port;
+        if (info.usb != NULL) reply["usb"] = info.usb;
+    }
 }
 
 // CRC-16/CCITT-FALSE: polynomial 0x1021, initial value 0xFFFF, input and output not reflected, no

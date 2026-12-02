@@ -6,6 +6,7 @@
 #include <WiFi.h>
 #include <NivaloDevice.h>
 #include <NivaloProvisioning.h>
+#include <NivaloSerialPorts.h>
 
 #if NIVALO_BROWSER_FLASH_ARTIFACT
 #include "nivalo_browser_flash_config.h"
@@ -79,6 +80,9 @@ static_assert(startsWith(NIVALO_DEVICE_CLAIM_URL, NIVALO_API_ORIGIN "/"),
 
 NivaloDevice device;
 NivaloProvisioning provisioning;
+// What goes wrong at start is said on the SDK's console: queued, then written whole to every port the
+// SDK serves (on the S2's USB also while the host holds DTR low) from provisioning.loop().
+NivaloConsole console;
 #if defined(NIVALO_FIRMWARE_CURRENT_KEY_ID) && defined(NIVALO_FIRMWARE_CURRENT_PUBLIC_KEY_PEM)
 static const NivaloFirmwareSigningKey firmwareSigningKeys[] = {
     {NIVALO_FIRMWARE_CURRENT_KEY_ID, NIVALO_FIRMWARE_CURRENT_PUBLIC_KEY_PEM},
@@ -125,7 +129,9 @@ void setup()
 #if NIVALO_BROWSER_FLASH_ARTIFACT
     nivaloRetainBrowserFlashDescriptor();
 #endif
-    Serial.begin(115200);
+    // Serial and, with USB CDC on boot (the S3 staging target), UART0 too, each with a receive buffer for a
+    // whole setup request: provisioning serves both (README, "Setup over USB").
+    (void)nivaloBeginStockSerial();
 #ifdef NIVALO_SET_LED_PIN
     pinMode(NIVALO_SET_LED_PIN, OUTPUT);
     // Start off, matching ledState: an RGB LED keeps its last colour through a warm reset.
@@ -138,10 +144,7 @@ void setup()
     setLedMetadata.returnType = "void";
     setLedMetadata.dangerLevel = "operational";
     setLedMetadata.validateArguments = validSetLedArguments;
-    if (!device.function("setLed", setLed, setLedMetadata) || !device.variable("ledState", &ledState))
-    {
-        Serial.println("SDK function/variable registration failed");
-    }
+    const bool registered = device.function("setLed", setLed, setLedMetadata) && device.variable("ledState", &ledState);
     NivaloProvisioningConfig provision;
     provision.claimUrl = NIVALO_DEVICE_CLAIM_URL; provision.hardwareType = NIVALO_EFFECTIVE_HARDWARE_NAME;
     provision.firmwareVersion = NIVALO_IOT_FIRMWARE_VERSION;
@@ -161,6 +164,11 @@ void setup()
     provision.localDeveloperFixture = &fixture;
 #endif
     provisioning.begin(provision);
+    // After provisioning.begin(), which decides whether the console writes to UART0 as well and which
+    // ports it serves (it may leave the USB port out).
+    const char *serialProblem = nivaloStockSerialProblem();
+    if (serialProblem != NULL) console.line(NIVALO_LOG_WARNING, "serial: %s", serialProblem);
+    if (!registered) console.line(NIVALO_LOG_ERROR, "SDK function/variable registration failed");
 }
 
 void loop()

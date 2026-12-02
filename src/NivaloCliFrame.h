@@ -19,6 +19,9 @@ public:
     NivaloCliFrameResult expire(uint32_t now, char *buffer);
     void reset(char *buffer);
     size_t length() const { return _length; }
+    // The frame being dropped was longer than the maximum: the buffer holds its first maximumLength
+    // bytes. Until reset().
+    bool overflowed() const { return _overflowed; }
 
 private:
     size_t _maximumLength;
@@ -28,6 +31,7 @@ private:
     bool _active = false;
     bool _discarding = false;
     bool _sawCarriageReturn = false;
+    bool _overflowed = false;
 };
 
 #endif

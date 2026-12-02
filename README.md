@@ -46,7 +46,10 @@ src/
   NivaloHandoff.*     one-slot handoff of a claimed invocation to the sketch's task
   NivaloAckQueue.*    ACKs waiting to be sent, none ever pushed out
   NivaloSketchFunctions.*  the starter API's arguments, replies and handler adapter
+  NivaloCliSession.h  the setup protocol on several serial streams: framing, one change at a time, replies
+  NivaloSetupButton.h  the setup button: off by default, armed after a stable release, debounced hold
   -- Arduino --
+  NivaloSerialPorts.h  which serial streams the SDK serves (UART0, the chip's own USB)
   NivaloBuildProfile.*  the build profile as provisioning and MQTT settings
   NivaloLink*, NivaloOta.*, NivaloStatusPixel.*  bridge transport, pins, status LED
 examples/
@@ -114,8 +117,8 @@ itself may use:
 | Profile flag | PlatformIO board | Board macro | Hardware name | Setup button | Status pixel |
 | --- | --- | --- | --- | --- | --- |
 | `NIVALO_BOARD_FEATHER_ESP32` | `featheresp32` | `ARDUINO_FEATHER_ESP32` | `featheresp32` | none: set up over USB | off |
-| `NIVALO_BOARD_S3_DEVKITC_1_N8` | `esp32-s3-devkitc-1` | `ARDUINO_ESP32S3_DEV` | `esp32-s3-devkitc-1` | BOOT (GPIO0), hold 3 s after startup | off |
-| `NIVALO_BOARD_C3_DEVKITM_1` | `esp32-c3-devkitm-1` | `ARDUINO_ESP32C3_DEV` | `esp32-c3-devkitm-1` | BOOT (GPIO9), hold 3 s after startup | off |
+| `NIVALO_BOARD_S3_DEVKITC_1_N8` | `esp32-s3-devkitc-1` | `ARDUINO_ESP32S3_DEV` | `esp32-s3-devkitc-1` | BOOT (GPIO0), when the sketch opts in | off |
+| `NIVALO_BOARD_C3_DEVKITM_1` | `esp32-c3-devkitm-1` | `ARDUINO_ESP32C3_DEV` | `esp32-c3-devkitm-1` | BOOT (GPIO9), when the sketch opts in | off |
 | none | any ESP32, S3 or C3 | any | `esp32` | none | off |
 
 A profile flag compiles only where its board macro is defined. PlatformIO sets
@@ -320,12 +323,17 @@ build the same USB-only image for production):
 ```cpp
 #include <Nivalo.h>
 
-void setup() { Nivalo.begin(); }
+void setup()
+{
+    Nivalo.setupButton(NIVALO_BOOT_BUTTON);
+    Nivalo.begin();
+}
+
 void loop() { Nivalo.loop(); }
 ```
 
-It claims the board (over USB with `nivalo device claim`, or on the setup
-access point), comes online, reconnects and reports its health in the free
+It claims the board (over USB with `nivalo device claim` or the console, or on
+the setup access point), comes online, reconnects and reports its health in the free
 availability heartbeat. It sends no billed messages. The console banner says
 where the credentials are: in encrypted NVS, in plain NVS, or not stored
 because the build requires encrypted NVS. In that last case a claim is refused,
@@ -339,7 +347,14 @@ uses a session saved for the other environment (Switching environments): the
 board starts as an unclaimed one until a claim replaces that session. To start
 clean, erase it first (`pio run -e <environment> -t erase`).
 
-- **`begin()`** starts `Serial` at 115200 (the CLI's rate) and one FreeRTOS
+- **`setupButton(pin)`**, before `begin()`, chooses the setup button (Setup
+  button, below): `NIVALO_BOOT_BUTTON` is the board's BOOT button, `-1` none.
+  Without a call the SDK uses no pin at all, also on a board profile that has a
+  BOOT button. Hello opts in; a sketch that uses that pin for something else
+  calls `Nivalo.setupButton(-1)` instead, or leaves the line out.
+- **`begin()`** starts `Serial` at 115200 (the CLI's rate) and, in a build with
+  USB CDC on boot, `Serial0` (UART0) as well; with `NIVALO_SDK_USB_CDC` (the
+  ESP32-S2) it starts the S2's own USB too (Setup over USB). It also starts one FreeRTOS
   task, `nivalo`, with 24 KB of stack, at priority 1 like the Arduino loop
   task, on either core. The task runs `NivaloProvisioning` and `NivaloDevice`
   with the build profile (`nivaloApplyBuildProfile()`), and the console reports
@@ -368,9 +383,12 @@ clean, erase it first (`pio run -e <environment> -t erase`).
   permission to switch an output, because the session can end the moment
   after. While the service is blocked, it keeps its last value. A connection
   attempt can block for about 45 s, an OTA update for its whole download.
-- **`Serial` belongs to the service.** The service reads it for the CLI and
-  writes the console and CLI replies there. The sketch must not read `Serial`,
-  and text it writes there can land inside a console line or a CLI reply.
+- **`Serial` belongs to the service**, and so does `Serial0` in a build with
+  USB CDC on boot, and the S2's USB with `NIVALO_SDK_USB_CDC`. The service
+  reads them for the CLI and writes the console and CLI replies there. The
+  sketch must not read them, and text it writes there can land inside a
+  console line or a CLI reply; use `Nivalo.log()`, which also reaches the S2's
+  USB, where `Serial` is UART0.
 - **One owner per SDK object.** Don't combine `Nivalo` with a
   `NivaloProvisioning` or `NivaloDevice` of the sketch's own. Call `Nivalo`'s
   methods from the sketch's task (`setup()` and `loop()`).
@@ -1044,6 +1062,38 @@ HTTP on the isolated setup network. WPA2 with the setup code is the protection;
 anyone who holds the code is inside the setup trust boundary. Secure boot, flash
 and NVS encryption and a stronger provisioning channel are later ESP-IDF work.
 
+### Setup button
+
+Holding the setup button for 3 s, while the board runs, opens the setup access
+point (the password-protected portal above). By default the SDK owns no pin:
+`NivaloProvisioningConfig::setupButtonPin` is `-1`, and an off button never
+configures or reads any GPIO (`src/NivaloSetupButton.h`). Only the sketch turns
+it on: `Nivalo.setupButton(pin)` before `begin()`, or `setupButtonPin` with
+`NivaloProvisioning`. A board profile with a BOOT button (the S3 and C3 kits)
+doesn't turn it on by itself. `NIVALO_BOOT_BUTTON` is the board's BOOT button:
+the profile's setup button (none on the Feather), else GPIO9 on the ESP32-C3 and
+GPIO0 on the ESP32, S2 and S3. Hello opts in; a product sketch that drives that
+pin, or wires a peripheral to it, calls `Nivalo.setupButton(-1)` (or leaves the
+call out).
+
+When it is on, the pin is configured (input, pulled up for an active-low
+button) only once provisioning starts, after boot, so the pin's reset-time
+strapping is left to the ROM. Holding BOOT through a reset still enters the ROM's
+download mode. The button arms only after the pin has read released for 0.5 s,
+so a button held through startup, or a pin something holds low, never opens
+setup. A press counts once it has been stable for 50 ms; held for 3 s, and still
+held at that moment, it opens setup once, and the button arms again only after
+a stable release. A short press is never taken for a hold, even when the service
+was busy (a network call) for longer than 3 s meanwhile.
+
+On a board with a USB-to-UART bridge and the usual two-transistor auto-reset
+circuit, GPIO0 is also driven by the bridge: a serial terminal that asserts DTR
+without RTS holds it low, like a held button. One that sets both lines alike
+leaves it released.
+
+A board without a button is set up over USB, and a claimed one whose Wi-Fi is
+gone opens the setup access point by itself (above).
+
 ### Credential storage
 
 The Wi-Fi password, the MQTT credentials, the claim proof private key, the
@@ -1066,12 +1116,133 @@ and NVS encryption come with the later ESP-IDF re-platform.
 Compiled developer fixtures exist only inside
 `NIVALO_ENABLE_LOCAL_DEVELOPER_FIXTURE`, which defaults to `0`.
 
-### CLI serial provisioning
+### Setup over USB
 
 `NivaloProvisioning` also owns the versioned USB/UART boundary used by the
-Nivalo CLI. It listens on `Serial` by default (or the `Stream` selected through
-`NivaloProvisioningConfig::cliSerial`) without coupling requests to diagnostic
-output:
+Nivalo CLI and the console's installer. It serves every serial stream the
+board has (`src/NivaloSerialPorts.h`), at 115200 baud 8N1 (on USB the baud rate
+is only line coding):
+
+| Chip and build flags | `Serial` | UART0 | The chip's USB | Served |
+| --- | --- | --- | --- | --- |
+| ESP32, or USB CDC on boot off without `NIVALO_SDK_USB_CDC` | UART0 (`HardwareSerial`) | `Serial` | not served | `Serial` |
+| ESP32-S3 or C3, `ARDUINO_USB_MODE=1`, `ARDUINO_USB_CDC_ON_BOOT=1` | USB Serial/JTAG (`HWCDC`) | `Serial0` | `Serial` | both |
+| ESP32-S2, `ARDUINO_USB_MODE=0`, CDC, MSC and DFU on boot off, `NIVALO_SDK_USB_CDC=1` | UART0 (`HardwareSerial`) | `Serial` | TinyUSB CDC, started by the SDK | both |
+| ESP32-S2, `ARDUINO_USB_MODE=0`, `ARDUINO_USB_CDC_ON_BOOT=1` | TinyUSB CDC (`USBCDC`), started by the core | `Serial0` | `Serial`, identify and info only | both |
+
+So a board whose USB connector goes to the chip itself (Unexpected Maker ProS3,
+Seeed XIAO ESP32-C3, LOLIN S2 Mini) is set up over that cable, and one with a
+USB-to-UART bridge, or a 3.3 V adapter on UART0, over UART0. With CDC on boot
+off and the SDK's USB off (no `NIVALO_SDK_USB_CDC`), only `Serial` (UART0) is
+served; `HWCDC USBSerial` is then left alone.
+`ARDUINO_USB_CDC_ON_BOOT` on the original ESP32, which has no USB of its own,
+fails the build.
+
+**The ESP32-S2's USB belongs to the SDK** with `NIVALO_SDK_USB_CDC=1` (the
+`esp32s2` chip target sets it, with CDC, MSC and DFU on boot off, since any
+of them makes the core start USB first; another combination fails the build,
+`src/NivaloSerialFlags.h`). The core then starts no CDC and no USB before `setup()`,
+and `nivaloBeginStockSerial()` (`Nivalo.begin()` calls it) makes the CDC on
+interface 0, gives it a receive queue for a whole request, and only then
+starts USB (`src/NivaloUsbStart.h`). Nothing is enumerated before that, so no
+host can send into a smaller queue, and no queue is replaced while USB runs.
+The CDC enumerates whether or not anything is written to it, and the core's
+1200-baud and DTR/RTS resets into download mode work on it. On such a build:
+
+- `Serial` is UART0. The sketch's own text reaches the USB port through
+  `Nivalo.log()` (or a `NivaloConsole` line with `NivaloProvisioning`), not
+  `Serial.print()`.
+- A sketch that starts USB itself (`USB.begin()`, or another `ESPUSB`'s, for
+  HID or MIDI of its own) before `Nivalo.begin()` keeps it: the SDK leaves the
+  running USB alone, serves setup on UART0 only and says so on the console.
+  Interfaces the sketch registers before then (HID, MIDI) are enumerated with
+  the SDK's CDC.
+- When memory for the whole-request queue runs short, the CDC gets the core's
+  256-byte one and the port is **read-only**: it answers identify and info, and
+  refuses claim, provision and setup code `{"ok":false,"reason":"read-only-port"}`;
+  info's `state` part says `"port":"read-only"` there, and identify names no
+  `device`. Without any queue the port isn't served at all (USB still runs, for
+  the resets into download mode). Nor is it when the core couldn't create its
+  USB task, which `USB.begin()` doesn't report (the SDK looks for the task
+  after it): nothing then enumerates. Each is said on the console and in info's
+  `state` part (`usb`); UART0 is served as ever, and its frame buffer is
+  allocated before the USB port's, so a USB port left without one never takes
+  UART0's setup with it.
+- The core has one CDC interface. A `USBCDC` of the sketch's shares it with the
+  SDK's: whichever object's `begin()` ran last receives what the host sends.
+  Don't make one; write to the port with `Nivalo.log()`.
+
+An S2 build with CDC on boot gets the core's CDC as `Serial`, started before
+`setup()` with a 256-byte receive queue that a host may already be sending
+into, so the SDK leaves the queue alone and the port is read-only, as above: a
+claim longer than the queue that arrives while the service is busy would lose
+bytes. As with the SDK's own start, the port isn't served without the core's
+USB task, and info's `usb` then says `unavailable`. A native-USB-only board such as the LOLIN S2 Mini is set up over its
+USB with the `esp32s2` chip target, or another build with
+`NIVALO_SDK_USB_CDC=1` and CDC, MSC and DFU on boot off.
+
+A sketch that runs its own USB configuration, or uses UART0
+for its application, passes its stream as `NivaloProvisioningConfig::cliSerial`
+(that stream only) or sets `enableCliSerial` to `false`; the console then
+writes nothing to UART0 either. The starter API starts the streams; a sketch
+that uses `NivaloProvisioning` directly starts the ones it wants
+(`nivaloBeginStockSerial()` starts both with their receive buffers sized).
+`NivaloProvisioning::begin()` runs once: a second call changes nothing and
+returns false.
+
+- **Receive buffers.** USB Serial/JTAG (S3, C3) drops whatever doesn't fit its
+  receive queue, 256 bytes by default, and TinyUSB CDC (S2) the rest of a USB
+  packet after ten ticks without room, while the CLI and the console send a
+  request in one burst: a claim at its longest is already over 256 bytes.
+  `nivaloBeginStockSerial()` (the starter API calls it; a sketch that uses
+  `NivaloProvisioning` directly calls it instead of `Serial.begin()`) sizes each
+  stock port for a whole request (4,097 bytes) before it starts it; on the S2
+  with `NIVALO_SDK_USB_CDC`, before USB starts. A port started earlier keeps
+  its size (also the S2's CDC when the core starts it); the function returns
+  false, `nivaloStockSerialProblem()` says why, and the starter API puts that
+  on the console.
+- **TinyUSB and DTR.** TinyUSB CDC (S2) writes nothing while the host holds
+  DTR low (`USBCDC::write()` returns 0), and the CLI and the console keep DTR
+  low, since DTR and RTS reset the chip or select download mode on boards with
+  an auto-reset circuit and on the chip's own USB. So the SDK writes to it
+  through TinyUSB directly whenever the bus is ready (configured and not
+  suspended), DTR or not, through a 512-byte queue that feeds the 64-byte FIFO
+  as the host reads (`src/NivaloUsbTxQueue.h`). Bytes wait in it across a USB
+  suspend, a transfer left in the FIFO is started again after the resume, each
+  chunk is dropped at its deadline (a reply's own), and nothing is kept for a
+  host that went away. Clients need not touch DTR or RTS.
+
+Both streams are served at once, without one affecting the other
+(`src/NivaloCliSession.h`):
+
+- each has its own 4 KiB frame buffer, five-second frame lifetime and 256
+  bytes of reading per pass, and they take turns, so a partial request on one
+  never takes bytes from the other;
+- every reply, including a claim's that comes later and a held provision's, goes
+  to the stream and request ID that started it;
+- one change at a time, across both streams and the setup page: while a USB
+  claim, the setup page's claim or Wi-Fi change, or a claim resumed at boot is
+  in progress, while a provision waits for the identity gate, or while the
+  board is about to restart after a provision, any other provision, claim or
+  setup-code request, on either stream, is answered `"ok":false`, and the setup
+  page answers 503, before anything reads or writes NVS. Every stream goes on
+  being read, and identify and info are always answered;
+- on the SDK's streams a reply is queued and goes out as the stream takes it,
+  a little on every pass. Each reply has its own deadline, 250 ms after it was
+  queued: nothing of it is written after that, a later reply never extends it,
+  and the S2's TinyUSB queue keeps it too. Nothing waits for a
+  host: a USB host that stops reading, or a cable pulled out mid-reply, never
+  holds up UART0, Wi-Fi or the sketch, and startup doesn't wait either. A
+  stream the sketch passes in that isn't one of these gets each reply in one
+  write, as before. Before a restart, queued replies get up to 250 ms and the
+  SDK's own streams 30 ms more; nothing calls `flush()`, which waits without a
+  deadline on a UART with flow control;
+- the console's lines go to both streams, each through its own queue, so a USB
+  host that doesn't read never holds up UART0, and UART0 gets them only while
+  the SDK serves it. A request silences the console on its stream until reboot,
+  also when the console was configured to write there.
+
+The requests:
 
 - `nivalo.cli.identify.v1` returns the factory MAC address and hardware ID,
   and two optional members older CLIs ignore: `environment`, the environment
@@ -1095,6 +1266,23 @@ output:
   device. It is a check against provisioning mistakes, not security: the ID
   isn't secret, and two devices share a prefix with probability 2^-32. Every
   reply, at its longest and with its check, fits one 256-byte frame (below);
+- `nivalo.cli.info.v1` reads what the running image is, one part per request,
+  and changes nothing: `{"schema":"nivalo.cli.info.v1","requestId":"<32 hex>","part":"<part>"}`.
+  Every reply repeats `part` and the board's `hardwareId`, so a client can tell
+  the parts came from the same board; a member the image doesn't know is left
+  out. A request with another part or another member is answered `"ok":false`.
+
+  | Part | Members |
+  | --- | --- |
+  | `image` | `firmwareProductId` and `securityVersion` from the image descriptor (none for an image that installs over USB only) |
+  | `hardware` | `chipTarget` the image was built for (`esp32`, `esp32s2`, `esp32s3`, `esp32c3`); `layoutId` once the SDK measures it |
+  | `origin` | `environment` (`staging`, `production` or `developer`) and `apiOrigin`, the origin a claim code goes to (left out above 64 bytes) |
+  | `state` | `setupCode`: a valid setup code is stored; `claim`: `claimed`, `claiming` (a claim is in progress), `none`, or `unknown` while storage can't say (the claim guard holds the board, storage wasn't read, or a pending claim may have been written in part); `port`: `read-only` when the port the request came on takes no changes (the S2's USB with a small receive queue, above), else left out; `usb`: the chip's USB setup when it isn't as it should be, on any port: `read-only`, or `unavailable` (the S2's USB couldn't start, has no receive queue or USB task, got no frame buffer, or is the sketch's), else left out |
+
+  A client checks `origin` and `image` before it sends a claim code: the code
+  only ever goes to the origin the image was built for, and the image says so
+  before any secret leaves the browser. These are the image's own statements,
+  not attestation: they catch a wrong build or environment;
 - `nivalo.cli.setup-code.v1` stores the unit's setup code (above);
 - `nivalo.cli.claim.v1` accepts that exact hardware ID, one bounded Wi-Fi
   object, and an eight-character one-use code matching
@@ -1112,10 +1300,15 @@ output:
   non-secret tombstone, confirms that device ID's protocol state reads back (see
   the identity rules above; a request those rules refuse changes nothing),
   clears the stage, and only then acknowledges and restarts;
-- input is NDJSON bounded to 16 KiB, 256 bytes of work per loop, and a five-second
+- input is NDJSON bounded to 4 KiB, 256 bytes of work per loop, and a five-second
   frame lifetime; partial, malformed, oversized, extra-field, and unsupported
-  requests fail closed;
-- each response is a frame written to the port in one write: `\n`, its JSON,
+  requests fail closed. The 4 KiB hold every request built from backend-issued
+  credentials (plain ASCII), whatever the Wi-Fi name and password: a provision
+  with every field at its limit and the Wi-Fi fields escaped as the platform CLI
+  escapes them is 1,844 bytes. A longer request (up to 5,684 bytes with every
+  field escaped six-fold) is answered `"ok":false` when its schema and request
+  ID come first, as both clients write them, and the console says why;
+- each response is a frame: `\n`, its JSON,
   `*` and a check, and `\n`, so the line reads `{"schema":...}*xxxx`. The
   check is the JSON's CRC-16/CCITT-FALSE (polynomial `0x1021`, initial value
   `0xFFFF`, not reflected, no final XOR; `123456789` gives `29b1`) as 4
@@ -1138,10 +1331,8 @@ output:
   leave JSON with the right request ID and a wrong value (a MAC short of some
   digits); the check refuses it. A CRC-16 lets a damaged line through with a
   chance of about 2^-16, and the CLI's field checks still apply to it. The
-  command is then run again. Writing a response is not bounded in time: it
-  can hold up `loop()` for as long as a slow host keeps reading. The claim
-  response is not flushed: on this driver a `flush()` with the host stalled
-  drops it, and it held up the loop;
+  command is then run again. The claim response is not flushed: on this
+  driver a `flush()` with the host stalled drops it, and it held up the loop;
 - provisioning accepts only TLS ports `8883`/`8884`, a canonical device UUID,
   bounded identities, and an open or valid WPA passphrase. The request and all
   credential values are wiped from the line buffer and never echoed or logged.

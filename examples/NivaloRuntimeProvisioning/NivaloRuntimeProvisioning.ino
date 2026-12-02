@@ -3,6 +3,7 @@
 
 #include <NivaloDevice.h>
 #include <NivaloProvisioning.h>
+#include <NivaloSerialPorts.h>
 
 // Production API. Firmware updates additionally need NIVALO_PRODUCT_ID and
 // NIVALO_SECURITY_VERSION as build flags and a signing key; without them every OTA job is
@@ -11,6 +12,9 @@ static const char ApiOrigin[] = "https://iot-api.nivalo.io";
 
 NivaloDevice device;
 NivaloProvisioning provisioning;
+// What goes wrong at start is said on the SDK's console: queued, then written whole to every port the
+// SDK serves (on the S2's USB also while the host holds DTR low) from provisioning.loop().
+NivaloConsole console;
 
 bool deviceStartAttempted = false;
 bool deviceStarted = false;
@@ -34,7 +38,10 @@ NivaloFunctionOutcome setLed(JsonObjectConst arguments)
 
 void setup()
 {
-  Serial.begin(115200);
+  // Serial, and the chip's USB with UART0 where the SDK serves both (on the S2 it starts the USB), each
+  // with a receive buffer for a whole setup request: provisioning serves them all (README, "Setup over
+  // USB").
+  (void)nivaloBeginStockSerial();
 
 #ifdef LED_BUILTIN
   pinMode(LED_BUILTIN, OUTPUT);
@@ -46,18 +53,21 @@ void setup()
   setLedMetadata.returnType = "void";
   setLedMetadata.dangerLevel = "operational";
   setLedMetadata.validateArguments = validSetLedArguments;
-  if (!device.function("setLed", setLed, setLedMetadata) ||
-      !device.variable("ledState", &ledState)) {
-    Serial.println("Nivalo SDK registration failed");
-  }
+  const bool registered = device.function("setLed", setLed, setLedMetadata) &&
+                          device.variable("ledState", &ledState);
 
   // Defaults use the WPA2 setup portal (per-unit setup code provisioned over USB) and the
   // certificate-validating claim flow. No Wi-Fi, device, MQTT, or firmware-signing secret is
   // compiled in. Production remains fail-closed when flash/NVS encryption is unavailable.
   NivaloProvisioningConfig config;
-  if (!provisioning.begin(config)) {
-    Serial.println("Nivalo provisioning could not start");
-  }
+  const bool provisioningStarted = provisioning.begin(config);
+
+  // After provisioning.begin(), which decides whether the console writes to UART0 as well and which
+  // ports it serves (it may leave the USB port out).
+  const char *serialProblem = nivaloStockSerialProblem();
+  if (serialProblem != NULL) console.line(NIVALO_LOG_WARNING, "serial: %s", serialProblem);
+  if (!registered) console.line(NIVALO_LOG_ERROR, "SDK registration failed");
+  if (!provisioningStarted) console.line(NIVALO_LOG_ERROR, "provisioning could not start");
 }
 
 void loop()
@@ -85,7 +95,7 @@ void loop()
 
     deviceStarted = device.begin(config);
     if (!deviceStarted) {
-      Serial.println("Nivalo device could not start");
+      console.line(NIVALO_LOG_ERROR, "device could not start");
     }
   }
 

@@ -95,7 +95,7 @@ int main()
     const std::string secretWithNewline = "0123456789abcdef\n";
     require(!isMqttPassword(secretWithNewline.c_str(), secretWithNewline.size()), "MQTT password control accepted");
 
-    require(MaximumLineLength == 16384U, "CLI NDJSON bound drifted");
+    require(MaximumLineLength == 4096U && ReceiveBufferBytes > MaximumLineLength, "CLI NDJSON bound drifted");
     require(FrameTimeoutMs == 5000UL, "CLI frame timeout drifted");
     return 0;
 }
