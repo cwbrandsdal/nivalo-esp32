@@ -370,21 +370,22 @@ private:
         const char *reply = nivaloCliReplySchema(schema);
         if (reply != NULL) (void)replyHead(stream, reply, requestId, false);
     }
-    // The plain string value after key in text, at most capacity - 1 characters, without escapes.
+    // The plain string value after key in text: 1 to capacity - 1 characters up to the closing quote,
+    // without escapes. The value is measured first and copied once, with its checked length.
     static bool member(const char *text, size_t length, const char *key, char *value, size_t capacity)
     {
         const size_t keyLength = strlen(key);
         for (size_t at = 0U; at + keyLength <= length; ++at)
         {
             if (memcmp(text + at, key, keyLength) != 0) continue;
-            size_t index = 0U;
-            for (size_t from = at + keyLength; from < length && text[from] != '"'; ++from)
-            {
-                if (text[from] == '\\' || index + 1U >= capacity) return false;
-                value[index++] = text[from];
-            }
-            value[index] = '\0';
-            return index > 0U;
+            const char *start = text + at + keyLength;
+            const char *end = static_cast<const char *>(memchr(start, '"', length - at - keyLength));
+            if (end == NULL) return false;
+            const size_t size = (size_t)(end - start);
+            if (size == 0U || size >= capacity || memchr(start, '\\', size) != NULL) return false;
+            memcpy(value, start, size);
+            value[size] = '\0';
+            return true;
         }
         return false;
     }
