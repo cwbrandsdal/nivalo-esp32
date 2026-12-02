@@ -4,6 +4,7 @@
 
 #if NIVALO_SERIAL_TINYUSB
 #include "esp32-hal-tinyusb.h"
+#include "NivaloEarlyReceive.h"
 #include "NivaloUsbTxQueue.h"
 #endif
 
@@ -22,24 +23,40 @@ struct TinyUsbCdc
     void flush() { (void)tud_cdc_n_write_flush(0); }
 };
 
-// Serial's TinyUSB CDC as the SDK writes it: through NivaloUsbTxQueue, DTR or not, never while the bus
-// is suspended. Reads go to Serial (its receive queue is filled whatever DTR says). Used from the
-// service task only.
+// The core's CDC receive queue, as NivaloEarlyReceive.h replaces it.
+struct CoreCdcReceiver
+{
+    int available() { return Serial.available(); }
+    int read() { return Serial.read(); }
+    size_t setRxBufferSize(size_t bytes) { return Serial.setRxBufferSize(bytes); }
+};
+// USBCDC::begin()'s queue, which the core starts before setup().
+const size_t CoreCdcQueueBytes = 256U;
+
+// Serial's TinyUSB CDC as the SDK uses it: writes through NivaloUsbTxQueue, DTR or not, never while the
+// bus is suspended; reads first what was taken out of the core's receive queue when it was replaced,
+// then Serial (its receive queue is filled whatever DTR says). Used from the service task only.
 class TinyUsbSerial : public Stream
 {
 public:
-    int available() override { return Serial.available(); }
-    int read() override { return Serial.read(); }
-    int peek() override { return Serial.peek(); }
+    int available() override
+    {
+        const int queued = Serial.available();
+        return _early.available() + (queued > 0 ? queued : 0);
+    }
+    int read() override { return _early.available() > 0 ? _early.read() : Serial.read(); }
+    int peek() override { return _early.available() > 0 ? _early.peek() : Serial.peek(); }
     void flush() override { pump(); }
     int availableForWrite() override { return _queue.availableForWrite(_cdc, millis()); }
     size_t write(uint8_t byte) override { return write(&byte, 1U); }
     size_t write(const uint8_t *data, size_t size) override { return _queue.write(_cdc, millis(), data, size); }
     void pump() { _queue.pump(_cdc, millis()); }
     void setNextDeadline(uint32_t deadlineMs) { _queue.setNextDeadline(deadlineMs); }
+    NivaloEarlyBytes &early() { return _early; }
 
 private:
     TinyUsbCdc _cdc;
+    NivaloEarlyBytes _early;
     NivaloUsbTxQueue<TinyUsbCdc> _queue;
 };
 
@@ -94,16 +111,25 @@ bool nivaloBeginStockSerial()
 {
     bool sized = true;
 #if NIVALO_SERIAL_TINYUSB
-    // The core started TinyUSB CDC before setup(), with a 256-byte receive queue. USBCDC replaces the
-    // queue while the TinyUSB task may use it, so this resizes it only while it is empty and with the
-    // scheduler suspended: on the single-core S2 the TinyUSB task (the highest priority) is then not
-    // in the middle of using it. Elsewhere it keeps its size.
-#if CONFIG_FREERTOS_UNICORE
-    vTaskSuspendAll();
-    sized = Serial.available() == 0 && Serial.setRxBufferSize(ReceiveBytes) == ReceiveBytes;
-    (void)xTaskResumeAll();
-#else
+    // The core started TinyUSB CDC before setup(), with a 256-byte receive queue, and a host may have
+    // sent already. Each attempt runs with the scheduler suspended, so on the single-core S2 the
+    // TinyUSB task (which fills the queue) can't run meanwhile and no byte arrives or is dropped: the
+    // queued bytes move to the stream's early bytes, read back first, and an empty queue is replaced
+    // with one for a whole request. A full one may have that task waiting for room, so it is only
+    // emptied, and the next attempt follows once the task is done (the core waits at most ten ticks).
     sized = false;
+#if CONFIG_FREERTOS_UNICORE
+    for (int attempt = 0; attempt < 5; attempt++)
+    {
+        CoreCdcReceiver core;
+        vTaskSuspendAll();
+        const NivaloEnlargeResult result =
+            nivaloEnlargeReceiveQueue(core, tinyUsbSerial.early(), ReceiveBytes, CoreCdcQueueBytes);
+        (void)xTaskResumeAll();
+        sized = result == NIVALO_ENLARGE_DONE;
+        if (result != NIVALO_ENLARGE_RETRY) break;
+        delay(20);
+    }
 #endif
 #elif NIVALO_SERIAL_NATIVE_USB
     // USB Serial/JTAG (HWCDC) drops what doesn't fit its receive queue, and the queue can be resized

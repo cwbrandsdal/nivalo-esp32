@@ -276,6 +276,17 @@ target_compile_features(nivalo_cli_session_tests PRIVATE cxx_std_11)
 nivalo_warnings(nivalo_cli_session_tests)
 add_test(NAME nivalo_cli_session_tests COMMAND nivalo_cli_session_tests)
 
+# The S2's receive queue replaced after a host has already sent: early bytes kept, a claim burst fits.
+add_executable(nivalo_early_receive_tests
+    test_early_receive.cpp
+    ../../src/NivaloCliFrame.cpp
+    ../../src/NivaloCliProvisioningPolicy.cpp
+)
+target_include_directories(nivalo_early_receive_tests PRIVATE ../../src "${NIVALO_HOST_INCLUDE}")
+target_compile_features(nivalo_early_receive_tests PRIVATE cxx_std_11)
+nivalo_warnings(nivalo_early_receive_tests)
+add_test(NAME nivalo_early_receive_tests COMMAND nivalo_early_receive_tests)
+
 # The S2's TinyUSB CDC as the SDK writes it: ready bus, suspend and resume, deadlines, a new host.
 add_executable(nivalo_usb_tx_queue_tests test_usb_tx_queue.cpp)
 target_include_directories(nivalo_usb_tx_queue_tests PRIVATE ../../src)

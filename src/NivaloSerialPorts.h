@@ -53,8 +53,9 @@ size_t nivaloStockSerialStreams(Stream *streams[2]);
 Stream *nivaloStockStreamFor(Stream *stream);
 // Starts every stock stream, each with a receive buffer for a whole request; never waits for a USB
 // host. The starter API calls it; a sketch that uses NivaloProvisioning directly calls it instead of
-// Serial.begin(). False when a buffer kept its default size: the port was started before (by the
-// sketch, or TinyUSB by the core with bytes already waiting), or the memory wasn't there.
+// Serial.begin(). On the S2, whose USB the core starts before setup(), bytes a host sent already are
+// kept and read first (NivaloEarlyReceive.h). False when a buffer kept its default size: the sketch
+// started the port before, or the memory wasn't there.
 bool nivaloBeginStockSerial();
 // The absolute deadline of the bytes the SDK writes to stream next (NivaloCliSession.h): kept by the
 // S2's TinyUSB writer, which queues them; nothing on another stream.

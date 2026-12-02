@@ -3,6 +3,7 @@
 
 #include <NivaloDevice.h>
 #include <NivaloProvisioning.h>
+#include <NivaloSerialPorts.h>
 
 // Production API. Firmware updates additionally need NIVALO_PRODUCT_ID and
 // NIVALO_SECURITY_VERSION as build flags and a signing key; without them every OTA job is
@@ -34,7 +35,9 @@ NivaloFunctionOutcome setLed(JsonObjectConst arguments)
 
 void setup()
 {
-  Serial.begin(115200);
+  // Serial and, with USB CDC on boot, UART0 too, each with a receive buffer for a whole setup request:
+  // provisioning serves both (README, "Setup over USB").
+  if (!nivaloBeginStockSerial()) Serial.println("A serial port keeps its default receive buffer");
 
 #ifdef LED_BUILTIN
   pinMode(LED_BUILTIN, OUTPUT);

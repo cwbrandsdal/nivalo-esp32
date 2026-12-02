@@ -1,6 +1,7 @@
 #include <WiFi.h>
 #include <NivaloDevice.h>
 #include <NivaloProvisioning.h>
+#include <NivaloSerialPorts.h>
 
 #if __has_include("nivalo_config.h")
 #include "nivalo_config.h"
@@ -55,7 +56,8 @@ bool startDevice(const NivaloRuntimeCredentials &runtime)
 
 void setup()
 {
-    Serial.begin(115200);
+    // Serial with a receive buffer for a whole setup request (README, "Setup over USB").
+    if (!nivaloBeginStockSerial()) Serial.println("Serial keeps its default receive buffer");
 
     NivaloProvisioningConfig config;
     config.claimUrl = NIVALO_DEVICE_CLAIM_URL;
