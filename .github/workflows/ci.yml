@@ -170,7 +170,7 @@ jobs:
       # The template's packs (featheresp32-r2, esp32-s3-devkitc-1-r1, esp32-c3-devkitm-1-r2) come from
       # its builds above. The Feather's composes each environment's product-bound template image, and
       # refuses the other environment's and an image without the Feather's board profile (the advanced
-      # sketch's). A product-bound production render of the S3 and the C3 composes, and is refused for
+      # sketch's, which names only its chip target, esp32). A product-bound production render of the S3 and the C3 composes, and is refused for
       # staging. The 4 MiB kits' r1 (default.csv) stays released for the devices installed with it: it
       # is regenerated from the template's bootloader and the pinned core's default.csv, and each kit's
       # production image, built for r2, composes into it, since it fits r1's slot.
@@ -178,9 +178,18 @@ jobs:
         if: steps.packs.outputs.regenerate == 'true'
         run: |
           framework="$HOME/.platformio/packages/framework-arduinoespressif32"
+          # refused <pack> <--app|--build> <path> <environment> <reason>: the pack must refuse it, for that reason.
           refused() {
-            if output="$(python scripts/board_pack.py verify "$1" --pack-id "$(basename "$1")" "$2" "$3" --environment "$4" 2>&1)"; then return 1; fi
-            grep -qF "$5" <<<"$output"
+            if output="$(python scripts/board_pack.py verify "$1" --pack-id "$(basename "$1")" "$2" "$3" --environment "$4" 2>&1)"; then
+              echo "::error::$(basename "$1") accepted $3 for $4; expected a refusal containing: $5"
+              return 1
+            fi
+            if ! grep -qF "$5" <<<"$output"; then
+              echo "::error::$(basename "$1") refused $3 for $4, but not for the expected reason"
+              echo "expected: $5"
+              echo "got: $(tail -n 1 <<<"$output")"
+              return 1
+            fi
           }
           pack=board-packs/featheresp32-r2
           production="$RUNNER_TEMP/template-bound/.pio/build/featheresp32"
@@ -196,7 +205,7 @@ jobs:
           python scripts/board_pack.py verify "$pack" --pack-id featheresp32-r2 --build "$staging" --environment staging
           refused "$pack" --build "$production" staging "was built for production, not staging"
           refused "$pack" --build "$staging" production "was built for staging, not production"
-          refused "$pack" --app examples/Esp32Only/.pio/build/featheresp32-production/firmware.bin production "board profile (none), not featheresp32"
+          refused "$pack" --app examples/Esp32Only/.pio/build/featheresp32-production/firmware.bin production "board profile esp32, not featheresp32"
           for kit in esp32-s3-devkitc-1:r1 esp32-c3-devkitm-1:r2; do
             board="${kit%:*}"
             pack="board-packs/$board-${kit#*:}"
@@ -237,6 +246,6 @@ jobs:
           pack=board-packs/featheresp32-r1
           python scripts/board_pack.py verify "$pack" --pack-id featheresp32-r1 --app "$production/firmware.bin" --environment production
           python scripts/board_pack.py verify "$pack" --pack-id featheresp32-r1 --app "$staging/firmware.bin" --environment staging
-          refused "$pack" --build examples/Esp32Only/.pio/build/featheresp32-production production "board profile (none), not featheresp32"
+          refused "$pack" --build examples/Esp32Only/.pio/build/featheresp32-production production "board profile esp32, not featheresp32"
           python scripts/board_pack.py verify board-packs/esp32-c3-devkitm-1-r1 --pack-id esp32-c3-devkitm-1-r1 \
             --app "$RUNNER_TEMP/template-esp32-c3-devkitm-1-production/.pio/build/esp32-c3-devkitm-1/firmware.bin" --environment production
