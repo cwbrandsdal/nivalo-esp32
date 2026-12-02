@@ -53,9 +53,16 @@ const NivaloLayout *nivaloLayoutForTable(const uint8_t tableSha256[32]);
 const NivaloLayout *nivaloMeasuredLayout(const uint8_t tableSha256[32], const NivaloAppPartition &running,
                                          const NivaloAppPartition &next);
 
-// Before an update is selected: the slot it was written to is layout's other slot, not running.
-// Without a layout (an older table) nothing more is required than before.
-bool nivaloLayoutAllowsTarget(const NivaloLayout *layout, const NivaloAppPartition &running,
+// The layout the chip-target recipes install (min4m-v1), the one a portable image is built for.
+const NivaloLayout *nivaloPortableLayout();
+
+// Whether an update may be written to, and selected in, target. A portable candidate (an image of a
+// chip-target recipe: its descriptor extension names a chip target) needs a positive match: the layout
+// measured at boot is the portable one, and target is its other OTA slot. No measured layout (a table
+// that couldn't be read, an unknown one, partitions that aren't its slots) refuses it. Any other
+// candidate is a legacy update (a board pack's image): allowed as before without a measured layout,
+// and kept to the layout's other slot with one.
+bool nivaloLayoutAllowsUpdate(const NivaloLayout *measured, bool portableCandidate, const NivaloAppPartition &running,
                               const NivaloAppPartition &target);
 
 // The first bytes of an application image are an Espressif image header for chipId (its chip ID at

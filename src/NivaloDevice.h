@@ -438,6 +438,8 @@ private:
     // The flash layout measured at boot (NivaloChip.h), or NULL: an update is written and selected only
     // within it.
     const NivaloLayout *_layout = NULL;
+    // The downloaded image is a chip-target recipe's (it needs _layout): checked again at activation.
+    bool _otaTargetPortable = false;
 
     // Serial console: what was last reported, so each change prints once.
     NivaloConsole _log;

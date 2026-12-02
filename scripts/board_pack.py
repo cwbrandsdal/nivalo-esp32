@@ -241,13 +241,15 @@ LAYOUTS = {
 
 
 def chip_pack(target: str, family: str, chip_id: int, revisions: tuple[str, str], bootloader_offset: int,
-              frequency_mhz: int, cores: int, layout: str = "min4m-v1") -> dict[str, Any]:
+              cores: int, layout: str = "min4m-v1") -> dict[str, Any]:
     """A chip target's pack (schema v2): the template's recipe for that chip (templates/platformio,
     environment <target>), for any board that carries it. The chip's own facts come from the pinned
     toolchain: its image chip ID, the revisions its prebuilt SDK accepts (CONFIG_<CHIP>_REV_MIN_FULL
     and REV_MAX_FULL, which the image headers don't enforce), its second-stage loader offset
     (CONFIG_BOOTLOADER_OFFSET_IN_FLASH) and the cores its FreeRTOS was built for (a chip with fewer is
-    refused). The flash is a minimum: a board with more runs the same bytes in its first 4 MiB."""
+    refused). The flash is a minimum: a board with more runs the same bytes in its first 4 MiB. The flash
+    clock is 80 MHz: the stock Arduino-ESP32 2.0.17 libraries run the flash at 80 MHz on every chip
+    (CONFIG_ESPTOOLPY_FLASHFREQ_80M), and the headers say so."""
 
     shape = LAYOUTS[layout]
     profile: dict[str, Any] = {
@@ -255,7 +257,7 @@ def chip_pack(target: str, family: str, chip_id: int, revisions: tuple[str, str]
         "target": {"id": target, "label": family},
         "chip": {"family": family, "imageChipId": chip_id, "revisions": {"minimum": revisions[0], "maximum": revisions[1]},
                  "cores": cores},
-        "flash": {"minimumSizeBytes": 4 * 1024 * 1024, "imageSizeCode": 2, "mode": "dio", "frequencyMHz": frequency_mhz},
+        "flash": {"minimumSizeBytes": 4 * 1024 * 1024, "imageSizeCode": 2, "mode": "dio", "frequencyMHz": 80},
         "security": {"flashEncryption": "must-be-disabled", "secureBoot": "must-be-disabled", "efuseWrites": "never"},
         "storage": {"credentials": "plaintext-nvs", "productionEligible": True},
         "environments": ["staging", "production"],
@@ -283,12 +285,11 @@ def chip_pack(target: str, family: str, chip_id: int, revisions: tuple[str, str]
     return profile
 
 
-# The four chip targets of the starter template. The S3 runs its flash at 80 MHz: the pinned core has
-# no 40 MHz DIO bootloader for it.
-ESP32_MIN4M = chip_pack("esp32", "ESP32", 0, ("v0.0", "v3.99"), 0x1000, 40, 2)
-ESP32S2_MIN4M = chip_pack("esp32s2", "ESP32-S2", 2, ("v0.0", "v1.99"), 0x1000, 40, 1)
-ESP32S3_MIN4M = chip_pack("esp32s3", "ESP32-S3", 9, ("v0.0", "v0.99"), 0x0, 80, 2)
-ESP32C3_MIN4M = chip_pack("esp32c3", "ESP32-C3", 5, ("v0.3", "v1.99"), 0x0, 40, 1)
+# The four chip targets of the starter template.
+ESP32_MIN4M = chip_pack("esp32", "ESP32", 0, ("v0.0", "v3.99"), 0x1000, 2)
+ESP32S2_MIN4M = chip_pack("esp32s2", "ESP32-S2", 2, ("v0.0", "v1.99"), 0x1000, 1)
+ESP32S3_MIN4M = chip_pack("esp32s3", "ESP32-S3", 9, ("v0.0", "v0.99"), 0x0, 2)
+ESP32C3_MIN4M = chip_pack("esp32c3", "ESP32-C3", 5, ("v0.3", "v1.99"), 0x0, 1)
 CHIP_PACKS = (ESP32_MIN4M, ESP32S2_MIN4M, ESP32S3_MIN4M, ESP32C3_MIN4M)
 
 PROFILES = {
@@ -304,10 +305,10 @@ PINNED_PACKS = {
     "esp32-s3-devkitc-1-r1": "412b24e26b1fc4af372cfad3d2a6a830a5adea4af9e4d225b20bdb699b0887e2",
     "esp32-c3-devkitm-1-r1": "4116a11db5831150f239b9f8d2d42081372205461bd85cf8f04406bd5c09ce48",
     "esp32-c3-devkitm-1-r2": "a86b8ad9083aced245403cf9ea9079050baee825d88c780d0711d7d0babed14b",
-    "esp32-min4m-r1": "5aa8bfd1de82d539837e3254f8a9b565a17846f69c5b7a8d804eb9e34f67dc67",
-    "esp32s2-min4m-r1": "d9c697f8af85ca36cae659411bea9d4e310ebcc186b6202b43b68e0051af5962",
+    "esp32-min4m-r1": "be33fab394a9e70d872840b59ed6ed9c3f7cd6fe1bdac285c3b3ef8029345b57",
+    "esp32s2-min4m-r1": "f15dcde82cb31a4306b9574d0af2b2058846fe0ce947381aa28a3a89643c29e4",
     "esp32s3-min4m-r1": "7666e7fc0b2de38858fbc87721a4f3744a99ef6fc9f9332a4d9d949af7ba53be",
-    "esp32c3-min4m-r1": "5f559a87f6b361703bbd8d52fda8907164316f1b1cfbad62f957e9c6c3ccec15",
+    "esp32c3-min4m-r1": "9decc0f4accd51aadc7661470d62ed213d8461bc30b25a3886f0e6ffdcc62892",
 }
 COMPONENTS = (("bootloader", "bootloader.bin"), ("partition-table", "partitions.bin"), ("ota-selector", "otadata.bin"))
 SOURCE_KEYS = ["framework", "partitions", "platform", "template"]
@@ -319,6 +320,34 @@ def sha256_hex(data: bytes) -> str:
 
 def is_chip_pack(profile: dict[str, Any]) -> bool:
     return "target" in profile
+
+
+def revision_full(text: str) -> int:
+    """"v3.99" as ESP-IDF's full revision number, major * 100 + minor (399)."""
+
+    match = re.fullmatch(r"v(\d+)\.(\d+)", text)
+    if match is None or int(match.group(2)) > 99:
+        raise BoardPackError(f"{text!r} is not a chip revision")
+    return int(match.group(1)) * 100 + int(match.group(2))
+
+
+def check_revision_header(header: bytes, chip: dict[str, Any], what: str) -> None:
+    """The revisions an image header lets run (byte 14, the legacy minimum major revision; bytes 15-16
+    and 17-18, the minimum and maximum full revision) cover every revision the pack advertises: the
+    installer checks the chip against the pack's range, so a narrower header would let it erase a
+    board whose bootloader or application then refuses to run."""
+
+    revisions = chip.get("revisions")
+    if revisions is None:
+        return
+    minimum, maximum = revision_full(revisions["minimum"]), revision_full(revisions["maximum"])
+    legacy_minimum = header[14] * 100
+    minimum_full = int.from_bytes(header[15:17], "little")
+    maximum_full = int.from_bytes(header[17:19], "little")
+    if legacy_minimum > minimum or minimum_full > minimum:
+        raise BoardPackError(f"{what} requires a chip revision above the pack's minimum {revisions['minimum']}")
+    if maximum_full < maximum:
+        raise BoardPackError(f"{what} refuses chip revisions up to the pack's maximum {revisions['maximum']}")
 
 
 def check_flash_header(header: bytes, profile: dict[str, Any], what: str) -> None:
@@ -348,6 +377,7 @@ def check_bootloader(image: bytes, profile: dict[str, Any]) -> None:
     if image[3] >> 4 != profile["flash"]["imageSizeCode"]:
         raise BoardPackError("bootloader does not declare the board's flash size")
     check_flash_header(image, profile, "bootloader")
+    check_revision_header(image, profile["chip"], "bootloader")
     if not 0x40000000 <= int.from_bytes(image[4:8], "little") < 0x50000000:
         raise BoardPackError("bootloader entry point is not executable")
     if image[8] != 0xEE:
@@ -572,6 +602,7 @@ def check_application_for(app: bytes, environment: str, descriptor: dict[str, An
     if app[3] >> 4 != descriptor["flash"]["imageSizeCode"]:
         raise BoardPackError("the application declares another flash size")
     check_flash_header(app, descriptor, "the application")
+    check_revision_header(app, descriptor["chip"], "the application")
     if len(app) > descriptor["application"]["maximumLength"]:
         raise BoardPackError("the application does not fit an OTA slot")
     built = image_profile(app)

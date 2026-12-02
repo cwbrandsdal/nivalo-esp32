@@ -156,8 +156,9 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         _log.line(NIVALO_LOG_WARNING, "OTA: the image does not fit the update slot");
         return NIVALO_DOWNLOAD_REJECTED;
     }
-    // On a measured layout the update goes only to its other OTA slot (NivaloLayout.h).
-    if (!nivaloLayoutAllowsTarget(_layout, nivaloAppPartition(esp_ota_get_running_partition()), nivaloAppPartition(target)))
+    // On a measured layout the update goes only to its other OTA slot (NivaloLayout.h). Whether the image
+    // needs one (a chip-target recipe's) is known once it is downloaded, below.
+    if (!nivaloLayoutAllowsUpdate(_layout, false, nivaloAppPartition(esp_ota_get_running_partition()), nivaloAppPartition(target)))
     {
         _log.line(NIVALO_LOG_WARNING, "OTA: the update slot is not the other slot of this board's layout");
         return NIVALO_DOWNLOAD_REJECTED;
@@ -338,7 +339,28 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         _log.line(NIVALO_LOG_WARNING, "OTA: image validation failed");
         return NIVALO_DOWNLOAD_REJECTED;
     }
+    // A chip-target recipe's image (its descriptor extension names a chip target) installs only on this
+    // chip and on the layout it was built for, measured at boot: a board whose layout couldn't be
+    // measured takes no such image. Any other image is a legacy (board-pack) update.
+    char profile[33] = {0};
+    const bool portable = scanner.boardProfile(profile) && nivaloIsChipTarget(profile);
+    const char *chip = nivaloRunningChipTarget();
+    if (portable && (chip == NULL || strcmp(profile, chip) != 0))
+    {
+        _log.line(NIVALO_LOG_WARNING, "OTA: image rejected: it was built for %s, not this %s", profile,
+                  chip != NULL ? chip : "chip");
+        return NIVALO_DOWNLOAD_REJECTED;
+    }
+    if (!nivaloLayoutAllowsUpdate(_layout, portable, nivaloAppPartition(esp_ota_get_running_partition()),
+                                  nivaloAppPartition(target)))
+    {
+        _log.line(NIVALO_LOG_WARNING, "OTA: image rejected: it is built for the %s layout, which this board's flash "
+                                      "wasn't measured to have; install it over USB",
+                  nivaloPortableLayout()->id);
+        return NIVALO_DOWNLOAD_REJECTED;
+    }
     _otaTarget = target;
+    _otaTargetPortable = portable;
     _log.line(NIVALO_LOG_INFO, "OTA: image downloaded and verified");
     return NIVALO_DOWNLOAD_VERIFIED;
 }
@@ -358,9 +380,10 @@ NivaloActivationOutcome NivaloDevice::Platform::activateImage()
     {
         return NIVALO_ACTIVATION_REJECTED;
     }
-    // Checked again right before it is selected: the slot is still the layout's other one.
-    if (!nivaloLayoutAllowsTarget(_device._layout, nivaloAppPartition(esp_ota_get_running_partition()),
-                                  nivaloAppPartition(target)))
+    // Checked again right before it is selected: the slot is still the layout's other one, and a
+    // chip-target recipe's image still has its layout.
+    if (!nivaloLayoutAllowsUpdate(_device._layout, _device._otaTargetPortable,
+                                  nivaloAppPartition(esp_ota_get_running_partition()), nivaloAppPartition(target)))
     {
         _device._log.line(NIVALO_LOG_WARNING, "OTA: the update slot is not the other slot of this board's layout; keeping the current firmware");
         return NIVALO_ACTIVATION_REJECTED;

@@ -110,13 +110,19 @@ public:
     // Exactly one valid descriptor was found and the magic occurs exactly once, at any byte
     // offset (overlapping occurrences included).
     bool identity(NivaloImageIdentity *identity) const;
+    // The board profile field of the one descriptor's extension 1 (src/NivaloBuildIdentity.h): a
+    // board profile, a chip-target recipe's chip target, or empty. False when identity() is, or when
+    // the descriptor has no valid extension 1 (an image of an SDK before it).
+    bool boardProfile(char (&profile)[33]) const;
     unsigned count() const { return _count; }
     unsigned magicCount() const { return _magicCount; }
 
 private:
     void candidate();
+    void extension();
     uint8_t _magic[16];
-    uint8_t _buffer[NivaloImageDescriptorBytes];
+    // The descriptor and the 48 bytes of its extension 1 after it.
+    uint8_t _buffer[NivaloImageDescriptorBytes + 48U];
     // Bytes of the candidate being collected (0: none), and of the magic matched at the current
     // position, which runs independently so a magic inside a candidate is still counted.
     size_t _collected = 0U;
@@ -125,6 +131,8 @@ private:
     unsigned _count = 0U;
     bool _conflict = false;
     NivaloImageIdentity _identity;
+    bool _hasExtension = false;
+    char _boardProfile[33] = {0};
 };
 
 // --- Persistent records ------------------------------------------------------------------------

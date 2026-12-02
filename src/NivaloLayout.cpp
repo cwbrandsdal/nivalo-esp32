@@ -48,12 +48,15 @@ const NivaloLayout *nivaloMeasuredLayout(const uint8_t tableSha256[32], const Ni
     return runningSlot < 2U && nextSlot < 2U && runningSlot != nextSlot ? layout : NULL;
 }
 
-bool nivaloLayoutAllowsTarget(const NivaloLayout *layout, const NivaloAppPartition &running,
+const NivaloLayout *nivaloPortableLayout() { return &Layouts[0]; }
+
+bool nivaloLayoutAllowsUpdate(const NivaloLayout *measured, bool portableCandidate, const NivaloAppPartition &running,
                               const NivaloAppPartition &target)
 {
-    if (layout == NULL) return true;
-    const size_t runningSlot = slotOf(running, *layout);
-    const size_t targetSlot = slotOf(target, *layout);
+    if (measured == NULL) return !portableCandidate;
+    if (portableCandidate && measured != nivaloPortableLayout()) return false;
+    const size_t runningSlot = slotOf(running, *measured);
+    const size_t targetSlot = slotOf(target, *measured);
     return runningSlot < 2U && targetSlot < 2U && runningSlot != targetSlot;
 }
 

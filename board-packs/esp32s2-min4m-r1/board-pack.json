@@ -18,7 +18,7 @@
     "minimumSizeBytes": 4194304,
     "imageSizeCode": 2,
     "mode": "dio",
-    "frequencyMHz": 40
+    "frequencyMHz": 80
   },
   "security": {
     "flashEncryption": "must-be-disabled",
@@ -52,7 +52,7 @@
       "file": "bootloader.bin",
       "offset": 4096,
       "length": 13792,
-      "sha256": "18c7bc96adb22709ebdd36d1149c7e0f68c0a6d97e75409f906ecb06b036fcc0"
+      "sha256": "34d00eaa9ea72a54d1319d8a91f3b6c3acccf9478e85ba4c75f97034749dc977"
     },
     {
       "name": "partition-table",

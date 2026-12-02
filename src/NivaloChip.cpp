@@ -1,6 +1,5 @@
 #include "NivaloChip.h"
 
-#include <esp_chip_info.h>
 #include <esp_flash.h>
 #include <esp_ota_ops.h>
 #include <mbedtls/sha256.h>
@@ -11,17 +10,6 @@
 
 namespace
 {
-// esp_chip_info()'s model for the chip this image was built for.
-#if defined(CONFIG_IDF_TARGET_ESP32)
-const esp_chip_model_t BuiltFor = CHIP_ESP32;
-#elif defined(CONFIG_IDF_TARGET_ESP32S2)
-const esp_chip_model_t BuiltFor = CHIP_ESP32S2;
-#elif defined(CONFIG_IDF_TARGET_ESP32S3)
-const esp_chip_model_t BuiltFor = CHIP_ESP32S3;
-#elif defined(CONFIG_IDF_TARGET_ESP32C3)
-const esp_chip_model_t BuiltFor = CHIP_ESP32C3;
-#endif
-
 const NivaloLayout *measureLayout()
 {
     // 3 KiB from the heap, not the caller's stack.
@@ -48,11 +36,17 @@ NivaloAppPartition nivaloAppPartition(const esp_partition_t *partition)
     return app;
 }
 
+// The compiled target, with no run-time comparison: in IDF 4.4.7 esp_chip_info()'s model is a
+// constant of the build, so comparing it would prove nothing. The chip is the one the image was
+// built for because the ROM and the second-stage bootloader refuse an image whose header names
+// another chip ID; the browser installer reads the real chip from the ROM before it writes anything.
 const char *nivaloRunningChipTarget()
 {
-    esp_chip_info_t info;
-    esp_chip_info(&info);
-    return info.model == BuiltFor ? NIVALO_CHIP_TARGET : NULL;
+#if defined(NIVALO_CHIP_TARGET)
+    return NIVALO_CHIP_TARGET;
+#else
+    return NULL;
+#endif
 }
 
 const NivaloLayout *nivaloRunningLayout()

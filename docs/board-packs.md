@@ -19,10 +19,10 @@ uploads or writes to a device.
 
 | Pack | Board | Chip | Revisions | Flash | Layout: each OTA slot |
 | --- | --- | --- | --- | --- | --- |
-| `esp32-min4m-r1` | any (chip target `esp32`) | original ESP32, dual-core | v0.0 to v3.99 | at least 4 MiB; DIO, 40 MHz | `min4m-v1`: 1,920 KiB |
-| `esp32s2-min4m-r1` | any (`esp32s2`) | ESP32-S2 | v0.0 to v1.99 | at least 4 MiB; DIO, 40 MHz | `min4m-v1`: 1,920 KiB |
+| `esp32-min4m-r1` | any (chip target `esp32`) | original ESP32, dual-core | v0.0 to v3.99 | at least 4 MiB; DIO, 80 MHz | `min4m-v1`: 1,920 KiB |
+| `esp32s2-min4m-r1` | any (`esp32s2`) | ESP32-S2 | v0.0 to v1.99 | at least 4 MiB; DIO, 80 MHz | `min4m-v1`: 1,920 KiB |
 | `esp32s3-min4m-r1` | any (`esp32s3`) | ESP32-S3 | v0.0 to v0.99 | at least 4 MiB; DIO, 80 MHz | `min4m-v1`: 1,920 KiB |
-| `esp32c3-min4m-r1` | any (`esp32c3`) | ESP32-C3 | v0.3 to v1.99 | at least 4 MiB; DIO, 40 MHz | `min4m-v1`: 1,920 KiB |
+| `esp32c3-min4m-r1` | any (`esp32c3`) | ESP32-C3 | v0.3 to v1.99 | at least 4 MiB; DIO, 80 MHz | `min4m-v1`: 1,920 KiB |
 | `featheresp32-r1` | Adafruit HUZZAH32 ESP32 Feather (`featheresp32`) | original ESP32: ESP32-D0WD, ESP32-D0WDQ6, ESP32-D0WD-V3 | (not declared) | 4 MiB | `default.csv`: 1,280 KiB |
 | `featheresp32-r2` | the same | the same | (not declared) | 4 MiB | `min_spiffs.csv`: 1,920 KiB |
 | `esp32-s3-devkitc-1-r1` | Espressif ESP32-S3-DevKitC-1-N8 (`esp32-s3-devkitc-1`): ESP32-S3-WROOM-1-N8, no PSRAM | `ESP32-S3 (QFN56)` | v0.0 to v0.99 | 8 MiB, quad, external | `default_8MB.csv`: 3,264 KiB |
@@ -47,7 +47,10 @@ to carry are listed. The revisions are the prebuilt SDK's
 `CONFIG_ESP32C3_REV_MIN_FULL` 3 and `REV_MAX_FULL` 199). The image headers the
 toolchain writes don't enforce them (minimum 0, maximum 65535), so the
 installer must check the revision the chip reports: a C3 below v0.3 would run
-code built for v0.3.
+code built for v0.3. The other way round is checked here: `verify` and
+`compose` refuse a bootloader or an application whose header admits fewer
+revisions than the pack declares (a higher minimum or a lower maximum), since
+the installer would then erase a board the image refuses to start on.
 
 ### `featheresp32-r1` (`default.csv`)
 
@@ -126,19 +129,28 @@ pack names no board, LED, button or USB connector.
   built for: 2 on the ESP32 and S3, whose stock libraries are dual-core, so the
   installer refuses a single-core ESP32 (ESP32-S0WD, SOLO);
 - `flash` has `minimumSizeBytes` (4 MiB) instead of an exact `sizeBytes`, and the
-  `mode` (`dio`) and `frequencyMHz` (40, 80 on the S3: the pinned core has no
-  40 MHz DIO bootloader for it) that the bootloader's **and** the application's
-  image headers must declare, with the 4 MiB size code;
+  `mode` (`dio`) and `frequencyMHz` (80) that the bootloader's **and** the
+  application's image headers must declare, with the 4 MiB size code. 80 MHz is
+  also the clock flash runs at once the application starts: the pinned core's
+  prebuilt `dio_qspi` SDK is configured for it (`CONFIG_ESPTOOLPY_FLASHFREQ`
+  `"80m"` on every chip), and its flash driver uses that, whatever a header
+  says. A board whose flash can't take DIO at 80 MHz isn't one these packs
+  serve. The four recipes pin the core package itself
+  (`framework-arduinoespressif32 @ 3.20017.241212+sha.dcc1105b`), so a build
+  can't pick up another core's bootloader or libraries;
 - `layout` names the partition table (`id`, `partitionTableSha256`): the SHA-256
   of the whole 0x0c00-byte `partitions.bin`, MD5 entry and erased padding
   included, which is what the device measures at 0x8000 and reports as
   `firmware.layoutId` (`src/NivaloLayout.cpp`);
-- `application.imageDescriptor.boardProfile` is the chip target. Without a
-  board profile, an image of this SDK names its chip target in extension 1's
-  `boardProfile` field (`src/NivaloBuildIdentity.h`). An image of an SDK before
-  chip targets leaves it empty, and a kit image names its kit, so neither
-  composes into a chip pack, and a new target image never composes into a kit
-  pack: the two stay apart without a new descriptor version.
+- `application.imageDescriptor.boardProfile` is the chip target. Only a build
+  of one of the four recipes names its chip target in extension 1's
+  `boardProfile` field: they alone set `NIVALO_PORTABLE_TARGET=1`
+  (`src/NivaloBuildIdentity.h`), which compiles only without a board profile.
+  Any other build without a board profile leaves the field empty, whether an
+  older SDK's or a legacy project's with the very same header settings (the
+  advanced example's Feather build, on `default.csv`), and a kit image names
+  its kit. So neither composes into a chip pack, and a chip-target image never
+  composes into a kit pack: the two stay apart without a new descriptor version.
 
 Everything else (security, storage, environments, credential region, OTA
 selector, composition and its byte-for-byte inspection) is as for kit packs.
@@ -170,9 +182,23 @@ flash, so anything in flash beyond 4 MiB is lost too.
 
 **On the device.** The application reads the 0x0c00 bytes at 0x8000 once per
 boot, and reports `min4m-v1` only when their digest is its digest and it runs
-from one of the layout's OTA slots and would update into the other. It refuses
-an update image whose header names another chip after its first 16 bytes, and
-writes and selects an update only in the layout's other slot.
+from one of the layout's OTA slots and would update into the other. It writes
+and selects an update only in the layout's other slot.
+
+An update whose descriptor names a chip target (a chip-target recipe's build)
+fails closed: the device selects it only when it names the device's own chip
+target and the device measured `min4m-v1` and updates from one of its slots
+into the other. On a device whose layout is unknown it's refused after the
+download, before it's selected. An update that names no chip target (a kit's,
+or any other build's) keeps the earlier rule: on a device without a measured
+layout, the running table's OTA logic picks the slot.
+
+The device also refuses an update whose header names another chip, after its
+first 16 bytes. That compares with the chip target the device was built for,
+not with a reading of the silicon: the ROM loader boots only its own chip's
+images, so a running image's chip is its build's, and the device reports that
+target as `chipTarget`. Checking the silicon is the installer's (esptool's chip
+ID and revision, above).
 
 ## The 4 MiB kits: r1 and r2
 
@@ -286,7 +312,7 @@ platform's signer) stops at byte 64 and is unaffected.
 | 73 | 1 | environment: `0` none (a developer profile: its origin and keys may be its own), `1` staging, `2` production |
 | 74 | 1 | kind: `0` application, `1` browser evaluation artifact (`NIVALO_BROWSER_FLASH_ARTIFACT`) |
 | 75 | 1 | reserved, `0` |
-| 76 | 32 | board profile ID (`NivaloBoard.h`: `featheresp32`, `esp32-s3-devkitc-1`, `esp32-c3-devkitm-1`), NUL padded; empty without a board profile |
+| 76 | 32 | board profile ID (`NivaloBoard.h`: `featheresp32`, `esp32-s3-devkitc-1`, `esp32-c3-devkitm-1`), or a chip-target recipe's chip target (`esp32`, `esp32s2`, `esp32s3`, `esp32c3`), NUL padded; empty otherwise |
 | 108 | 4 | FNV-1a-32, little endian, of bytes 0–107 |
 
 The environment is a release profile's, which also fixes its origin and
@@ -371,19 +397,27 @@ python scripts/board_pack.py compose board-packs/featheresp32-r2 --pack-id feath
 
 With `--build <.pio/build/env>` (whose `partitions.bin` must equal the
 pack's) or `--app <firmware.bin>`, and `--environment`, it also composes the
-application and inspects every byte of the result. On every push to `main`,
-and on a pull request whose pack inputs differ from its base (the packs, their
-scripts and tests, the template, `examples/Esp32Only/platformio.ini`, the image
-descriptor code and the workflow file), CI regenerates every pack and compares
-it byte for byte with the committed one. Otherwise it says so in a notice:
+application and inspects every byte of the result.
+
+Every CI run builds the four chip targets from one render of the template and
+checks that each bootloader and partition table is byte for byte its chip
+pack's, and its OTA selector the core's. When a pull request's or a push to
+`main`'s pack inputs differ from its base (the pull request's base, or `main`'s
+previous head: the packs, their scripts and tests, the template,
+`examples/Esp32Only/platformio.ini`, the image descriptor and layout code and
+the workflow file), CI also regenerates every pack and compares it byte for
+byte with the committed one. Otherwise it says so in a notice:
 
 - The chip packs come from the starter template's production builds of the
   four chip targets: each must be exactly what its build makes, compose that
-  image, refuse it for staging, and the ESP32 pack refuses the S3's image.
+  image and refuse it for staging. The ESP32 pack refuses the S3's image and
+  the advanced example's Feather build, which has the pack's header settings
+  but names no chip target.
 - `featheresp32-r2`, `esp32-s3-devkitc-1-r1` and `esp32-c3-devkitm-1-r2` come
   from the starter template's builds. For the Feather, CI composes a production
   and a staging release image and checks that each is refused for the other
-  environment. For the S3 and C3, it composes a production release image and
+  environment, and that the advanced example's Feather build (no board profile)
+  is refused. For the S3 and C3, it composes a production release image and
   checks that it's refused for staging.
 - The 4 MiB kits' r1 comes from the same build's bootloader, which doesn't
   depend on the layout, and the table the framework's own build rule
@@ -417,10 +451,10 @@ pack's bytes.
 | `esp32-s3-devkitc-1-r1` | `412b24e26b1fc4af372cfad3d2a6a830a5adea4af9e4d225b20bdb699b0887e2` |
 | `esp32-c3-devkitm-1-r1` | `4116a11db5831150f239b9f8d2d42081372205461bd85cf8f04406bd5c09ce48` |
 | `esp32-c3-devkitm-1-r2` | `a86b8ad9083aced245403cf9ea9079050baee825d88c780d0711d7d0babed14b` |
-| `esp32-min4m-r1` | `5aa8bfd1de82d539837e3254f8a9b565a17846f69c5b7a8d804eb9e34f67dc67` |
-| `esp32s2-min4m-r1` | `d9c697f8af85ca36cae659411bea9d4e310ebcc186b6202b43b68e0051af5962` |
+| `esp32-min4m-r1` | `be33fab394a9e70d872840b59ed6ed9c3f7cd6fe1bdac285c3b3ef8029345b57` |
+| `esp32s2-min4m-r1` | `f15dcde82cb31a4306b9574d0af2b2058846fe0ce947381aa28a3a89643c29e4` |
 | `esp32s3-min4m-r1` | `7666e7fc0b2de38858fbc87721a4f3744a99ef6fc9f9332a4d9d949af7ba53be` |
-| `esp32c3-min4m-r1` | `5f559a87f6b361703bbd8d52fda8907164316f1b1cfbad62f957e9c6c3ccec15` |
+| `esp32c3-min4m-r1` | `9decc0f4accd51aadc7661470d62ed213d8461bc30b25a3886f0e6ffdcc62892` |
 
 ## The evaluation artifact stays separate
 

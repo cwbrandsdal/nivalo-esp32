@@ -302,14 +302,24 @@ produce a USB-only image for its chip that fits both OTA slots
 and Nivalo Build and the chip packs (`docs/board-packs.md`, "Chip packs") use
 exactly its values: the PlatformIO board only selects the chip (`esp32dev`,
 `esp32-s2-saola-1`, `esp32-s3-devkitc-1`, `esp32-c3-devkitm-1`); 4 MiB of
-address space, DIO at 40 MHz (80 MHz on the S3, the only DIO bootloader the
-pinned core has for it), the core's `min_spiffs.csv` (layout `min4m-v1`: two
-1,920 KiB OTA slots), the `dio_qspi` libraries and no PSRAM. A board with more
-flash or PSRAM runs the same bytes. The S2, S3 and C3 serve the setup protocol
-on UART0 and on the chip's own USB (Setup over USB). No board profile: the
-hardware name is the chip target, and the SDK uses no pin of its own. The
-original ESP32's stock libraries are dual-core, so a single-core part
-(ESP32-S0WD, SOLO) can't run its image.
+address space, DIO at 80 MHz, the core's `min_spiffs.csv` (layout `min4m-v1`:
+two 1,920 KiB OTA slots), the `dio_qspi` libraries and no PSRAM. 80 MHz is the
+clock flash runs at: the core's prebuilt SDK is configured for it, so a board
+whose flash can't take DIO at 80 MHz isn't one these targets serve. Each pins
+the core package itself (`platform_packages`,
+`framework-arduinoespressif32 @ 3.20017.241212+sha.dcc1105b`), not only the
+platform. A board with more flash or PSRAM runs the same bytes. The S2, S3 and
+C3 serve the setup protocol on UART0 and on the chip's own USB (Setup over
+USB). No board profile: the hardware name is the chip target, and the SDK uses
+no pin of its own. The original ESP32's stock libraries are dual-core, so a
+single-core part (ESP32-S0WD, SOLO) can't run its image.
+
+Only these four environments set `NIVALO_PORTABLE_TARGET=1`, which marks an
+image as a chip-target recipe's: its image descriptor names its chip target, so
+it alone composes into a chip pack, and a device takes it over OTA only into
+the other slot of a measured `min4m-v1` layout. Any other build without a board
+profile (an older project, the advanced example's Feather build) names none
+and keeps the earlier OTA rule. The flag compiles only without a board profile.
 
 A product-bound render needs `--board` (a chip target or a kit): a firmware
 identity belongs to one build. Without `--product-id` and `--security-version`, the render
@@ -1435,7 +1445,9 @@ it, the birth is what it was before the field existed. It needs a platform
 that accepts it (nivalo-protocol#12): the v1.1 objects are closed, so an older
 gateway rejects a birth that carries it. After it come (nivalo-protocol#14),
 each left out when unknown: `firmware.chipTarget`, the chip target the image
-was built for once the chip it runs on is that one; `firmware.layoutId`, the
+was built for (the core's `CONFIG_IDF_TARGET_*`; the ROM loader boots only its
+own chip's images, so it is the chip the image runs on, and the SDK reads
+nothing back from the silicon to say so); `firmware.layoutId`, the
 layout measured at boot (`src/NivaloLayout.h`: the SHA-256 of the 0x0c00 bytes
 of flash at 0x8000 is a known layout's, `min4m-v1`, and the device runs from
 one of its OTA slots and would update into the other; an older table, as on the

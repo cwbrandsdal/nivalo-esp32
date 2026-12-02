@@ -120,17 +120,34 @@ void updatesStayInTheLayout()
     uint8_t digest[32];
     digestOf(readPackFile("esp32-min4m-r1", "partitions.bin"), digest);
     const NivaloLayout *layout = nivaloLayoutForTable(digest);
-    require(nivaloLayoutAllowsTarget(layout, App0, App1) && nivaloLayoutAllowsTarget(layout, App1, App0),
-            "an update into the layout's other slot was refused");
+    require(layout == nivaloPortableLayout(), "test setup: min4m-v1 isn't the portable layout");
     NivaloAppPartition elsewhere = App1;
     elsewhere.offset = 0x150000U;
     elsewhere.size = 0x140000U;
-    require(!nivaloLayoutAllowsTarget(layout, App0, App0), "an update into the running slot was allowed");
-    require(!nivaloLayoutAllowsTarget(layout, App0, elsewhere), "an update outside the layout's slots was allowed");
-    // A device on an older table (no layout) updates as before.
-    require(nivaloLayoutAllowsTarget(NULL, App0, elsewhere), "an older layout's update was refused");
+    for (bool portable : {true, false})
+    {
+        const std::string kind = portable ? "a chip-target image" : "a legacy image";
+        require(nivaloLayoutAllowsUpdate(layout, portable, App0, App1) && nivaloLayoutAllowsUpdate(layout, portable, App1, App0),
+                kind + ": an update into the layout's other slot was refused");
+        require(!nivaloLayoutAllowsUpdate(layout, portable, App0, App0), kind + ": an update into the running slot was allowed");
+        require(!nivaloLayoutAllowsUpdate(layout, portable, App0, elsewhere), kind + ": an update outside the layout was allowed");
+    }
+    // No measured layout: the table couldn't be read, isn't known (an r1 board), or the partitions
+    // aren't its slots. A chip-target image needs a positive match and is refused; a legacy one
+    // updates as before.
+    uint8_t r1[32];
+    digestOf(readPackFile("featheresp32-r1", "partitions.bin"), r1);
+    NivaloAppPartition shifted = App1;
+    shifted.offset += 0x1000U;
+    const NivaloLayout *unmeasured[] = {NULL, nivaloMeasuredLayout(r1, App0, elsewhere),
+                                        nivaloMeasuredLayout(digest, App0, shifted)};
+    for (const NivaloLayout *measured : unmeasured)
+    {
+        require(measured == NULL, "test setup: a layout was measured");
+        require(!nivaloLayoutAllowsUpdate(measured, true, App0, App1), "a chip-target image was allowed without a measured layout");
+        require(nivaloLayoutAllowsUpdate(measured, false, App0, elsewhere), "a legacy update was refused on an older layout");
+    }
 }
-
 void imagesForTheChip()
 {
     uint8_t header[16] = {0xE9, 0x06, 0x02, 0x20, 0, 0, 0, 0, 0xEE, 0, 0, 0, 0x09, 0x00, 0, 0};

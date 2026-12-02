@@ -301,6 +301,24 @@ target_compile_definitions(nivalo_build_identity_flags_tests PRIVATE
     NIVALO_PRODUCT_ID="0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c" NIVALO_SECURITY_VERSION=2147483647 NIVALO_IOT_FIRMWARE_VERSION="1.2.0"
     NIVALO_IDENTITY_ENVIRONMENT_STAGING=0)
 target_sources(nivalo_build_identity_source_tests PRIVATE build_identity_source.cpp)
+
+# Only a chip-target recipe's build (NIVALO_PORTABLE_TARGET=1) names its chip target in the descriptor
+# extension; any other build without a board profile leaves the field empty, so a chip pack refuses it.
+foreach(mode PORTABLE UNPROFILED)
+    string(TOLOWER "nivalo_portable_identity_${mode}_tests" target)
+    add_executable(${target} test_portable_identity.cpp ../../src/NivaloImageIdentity.cpp ../../src/NivaloOtaPolicy.cpp
+        ../../src/NivaloWire.cpp ../../src/NivaloJsonStrict.cpp ../../src/NivaloDownlink.cpp ../../src/NivaloUrlHost.cpp)
+    target_include_directories(${target} PRIVATE ../../src "${NIVALO_HOST_INCLUDE}")
+    target_compile_features(${target} PRIVATE cxx_std_11)
+    target_compile_definitions(${target} PRIVATE ARDUINOJSON_USE_LONG_LONG=1 ARDUINOJSON_USE_DOUBLE=1
+        CONFIG_IDF_TARGET="esp32s3" CONFIG_IDF_TARGET_ESP32S3=1 NIVALO_ENVIRONMENT_PRODUCTION=1
+        NIVALO_PRODUCT_ID="0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c" NIVALO_SECURITY_VERSION=1)
+    target_link_libraries(${target} PRIVATE nivalo_host_mbedtls)
+    nivalo_warnings(${target})
+    add_test(NAME ${target} COMMAND ${target})
+endforeach()
+target_compile_definitions(nivalo_portable_identity_portable_tests PRIVATE NIVALO_PORTABLE_TARGET=1 EXPECT_BOARD_PROFILE="esp32s3")
+target_compile_definitions(nivalo_portable_identity_unprofiled_tests PRIVATE EXPECT_BOARD_PROFILE="")
 target_compile_definitions(nivalo_build_identity_source_tests PRIVATE NIVALO_IDENTITY_SOURCE=1)
 
 # With NIVALO_IDENTITY_SOURCE=1 the identity's environment is bound to the SDK's at link time

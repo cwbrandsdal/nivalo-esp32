@@ -48,6 +48,17 @@
 #error "Nivalo runs on the ESP32, ESP32-S2, ESP32-S3 and ESP32-C3; this build is for another chip (CONFIG_IDF_TARGET)"
 #endif
 
+// NIVALO_PORTABLE_TARGET=1 marks a build of one of the starter template's four reviewed chip-target
+// recipes (templates/platformio, environments esp32, esp32s2, esp32s3, esp32c3), whose images a chip
+// pack installs on any board of the chip (docs/board-packs.md, "Chip packs"). Only those environments
+// set it; it has no board profile.
+#if defined(NIVALO_PORTABLE_TARGET) && NIVALO_PORTABLE_TARGET != 1
+#error "NIVALO_PORTABLE_TARGET marks a chip-target recipe of the starter template: set it to 1 or remove it"
+#endif
+#if defined(NIVALO_PORTABLE_TARGET) && (defined(NIVALO_BOARD_FEATHER_ESP32) || defined(NIVALO_BOARD_S3_DEVKITC_1_N8) || defined(NIVALO_BOARD_C3_DEVKITM_1))
+#error "NIVALO_PORTABLE_TARGET is a chip-target recipe, which has no board profile: remove one of them"
+#endif
+
 #if defined(NIVALO_BOARD_FEATHER_ESP32) && NIVALO_BOARD_FEATHER_ESP32 != 1
 #error "NIVALO_BOARD_FEATHER_ESP32 selects the Feather ESP32 board profile: set it to 1 or remove it"
 #endif

@@ -2,16 +2,15 @@
 #define NIVALO_CHIP_H
 
 // What the device runs on, as the birth (firmware.chipTarget, firmware.layoutId) and the USB info
-// query report it: the chip target the image was built for, checked against the chip, and the flash
-// layout measured from the installed partition table (NivaloLayout.h). Each is read once per boot.
+// query report it: the chip target the image was built for, and the flash layout measured from the
+// installed partition table (NivaloLayout.h), read once per boot.
 
 #include <esp_partition.h>
 
 #include "NivaloLayout.h"
 
-// The image's chip target (esp32, esp32s2, esp32s3 or esp32c3) when the chip it runs on is that one,
-// else NULL. The bootloader refuses an image for another chip, so NULL means a build this SDK does
-// not know.
+// The image's chip target (esp32, esp32s2, esp32s3 or esp32c3), which is the chip it runs on: the ROM
+// and the bootloader refuse an image for another chip ID.
 const char *nivaloRunningChipTarget();
 
 // The layout the device runs on (nivaloMeasuredLayout()): the SHA-256 of the 0xc00 bytes of flash at
