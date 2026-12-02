@@ -61,6 +61,11 @@ bool nivaloBeginStockSerial();
 // Why the last nivaloBeginStockSerial() returned false, as one console line (the USB port's reason
 // first); NULL when it didn't.
 const char *nivaloStockSerialProblem();
+// The chip's USB setup as nivalo.cli.info.v1 reports it to any port: "read-only" (a receive queue too
+// small for a whole request), "unavailable" (the build serves the S2's USB, but it couldn't start, has
+// no receive queue or USB task, or is the sketch's), or NULL (served as it should be, or not served by
+// this build).
+const char *nivaloUsbSetupStatus();
 // Whether the SDK takes setup changes (claim, provision, setup code) on stream: false on the S2's USB
 // when its receive queue can't hold a whole request (NivaloCliSession.h refuses them there).
 bool nivaloStockStreamTakesChanges(Stream *stream);

@@ -1162,8 +1162,12 @@ The CDC enumerates whether or not anything is written to it, and the core's
   refuses claim, provision and setup code `{"ok":false,"reason":"read-only-port"}`;
   info's `state` part says `"port":"read-only"` there, and identify names no
   `device`. Without any queue the port isn't served at all (USB still runs, for
-  the resets into download mode). Either is said on the console; UART0 is
-  served as ever.
+  the resets into download mode). Nor is it when the core couldn't create its
+  USB task, which `USB.begin()` doesn't report (the SDK looks for the task
+  after it): nothing then enumerates. Each is said on the console and in info's
+  `state` part (`usb`); UART0 is served as ever, and its frame buffer is
+  allocated before the USB port's, so a USB port left without one never takes
+  UART0's setup with it.
 - The core has one CDC interface. A `USBCDC` of the sketch's shares it with the
   SDK's: whichever object's `begin()` ran last receives what the host sends.
   Don't make one; write to the port with `Nivalo.log()`.
@@ -1272,7 +1276,7 @@ The requests:
   | `image` | `firmwareProductId` and `securityVersion` from the image descriptor (none for an image that installs over USB only) |
   | `hardware` | `chipTarget` the image was built for (`esp32`, `esp32s2`, `esp32s3`, `esp32c3`); `layoutId` once the SDK measures it |
   | `origin` | `environment` (`staging`, `production` or `developer`) and `apiOrigin`, the origin a claim code goes to (left out above 64 bytes) |
-  | `state` | `setupCode`: a valid setup code is stored; `claim`: `claimed`, `claiming` (a claim is in progress), `none`, or `unknown` while storage can't say (the claim guard holds the board, storage wasn't read, or a pending claim may have been written in part); `port`: `read-only` when the port the request came on takes no changes (the S2's USB with a small receive queue, above), else left out |
+  | `state` | `setupCode`: a valid setup code is stored; `claim`: `claimed`, `claiming` (a claim is in progress), `none`, or `unknown` while storage can't say (the claim guard holds the board, storage wasn't read, or a pending claim may have been written in part); `port`: `read-only` when the port the request came on takes no changes (the S2's USB with a small receive queue, above), else left out; `usb`: the chip's USB setup when it isn't as it should be, on any port: `read-only`, or `unavailable` (the S2's USB couldn't start, has no receive queue or USB task, got no frame buffer, or is the sketch's), else left out |
 
   A client checks `origin` and `image` before it sends a claim code: the code
   only ever goes to the origin the image was built for, and the image says so

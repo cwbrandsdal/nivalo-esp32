@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -349,6 +350,49 @@ void readOnlyStreamRefusesChanges()
             "a reset session kept a stream's refusal");
 }
 
+// The stock streams' frame buffers, as NivaloProvisioning::begin() gets them: UART0's first, so when
+// memory runs out after it the USB port is left out and UART0 is served alone, changes included;
+// without UART0's there is no setup stream at all.
+void uart0NeverWaitsOnUsbsBuffer()
+{
+    for (int allowed = 0; allowed <= 2; ++allowed)
+    {
+        FakePort usb, uart;
+        std::vector<std::unique_ptr<char[]>> pool;
+        int left = allowed;
+        const auto allocate = [&]() -> char * {
+            if (left-- <= 0) return NULL;
+            pool.emplace_back(new char[MaximumLength + 1U]);
+            return pool.back().get();
+        };
+        FakePort *streams[2] = {&usb, &uart};
+        char *buffers[2] = {NULL, NULL};
+        const size_t count = nivaloCliStockBuffers(streams, buffers, 2U, allocate);
+        require(count == (size_t)allowed, "stock streams with " + std::to_string(allowed) + " buffers: " + std::to_string(count));
+        if (allowed == 0) continue;
+        require(streams[allowed - 1] == &uart && buffers[allowed - 1] != NULL, "UART0 didn't keep its buffer");
+        if (allowed == 1) require(streams[0] == &uart && streams[1] == NULL && buffers[1] == NULL, "USB wasn't left out");
+        // Registered as provisioning does: UART0 answers and takes a claim.
+        Session session;
+        for (size_t index = 0U; index < count; ++index)
+            require(session.add(streams[index], buffers[index], true), "test setup");
+        Handler handler(session);
+        uart.send(request(NivaloCliIdentifySchema, '1'));
+        session.poll(handler);
+        uart.hostReads();
+        uart.send(request(NivaloCliClaimSchema, '2'));
+        session.poll(handler);
+        require(handler.reads.size() == 1U && handler.mutations.size() == 1U && session.holder() == count - 1U,
+                "UART0 isn't served after the USB port's buffer ran out");
+    }
+    // One stream: it needs its buffer.
+    FakePort only;
+    FakePort *streams[2] = {&only, NULL};
+    char *buffers[2] = {NULL, NULL};
+    require(nivaloCliStockBuffers(streams, buffers, 1U, []() -> char * { return NULL; }) == 0U,
+            "a stream without its buffer was counted");
+}
+
 // The setup page's claim or Wi-Fi change holds the same gate as a USB one, in both orders: a page
 // change in progress refuses USB changes (before their handler, so before any NVS read), and a USB
 // change in progress makes the page's attempt find the session busy.
@@ -624,6 +668,7 @@ int main()
     interleavedPartialFrames();
     crossStreamRoutingAndRefusals();
     readOnlyStreamRefusesChanges();
+    uart0NeverWaitsOnUsbsBuffer();
     setupPageAndUsbShareTheGate();
     heldProvisionAndUnplug();
     stalledStreamNeverHoldsUpTheOther();

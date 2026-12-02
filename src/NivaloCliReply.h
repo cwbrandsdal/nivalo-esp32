@@ -146,10 +146,12 @@ struct NivaloCliInfo
     const char *apiOrigin = NULL;
     // state: a valid setup code is stored; claim is claimed, claiming (a claim attempt is pending)
     // or none; port is NivaloCliPortReadOnly when the port the request came on takes no changes,
-    // else NULL (left out).
+    // else NULL (left out); usb is the chip's USB setup when it isn't as it should be ("read-only"
+    // or "unavailable", nivaloUsbSetupStatus()), else NULL (left out).
     bool setupCode = false;
     const char *claim = NULL;
     const char *port = NULL;
+    const char *usb = NULL;
 };
 
 // The longest API origin an origin part carries; a longer one is left out.
@@ -185,6 +187,7 @@ inline void nivaloCliInfoMembers(JsonObject reply, const char *part, const Nival
         reply["setupCode"] = info.setupCode;
         if (info.claim != NULL) reply["claim"] = info.claim;
         if (info.port != NULL) reply["port"] = info.port;
+        if (info.usb != NULL) reply["usb"] = info.usb;
     }
 }
 

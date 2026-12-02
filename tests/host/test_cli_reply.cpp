@@ -793,9 +793,12 @@ void worstCaseFrames()
                 values.setupCode = true;
                 values.claim = "claiming";
                 values.port = NivaloCliPortReadOnly;
+                values.usb = "unavailable";
                 nivaloCliInfoMembers(document.as<JsonObject>(), selected, values);
                 require(document["part"] == selected && document["hardwareId"] == hardwareId.c_str(),
                         std::string("an info part without its part or hardware ID: ") + part);
+                if (strcmp(part, "state") == 0)
+                    require(document["usb"] == "unavailable", "the state part doesn't say the USB setup is unavailable");
                 if (strcmp(part, "origin") == 0)
                 {
                     require(document["apiOrigin"] == longestOrigin.c_str(), "the longest API origin was left out");

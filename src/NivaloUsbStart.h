@@ -12,13 +12,16 @@
 //    arrive meanwhile, and no queue is ever replaced while the USB task may be sending into it;
 // 3. its begin() makes it interface 0's object: the core's 1200-baud and DTR/RTS resets to download
 //    mode are per object, and work from then on;
-// 4. USB.begin(): the host enumerates the CDC, whether or not anything is ever written to it.
+// 4. USB.begin(): the host enumerates the CDC, whether or not anything is ever written to it. The
+//    core returns true also when it couldn't create its USB task ("usbd"), without which nothing
+//    enumerates and the resets into download mode never run, so the task is looked for after it.
 // When USB runs already (the sketch called begin() on the core's USB or another ESPUSB, whichever
 // started TinyUSB), none of this runs: an interface can't be added to a running USB, and the port is
 // the sketch's. Without Arduino, so the host tests run it.
 //
 // Usb: typedef Cdc; bool started() (the core's USB object started); bool controllerRunning() (TinyUSB
-// runs, whoever started it); Cdc *makeCdc() (NULL without memory); bool begin().
+// runs, whoever started it); Cdc *makeCdc() (NULL without memory); bool begin(); bool taskRunning()
+// (the core's USB task exists).
 // Cdc: size_t setRxBufferSize(size_t) (the new size, 0 on failure); void begin(); int available()
 // (-1 without a receive queue).
 
@@ -33,6 +36,9 @@ enum NivaloUsbStart
     NIVALO_USB_START_SMALL_QUEUE,
     // USB runs (the resets into download mode work), but the CDC has no receive queue at all.
     NIVALO_USB_START_NO_QUEUE,
+    // USB.begin() returned, but the core's USB task isn't there (no memory to create it): nothing
+    // enumerates, so there is no USB setup this boot.
+    NIVALO_USB_START_NO_TASK,
     // USB ran before: the port is the sketch's, and nothing was changed.
     NIVALO_USB_START_SKETCH_OWNED,
     // No memory for the CDC, or USB didn't start.
@@ -51,6 +57,7 @@ NivaloUsbStart nivaloStartUsbCdc(Usb &usb, typename Usb::Cdc *&cdc, size_t recei
     cdc->begin();
     const bool queued = cdc->available() >= 0;
     if (!usb.begin()) return NIVALO_USB_START_FAILED;
+    if (!usb.taskRunning()) return NIVALO_USB_START_NO_TASK;
     return sized ? NIVALO_USB_START_SIZED : queued ? NIVALO_USB_START_SMALL_QUEUE : NIVALO_USB_START_NO_QUEUE;
 }
 

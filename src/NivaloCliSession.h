@@ -456,4 +456,28 @@ private:
     char _heldRequestId[33] = {0};
 };
 
+// Frame buffers for the stock streams (NivaloProvisioning::begin()): streams[0] the chip's USB and
+// streams[1] UART0 when there are two, else streams[0] alone. UART0's buffer is allocated first, so
+// setup over UART0 never depends on the USB port's: when the USB port's can't be had it is left out,
+// and UART0 moves to streams[0] with its buffer. buffers keeps each stream's buffer for it (a NULL
+// one is allocated); allocate() returns a buffer or NULL. Returns how many streams have a buffer, in
+// order; 0 when UART0 (or the only stream) has none.
+template <typename Port, typename Allocate>
+size_t nivaloCliStockBuffers(Port *(&streams)[2], char *(&buffers)[2], size_t count, Allocate allocate)
+{
+    if (count > 2U) return 0U;
+    for (size_t index = count; index-- > 0U;)
+        if (buffers[index] == NULL) buffers[index] = allocate();
+    if (count == 0U) return 0U;
+    if (buffers[count - 1U] == NULL) return 0U;
+    if (count == 2U && buffers[0] == NULL)
+    {
+        streams[0] = streams[1];
+        streams[1] = NULL;
+        buffers[0] = buffers[1];
+        buffers[1] = NULL;
+        return 1U;
+    }
+    return count;
+}
 #endif

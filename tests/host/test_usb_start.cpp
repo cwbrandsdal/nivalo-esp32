@@ -104,6 +104,8 @@ struct FakeUsb
     bool cdcAllocationFails = false;
     bool cdcDefaultAllocationFails = false;
     int failingBegins = 0;
+    // Arduino-ESP32 2.0.17's USB.begin() returns true also when it couldn't create its USB task.
+    bool taskCreated = true;
     size_t made = 0U;
     std::vector<std::unique_ptr<FakeCdc>> cdcs;
 
@@ -129,6 +131,7 @@ struct FakeUsb
         running = true;
         return true;
     }
+    bool taskRunning() { return running && taskCreated; }
 };
 
 // The setup stream on the CDC, as the SDK's TinyUSB stream reads it. Writes go to wire.
@@ -287,6 +290,21 @@ void noQueueIsReportedAsNone()
     require(cdc != NULL && cdc->available() < 0 && usb.running, "USB didn't run for the resets into download mode");
 }
 
+// USB.begin() succeeded without its task, whatever queue the CDC got: no USB setup this boot.
+void missingUsbTaskIsReported()
+{
+    for (int queue = 0; queue < 3; ++queue)
+    {
+        FakeUsb usb;
+        usb.taskCreated = false;
+        usb.cdcAllocationFails = queue > 0;
+        usb.cdcDefaultAllocationFails = queue > 1;
+        FakeCdc *cdc = NULL;
+        require(nivaloStartUsbCdc(usb, cdc, NivaloCliProvisioningPolicy::ReceiveBufferBytes) == NIVALO_USB_START_NO_TASK,
+                "USB without its task was reported started (queue case " + std::to_string(queue) + ")");
+    }
+}
+
 void usbStartedBySketchIsLeftAlone()
 {
     for (int elsewhere = 0; elsewhere < 2; ++elsewhere)
@@ -322,6 +340,7 @@ int main()
 {
     burstAfterEnumerationIsReceivedWhole();
     noQueueIsReportedAsNone();
+    missingUsbTaskIsReported();
     usbStartedBySketchIsLeftAlone();
     failedStartKeepsItsCdc();
     std::cout << "usb start: the S2's CDC is sized before USB enumerates, and a whole request sent at once arrives\n";

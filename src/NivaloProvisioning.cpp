@@ -253,13 +253,25 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
         streamCount = nivaloStockSerialStreams(streams);
         _cliOwnsStockStreams = true;
     }
+    // UART0's frame buffer first: when there is none left for the USB port's, setup goes on over
+    // UART0 alone (nivaloCliStockBuffers()).
+    const size_t wanted = streamCount;
+    streamCount = nivaloCliStockBuffers(streams, _cliLines, streamCount, []() -> char * {
+        return new (std::nothrow) char[NivaloCliProvisioningPolicy::MaximumLineLength + 1U];
+    });
+    _cliUsbLeftOut = wanted == 2U && streamCount == 1U;
+    if (_cliUsbLeftOut)
+        _log.line(NIVALO_LOG_WARNING, "USB: no memory for the USB port's frame buffer; setup is served on UART0 only");
+    if (wanted > 0U && streamCount == 0U)
+    {
+        _cli.reset();
+        setError("CLI serial buffer allocation failed; restart the board");
+        return false;
+    }
     for (size_t index = 0U; index < streamCount; ++index)
     {
-        if (_cliLines[index] == NULL)
-            _cliLines[index] = new (std::nothrow) char[NivaloCliProvisioningPolicy::MaximumLineLength + 1U];
         const bool stock = nivaloStockStreamFor(streams[index]) != NULL;
-        if (_cliLines[index] == NULL ||
-            !_cli.add(streams[index], _cliLines[index], stock, stock ? nivaloSerialWriteDeadline : NULL))
+        if (!_cli.add(streams[index], _cliLines[index], stock, stock ? nivaloSerialWriteDeadline : NULL))
         {
             _cli.reset();
             setError("CLI serial buffer allocation failed; restart the board");
@@ -270,7 +282,7 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
             (void)_cli.refuseChanges(index, NivaloCliReasonReadOnlyPort);
     }
     // The console mirrors its lines to UART0 only while the SDK serves it.
-    nivaloConsoleMirrorUart0(_cliOwnsStockStreams && streamCount > 1U);
+    nivaloConsoleMirrorUart0(_cliOwnsStockStreams && nivaloSerialUart0() != NULL && streamCount > 0U);
     bool storeAvailable = _store.begin(_config.allowPlaintextNvs);
     _cliProvisioningAllowed = storeAvailable && _config.localDeveloperFixture == NULL;
     // What _store.begin() decided; queued only.
@@ -1268,6 +1280,7 @@ void NivaloProvisioning::sendCliInfo(size_t stream, const char *requestId, JsonO
                      : claiming                                                     ? "claiming"
                                                                                     : "none";
         if (_cli.changesRefused(stream) != NULL) info.port = NivaloCliPortReadOnly;
+        info.usb = _cliUsbLeftOut ? "unavailable" : nivaloUsbSetupStatus();
         nivaloCliInfoMembers(response.as<JsonObject>(), part, info);
     }
     writeCliReply(stream, response);

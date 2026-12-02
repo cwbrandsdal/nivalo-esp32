@@ -19,6 +19,10 @@ namespace
 const size_t ReceiveBytes = NivaloCliProvisioningPolicy::ReceiveBufferBytes;
 
 const char *problem = NULL;
+// The chip's USB setup for info (nivaloUsbSetupStatus()).
+const char *usbSetup = NULL;
+const char UsbReadOnly[] = "read-only";
+const char UsbUnavailable[] = "unavailable";
 
 #if NIVALO_SERIAL_SDK_USB
 char problems[320];
@@ -109,6 +113,8 @@ struct CoreUsb
     // Interface 0, the core's one CDC interface.
     Cdc *makeCdc() { return new (std::nothrow) USBCDC(0); }
     bool begin() { return USB.begin(); }
+    // Arduino-ESP32 2.0.17's tinyusb_init() doesn't check that it created this task.
+    bool taskRunning() { return xTaskGetHandle("usbd") != NULL; }
 };
 
 bool sdkUsbServed() { return tinyUsbSerial.cdc() != NULL; }
@@ -193,17 +199,25 @@ bool nivaloBeginStockSerial()
             break;
         case NIVALO_USB_START_SMALL_QUEUE:
             tinyUsbSerial.attach(sdkCdc);
+            usbSetup = UsbReadOnly;
             usb = "the USB port got only the core's 256-byte receive queue (memory ran short): it answers identify "
                   "and info but takes no claim, provision or setup code; use UART0";
             break;
         case NIVALO_USB_START_NO_QUEUE:
+            usbSetup = UsbUnavailable;
             usb = "the USB port got no receive queue (memory ran short): no setup over USB, only on UART0";
             break;
+        case NIVALO_USB_START_NO_TASK:
+            usbSetup = UsbUnavailable;
+            usb = "USB has no task (memory ran short), so it doesn't enumerate: no setup over USB, only on UART0";
+            break;
         case NIVALO_USB_START_SKETCH_OWNED:
+            usbSetup = UsbUnavailable;
             usb = "USB was started before the SDK (USB.begin()), so the port is the sketch's: setup is served on "
                   "UART0 only";
             break;
         case NIVALO_USB_START_FAILED:
+            usbSetup = UsbUnavailable;
             usb = "the USB port could not start (memory ran short, or USB failed): setup is served on UART0 only";
             break;
         }
@@ -214,6 +228,7 @@ bool nivaloBeginStockSerial()
     // The core started USB before setup() with a 256-byte receive queue, and a host may be sending
     // into it already: replacing the queue then can lose bytes or free it under the USB task, so it
     // stays as it is, and the port takes no changes (nivaloStockStreamTakesChanges()).
+    usbSetup = UsbReadOnly;
     reportProblem("the USB port, started by the core (ARDUINO_USB_CDC_ON_BOOT), has a 256-byte receive queue: it "
                   "answers identify and info but takes no claim, provision or setup code; use UART0 (the esp32s2 "
                   "chip target builds without CDC on boot, with NIVALO_SDK_USB_CDC=1)");
@@ -235,6 +250,8 @@ bool nivaloBeginStockSerial()
 }
 
 const char *nivaloStockSerialProblem() { return problem; }
+
+const char *nivaloUsbSetupStatus() { return usbSetup; }
 
 bool nivaloStockStreamTakesChanges(Stream *stream)
 {
