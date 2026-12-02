@@ -1,16 +1,20 @@
 #ifndef NIVALO_BOARD_H
 #define NIVALO_BOARD_H
 
-// Board profiles of the starter template (templates/platformio/platformio.ini, README "Build
-// profile"). One project-wide build flag selects a reviewed reference kit; the profile names the
-// hardware and the pins the SDK itself may use. Without a flag the SDK assumes a generic board of
-// the ESP32 family and uses no pin of its own.
+// The chip target and the board profiles (templates/platformio/platformio.ini, README "Build
+// profile"). The starter template's chip targets (esp32, esp32s2, esp32s3, esp32c3) need no flag:
+// the image is for its chip (ESP-IDF's CONFIG_IDF_TARGET), whatever board carries it, and its
+// hardware name is that chip target. The SDK then uses no pin of its own.
+//
+// The three board profiles are the older path, kept for the projects that use them: one
+// project-wide build flag selects a reviewed reference kit, and the profile names the hardware and
+// the pins the SDK itself may use.
 //
 //   Flag                             PlatformIO board     Hardware name        Setup button
+//   (none)                           any ESP32, S2, S3, C3  the chip target     none
 //   NIVALO_BOARD_FEATHER_ESP32=1     featheresp32         featheresp32         none
 //   NIVALO_BOARD_S3_DEVKITC_1_N8=1   esp32-s3-devkitc-1   esp32-s3-devkitc-1   BOOT, GPIO0, active low
 //   NIVALO_BOARD_C3_DEVKITM_1=1      esp32-c3-devkitm-1   esp32-c3-devkitm-1   BOOT, GPIO9, active low
-//   (none)                           any ESP32, S3 or C3  esp32                none
 //
 // The setup button is read only after startup (hold it 3 s to open setup), so the BOOT pin's
 // reset-time strapping is left alone. No profile turns on the SDK's status pixel: the Feather has
@@ -25,8 +29,34 @@
 
 // The profile's values are the SDK's: select a profile, never set its values.
 #if defined(NIVALO_BOARD_PROFILE_SELECTED) || defined(NIVALO_BOARD_NAME) || defined(NIVALO_BOARD_SETUP_BUTTON_PIN) || \
-    defined(NIVALO_BOARD_SETUP_BUTTON_ACTIVE_LOW)
-#error "NIVALO_BOARD_PROFILE_SELECTED, NIVALO_BOARD_NAME and NIVALO_BOARD_SETUP_BUTTON_* come from the board profile: remove them from the project and its build flags"
+    defined(NIVALO_BOARD_SETUP_BUTTON_ACTIVE_LOW) || defined(NIVALO_CHIP_TARGET)
+#error "NIVALO_BOARD_PROFILE_SELECTED, NIVALO_BOARD_NAME, NIVALO_BOARD_SETUP_BUTTON_* and NIVALO_CHIP_TARGET come from the board profile and the chip: remove them from the project and its build flags"
+#endif
+
+// The chip target, as ESP-IDF names it: what the image runs on, checked against the chip at boot
+// and reported in every birth (firmware.chipTarget). The pinned Arduino-ESP32 2.0.17 builds for
+// these four; a host build has none.
+#if defined(CONFIG_IDF_TARGET_ESP32)
+#define NIVALO_CHIP_TARGET "esp32"
+#elif defined(CONFIG_IDF_TARGET_ESP32S2)
+#define NIVALO_CHIP_TARGET "esp32s2"
+#elif defined(CONFIG_IDF_TARGET_ESP32S3)
+#define NIVALO_CHIP_TARGET "esp32s3"
+#elif defined(CONFIG_IDF_TARGET_ESP32C3)
+#define NIVALO_CHIP_TARGET "esp32c3"
+#elif defined(CONFIG_IDF_TARGET)
+#error "Nivalo runs on the ESP32, ESP32-S2, ESP32-S3 and ESP32-C3; this build is for another chip (CONFIG_IDF_TARGET)"
+#endif
+
+// NIVALO_PORTABLE_TARGET=1 marks a build of one of the starter template's four reviewed chip-target
+// recipes (templates/platformio, environments esp32, esp32s2, esp32s3, esp32c3), whose images a chip
+// pack installs on any board of the chip (docs/board-packs.md, "Chip packs"). Only those environments
+// set it; it has no board profile.
+#if defined(NIVALO_PORTABLE_TARGET) && NIVALO_PORTABLE_TARGET != 1
+#error "NIVALO_PORTABLE_TARGET marks a chip-target recipe of the starter template: set it to 1 or remove it"
+#endif
+#if defined(NIVALO_PORTABLE_TARGET) && (defined(NIVALO_BOARD_FEATHER_ESP32) || defined(NIVALO_BOARD_S3_DEVKITC_1_N8) || defined(NIVALO_BOARD_C3_DEVKITM_1))
+#error "NIVALO_PORTABLE_TARGET is a chip-target recipe, which has no board profile: remove one of them"
 #endif
 
 #if defined(NIVALO_BOARD_FEATHER_ESP32) && NIVALO_BOARD_FEATHER_ESP32 != 1
@@ -82,7 +112,13 @@
 #define NIVALO_BOARD_SETUP_BUTTON_PIN 9
 #else
 #define NIVALO_BOARD_PROFILE_SELECTED 0
+// Without a profile the hardware is named for its chip. Images from SDKs before chip targets said
+// "esp32" on every chip, so that name alone proves no silicon.
+#if defined(NIVALO_CHIP_TARGET)
+#define NIVALO_BOARD_NAME NIVALO_CHIP_TARGET
+#else
 #define NIVALO_BOARD_NAME "esp32"
+#endif
 #define NIVALO_BOARD_SETUP_BUTTON_PIN (-1)
 #endif
 // The BOOT buttons pull their pin to ground.

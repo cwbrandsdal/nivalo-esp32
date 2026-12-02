@@ -143,6 +143,63 @@ int availabilityCases()
     V11_CHECK(emit(topics.availability(), payload, length, NULL, &slotted), "birth with the slot, for the reference model");
     checked += 4;
 
+    // nivalo-protocol#14: the chip target, the measured layout, and the running image's product and
+    // security version, after the slot and each only when known. The reference model replays the birth
+    // against the protocol's schema: a birth the gateway refuses would keep the device offline.
+    context() = "birth reporting chip, layout and image";
+    NivaloFirmwareInfo described = slotted;
+    described.chipTarget = "esp32s3";
+    described.layoutId = "min4m-v1";
+    described.firmwareProductId = "0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c";
+    described.securityVersion = 7U;
+    char full[NivaloV11::MaxUplinkBytes + 1U];
+    const size_t fullLength =
+        nivaloBuildEnvelope(DeviceId, messageId, SentAtMs, NULL, &described, payload, length, full, sizeof(full));
+    const std::string withChip(full, fullLength);
+    V11_CHECK(fullLength > 0U &&
+                  withChip == std::string(after).replace(after.find("\"otaSlotBytes\":1966080}"), 23U,
+                                                         "\"otaSlotBytes\":1966080,\"chipTarget\":\"esp32s3\",\"layoutId\":"
+                                                         "\"min4m-v1\",\"firmwareProductId\":\"0b6f3c1e-8f0a-4d2b-9c3e-"
+                                                         "5a7d1f2e4b6c\",\"securityVersion\":7}"),
+              "the four fields aren't the only difference, after the slot: " << withChip);
+    V11_CHECK(emit(topics.availability(), payload, length, NULL, &described), "birth with chip, layout and image");
+    NivaloFirmwareInfo chipOnly = firmware;
+    chipOnly.chipTarget = "esp32";
+    V11_CHECK(emit(topics.availability(), payload, length, NULL, &chipOnly), "birth with a chip and nothing else");
+    checked += 3;
+
+    context() = "chip, layout and image refused";
+    const struct
+    {
+        const char *chip, *layout, *product;
+        uint32_t version;
+        const char *what;
+    } refused[] = {
+        {NULL, "min4m-v1", NULL, 0U, "a layout without a chip"},
+        {"esp32c6", NULL, NULL, 0U, "a chip outside the four"},
+        {"ESP32S3", NULL, NULL, 0U, "a chip in upper case"},
+        {"esp32s3", "Min4m-v1", NULL, 0U, "a layout in upper case"},
+        {"esp32s3", "min4m-", NULL, 0U, "a layout ending in a hyphen"},
+        {"esp32s3", "", NULL, 0U, "an empty layout"},
+        {"esp32s3", "a234567890123456789012345678901yz", NULL, 0U, "a 33-byte layout"},
+        {NULL, NULL, "0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c", 0U, "a product without a security version"},
+        {NULL, NULL, NULL, 7U, "a security version without a product"},
+        {NULL, NULL, "0B6F3C1E-8F0A-4D2B-9C3E-5A7D1F2E4B6C", 7U, "a product in upper case"},
+        {NULL, NULL, "0b6f3c1e-8f0a-4d2b-9c3e-5a7d1f2e4b6c", 2147483648UL, "a security version above the range"},
+    };
+    for (const auto &item : refused)
+    {
+        NivaloFirmwareInfo bad = firmware;
+        bad.chipTarget = item.chip;
+        bad.layoutId = item.layout;
+        bad.firmwareProductId = item.product;
+        bad.securityVersion = item.version;
+        V11_CHECK(!nivaloValidFirmwareInfo(bad) &&
+                      nivaloBuildEnvelope(DeviceId, messageId, SentAtMs, NULL, &bad, payload, length, full, sizeof(full)) == 0U,
+                  "built a birth with " << item.what);
+        checked++;
+    }
+
     context() = "reportable OTA slot";
     // The Feather's and C3's r1 and r2 app slots, the S3 kit's, and the bounds; an odd partition
     // table is left out rather than make the birth invalid.

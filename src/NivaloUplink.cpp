@@ -69,7 +69,12 @@ bool validEpoch(const NivaloEpoch &epoch) { return epoch.boot > 0U && epoch.conn
 bool nivaloValidFirmwareInfo(const NivaloFirmwareInfo &firmware)
 {
     return nivaloIsText(firmware.version, 64U) && nivaloIsText(firmware.hardware, 64U) &&
-           (firmware.otaSlotBytes == 0U || nivaloReportableOtaSlot(firmware.otaSlotBytes) == firmware.otaSlotBytes);
+           (firmware.otaSlotBytes == 0U || nivaloReportableOtaSlot(firmware.otaSlotBytes) == firmware.otaSlotBytes) &&
+           (firmware.chipTarget == NULL || nivaloIsChipTarget(firmware.chipTarget)) &&
+           (firmware.layoutId == NULL || (firmware.chipTarget != NULL && nivaloIsLayoutId(firmware.layoutId))) &&
+           (firmware.firmwareProductId == NULL) == (firmware.securityVersion == 0U) &&
+           (firmware.firmwareProductId == NULL ||
+            (nivaloIsUuid(firmware.firmwareProductId) && firmware.securityVersion <= 2147483647UL));
 }
 
 uint32_t nivaloReportableOtaSlot(uint32_t partitionBytes)
@@ -120,11 +125,28 @@ size_t nivaloBuildEnvelope(const char *deviceId, const char *messageId, int64_t 
         // The STM32 bridge does not advertise MCU execution or OTA in v1.1.
         writer.string("esp32");
         writer.endArray();
-        // Last, and only when known, so a birth without it is unchanged.
+        // Last, and only when known, so a birth without them is unchanged.
         if (firmware->otaSlotBytes != 0U)
         {
             writer.key("otaSlotBytes");
             writer.uint(firmware->otaSlotBytes);
+        }
+        if (firmware->chipTarget != NULL)
+        {
+            writer.key("chipTarget");
+            writer.string(firmware->chipTarget);
+        }
+        if (firmware->layoutId != NULL)
+        {
+            writer.key("layoutId");
+            writer.string(firmware->layoutId);
+        }
+        if (firmware->firmwareProductId != NULL)
+        {
+            writer.key("firmwareProductId");
+            writer.string(firmware->firmwareProductId);
+            writer.key("securityVersion");
+            writer.uint(firmware->securityVersion);
         }
         writer.endObject();
     }

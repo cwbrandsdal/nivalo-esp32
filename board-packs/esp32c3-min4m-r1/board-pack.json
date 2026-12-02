@@ -1,0 +1,96 @@
+{
+  "schema": "nivalo.board-pack.v2",
+  "packId": "esp32c3-min4m-r1",
+  "target": {
+    "id": "esp32c3",
+    "label": "ESP32-C3"
+  },
+  "chip": {
+    "family": "ESP32-C3",
+    "imageChipId": 5,
+    "revisions": {
+      "minimum": "v0.3",
+      "maximum": "v1.99"
+    },
+    "cores": 1
+  },
+  "flash": {
+    "minimumSizeBytes": 4194304,
+    "imageSizeCode": 2,
+    "mode": "dio",
+    "frequencyMHz": 80
+  },
+  "security": {
+    "flashEncryption": "must-be-disabled",
+    "secureBoot": "must-be-disabled",
+    "efuseWrites": "never"
+  },
+  "storage": {
+    "credentials": "plaintext-nvs",
+    "productionEligible": true
+  },
+  "environments": [
+    "staging",
+    "production"
+  ],
+  "layout": {
+    "id": "min4m-v1",
+    "partitionTableSha256": "0a8b5720e7b77ff11f1462458c3a509dee79224e5279898f26d6a2e3ae0517b7"
+  },
+  "application": {
+    "offset": 65536,
+    "maximumLength": 1966080,
+    "imageDescriptor": {
+      "extension": 1,
+      "kind": "application",
+      "boardProfile": "esp32c3"
+    }
+  },
+  "components": [
+    {
+      "name": "bootloader",
+      "file": "bootloader.bin",
+      "offset": 0,
+      "length": 12464,
+      "sha256": "41c3e57e9942de98fddff1a8a0a2e72bc72b25c36e354e7b8130d116662d6451"
+    },
+    {
+      "name": "partition-table",
+      "file": "partitions.bin",
+      "offset": 32768,
+      "length": 3072,
+      "sha256": "0a8b5720e7b77ff11f1462458c3a509dee79224e5279898f26d6a2e3ae0517b7"
+    },
+    {
+      "name": "ota-selector",
+      "file": "otadata.bin",
+      "offset": 57344,
+      "length": 8192,
+      "sha256": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0"
+    }
+  ],
+  "credentialRegion": {
+    "name": "nvs",
+    "offset": 36864,
+    "length": 20480
+  },
+  "otaSlots": [
+    {
+      "name": "app0",
+      "offset": 65536,
+      "size": 1966080
+    },
+    {
+      "name": "app1",
+      "offset": 2031616,
+      "size": 1966080
+    }
+  ],
+  "erased": "every byte of the composed image that no component, header or application covers",
+  "source": {
+    "platform": "espressif32@7.0.1",
+    "framework": "framework-arduinoespressif32@3.20017.241212+sha.dcc1105b",
+    "partitions": "min_spiffs.csv",
+    "template": "templates/platformio, environment esp32c3"
+  }
+}

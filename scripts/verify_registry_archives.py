@@ -22,8 +22,13 @@ from browser_flash_artifact import inspect_artifact  # noqa: E402
 
 DEVICE_LOCAL_DEPENDENCY = "symlink://../.."
 PINNED_PLATFORM = "espressif32@7.0.1"
-# The packaged starter template's reference kits and the chip each builds for.
+# The packaged starter template's environments, the chip targets and the reference kits, and the chip
+# each builds for.
 TEMPLATE_KITS = (
+    ("esp32", "esp32"),
+    ("esp32s2", "esp32s2"),
+    ("esp32s3", "esp32s3"),
+    ("esp32c3", "esp32c3"),
     ("featheresp32", "esp32"),
     ("esp32-s3-devkitc-1", "esp32s3"),
     ("esp32-c3-devkitm-1", "esp32c3"),

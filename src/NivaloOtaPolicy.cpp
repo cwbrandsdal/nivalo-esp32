@@ -1,5 +1,6 @@
 #include "NivaloOtaPolicy.h"
 #include "NivaloUrlHost.h"
+#include "NivaloWire.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -381,6 +382,9 @@ void NivaloImageDescriptorScanner::reset()
     _count = 0U;
     _conflict = false;
     _identity = NivaloImageIdentity();
+    _awaitingExtension = false;
+    _extension = NIVALO_EXTENSION_INVALID;
+    memset(_boardProfile, 0, sizeof(_boardProfile));
 }
 
 void NivaloImageDescriptorScanner::update(const uint8_t *data, size_t length)
@@ -409,9 +413,17 @@ void NivaloImageDescriptorScanner::update(const uint8_t *data, size_t length)
         if (_collected > 0U)
         {
             _buffer[_collected++] = byte;
+            // The descriptor at 64 bytes, then its extension 1 at 112 (a second magic meanwhile is
+            // still counted above, and makes identity() fail).
             if (_collected == NivaloImageDescriptorBytes)
-            {
                 candidate();
+            else if (_collected == sizeof(_buffer))
+            {
+                if (_awaitingExtension)
+                {
+                    _extension = judgeExtension(sizeof(_buffer) - NivaloImageDescriptorBytes, _boardProfile);
+                    _awaitingExtension = false;
+                }
                 _collected = 0U;
             }
         }
@@ -426,6 +438,7 @@ void NivaloImageDescriptorScanner::update(const uint8_t *data, size_t length)
 
 void NivaloImageDescriptorScanner::candidate()
 {
+    _awaitingExtension = false;
     if (readLe32(_buffer + 60) != fnv1a(_buffer, 60U))
     {
         return;
@@ -456,6 +469,69 @@ void NivaloImageDescriptorScanner::candidate()
     }
     _identity = found;
     _count++;
+    _awaitingExtension = true;
+}
+
+// The board profiles an image may name besides a chip target (NivaloBoard.h, NIVALO_BOARD_NAME).
+static const char *const KitProfiles[] = {"featheresp32", "esp32-s3-devkitc-1", "esp32-c3-devkitm-1"};
+
+static bool knownProfile(const char *profile)
+{
+    if (profile[0] == '\0' || nivaloIsChipTarget(profile)) return true;
+    for (size_t index = 0U; index < sizeof(KitProfiles) / sizeof(KitProfiles[0]); index++)
+        if (strcmp(profile, KitProfiles[index]) == 0) return true;
+    return false;
+}
+
+// Extension 1 after the valid descriptor in _buffer (src/NivaloBuildIdentity.h): its magic, version 1,
+// an environment (0 none, 1 staging, 2 production), a kind (0 application, 1 browser evaluation
+// artifact), a reserved 0, a board profile field that is none, a chip target or a known kit's (lowercase
+// letters, digits and hyphens, NUL padded), and the FNV-1a-32 of the 108 bytes before its check.
+// collected bytes of it are in _buffer: fewer than 48 when the image ended.
+NivaloDescriptorExtension NivaloImageDescriptorScanner::judgeExtension(size_t collected, char (&profile)[33]) const
+{
+    static const uint8_t ExtensionMagic[8] = {0x4E, 0x56, 0x4C, 0x58, 0x8E, 0x31, 0xC7, 0x5A};
+    memset(profile, 0, sizeof(profile));
+    const uint8_t *extension = _buffer + NivaloImageDescriptorBytes;
+    // Nothing after the descriptor, or bytes that aren't the magic: an image of an SDK before it.
+    if (collected == 0U) return NIVALO_EXTENSION_ABSENT;
+    const size_t magicBytes = collected < sizeof(ExtensionMagic) ? collected : sizeof(ExtensionMagic);
+    if (memcmp(extension, ExtensionMagic, magicBytes) != 0) return NIVALO_EXTENSION_ABSENT;
+    // Its magic (or as much of it as the image has) but not all of it.
+    if (collected < sizeof(_buffer) - NivaloImageDescriptorBytes) return NIVALO_EXTENSION_INVALID;
+    if (extension[8] != 1U || readLe32(_buffer + 108) != fnv1a(_buffer, 108U)) return NIVALO_EXTENSION_INVALID;
+    if (extension[9] > 2U || extension[10] > 1U || extension[11] != 0U) return NIVALO_EXTENSION_INVALID;
+    const char *field = reinterpret_cast<const char *>(extension + 12);
+    const size_t length = strnlen(field, 32U);
+    for (size_t i = 0U; i < 32U; i++)
+    {
+        const char c = field[i];
+        const bool allowed = i < length ? ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') : c == '\0';
+        if (!allowed) return NIVALO_EXTENSION_INVALID;
+    }
+    if (length == 32U) return NIVALO_EXTENSION_INVALID;
+    memcpy(profile, field, length);
+    if (!knownProfile(profile))
+    {
+        memset(profile, 0, sizeof(profile));
+        return NIVALO_EXTENSION_INVALID;
+    }
+    return NIVALO_EXTENSION_VALID;
+}
+
+NivaloDescriptorExtension NivaloImageDescriptorScanner::extension(char (&profile)[33]) const
+{
+    memset(profile, 0, sizeof(profile));
+    if (!identity(NULL)) return NIVALO_EXTENSION_INVALID;
+    // The image ended less than 48 bytes after the descriptor.
+    if (_awaitingExtension) return judgeExtension(_collected - NivaloImageDescriptorBytes, profile);
+    if (_extension == NIVALO_EXTENSION_VALID) memcpy(profile, _boardProfile, sizeof(profile));
+    return _extension;
+}
+
+bool NivaloImageDescriptorScanner::boardProfile(char (&profile)[33]) const
+{
+    return extension(profile) == NIVALO_EXTENSION_VALID;
 }
 
 bool NivaloImageDescriptorScanner::identity(NivaloImageIdentity *identity) const

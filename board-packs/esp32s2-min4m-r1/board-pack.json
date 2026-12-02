@@ -1,0 +1,101 @@
+{
+  "schema": "nivalo.board-pack.v2",
+  "packId": "esp32s2-min4m-r1",
+  "target": {
+    "id": "esp32s2",
+    "label": "ESP32-S2"
+  },
+  "chip": {
+    "family": "ESP32-S2",
+    "imageChipId": 2,
+    "revisions": {
+      "minimum": "v0.0",
+      "maximum": "v1.99"
+    },
+    "cores": 1
+  },
+  "flash": {
+    "minimumSizeBytes": 4194304,
+    "imageSizeCode": 2,
+    "mode": "dio",
+    "frequencyMHz": 80
+  },
+  "security": {
+    "flashEncryption": "must-be-disabled",
+    "secureBoot": "must-be-disabled",
+    "efuseWrites": "never"
+  },
+  "storage": {
+    "credentials": "plaintext-nvs",
+    "productionEligible": true
+  },
+  "environments": [
+    "staging",
+    "production"
+  ],
+  "layout": {
+    "id": "min4m-v1",
+    "partitionTableSha256": "0a8b5720e7b77ff11f1462458c3a509dee79224e5279898f26d6a2e3ae0517b7"
+  },
+  "application": {
+    "offset": 65536,
+    "maximumLength": 1966080,
+    "imageDescriptor": {
+      "extension": 1,
+      "kind": "application",
+      "boardProfile": "esp32s2"
+    }
+  },
+  "components": [
+    {
+      "name": "bootloader",
+      "file": "bootloader.bin",
+      "offset": 4096,
+      "length": 13792,
+      "sha256": "34d00eaa9ea72a54d1319d8a91f3b6c3acccf9478e85ba4c75f97034749dc977"
+    },
+    {
+      "name": "partition-table",
+      "file": "partitions.bin",
+      "offset": 32768,
+      "length": 3072,
+      "sha256": "0a8b5720e7b77ff11f1462458c3a509dee79224e5279898f26d6a2e3ae0517b7"
+    },
+    {
+      "name": "ota-selector",
+      "file": "otadata.bin",
+      "offset": 57344,
+      "length": 8192,
+      "sha256": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0"
+    }
+  ],
+  "compatibilityHeader": {
+    "offset": 0,
+    "length": 16,
+    "copyOf": "bootloader"
+  },
+  "credentialRegion": {
+    "name": "nvs",
+    "offset": 36864,
+    "length": 20480
+  },
+  "otaSlots": [
+    {
+      "name": "app0",
+      "offset": 65536,
+      "size": 1966080
+    },
+    {
+      "name": "app1",
+      "offset": 2031616,
+      "size": 1966080
+    }
+  ],
+  "erased": "every byte of the composed image that no component, header or application covers",
+  "source": {
+    "platform": "espressif32@7.0.1",
+    "framework": "framework-arduinoespressif32@3.20017.241212+sha.dcc1105b",
+    "partitions": "min_spiffs.csv",
+    "template": "templates/platformio, environment esp32s2"
+  }
+}

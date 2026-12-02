@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 env:
-  NIVALO_PROTOCOL_REF: 45e91405347dbc1d35c3afc3a02bff901dbe6583
+  NIVALO_PROTOCOL_REF: 456564c60ad4d867f94706a1fd3032f908ea8a42
   NIVALO_PROTOCOL_DIR: ${{ github.workspace }}/.ci/nivalo-protocol
 
 concurrency:
@@ -83,26 +83,105 @@ jobs:
             platformio-6.1.19-${{ runner.os }}-
       - name: Share compiled objects between PlatformIO builds
         run: echo "PLATFORMIO_BUILD_CACHE_DIR=$HOME/.platformio/build-cache" >> "$GITHUB_ENV"
-      - name: Build standalone example (Hello on the Feather, production Hello on the three kits, the advanced sketch's Feather production and ESP32-S3 staging)
+      # Hello on the Feather kit, and the advanced sketch on the ESP32-S3 with USB CDC on boot. The advanced sketch's
+      # Feather production build is made where the board-pack checks need it, below.
+      - name: Build standalone example (Hello on the Feather, the advanced sketch on the ESP32-S3)
         run: |
-          pio run --project-dir examples/Esp32Only --environment featheresp32 --environment featheresp32-production --environment esp32-s3-devkitc-1-staging \
-            --environment featheresp32-hello-production --environment esp32-s3-devkitc-1-hello-production --environment esp32-c3-devkitm-1-hello-production
-          build=examples/Esp32Only/.pio/build
-          python scripts/inspect_firmware_image.py "$build/featheresp32" --chip esp32
-          python scripts/inspect_firmware_image.py "$build/featheresp32-production" --chip esp32 \
-            --product-id 66f13a6e-6d3c-48ef-845c-86f18297e55b --security-version 2
-          python scripts/inspect_firmware_image.py "$build/featheresp32-hello-production" --chip esp32
-          python scripts/inspect_firmware_image.py "$build/esp32-s3-devkitc-1-hello-production" --chip esp32s3
-          python scripts/inspect_firmware_image.py "$build/esp32-c3-devkitm-1-hello-production" --chip esp32c3
+          pio run --project-dir examples/Esp32Only --environment featheresp32 --environment esp32-s3-devkitc-1-staging
+          python scripts/inspect_firmware_image.py examples/Esp32Only/.pio/build/featheresp32 --chip esp32
       - name: Build ESP32-STM32 bridge example
         run: pio run --project-dir examples/Esp32Stm32Bridge --environment featheresp32
-      # Rendered as a user's project would be, with this checkout as the SDK instead of a commit. The USB-only
-      # render's sketch is empty: it never reaches the SDK, and its images must still carry exactly one image
-      # descriptor (src/nivalo_build_identity.cpp keeps it; the inspector counts them), and without that file
-      # the project must not link.
-      - name: Build and inspect the starter template (Feather product-bound production, ESP32-S3 and ESP32-C3 USB-only with an empty sketch)
+      # The four chip targets as a user's project builds them (one render, Hello, this checkout as the SDK), on every
+      # run: each image is for its chip and fits both OTA slots, and its bootloader and partition table are byte for
+      # byte its chip pack's (the OTA selector is the framework's). A recipe or toolchain change that moves a pack
+      # fails here. Composing product images into the packs is the regeneration's, below.
+      - name: Build the four chip targets and pair them with their chip packs
         run: |
+          targets="$RUNNER_TEMP/template-targets"
+          framework="$HOME/.platformio/packages/framework-arduinoespressif32"
+          python scripts/render_template.py --output "$targets" --sdk-path "$GITHUB_WORKSPACE"
+          pio run --project-dir "$targets" --environment esp32 --environment esp32s2 --environment esp32s3 --environment esp32c3
+          for target in esp32 esp32s2 esp32s3 esp32c3; do
+            build="$targets/.pio/build/$target"
+            pack="board-packs/$target-min4m-r1"
+            python scripts/inspect_firmware_image.py "$build" --chip "$target"
+            python scripts/board_pack.py verify "$pack" --pack-id "$target-min4m-r1"
+            cmp "$build/bootloader.bin" "$pack/bootloader.bin"
+            cmp "$build/partitions.bin" "$pack/partitions.bin"
+            cmp "$framework/tools/partitions/boot_app0.bin" "$pack/otadata.bin"
+          done
+      # Regenerating the board packs, and the starter template's own checks, take a dozen more PlatformIO builds, and
+      # their result changes only with their inputs. So they run only when the inputs differ from the base: the pull
+      # request's base, the previous head of a push to main, or main for a manual run. The inputs are the packs, the
+      # scripts that make, check and render them, their tests, the template and the example environments whose builds
+      # make and check them (with the platform pins), the image descriptor and layout code, and this workflow file,
+      # which pins PlatformIO and says how they are built. The same inputs make the same packs.
+      - name: Decide whether the board packs are regenerated
+        id: packs
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PACKS_BASE: ${{ inputs.packs_base }}
+        run: |
+          inputs=(board-packs scripts/board_pack.py scripts/inspect_firmware_image.py scripts/render_template.py src/NivaloLayout.cpp
+            tests/test_board_pack.py templates/platformio examples/Esp32Only/platformio.ini
+            src/NivaloBuildIdentity.h src/NivaloImageIdentity.cpp src/NivaloBoard.h src/NivaloBuildConfig.h .github/workflows/ci.yml)
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) base="$PR_BASE" ;;
+            push) base="$PUSH_BEFORE" ;;
+            *) base="${PACKS_BASE:-main}" ;;
+          esac
+          if [ -z "$base" ] || [ "$base" = 0000000000000000000000000000000000000000 ]; then
+            echo "regenerate=true" >> "$GITHUB_OUTPUT"
+            echo "Board packs: no previous head to compare with; regenerating."
+            exit 0
+          fi
+          git fetch --quiet --no-tags --depth=1 origin "$base" ||
+            { echo "::error::the board packs' comparison base '$base' can't be fetched"; exit 1; }
+          base="$(git rev-parse --verify --quiet "FETCH_HEAD^{commit}")" ||
+            { echo "::error::the board packs' comparison base '$base' is not a commit"; exit 1; }
+          if [ "$(git ls-tree -r "$base" -- "${inputs[@]}")" = "$(git ls-tree -r HEAD -- "${inputs[@]}")" ]; then
+            echo "regenerate=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Board packs not regenerated::Their inputs are as at ${base:0:7}, where they were regenerated and verified."
+          else
+            echo "regenerate=true" >> "$GITHUB_OUTPUT"
+            echo "Board packs: their inputs differ from ${base:0:7}."
+          fi
+      # docs/board-packs.md: each committed pack is exactly what the template's pinned toolchain makes. The template is
+      # rendered as a user's project would be. Its USB-only render's sketch is empty: it never reaches the SDK, and its
+      # images must still carry exactly one image descriptor (src/nivalo_build_identity.cpp keeps it; the inspector
+      # counts them), and without that file the project must not link.
+      # The kit packs (featheresp32-r2, esp32-s3-devkitc-1-r1, esp32-c3-devkitm-1-r2) come from the template's kit
+      # builds. The Feather's composes each environment's product-bound template image, and refuses the other
+      # environment's and the advanced sketch's Feather build, which has no board profile. A product-bound production
+      # render of the S3 and the C3 composes, and is refused for staging. The 4 MiB kits' r1 (default.csv) stays
+      # released for the devices installed with it: it is regenerated from the template's bootloader and the pinned
+      # core's default.csv, and each kit's production image, built for r2, composes into it, since it fits r1's slot.
+      # Each chip pack is what its target's production render makes, composes that image, refuses it for staging, and
+      # refuses another target's image and the advanced sketch's Feather build, whose header settings are the ESP32
+      # pack's but which is no chip-target recipe's (NIVALO_PORTABLE_TARGET).
+      - name: Regenerate and verify the board packs, and the starter template's own checks
+        if: steps.packs.outputs.regenerate == 'true'
+        run: |
+          framework="$HOME/.platformio/packages/framework-arduinoespressif32"
           product_id=00000000-0000-4000-8000-000000000001
+          # refused <pack> <--app|--build> <path> <environment> <reason>: the pack must refuse it, for that reason.
+          refused() {
+            if output="$(python scripts/board_pack.py verify "$1" --pack-id "$(basename "$1")" "$2" "$3" --environment "$4" 2>&1)"; then
+              echo "::error::$(basename "$1") accepted $3 for $4; expected a refusal containing: $5"
+              return 1
+            fi
+            if ! grep -qF "$5" <<<"$output"; then
+              echo "::error::$(basename "$1") refused $3 for $4, but not for the expected reason"
+              echo "expected: $5"
+              echo "got: $(tail -n 1 <<<"$output")"
+              return 1
+            fi
+          }
+          pio run --project-dir examples/Esp32Only --environment featheresp32-production
+          advanced=examples/Esp32Only/.pio/build/featheresp32-production
+          python scripts/inspect_firmware_image.py "$advanced" --chip esp32 \
+            --product-id 66f13a6e-6d3c-48ef-845c-86f18297e55b --security-version 2
           bound="$RUNNER_TEMP/template-bound"
           usb="$RUNNER_TEMP/template-usb"
           python scripts/render_template.py --output "$bound" --sdk-path "$GITHUB_WORKSPACE" --board featheresp32 \
@@ -125,59 +204,8 @@ jobs:
           fi
           grep -q "nivalo_build_identity' not defined" "$RUNNER_TEMP/template-unlinked.log" ||
             { tail -40 "$RUNNER_TEMP/template-unlinked.log"; echo "::error::it failed for another reason"; exit 1; }
-      # Regenerating the board packs is the slowest step (three more PlatformIO builds), and its result changes only
-      # with its inputs. So it runs on every push to main, and elsewhere only when they differ from the base (the pull
-      # request's base, or main for a manual run): the packs, the scripts that make, check and render them, their
-      # tests, the template and the example environments whose builds make and check them (with the platform pins),
-      # the image descriptor code compose reads, and this workflow file, which pins PlatformIO and says how they are
-      # built. The same inputs make the same packs, so a skipped run is one main already checked.
-      - name: Decide whether the board packs are regenerated
-        id: packs
-        env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PACKS_BASE: ${{ inputs.packs_base }}
-        run: |
-          inputs=(board-packs scripts/board_pack.py scripts/inspect_firmware_image.py scripts/render_template.py
-            tests/test_board_pack.py templates/platformio examples/Esp32Only/platformio.ini
-            src/NivaloBuildIdentity.h src/NivaloImageIdentity.cpp src/NivaloBoard.h src/NivaloBuildConfig.h .github/workflows/ci.yml)
-          if [ "$GITHUB_REF" = refs/heads/main ]; then
-            echo "regenerate=true" >> "$GITHUB_OUTPUT"
-            echo "Board packs: main regenerates them on every push."
-            exit 0
-          fi
-          case "$GITHUB_EVENT_NAME" in
-            pull_request) base="$PR_BASE" ;;
-            *) base="${PACKS_BASE:-main}" ;;
-          esac
-          git fetch --quiet --no-tags --depth=1 origin "$base" ||
-            { echo "::error::the board packs' comparison base '$base' can't be fetched"; exit 1; }
-          base="$(git rev-parse --verify --quiet "FETCH_HEAD^{commit}")" ||
-            { echo "::error::the board packs' comparison base '$base' is not a commit"; exit 1; }
-          if [ "$(git ls-tree -r "$base" -- "${inputs[@]}")" = "$(git ls-tree -r HEAD -- "${inputs[@]}")" ]; then
-            echo "regenerate=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Board packs not regenerated::Their inputs are as at ${base:0:7}; main regenerates and verifies them on every push."
-          else
-            echo "regenerate=true" >> "$GITHUB_OUTPUT"
-            echo "Board packs: their inputs differ from ${base:0:7}."
-          fi
-      # docs/board-packs.md: each committed pack is exactly what the template's pinned toolchain makes.
-      # The template's packs (featheresp32-r2, esp32-s3-devkitc-1-r1, esp32-c3-devkitm-1-r2) come from
-      # its builds above. The Feather's composes each environment's product-bound template image, and
-      # refuses the other environment's and an image without the Feather's board profile (the advanced
-      # sketch's). A product-bound production render of the S3 and the C3 composes, and is refused for
-      # staging. The 4 MiB kits' r1 (default.csv) stays released for the devices installed with it: it
-      # is regenerated from the template's bootloader and the pinned core's default.csv, and each kit's
-      # production image, built for r2, composes into it, since it fits r1's slot.
-      - name: Regenerate and verify the board packs
-        if: steps.packs.outputs.regenerate == 'true'
-        run: |
-          framework="$HOME/.platformio/packages/framework-arduinoespressif32"
-          refused() {
-            if output="$(python scripts/board_pack.py verify "$1" --pack-id "$(basename "$1")" "$2" "$3" --environment "$4" 2>&1)"; then return 1; fi
-            grep -qF "$5" <<<"$output"
-          }
           pack=board-packs/featheresp32-r2
-          production="$RUNNER_TEMP/template-bound/.pio/build/featheresp32"
+          production="$bound/.pio/build/featheresp32"
           staging_project="$RUNNER_TEMP/template-staging"
           staging="$staging_project/.pio/build/featheresp32"
           python scripts/render_template.py --output "$staging_project" --sdk-path "$GITHUB_WORKSPACE" --board featheresp32 \
@@ -190,11 +218,11 @@ jobs:
           python scripts/board_pack.py verify "$pack" --pack-id featheresp32-r2 --build "$staging" --environment staging
           refused "$pack" --build "$production" staging "was built for production, not staging"
           refused "$pack" --build "$staging" production "was built for staging, not production"
-          refused "$pack" --app examples/Esp32Only/.pio/build/featheresp32-production/firmware.bin production "board profile (none), not featheresp32"
+          refused "$pack" --app "$advanced/firmware.bin" production "board profile (none), not featheresp32"
           for kit in esp32-s3-devkitc-1:r1 esp32-c3-devkitm-1:r2; do
             board="${kit%:*}"
             pack="board-packs/$board-${kit#*:}"
-            python scripts/board_pack.py create --pack "$(basename "$pack")" --build "$RUNNER_TEMP/template-usb/.pio/build/$board" \
+            python scripts/board_pack.py create --pack "$(basename "$pack")" --build "$usb/.pio/build/$board" \
               --framework "$framework" --output "$RUNNER_TEMP/$(basename "$pack")"
             diff -r "$pack" "$RUNNER_TEMP/$(basename "$pack")"
             project="$RUNNER_TEMP/template-$board-production"
@@ -206,7 +234,7 @@ jobs:
           done
           # r1's bootloader is the template build's (it doesn't depend on the layout), and its table is
           # what the framework's own rule (tools/platformio-build.py) makes of the pinned default.csv.
-          declare -A template_build=([featheresp32]="$production" [esp32-c3-devkitm-1]="$RUNNER_TEMP/template-usb/.pio/build/esp32-c3-devkitm-1")
+          declare -A template_build=([featheresp32]="$production" [esp32-c3-devkitm-1]="$usb/.pio/build/esp32-c3-devkitm-1")
           for board in featheresp32 esp32-c3-devkitm-1; do
             r1_build="$RUNNER_TEMP/r1-build-$board"
             mkdir -p "$r1_build"
@@ -219,6 +247,23 @@ jobs:
           pack=board-packs/featheresp32-r1
           python scripts/board_pack.py verify "$pack" --pack-id featheresp32-r1 --app "$production/firmware.bin" --environment production
           python scripts/board_pack.py verify "$pack" --pack-id featheresp32-r1 --app "$staging/firmware.bin" --environment staging
-          refused "$pack" --build examples/Esp32Only/.pio/build/featheresp32-production production "board profile (none), not featheresp32"
+          refused "$pack" --build "$advanced" production "board profile (none), not featheresp32"
           python scripts/board_pack.py verify board-packs/esp32-c3-devkitm-1-r1 --pack-id esp32-c3-devkitm-1-r1 \
             --app "$RUNNER_TEMP/template-esp32-c3-devkitm-1-production/.pio/build/esp32-c3-devkitm-1/firmware.bin" --environment production
+          # The chip packs, from each target's own product-bound production render, as Nivalo Build makes it.
+          for target in esp32 esp32s2 esp32s3 esp32c3; do
+            pack="board-packs/$target-min4m-r1"
+            project="$RUNNER_TEMP/template-$target"
+            build="$project/.pio/build/$target"
+            python scripts/render_template.py --output "$project" --sdk-path "$GITHUB_WORKSPACE" --board "$target" \
+              --environment production --product-id "$product_id" --security-version 1 --firmware-version 1.0.0
+            pio run --project-dir "$project"
+            python scripts/inspect_firmware_image.py "$build" --chip "$target" --product-id "$product_id" --security-version 1
+            python scripts/board_pack.py create --pack "$target-min4m-r1" --build "$build" --framework "$framework" \
+              --output "$RUNNER_TEMP/$target-min4m-r1"
+            diff -r "$pack" "$RUNNER_TEMP/$target-min4m-r1"
+            python scripts/board_pack.py verify "$pack" --pack-id "$target-min4m-r1" --build "$build" --environment production
+            refused "$pack" --build "$build" staging "was built for production, not staging"
+          done
+          refused board-packs/esp32-min4m-r1 --app "$RUNNER_TEMP/template-esp32s3/.pio/build/esp32s3/firmware.bin" production "chip ID 0x0009, not esp32"
+          refused board-packs/esp32-min4m-r1 --app "$advanced/firmware.bin" production "board profile (none), not esp32"

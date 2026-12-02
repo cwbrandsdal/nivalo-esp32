@@ -19,8 +19,10 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from board_pack import (  # noqa: E402
     COMPONENTS,
+    check_bootloader,
     DESCRIPTOR_FILE,
     EXTENSION_MAGIC,
+    LAYOUTS,
     PROFILES,
     BoardPackError,
     check_ota_selector,
@@ -54,12 +56,19 @@ def image_descriptor(
     return head + extension + fnv1a(head + extension).to_bytes(4, "little")
 
 
-def make_app(payload: bytes, chip_id: int = 0, size_byte: int = 0x20) -> bytes:
-    """An Espressif application image with one segment, a valid checksum and an appended SHA-256."""
+def make_app(payload: bytes, chip_id: int = 0, size_byte: int = 0x20, mode: int = 2,
+             revisions: tuple[int, int, int] = (0, 0, 0xFFFF)) -> bytes:
+    """An Espressif application image with one segment, a valid checksum and an appended SHA-256.
+    size_byte is header byte 3 (flash size code, frequency); mode is byte 2 (2: DIO); revisions are the
+    header's legacy minimum major revision and its minimum and maximum full revision (bytes 14-18),
+    as the toolchain writes them by default: no limit."""
 
     payload += b"\0" * (-len(payload) % 4)
     header = bytearray(24)
-    header[0], header[1], header[2], header[3] = 0xE9, 1, 2, size_byte
+    header[0], header[1], header[2], header[3] = 0xE9, 1, mode, size_byte
+    header[14] = revisions[0]
+    header[15:17] = revisions[1].to_bytes(2, "little")
+    header[17:19] = revisions[2].to_bytes(2, "little")
     header[4:8] = (0x400D0000).to_bytes(4, "little")
     header[8] = 0xEE
     header[12:14] = chip_id.to_bytes(2, "little")
@@ -312,6 +321,143 @@ class FourMegabyteLayoutTest(unittest.TestCase):
             for directory, expected in ((r1, r2), (r2, r1)):
                 with self.assertRaisesRegex(BoardPackError, "pinned", msg=f"{directory} as {expected}"):
                     load_pack(ROOT / "board-packs" / directory, expected)
+
+
+# The chip packs (schema v2): the template's chip target recipes. Each target: its pack, image chip ID,
+# header byte 3 (4 MiB at 80 MHz, the stock libraries' flash clock) and where its second-stage loader goes.
+CHIP_TARGETS = (
+    ("esp32", "esp32-min4m-r1", 0x0000, 0x2F, 0x1000),
+    ("esp32s2", "esp32s2-min4m-r1", 0x0002, 0x2F, 0x1000),
+    ("esp32s3", "esp32s3-min4m-r1", 0x0009, 0x2F, 0x0),
+    ("esp32c3", "esp32c3-min4m-r1", 0x0005, 0x2F, 0x0),
+)
+
+
+class ChipPackTest(unittest.TestCase):
+    def test_composes_each_target_with_its_loader_layout_and_nvs_erased(self) -> None:
+        for target, pack_id, chip, size, loader in CHIP_TARGETS:
+            pack = ROOT / "board-packs" / pack_id
+            for environment in ("staging", "production"):
+                app = app_for(environment, chip_id=chip, size_byte=size, board=target.encode())
+                merged, summary = compose_bytes(pack, app, environment, pack_id=pack_id)
+                _, components, _ = load_pack(pack, pack_id)
+                bootloader = components["bootloader"]
+                self.assertEqual(merged[loader : loader + len(bootloader)], bootloader, pack_id)
+                if loader == 0x1000:
+                    # The ESP32 and S2 rule: the loader's first 16 bytes at 0, the rest of that sector erased.
+                    self.assertEqual(merged[:16], bootloader[:16], pack_id)
+                    self.assertEqual(set(merged[16:0x1000]), {0xFF}, pack_id)
+                self.assertEqual(set(merged[loader + len(bootloader) : 0x8000]), {0xFF}, pack_id)
+                self.assertEqual(merged[0x8000:0x8C00], components["partition-table"], pack_id)
+                self.assertEqual(set(merged[0x8C00:0xE000]), {0xFF}, f"{pack_id}: the credential region must be erased")
+                self.assertEqual(merged[0xE000:0x10000], components["ota-selector"], pack_id)
+                self.assertEqual(merged[0x10000:], app, pack_id)
+                self.assertEqual((summary["chipTarget"], summary["layoutId"]), (target, "min4m-v1"), pack_id)
+            # The table the pack installs is the layout the device reports: its whole 0xc00 bytes.
+            self.assertEqual(hashlib.sha256(components["partition-table"]).hexdigest(),
+                             LAYOUTS["min4m-v1"]["partitionTableSha256"], pack_id)
+
+    def test_refuses_another_chips_image(self) -> None:
+        for (target, pack_id, _, _, _), (other, _, chip, size, _) in itertools.permutations(CHIP_TARGETS, 2):
+            pack = ROOT / "board-packs" / pack_id
+            for board in (target.encode(), other.encode()):
+                with self.assertRaises(BoardPackError, msg=f"{other} image, board {board!r}, into {pack_id}"):
+                    compose_bytes(pack, app_for("production", chip_id=chip, size_byte=size, board=board), "production",
+                                  pack_id=pack_id)
+
+    def test_refuses_an_older_generic_image_or_a_kits(self) -> None:
+        # Only a chip-target recipe's build (NIVALO_PORTABLE_TARGET=1) names its chip target. Any other build
+        # without a board profile leaves the field empty: an older SDK's, or a legacy project's with the very
+        # same header settings (the advanced sketch's Feather build, default.csv); a kit's image names its kit.
+        for target, pack_id, chip, size, _ in CHIP_TARGETS:
+            pack = ROOT / "board-packs" / pack_id
+            for board, reason in ((b"", r"board profile \(none\)"), (b"esp32-s3-devkitc-1", "board profile esp32-s3"),
+                                  (b"featheresp32", "board profile featheresp32")):
+                with self.assertRaisesRegex(BoardPackError, reason, msg=pack_id):
+                    compose_bytes(pack, app_for("production", chip_id=chip, size_byte=size, board=board), "production",
+                                  pack_id=pack_id)
+
+    def test_refuses_another_flash_recipe_or_a_larger_image(self) -> None:
+        for target, pack_id, chip, size, _ in CHIP_TARGETS:
+            pack = ROOT / "board-packs" / pack_id
+            board = target.encode()
+            for app, reason in (
+                (make_app(b"code" + image_descriptor(environment="staging", board=board), chip, size, mode=0), "dio flash"),
+                (make_app(b"code" + image_descriptor(environment="staging", board=board), chip, size ^ 0x0F), "MHz flash"),
+                (make_app(b"code" + image_descriptor(environment="staging", board=board), chip, (size & 0x0F) | 0x30),
+                 "another flash size"),
+                (app_of_length(0x1E0000 + 16, chip, size, board), "OTA slot"),
+            ):
+                with self.assertRaisesRegex(BoardPackError, reason, msg=pack_id):
+                    compose_bytes(pack, app, "staging", pack_id=pack_id)
+            # Exactly a full slot composes.
+            compose_bytes(pack, app_of_length(0x1E0000, chip, size, board), "staging", pack_id=pack_id)
+
+    def test_refuses_one_targets_pack_for_another(self) -> None:
+        for (_, directory, _, _, _), (_, expected, _, _, _) in itertools.permutations(CHIP_TARGETS, 2):
+            with self.assertRaisesRegex(BoardPackError, "pinned", msg=f"{directory} as {expected}"):
+                load_pack(ROOT / "board-packs" / directory, expected)
+
+    def test_refuses_an_image_or_loader_for_fewer_revisions(self) -> None:
+        # The installer checks the chip against the pack's revision range; a header that lets fewer run
+        # would let it erase a board whose application or bootloader then refuses to start.
+        for target, pack_id, chip, size, _ in CHIP_TARGETS:
+            pack = ROOT / "board-packs" / pack_id
+            board = target.encode()
+            descriptor = image_descriptor(environment="staging", board=board)
+            compose_bytes(pack, make_app(b"code" + descriptor, chip, size), "staging", pack_id=pack_id)
+            # (legacy byte, full minimum, full maximum), by esptool 4.11's and ESP-IDF 4.4.7's rules.
+            for revisions, reason in (
+                ((0, 300, 0xFFFF), r"refused on chip revision v0\.\d+ by esptool"),
+                # Only the legacy byte: the major revision, on the C3 the minor one (v1.0's is 0).
+                ((1, 0, 0xFFFF), r"refused on chip revision v[01]\.\d+ by esptool"),
+                ((0, 0, 50), r"refused on chip revision v0\.51 by esptool"),
+            ):
+                with self.assertRaisesRegex(BoardPackError, reason, msg=f"{pack_id} {revisions}"):
+                    compose_bytes(pack, make_app(b"code" + descriptor, chip, size, revisions=revisions), "staging",
+                                  pack_id=pack_id)
+            _, components, _ = load_pack(pack, pack_id)
+            loader = bytearray(components["bootloader"])
+            loader[15:17] = (300).to_bytes(2, "little")
+            loader[-32:] = hashlib.sha256(bytes(loader[:-32])).digest()
+            with self.assertRaisesRegex(BoardPackError, "bootloader is refused on chip revision", msg=pack_id):
+                check_bootloader(bytes(loader), PROFILES[pack_id])
+
+    def test_composes_an_image_whose_revisions_cover_the_packs(self) -> None:
+        # Headers that admit every revision the pack serves, though not the toolchain's 0/0/0xffff: no
+        # full fields at all (all zero; esptool reads a maximum of 0 as no full fields, the loader as
+        # unset), and on the C3 its exact range with the legacy byte at its minor revision, 3.
+        cases = [(target, pack_id, chip, size, (0, 0, 0)) for target, pack_id, chip, size, _ in CHIP_TARGETS]
+        cases.append(("esp32c3", "esp32c3-min4m-r1", 0x0005, 0x2F, (3, 3, 199)))
+        for target, pack_id, chip, size, revisions in cases:
+            descriptor = image_descriptor(environment="staging", board=target.encode())
+            compose_bytes(ROOT / "board-packs" / pack_id, make_app(b"code" + descriptor, chip, size, revisions=revisions),
+                          "staging", pack_id=pack_id)
+        # The C3 kit packs serve the same range.
+        for pack_id in ("esp32-c3-devkitm-1-r1", "esp32-c3-devkitm-1-r2"):
+            _, components, _ = load_pack(ROOT / "board-packs" / pack_id, pack_id)
+            loader = bytearray(components["bootloader"])
+            loader[14:19] = bytes([3]) + (3).to_bytes(2, "little") + (199).to_bytes(2, "little")
+            loader[-32:] = hashlib.sha256(bytes(loader[:-32])).digest()
+            check_bootloader(bytes(loader), PROFILES[pack_id])
+        # But the C3's legacy byte alone (full fields unset) is a minor revision on every major: v1.0
+        # (minor 0) refuses an image that requires 3.
+        with self.assertRaisesRegex(BoardPackError, r"refused on chip revision v1\.0 by esptool"):
+            compose_bytes(ROOT / "board-packs" / "esp32c3-min4m-r1",
+                          make_app(b"code" + image_descriptor(environment="staging", board=b"esp32c3"), 0x0005, 0x2F,
+                                   revisions=(3, 0, 0xFFFF)),
+                          "staging", pack_id="esp32c3-min4m-r1")
+
+    def test_refuses_a_table_that_is_not_the_layout(self) -> None:
+        profile = PROFILES["esp32-min4m-r1"]
+        table = (ROOT / "board-packs" / "esp32-min4m-r1" / "partitions.bin").read_bytes()
+        check_partition_table(table, profile)
+        other = {**profile, "layout": {**profile["layout"], "partitionTableSha256": "00" * 32}}
+        with self.assertRaisesRegex(BoardPackError, "not layout min4m-v1"):
+            check_partition_table(table, other)
+        # default.csv's table (the 4 MiB kits' r1) is not min4m-v1.
+        with self.assertRaisesRegex(BoardPackError, "not the reviewed layout"):
+            check_partition_table((ROOT / "board-packs" / "featheresp32-r1" / "partitions.bin").read_bytes(), profile)
 
 
 def app_of_length(length: int, chip: int, size: int, board: bytes) -> bytes:

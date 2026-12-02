@@ -101,6 +101,21 @@ const NivaloImageIdentity &nivaloRunningImageIdentity();
 const uint8_t *nivaloRunningImageDescriptorBytes();
 
 // Streaming search for valid descriptors in image bytes.
+// Extension 1 after an image's descriptor (src/NivaloBuildIdentity.h), as an update is judged.
+enum NivaloDescriptorExtension
+{
+    // The bytes after the descriptor aren't the extension's magic, or there are none: an image of an
+    // SDK before it.
+    NIVALO_EXTENSION_ABSENT,
+    // A valid extension 1: every field one v1 defines, and a board profile field that is none, a chip
+    // target or a kit this SDK knows; that field is read.
+    NIVALO_EXTENSION_VALID,
+    // Its magic (or the start of it), but a wrong check, another version, a field value v1 doesn't
+    // define, a board profile this SDK doesn't know, or cut off by the end of the image; also no single
+    // valid descriptor. Such an image is refused, never taken for an older one.
+    NIVALO_EXTENSION_INVALID
+};
+
 class NivaloImageDescriptorScanner
 {
 public:
@@ -110,13 +125,22 @@ public:
     // Exactly one valid descriptor was found and the magic occurs exactly once, at any byte
     // offset (overlapping occurrences included).
     bool identity(NivaloImageIdentity *identity) const;
+    // The one descriptor's extension 1, once the whole image was scanned; profile is its board profile
+    // field when it is valid (a board profile, a chip-target recipe's chip target, or empty), else
+    // empty. An image that ends less than 48 bytes after its descriptor is judged on the bytes it has.
+    NivaloDescriptorExtension extension(char (&profile)[33]) const;
+    // extension() is NIVALO_EXTENSION_VALID; profile is its board profile field.
+    bool boardProfile(char (&profile)[33]) const;
     unsigned count() const { return _count; }
     unsigned magicCount() const { return _magicCount; }
 
 private:
     void candidate();
+    // The extension after the valid descriptor in _buffer, from the bytes of it collected (up to 48).
+    NivaloDescriptorExtension judgeExtension(size_t collected, char (&profile)[33]) const;
     uint8_t _magic[16];
-    uint8_t _buffer[NivaloImageDescriptorBytes];
+    // The descriptor and the 48 bytes of its extension 1 after it.
+    uint8_t _buffer[NivaloImageDescriptorBytes + 48U];
     // Bytes of the candidate being collected (0: none), and of the magic matched at the current
     // position, which runs independently so a magic inside a candidate is still counted.
     size_t _collected = 0U;
@@ -125,6 +149,10 @@ private:
     unsigned _count = 0U;
     bool _conflict = false;
     NivaloImageIdentity _identity;
+    // The last valid descriptor's extension: judged once 48 bytes followed it, else when asked.
+    bool _awaitingExtension = false;
+    NivaloDescriptorExtension _extension = NIVALO_EXTENSION_INVALID;
+    char _boardProfile[33] = {0};
 };
 
 // --- Persistent records ------------------------------------------------------------------------

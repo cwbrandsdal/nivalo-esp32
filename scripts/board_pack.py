@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Create, verify and compose a factory board pack (docs/board-packs.md); fail closed.
 
-A board pack is the boot side of a factory image for one reviewed board: the bootloader, the
-partition table and the OTA selector initializer, with their offsets, hashes, the allowed chip,
-flash and security configuration, the storage policy and the environments it may serve. The
-platform composes a USB install image from the pack and the exact signed OTA application, with
-no PlatformIO or Python of its own; `compose` here is the reference for that composition.
+A board pack is the boot side of a factory image: the bootloader, the partition table and the OTA
+selector initializer, with their offsets, hashes, the allowed chip, flash and security
+configuration, the storage policy and the environments it may serve. A chip pack (schema v2) is
+one for a chip target and its layout, for any board that carries the chip; a board pack (v1) is one
+for a reviewed reference kit. The platform composes a USB install image from the pack and the exact
+signed OTA application, with no PlatformIO or Python of its own; `compose` here is the reference for
+that composition.
 
-  python scripts/board_pack.py create --pack featheresp32-r1 --build <.pio/build/featheresp32> --framework <framework dir> --output <dir>
+  python scripts/board_pack.py create --pack esp32s3-min4m-r1 --build <.pio/build/esp32s3> --framework <framework dir> --output <dir>
   python scripts/board_pack.py verify board-packs/featheresp32-r1 --pack-id featheresp32-r1 [--build <.pio/build/env> | --app firmware.bin] [--environment staging]
   python scripts/board_pack.py compose board-packs/featheresp32-r1 --pack-id featheresp32-r1 --app firmware.bin --environment staging --output merged.bin
 
@@ -43,7 +45,13 @@ class BoardPackError(ValueError):
 
 
 SCHEMA = "nivalo.board-pack.v1"
+# Chip packs: a chip target and a layout instead of a board; a minimum flash size instead of an exact
+# one; the flash mode and frequency the bootloader and the application must declare.
+SCHEMA_V2 = "nivalo.board-pack.v2"
 DESCRIPTOR_FILE = "board-pack.json"
+# Image header byte 2 (SPI mode) and the low nibble of byte 3 (SPI frequency), as esptool writes them.
+FLASH_MODES = {"qio": 0, "qout": 1, "dio": 2, "dout": 3}
+FLASH_FREQUENCIES_MHZ = {40: 0x0, 26: 0x1, 20: 0x2, 80: 0xF}
 ENVIRONMENTS = ("staging", "production")
 ERASED = 0xFF
 
@@ -217,9 +225,76 @@ def min_spiffs_revision(r1: dict[str, Any], pack_id: str) -> dict[str, Any]:
 
 FEATHER_R2 = min_spiffs_revision(FEATHER, "featheresp32-r2")
 ESP32_C3_DEVKITM_1_R2 = min_spiffs_revision(ESP32_C3_DEVKITM_1, "esp32-c3-devkitm-1-r2")
+
+# The layouts a chip pack may install, each identified by the SHA-256 of its whole partition table
+# (0xc00 bytes, MD5 entry and erased padding included), as the device measures it at 0x8000
+# (src/NivaloLayout.cpp, nivalo-protocol firmware.layoutId). min4m-v1 is the pinned core's
+# min_spiffs.csv, the same bytes on every chip (and those of featheresp32-r2 and esp32-c3-devkitm-1-r2).
+LAYOUTS = {
+    "min4m-v1": {
+        "partitionTableSha256": "0a8b5720e7b77ff11f1462458c3a509dee79224e5279898f26d6a2e3ae0517b7",
+        "otaSlots": MIN_SPIFFS_SLOTS,
+        "partitions": MIN_SPIFFS_PARTITIONS,
+        "sourcePartitions": "min_spiffs.csv",
+    },
+}
+
+
+def chip_pack(target: str, family: str, chip_id: int, revisions: tuple[str, str], bootloader_offset: int,
+              cores: int, layout: str = "min4m-v1") -> dict[str, Any]:
+    """A chip target's pack (schema v2): the template's recipe for that chip (templates/platformio,
+    environment <target>), for any board that carries it. The chip's own facts come from the pinned
+    toolchain: its image chip ID, the revisions its prebuilt SDK accepts (CONFIG_<CHIP>_REV_MIN_FULL
+    and REV_MAX_FULL, which the image headers don't enforce), its second-stage loader offset
+    (CONFIG_BOOTLOADER_OFFSET_IN_FLASH) and the cores its FreeRTOS was built for (a chip with fewer is
+    refused). The flash is a minimum: a board with more runs the same bytes in its first 4 MiB. The flash
+    clock is 80 MHz: the stock Arduino-ESP32 2.0.17 libraries run the flash at 80 MHz on every chip
+    (CONFIG_ESPTOOLPY_FLASHFREQ_80M), and the headers say so."""
+
+    shape = LAYOUTS[layout]
+    profile: dict[str, Any] = {
+        "packId": f"{target}-{layout.split('-')[0]}-r1",
+        "target": {"id": target, "label": family},
+        "chip": {"family": family, "imageChipId": chip_id, "revisions": {"minimum": revisions[0], "maximum": revisions[1]},
+                 "cores": cores},
+        "flash": {"minimumSizeBytes": 4 * 1024 * 1024, "imageSizeCode": 2, "mode": "dio", "frequencyMHz": 80},
+        "security": {"flashEncryption": "must-be-disabled", "secureBoot": "must-be-disabled", "efuseWrites": "never"},
+        "storage": {"credentials": "plaintext-nvs", "productionEligible": True},
+        "environments": ["staging", "production"],
+        "layout": {"id": layout, "partitionTableSha256": shape["partitionTableSha256"]},
+    }
+    # The ESP32 and S2 boot their loader at 0x1000: the composed image's first 16 bytes are the
+    # loader's, the rest of that sector erased, as in featheresp32-r1.
+    if bootloader_offset == 0x1000:
+        profile["compatibilityHeader"] = {"offset": 0x0, "length": 16, "copyOf": "bootloader"}
+    profile.update({
+        "bootloader": {"offset": bootloader_offset, "end": 0x8000},
+        "partitionTable": {"offset": 0x8000, "length": 0xC00},
+        "otaSelector": {"offset": 0xE000, "length": 0x2000},
+        "credentialRegion": {"name": "nvs", "offset": 0x9000, "length": 0x5000},
+        "application": {
+            "offset": 0x10000,
+            "maximumLength": shape["otaSlots"][0]["size"],
+            "imageDescriptor": {"extension": 1, "kind": "application", "boardProfile": target},
+        },
+        "otaSlots": shape["otaSlots"],
+        "partitions": shape["partitions"],
+        "sourcePartitions": shape["sourcePartitions"],
+        "templateEnvironment": target,
+    })
+    return profile
+
+
+# The four chip targets of the starter template.
+ESP32_MIN4M = chip_pack("esp32", "ESP32", 0, ("v0.0", "v3.99"), 0x1000, 2)
+ESP32S2_MIN4M = chip_pack("esp32s2", "ESP32-S2", 2, ("v0.0", "v1.99"), 0x1000, 1)
+ESP32S3_MIN4M = chip_pack("esp32s3", "ESP32-S3", 9, ("v0.0", "v0.99"), 0x0, 2)
+ESP32C3_MIN4M = chip_pack("esp32c3", "ESP32-C3", 5, ("v0.3", "v1.99"), 0x0, 1)
+CHIP_PACKS = (ESP32_MIN4M, ESP32S2_MIN4M, ESP32S3_MIN4M, ESP32C3_MIN4M)
+
 PROFILES = {
     profile["packId"]: profile
-    for profile in (FEATHER, FEATHER_R2, ESP32_S3_DEVKITC_1, ESP32_C3_DEVKITM_1, ESP32_C3_DEVKITM_1_R2)
+    for profile in (FEATHER, FEATHER_R2, ESP32_S3_DEVKITC_1, ESP32_C3_DEVKITM_1, ESP32_C3_DEVKITM_1_R2) + CHIP_PACKS
 }
 # The released packs: each pack ID and the SHA-256 of its board-pack.json, which pins every
 # component (docs/board-packs.md, "Releases"). A caller names the pack it expects, and only a
@@ -230,6 +305,10 @@ PINNED_PACKS = {
     "esp32-s3-devkitc-1-r1": "412b24e26b1fc4af372cfad3d2a6a830a5adea4af9e4d225b20bdb699b0887e2",
     "esp32-c3-devkitm-1-r1": "4116a11db5831150f239b9f8d2d42081372205461bd85cf8f04406bd5c09ce48",
     "esp32-c3-devkitm-1-r2": "a86b8ad9083aced245403cf9ea9079050baee825d88c780d0711d7d0babed14b",
+    "esp32-min4m-r1": "be33fab394a9e70d872840b59ed6ed9c3f7cd6fe1bdac285c3b3ef8029345b57",
+    "esp32s2-min4m-r1": "f15dcde82cb31a4306b9574d0af2b2058846fe0ce947381aa28a3a89643c29e4",
+    "esp32s3-min4m-r1": "7666e7fc0b2de38858fbc87721a4f3744a99ef6fc9f9332a4d9d949af7ba53be",
+    "esp32c3-min4m-r1": "9decc0f4accd51aadc7661470d62ed213d8461bc30b25a3886f0e6ffdcc62892",
 }
 COMPONENTS = (("bootloader", "bootloader.bin"), ("partition-table", "partitions.bin"), ("ota-selector", "otadata.bin"))
 SOURCE_KEYS = ["framework", "partitions", "platform", "template"]
@@ -237,6 +316,78 @@ SOURCE_KEYS = ["framework", "partitions", "platform", "template"]
 
 def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def is_chip_pack(profile: dict[str, Any]) -> bool:
+    return "target" in profile
+
+
+def revision_full(text: str) -> int:
+    """"v3.99" as ESP-IDF's full revision number, major * 100 + minor (399)."""
+
+    match = re.fullmatch(r"v(\d+)\.(\d+)", text)
+    if match is None or int(match.group(2)) > 99:
+        raise BoardPackError(f"{text!r} is not a chip revision")
+    return int(match.group(1)) * 100 + int(match.group(2))
+
+
+UNSET_REVISION = 0xFFFF
+ESP32C3_IMAGE_CHIP_ID = 0x0005
+
+
+def revision_refused_by(header: bytes, image_chip_id: int, revision: int, application: bool) -> str | None:
+    """Who refuses an image header on a chip of the full revision (major * 100 + minor), or None.
+    Header byte 14 is the legacy minimum revision, bytes 15-16 and 17-18 the minimum and maximum full
+    revision."""
+
+    legacy = header[14]
+    minimum = int.from_bytes(header[15:17], "little")
+    maximum = int.from_bytes(header[17:19], "little")
+    # esptool 4.11 (write_flash): a maximum of 0 means the image has no full fields, and an unset
+    # maximum with a minimum of 0 means only the legacy byte is set. The legacy byte is the minor
+    # revision on the C3 and the major revision on the other chips.
+    if maximum == 0 or (maximum == UNSET_REVISION and minimum == 0 and legacy != 0):
+        if (revision % 100 if image_chip_id == ESP32C3_IMAGE_CHIP_ID else revision // 100) < legacy:
+            return "esptool"
+    elif not minimum <= revision <= maximum:
+        return "esptool"
+    # ESP-IDF 4.4.7's loader (bootloader_common_check_chip_validity): the full minimum for both
+    # images, and the full maximum for an application when it is set (neither 0 nor 0xffff).
+    if revision < minimum:
+        return "the loader"
+    if application and maximum not in (0, UNSET_REVISION) and revision > maximum:
+        return "the loader"
+    return None
+
+
+def check_revision_header(header: bytes, chip: dict[str, Any], what: str, application: bool) -> None:
+    """The image installs and runs on every revision the pack advertises, by esptool's and the
+    loader's rules: the installer checks the chip against the pack's range, so a header that admits
+    fewer would let it erase a board whose bootloader or application then refuses to run."""
+
+    revisions = chip.get("revisions")
+    if revisions is None:
+        return
+    for revision in range(revision_full(revisions["minimum"]), revision_full(revisions["maximum"]) + 1):
+        refuser = revision_refused_by(header, chip["imageChipId"], revision, application)
+        if refuser is not None:
+            raise BoardPackError(
+                f"{what} is refused on chip revision v{revision // 100}.{revision % 100} by {refuser}'s revision "
+                f"check, and the pack serves {revisions['minimum']} to {revisions['maximum']}"
+            )
+
+
+def check_flash_header(header: bytes, profile: dict[str, Any], what: str) -> None:
+    """A chip pack's bootloader and application declare its flash mode and frequency in their image
+    headers (bytes 2 and 3): an application built for QIO, or for another speed, is another recipe."""
+
+    flash = profile["flash"]
+    if "mode" not in flash:
+        return
+    if header[2] != FLASH_MODES[flash["mode"]]:
+        raise BoardPackError(f"{what} does not declare {flash['mode']} flash")
+    if header[3] & 0x0F != FLASH_FREQUENCIES_MHZ[flash["frequencyMHz"]]:
+        raise BoardPackError(f"{what} does not declare {flash['frequencyMHz']} MHz flash")
 
 
 # --- Components --------------------------------------------------------------------------------
@@ -252,6 +403,8 @@ def check_bootloader(image: bytes, profile: dict[str, Any]) -> None:
         raise BoardPackError("bootloader has no Espressif image header")
     if image[3] >> 4 != profile["flash"]["imageSizeCode"]:
         raise BoardPackError("bootloader does not declare the board's flash size")
+    check_flash_header(image, profile, "bootloader")
+    check_revision_header(image, profile["chip"], "bootloader", application=False)
     if not 0x40000000 <= int.from_bytes(image[4:8], "little") < 0x50000000:
         raise BoardPackError("bootloader entry point is not executable")
     if image[8] != 0xEE:
@@ -299,6 +452,9 @@ def check_partition_table(table: bytes, profile: dict[str, Any]) -> None:
         raise BoardPackError("partition table MD5 entry is missing or wrong")
     if any(byte != ERASED for byte in table[cursor + 32 :]):
         raise BoardPackError("partition table has data after its MD5 entry")
+    # A chip pack names its layout by the digest the device measures: the whole 0xc00 bytes.
+    if is_chip_pack(profile) and sha256_hex(table) != profile["layout"]["partitionTableSha256"]:
+        raise BoardPackError(f"partition table is not layout {profile['layout']['id']}")
 
 
 def ota_sequence(entry: bytes) -> int | None:
@@ -347,18 +503,23 @@ def descriptor_for(components: dict[str, bytes], source: dict[str, str], profile
     for name, file in COMPONENTS:
         data = components[name]
         entries.append({"name": name, "file": file, "offset": offsets[name], "length": len(data), "sha256": sha256_hex(data)})
-    descriptor = {
-        "schema": SCHEMA,
-        "packId": profile["packId"],
-        "board": profile["board"],
+    if is_chip_pack(profile):
+        descriptor = {"schema": SCHEMA_V2, "packId": profile["packId"], "target": profile["target"]}
+    else:
+        descriptor = {"schema": SCHEMA, "packId": profile["packId"], "board": profile["board"]}
+    descriptor.update({
         "chip": profile["chip"],
         "flash": profile["flash"],
         "security": profile["security"],
         "storage": profile["storage"],
         "environments": profile["environments"],
+    })
+    if is_chip_pack(profile):
+        descriptor["layout"] = profile["layout"]
+    descriptor.update({
         "application": profile["application"],
         "components": entries,
-    }
+    })
     if "compatibilityHeader" in profile:
         descriptor["compatibilityHeader"] = profile["compatibilityHeader"]
     descriptor.update({
@@ -467,6 +628,8 @@ def check_application_for(app: bytes, environment: str, descriptor: dict[str, An
         raise BoardPackError("the application is for another chip")
     if app[3] >> 4 != descriptor["flash"]["imageSizeCode"]:
         raise BoardPackError("the application declares another flash size")
+    check_flash_header(app, descriptor, "the application")
+    check_revision_header(app, descriptor["chip"], "the application", application=True)
     if len(app) > descriptor["application"]["maximumLength"]:
         raise BoardPackError("the application does not fit an OTA slot")
     built = image_profile(app)
@@ -498,7 +661,7 @@ def compose_bytes(directory: Path, app: bytes, environment: str, *, pack_id: str
     image[base:] = app
     merged = bytes(image)
     inspect_composed(merged, descriptor, components, app)
-    return merged, {
+    summary: dict[str, Any] = {
         "packId": descriptor["packId"],
         "packSha256": pack_sha256,
         "environment": environment,
@@ -511,6 +674,10 @@ def compose_bytes(directory: Path, app: bytes, environment: str, *, pack_id: str
         "mergedSha256": sha256_hex(merged),
         "storage": descriptor["storage"],
     }
+    if "target" in descriptor:
+        summary["chipTarget"] = descriptor["target"]["id"]
+        summary["layoutId"] = descriptor["layout"]["id"]
+    return merged, summary
 
 
 def inspect_composed(merged: bytes, descriptor: dict[str, Any], components: dict[str, bytes], app: bytes) -> None:

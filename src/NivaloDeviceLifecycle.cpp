@@ -1,4 +1,5 @@
 #include "NivaloDevice.h"
+#include "NivaloChip.h"
 #include "NivaloSessionEnvironment.h"
 
 #include <esp_ota_ops.h>
@@ -434,6 +435,14 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     // The birth reports the same slot (firmware.otaSlotBytes), so the platform offers only images that
     // fit it; left out when there is none (as above) or it isn't within the protocol's bounds.
     _firmware.otaSlotBytes = nivaloReportableOtaSlot(_ota.maxImageBytes);
+    // What it runs on and what it runs (nivalo-protocol#14): the chip target, checked against the chip;
+    // the layout measured from the installed table, which an update must stay within; and the image's
+    // own product and security version. Each is left out when it isn't known.
+    _firmware.chipTarget = nivaloRunningChipTarget();
+    _layout = nivaloRunningLayout();
+    _firmware.layoutId = _firmware.chipTarget != NULL && _layout != NULL ? _layout->id : NULL;
+    _firmware.firmwareProductId = running.productId[0] != '\0' ? running.productId : NULL;
+    _firmware.securityVersion = _firmware.firmwareProductId != NULL ? running.securityVersion : 0U;
     _ota.apiOrigin = config.apiOrigin == NULL ? NULL : _apiOrigin.c_str();
     // A staging or production build downloads updates only from its own environment's API.
     _ota.environmentOrigin = nivaloBuildIsReleaseProfile() ? nivaloBuildApiOrigin() : NULL;

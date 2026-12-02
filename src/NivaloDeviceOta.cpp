@@ -7,6 +7,8 @@
 // (Update.end() would do both at once, which leaves no room for that ordering.)
 
 #include "NivaloDevice.h"
+#include "NivaloChip.h"
+#include "NivaloUpdateCheck.h"
 
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
@@ -155,6 +157,13 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         _log.line(NIVALO_LOG_WARNING, "OTA: the image does not fit the update slot");
         return NIVALO_DOWNLOAD_REJECTED;
     }
+    // On a measured layout the update goes only to its other OTA slot (NivaloLayout.h). Whether the image
+    // needs one (a chip-target recipe's) is known once it is downloaded, below.
+    if (!nivaloLayoutAllowsUpdate(_layout, false, nivaloAppPartition(esp_ota_get_running_partition()), nivaloAppPartition(target)))
+    {
+        _log.line(NIVALO_LOG_WARNING, "OTA: the update slot is not the other slot of this board's layout");
+        return NIVALO_DOWNLOAD_REJECTED;
+    }
 
     // The claim and its ACK may have taken a while: TLS starts only under the shared clock's
     // validity and while the image could still be activated.
@@ -217,6 +226,10 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     NivaloImageDescriptorScanner scanner;
     WiFiClient *stream = http.getStreamPtr();
     uint32_t received = 0U;
+    // The image header's first 16 bytes: an image for another chip stops the download there.
+    uint8_t header[16];
+    size_t headerBytes = 0U;
+    bool otherChip = false;
     unsigned long lastData = millis();
     unsigned long lastService = 0U;
     bool aborted = false;
@@ -255,6 +268,19 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         {
             ok = false;
             break;
+        }
+        if (headerBytes < sizeof(header))
+        {
+            const size_t take = min(sizeof(header) - headerBytes, (size_t)read);
+            memcpy(header + headerBytes, chunk, take);
+            headerBytes += take;
+            if (headerBytes == sizeof(header) &&
+                !nivaloImageHeaderForChip(header, sizeof(header), (uint16_t)CONFIG_IDF_FIRMWARE_CHIP_ID))
+            {
+                otherChip = true;
+                ok = false;
+                break;
+            }
         }
         ok = mbedtls_sha256_update_ret(&sha, chunk, (size_t)read) == 0 &&
              esp_ota_write(handle, chunk, (size_t)read) == ESP_OK;
@@ -298,7 +324,9 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
             _log.line(NIVALO_LOG_WARNING, "OTA: download stopped (the update expired or the clock became invalid)");
             return NIVALO_DOWNLOAD_ABORTED;
         }
-        if (received < manifest.sizeBytes)
+        if (otherChip)
+            _log.line(NIVALO_LOG_WARNING, "OTA: image rejected: it is not an image for this chip (%s)", CONFIG_IDF_TARGET);
+        else if (received < manifest.sizeBytes)
             _log.line(NIVALO_LOG_WARNING, "OTA: download interrupted at %lu%%",
                       (unsigned long)(((uint64_t)received * 100U) / manifest.sizeBytes));
         else
@@ -312,7 +340,37 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         _log.line(NIVALO_LOG_WARNING, "OTA: image validation failed");
         return NIVALO_DOWNLOAD_REJECTED;
     }
+    // Its descriptor extension decides the rest (NivaloUpdateCheck.h): an invalid one refuses it, a
+    // chip-target recipe's image installs only on this chip and on the layout it was built for, measured
+    // at boot, and any other image is a legacy (board-pack) update.
+    char profile[33] = {0};
+    bool portable = false;
+    const char *chip = nivaloRunningChipTarget();
+    switch (nivaloCheckUpdate(scanner, chip, _layout, nivaloAppPartition(esp_ota_get_running_partition()),
+                              nivaloAppPartition(target), profile, portable))
+    {
+    case NIVALO_UPDATE_ALLOWED:
+        break;
+    case NIVALO_UPDATE_INVALID_EXTENSION:
+        _log.line(NIVALO_LOG_WARNING, "OTA: image rejected: its image descriptor's extension is invalid, cut off or of "
+                                      "a version this SDK doesn't know");
+        return NIVALO_DOWNLOAD_REJECTED;
+    case NIVALO_UPDATE_OTHER_CHIP:
+        _log.line(NIVALO_LOG_WARNING, "OTA: image rejected: it was built for %s, not this %s", profile,
+                  chip != NULL ? chip : "chip");
+        return NIVALO_DOWNLOAD_REJECTED;
+    case NIVALO_UPDATE_OUTSIDE_LAYOUT:
+        if (portable)
+            _log.line(NIVALO_LOG_WARNING, "OTA: image rejected: it is built for the %s layout, which this board's flash "
+                                          "wasn't measured to have; install it over USB",
+                      nivaloPortableLayout()->id);
+        else
+            _log.line(NIVALO_LOG_WARNING, "OTA: image rejected: the update slot is not the other slot of this board's "
+                                          "layout");
+        return NIVALO_DOWNLOAD_REJECTED;
+    }
     _otaTarget = target;
+    _otaTargetPortable = portable;
     _log.line(NIVALO_LOG_INFO, "OTA: image downloaded and verified");
     return NIVALO_DOWNLOAD_VERIFIED;
 }
@@ -330,6 +388,14 @@ NivaloActivationOutcome NivaloDevice::Platform::activateImage()
     _device._otaTarget = NULL;
     if (target == NULL)
     {
+        return NIVALO_ACTIVATION_REJECTED;
+    }
+    // Checked again right before it is selected: the slot is still the layout's other one, and a
+    // chip-target recipe's image still has its layout.
+    if (!nivaloLayoutAllowsUpdate(_device._layout, _device._otaTargetPortable,
+                                  nivaloAppPartition(esp_ota_get_running_partition()), nivaloAppPartition(target)))
+    {
+        _device._log.line(NIVALO_LOG_WARNING, "OTA: the update slot is not the other slot of this board's layout; keeping the current firmware");
         return NIVALO_ACTIVATION_REJECTED;
     }
     const esp_err_t result = esp_ota_set_boot_partition(target);
