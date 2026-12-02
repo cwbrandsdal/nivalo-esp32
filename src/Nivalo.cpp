@@ -14,6 +14,7 @@
 
 #include "Nivalo.h"
 
+#include <driver/gpio.h>
 #include <esp_task_wdt.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
@@ -25,6 +26,7 @@
 #include "NivaloBuildProfile.h"
 #include "NivaloHandoff.h"
 #include "NivaloReporter.h"
+#include "NivaloSerialPorts.h"
 #include "NivaloServicePolicy.h"
 #include "NivaloSketchFunctions.h"
 #include "NivaloSystemClock.h"
@@ -50,8 +52,6 @@ const UBaseType_t ServicePriority = 1U;
 // every task it watches. Generous, so only a hang resets the board: a whole claim (its exchange
 // bounded at 40 s, then the broker probe, about 35 s) or an MQTT connect (about 45 s) fits within it.
 const uint16_t ServiceWatchdogSeconds = 120U;
-// The CLI's rate.
-const unsigned long SerialBaud = 115200UL;
 
 // The sketch's reporting (NivaloReporter.h): its helpers run on the sketch's task, deliver() on the
 // service's. Made only when reporting is used: by begin() when variables are registered, otherwise
@@ -144,6 +144,10 @@ NivaloSdkRegistry *staged = NULL;
 bool registrationRefused = false;
 // Nivalo.onOta(): read and written on the sketch's task only (Nivalo.loop() runs it).
 NivaloOtaCallback otaCallback = nullptr;
+// Nivalo.setupButton(): written on the sketch's task before begin(), read by the service task it
+// then starts. SetupButtonFromProfile: never called, the board profile decides.
+const int SetupButtonFromProfile = -2;
+int setupButtonPin = SetupButtonFromProfile;
 char refusedName[48] = {0};
 
 bool Service::adopt(const NivaloSdkRegistry *registered)
@@ -195,6 +199,9 @@ void Service::onHandlerTimer(void *argument)
     // if the port takes it whole now, and gets a moment to leave.
     const size_t length = sizeof(Line) - 1U;
     if (Serial.availableForWrite() >= (int)length) (void)Serial.write(reinterpret_cast<const uint8_t *>(Line), length);
+    Print *uart0 = nivaloSerialUart0();
+    if (uart0 != NULL && uart0->availableForWrite() >= (int)length)
+        (void)uart0->write(reinterpret_cast<const uint8_t *>(Line), length);
     vTaskDelay(pdMS_TO_TICKS(50));
     esp_restart();
 }
@@ -231,6 +238,8 @@ void Service::run()
     watch();
     NivaloProvisioningConfig config;
     nivaloApplyBuildProfile(config);
+    // Nivalo.setupButton(), when the sketch called it, over the board profile's.
+    if (setupButtonPin != SetupButtonFromProfile) config.setupButtonPin = setupButtonPin;
     _provisioning.setIdentityGate(&Service::identityMayChange, this);
     // A refusal (credentials need encrypted NVS, an unreadable record) is on the console. The loop
     // still answers the CLI over USB, so the board can be identified.
@@ -316,7 +325,7 @@ void Service::restartAfter(uint32_t ms)
         _log.service();
         vTaskDelay(pdMS_TO_TICKS(4));
     }
-    Serial.flush();
+    nivaloFlushStockSerial();
     ESP.restart();
 }
 
@@ -462,7 +471,8 @@ bool NivaloClass::begin()
     if (service != NULL) return true;
     if (!serialStarted)
     {
-        Serial.begin(SerialBaud);
+        // Serial and, with USB CDC on boot, UART0: neither waits for a USB host.
+        nivaloBeginStockSerial();
         serialStarted = true;
     }
     // The application's catalog is never published without a function the sketch registered.
@@ -587,6 +597,13 @@ bool NivaloClass::logToConsole(const char *text, const char *severity)
 {
     NivaloReporter *current = reporterInUse();
     return current != NULL && current->logToConsole(text, severity, sketchSession());
+}
+
+bool NivaloClass::setupButton(int pin)
+{
+    if (service != NULL || pin < -1 || (pin >= 0 && !GPIO_IS_VALID_GPIO(pin))) return false;
+    setupButtonPin = pin;
+    return true;
 }
 
 bool NivaloClass::onOta(NivaloOtaCallback callback)

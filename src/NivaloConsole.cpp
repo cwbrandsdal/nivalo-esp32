@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "NivaloOtaPolicy.h"
+#include "NivaloSerialPorts.h"
 
 namespace
 {
@@ -16,6 +17,20 @@ struct SerialPort
 
 NivaloLineQueue<Print> queue;
 SerialPort serialPortWriter;
+
+#if NIVALO_SERIAL_NATIVE_USB
+// With USB CDC on boot Serial is the chip's USB, and UART0 (Serial0) gets every line meant for
+// Serial as well, through a queue of its own: a USB host that doesn't read never holds up UART0's
+// lines, nor the other way round. Each port is silenced on its own when a CLI request starts there.
+struct UartPort
+{
+    int availableForWrite() { return Serial0.availableForWrite(); }
+    size_t write(const uint8_t *bytes, size_t length) { return Serial0.write(bytes, length); }
+};
+
+NivaloLineQueue<Print> uartQueue;
+UartPort uartPortWriter;
+#endif
 
 // FNV-1a of the last queued line: the same line straight after it is not queued again, so a step
 // that is retried and fails the same way prints once.
@@ -44,14 +59,40 @@ void formatInto(char *output, size_t capacity, const char *format, ...)
     va_end(arguments);
 }
 
-void drain(bool synchronous) { queue.drain(synchronous, serialPortWriter, serialPort()); }
+void drain(bool synchronous)
+{
+    queue.drain(synchronous, serialPortWriter, serialPort());
+#if NIVALO_SERIAL_NATIVE_USB
+    uartQueue.drain(synchronous, uartPortWriter, nivaloSerialUart0());
+#endif
+}
+
+// Advances whenever either queue dropped lines: every console then queues its banner and phase again.
+uint32_t queueGeneration()
+{
+#if NIVALO_SERIAL_NATIVE_USB
+    return queue.generation() + uartQueue.generation();
+#else
+    return queue.generation();
+#endif
+}
 } // namespace
 
-void nivaloConsoleCliStarted(Print *port) { queue.cliStarted(port); }
+void nivaloConsoleCliStarted(Print *port)
+{
+#if NIVALO_SERIAL_NATIVE_USB
+    if (port != NULL && port == nivaloSerialUart0())
+    {
+        uartQueue.cliStarted(port);
+        return;
+    }
+#endif
+    queue.cliStarted(port);
+}
 void NivaloConsole::configure(const NivaloLogConfig &config)
 {
     _config = config;
-    _replayed = queue.generation();
+    _replayed = queueGeneration();
 }
 
 bool NivaloConsole::enabled(NivaloLogLevel level) const
@@ -142,9 +183,9 @@ void NivaloConsole::banner(const NivaloBannerInfo &info)
 // console off nothing is ever queued, and these touch no port.
 void NivaloConsole::service()
 {
-    if (_config.level != NIVALO_LOG_OFF && _replayed != queue.generation())
+    if (_config.level != NIVALO_LOG_OFF && _replayed != queueGeneration())
     {
-        _replayed = queue.generation();
+        _replayed = queueGeneration();
         replay();
     }
     drain(true);
@@ -175,4 +216,8 @@ void NivaloConsole::enqueue(NivaloLogLevel level, const char *text, bool repeat)
     lastLineHash = hash;
     queue.push(_config.sink != NULL ? NULL : (_config.output != NULL ? _config.output : serialPort()), _config.sink,
                _config.sinkContext, level, text);
+#if NIVALO_SERIAL_NATIVE_USB
+    // A line for Serial goes to UART0 too.
+    if (_config.sink == NULL && _config.output == NULL) uartQueue.push(nivaloSerialUart0(), NULL, NULL, level, text);
+#endif
 }

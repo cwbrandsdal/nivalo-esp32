@@ -263,6 +263,26 @@ target_compile_features(nivalo_cli_reply_tests PRIVATE cxx_std_11)
 nivalo_warnings(nivalo_cli_reply_tests)
 add_test(NAME nivalo_cli_reply_tests COMMAND nivalo_cli_reply_tests)
 
+# The setup protocol on two streams (UART0 and the chip's USB): partial frames that interleave, replies
+# routed to the stream and request that started them, one mutation at a time, a stream unplugged
+# during a held mutation.
+add_executable(nivalo_cli_session_tests
+    test_cli_session.cpp
+    ../../src/NivaloCliFrame.cpp
+    ../../src/NivaloCliProvisioningPolicy.cpp
+)
+target_include_directories(nivalo_cli_session_tests PRIVATE ../../src "${NIVALO_HOST_INCLUDE}")
+target_compile_features(nivalo_cli_session_tests PRIVATE cxx_std_11)
+nivalo_warnings(nivalo_cli_session_tests)
+add_test(NAME nivalo_cli_session_tests COMMAND nivalo_cli_session_tests)
+
+# The setup button: off touches no pin; on, a stable release arms it and a debounced 3 s hold opens setup.
+add_executable(nivalo_setup_button_tests test_setup_button.cpp)
+target_include_directories(nivalo_setup_button_tests PRIVATE ../../src)
+target_compile_features(nivalo_setup_button_tests PRIVATE cxx_std_11)
+nivalo_warnings(nivalo_setup_button_tests)
+add_test(NAME nivalo_setup_button_tests COMMAND nivalo_setup_button_tests)
+
 # The build profile (NivaloBuildConfig.h): the text and UUIDs it accepts at compile time are the ones
 # the device accepts at runtime.
 add_executable(nivalo_build_config_tests test_build_config.cpp)
