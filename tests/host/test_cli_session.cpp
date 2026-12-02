@@ -437,48 +437,127 @@ void stalledStreamNeverHoldsUpTheOther()
     require(restart.session.clock().now == until && !restart.session.idle(), "drain() didn't stop at its deadline");
 }
 
-// The longest valid request (a provision with every field at its limit, every character escaped the
-// longest way JSON allows), sent in one burst as the CLI and the console send it, into a stream that
-// buffers ReceiveBufferBytes: it fits the frame limit and arrives whole. With HWCDC's default
-// 256-byte queue it doesn't.
-std::string longestProvision()
+// A provision as the platform CLI writes it (System.Text.Json: "<", ">", "&", "'" and non-ASCII as
+// six-byte \uXXXX escapes), every field at the SDK's limit. escapeAll: every character of every field
+// is one the CLI escapes; otherwise only the user's Wi-Fi fields are, and the MQTT values are what
+// the backend issues (plain ASCII identifiers and a base64url password).
+std::string cliProvision(bool escapeAll)
 {
-    // Each "😀" is one 4-byte character, escaped: 12 bytes, three times its UTF-8 bytes.
-    const auto escaped = [](size_t utf8Bytes) {
+    const auto escaped = [](size_t bytes) {
         std::string text;
-        for (size_t index = 0U; index < utf8Bytes / 4U; ++index) text += "\\ud83d\\ude00";
-        return text + std::string(utf8Bytes % 4U, 'a');
+        for (size_t index = 0U; index < bytes; ++index) text += "\\u003C";
+        return text;
     };
+    const auto field = [&](size_t bytes, bool escape) { return escape ? escaped(bytes) : std::string(bytes, 'a'); };
     std::string host;
     while (host.size() + 64U <= 253U) host += std::string(63U, 'h') + ".";
     host += std::string(253U - host.size(), 'h');
     return std::string("{\"schema\":\"") + NivaloCliProvisionSchema + "\",\"requestId\":\"" + requestId('f') +
            "\",\"wifi\":{\"ssid\":\"" + escaped(32U) + "\",\"password\":\"" + escaped(63U) +
            "\"},\"mqtt\":{\"deviceId\":\"ffffffff-ffff-4fff-bfff-ffffffffffff\",\"host\":\"" + host +
-           "\",\"port\":8884,\"useTls\":true,\"clientId\":\"" + escaped(128U) + "\",\"username\":\"" + escaped(128U) +
-           "\",\"password\":\"" + escaped(512U) + "\"}}\n";
+           "\",\"port\":8884,\"useTls\":true,\"clientId\":\"" + field(128U, escapeAll) + "\",\"username\":\"" +
+           field(128U, escapeAll) + "\",\"password\":\"" + field(512U, escapeAll) + "\"}}\n";
 }
 
-void wholeRequestInOneBurst()
+// The frame limit holds every request built from backend-issued credentials, whatever the user's Wi-Fi
+// name and password: it arrives whole in one burst into a stream that buffers ReceiveBufferBytes (as
+// the SDK sizes its ports; USB Serial/JTAG drops what doesn't fit, TinyUSB CDC after ten ticks without
+// room), and is lost into a 256-byte one. A request over the limit (every MQTT value escaped too) is
+// refused with ok:false and counted, never handed to a handler.
+void requestsAndTheFrameLimit()
 {
-    const std::string provision = longestProvision();
-    require(provision.size() - 1U <= NivaloCliProvisioningPolicy::MaximumLineLength,
-            "the longest valid request is " + std::to_string(provision.size() - 1U) + " bytes, over the frame limit");
-    std::cout << "longest valid request: " << provision.size() - 1U << " bytes of " << NivaloCliProvisioningPolicy::MaximumLineLength
-              << "\n";
+    const std::string fits = cliProvision(false);
+    const std::string over = cliProvision(true);
+    require(fits.size() - 1U <= NivaloCliProvisioningPolicy::MaximumLineLength && over.size() - 1U > NivaloCliProvisioningPolicy::MaximumLineLength,
+            "test setup: request sizes " + std::to_string(fits.size()) + " and " + std::to_string(over.size()));
+    std::cout << "provision with backend-issued credentials: " << fits.size() - 1U << " bytes; everything escaped: "
+              << over.size() - 1U << " bytes; limit " << NivaloCliProvisioningPolicy::MaximumLineLength << "\n";
     for (size_t capacity : {NivaloCliProvisioningPolicy::ReceiveBufferBytes, (size_t)256U})
     {
         Bench bench;
         bench.usb.receiveCapacity = capacity;
-        bench.usb.send(provision);
+        bench.usb.send(fits);
         for (int pass = 0; pass < 20; ++pass) bench.poll();
         const bool whole = bench.handler.mutations.size() == 1U && bench.usb.lost == 0U;
         require(whole == (capacity == NivaloCliProvisioningPolicy::ReceiveBufferBytes),
                 "a whole request in one burst into a " + std::to_string(capacity) + "-byte receive buffer: " +
                     (whole ? "arrived" : "was lost"));
     }
+    Bench bench;
+    bench.usb.receiveCapacity = SIZE_MAX;
+    bench.usb.send(over);
+    for (int pass = 0; pass < 40; ++pass) bench.poll();
+    require(bench.handler.mutations.empty() && bench.session.takeOversizedRequests() == 1U,
+            "a request over the frame limit reached its handler or wasn't counted");
+    require(exactly(replies(bench.usb.wire, "oversized"), {expect(NivaloCliProvisionSchema, 'f', false)}),
+            "a request over the frame limit wasn't refused on its stream: " + bench.usb.wire);
 }
 
+// Each queued reply keeps its own deadline: a reply the stalled host never took isn't written after its
+// deadline, and a later reply neither extends it nor waits for it. A stream that queues what it is given
+// is told each frame's deadline before the frame's bytes.
+std::vector<uint32_t> hintedDeadlines;
+void recordDeadline(FakePort *, uint32_t deadline) { hintedDeadlines.push_back(deadline); }
+
+void eachReplyKeepsItsDeadline()
+{
+    FakePort usb;
+    usb.room = 0U;
+    std::vector<char> buffer(MaximumLength + 1U);
+    Session session;
+    require(session.add(&usb, buffer.data(), true, recordDeadline), "test setup");
+    Handler handler(session);
+    const uint32_t first = session.clock().now;
+    usb.send(request(NivaloCliIdentifySchema, '1'));
+    session.poll(handler);
+    session.clock().now += 200U;
+    usb.send(request(NivaloCliIdentifySchema, '2'));
+    session.poll(handler);
+    // The first reply's deadline passes; the second's hasn't. The host reads again.
+    session.clock().now = first + Session::WriteDeadlineMs;
+    usb.hostReads();
+    session.poll(handler);
+    require(exactly(replies(usb.wire, "deadlines"), {expect(NivaloCliIdentifySchema, '2', true)}),
+            "a reply was written after its deadline, or the next one waited for it: " + usb.wire);
+    require(session.takeCutReplies() == 1U && session.idle(), "the expired reply wasn't counted as cut");
+    require(!hintedDeadlines.empty() && hintedDeadlines.back() == first + 200U + Session::WriteDeadlineMs,
+            "the stream wasn't told the frame's own deadline");
+}
+
+// identify's device hint (a USB provision would be admitted for that device) is withheld while the gate
+// is held: during the setup page's Wi-Fi change and during a held provision. Idle, it is there.
+void identifyHintFollowsTheGate()
+{
+    const char *const journal = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+    const auto identify = [&](Session &session) {
+        // The document keeps pointers to the strings it is given: this one outlives the serialisation.
+        const std::string id = requestId('1');
+        StaticJsonDocument<384> reply;
+        nivaloCliReplyHead(reply.to<JsonObject>(), NivaloCliIdentifySchema, id.c_str(), true);
+        NivaloCliIdentity identity = {"FF:FF:FF:FF:FF:FF", "esp32-ffffffffffff", "production", "ok", NULL,
+                                      session.provisionableDeviceId(journal)};
+        nivaloCliIdentityMembers(reply.as<JsonObject>(), identity);
+        std::string text;
+        serializeJson(reply, text);
+        return text;
+    };
+    Bench idle;
+    const std::string idleReply = identify(idle.session);
+    require(idleReply.find("\"device\":\"7c9e6679\"") != std::string::npos, "an idle board didn't advertise its device");
+    Bench wifi;
+    require(wifi.session.hold(Session::NoStream, NULL, HELD_WIFI), "test setup");
+    Bench provision;
+    provision.usb.send(request(NivaloCliProvisionSchema, '2'));
+    provision.poll();
+    require(provision.session.heldKind() == HELD_PROVISION, "test setup: the provision isn't held");
+    for (Session *busy : {&wifi.session, &provision.session})
+    {
+        const std::string reply = identify(*busy);
+        require(reply.find("\"device\"") == std::string::npos, "a busy board advertised its device: " + reply);
+    }
+    wifi.session.release();
+    require(identify(wifi.session) == idleReply, "the idle reply changed once the gate was released");
+}
 // A second begin() starts from nothing: no old stream, hold, queued reply or partial frame is kept.
 void resetForgetsEverything()
 {
@@ -507,7 +586,9 @@ int main()
     setupPageAndUsbShareTheGate();
     heldProvisionAndUnplug();
     stalledStreamNeverHoldsUpTheOther();
-    wholeRequestInOneBurst();
+    requestsAndTheFrameLimit();
+    eachReplyKeepsItsDeadline();
+    identifyHintFollowsTheGate();
     resetForgetsEverything();
     std::cout << "CLI session: two streams, one change at a time with the setup page, every reply on the stream and "
                  "with the request ID that started it, nothing waits for a host\n";

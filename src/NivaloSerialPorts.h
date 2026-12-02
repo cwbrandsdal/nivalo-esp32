@@ -12,15 +12,15 @@
 // With CDC on boot the SDK serves both: the chip's own USB, for boards whose USB connector is wired
 // to it, and UART0, for a USB-to-UART bridge or a 3.3 V adapter. Without it, Serial (UART0) only.
 //
-// - USB Serial/JTAG drops what doesn't fit its receive queue (256 bytes by default), so the SDK sizes
-//   it for a whole request (NivaloCliProvisioningPolicy::ReceiveBufferBytes) before setup(), while it
-//   can still be resized; the starter API sizes UART0's the same way before it starts it.
+// - Receive buffers hold a whole request (NivaloCliProvisioningPolicy::ReceiveBufferBytes):
+//   nivaloBeginStockSerial() sizes each stock port it starts, before it starts it. USB Serial/JTAG
+//   drops what doesn't fit its receive queue (256 bytes by default), and TinyUSB CDC drops the rest
+//   of a USB packet after ten ticks without room.
 // - TinyUSB CDC writes nothing while the host holds DTR low (USBCDC::write() and availableForWrite()
 //   return 0), and the CLI and the console's installer keep DTR low: on boards with an auto-reset
 //   circuit, and on the chip's own USB, DTR and RTS reset the chip or select download mode. So the
-//   SDK writes to it through TinyUSB directly while a host has the device configured (mounted), DTR
-//   or not, through a 512-byte queue that feeds the 64-byte FIFO as the host reads (nivaloSerialPrimary()).
-//   It is used from the SDK's service task only.
+//   SDK writes to it through TinyUSB directly while the bus is ready, DTR or not, through
+//   NivaloUsbTxQueue (nivaloSerialPrimary()). It is used from the SDK's service task only.
 
 #include <Arduino.h>
 
@@ -51,9 +51,14 @@ size_t nivaloStockSerialStreams(Stream *streams[2]);
 // The SDK's own stream for stream when it is one of them (Serial, Serial0, or the TinyUSB writer),
 // else NULL: a stream of the sketch's.
 Stream *nivaloStockStreamFor(Stream *stream);
-// The starter API: sizes UART0's receive buffer and starts every stock stream; never waits for a USB
-// host. With TinyUSB the core has started Serial before setup(), and this changes nothing there.
-void nivaloBeginStockSerial();
+// Starts every stock stream, each with a receive buffer for a whole request; never waits for a USB
+// host. The starter API calls it; a sketch that uses NivaloProvisioning directly calls it instead of
+// Serial.begin(). False when a buffer kept its default size: the port was started before (by the
+// sketch, or TinyUSB by the core with bytes already waiting), or the memory wasn't there.
+bool nivaloBeginStockSerial();
+// The absolute deadline of the bytes the SDK writes to stream next (NivaloCliSession.h): kept by the
+// S2's TinyUSB writer, which queues them; nothing on another stream.
+void nivaloSerialWriteDeadline(Stream *stream, uint32_t deadlineMs);
 // Each service pass: on TinyUSB, moves what the SDK queued into the CDC FIFO as the host reads it.
 void nivaloServiceStockSerial();
 // Before a restart: lets what the SDK wrote to its streams leave for at most ms. Never flush(),

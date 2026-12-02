@@ -224,8 +224,10 @@ void NivaloConsole::enqueue(NivaloLogLevel level, const char *text, bool repeat)
         return;
     }
     lastLineHash = hash;
-    queue.push(_config.sink != NULL ? NULL : (_config.output != NULL ? _config.output : serialPort()), _config.sink,
-               _config.sinkContext, level, text);
+    // Serial, named or by default, is the SDK's writer for it (on the S2 the TinyUSB one), so its lines are
+    // written, drained and muted as the CLI's replies are.
+    Print *output = _config.output == NULL || _config.output == static_cast<Print *>(&Serial) ? serialPort() : _config.output;
+    queue.push(_config.sink != NULL ? NULL : output, _config.sink, _config.sinkContext, level, text);
 #if NIVALO_SERIAL_NATIVE_USB
     // A line for Serial goes to UART0 too, when the SDK owns it.
     if (uartMirror && _config.sink == NULL && _config.output == NULL)

@@ -18,10 +18,14 @@
 //   Every stream, the holder's included, goes on being read.
 // - A held mutation's reply goes to the stream and request ID that started it.
 // - Replies are NivaloCliReplyWriter frames. On the SDK's own streams a frame is queued and written
-//   in pieces the stream has room for, a little on every poll(), and dropped once WriteDeadlineMs
-//   have passed: nothing here ever waits for a host, so a stalled USB host never holds up UART0,
-//   Wi-Fi or the sketch. A stream the sketch passes in (NivaloProvisioningConfig::cliSerial) that
-//   is none of the SDK's is written as before, in one write.
+//   in pieces the stream has room for, a little on every poll(). Each frame has its own absolute
+//   deadline, WriteDeadlineMs after it was queued: nothing of it is written after that, and a frame
+//   queued later never extends it. A stream that queues what it is given (the S2's TinyUSB writer)
+//   gets the deadline with each write (add()'s deadlineHint). Nothing here ever waits for a host,
+//   so a stalled USB host never holds up UART0, Wi-Fi or the sketch. A stream the sketch passes in
+//   (NivaloProvisioningConfig::cliSerial) that is none of the SDK's is written as before, in one write.
+// - A request longer than the frame limit is refused {"ok":false} when its schema and request ID are
+//   among its first bytes, and counted (takeOversizedRequests()), never handed to a handler.
 //
 // Port: int available(), int read(), int availableForWrite(), size_t write(const uint8_t *, size_t).
 // Clock: uint32_t nowMs() and void wait() (lets other tasks run for a tick; only drain() calls it).
@@ -77,8 +81,10 @@ public:
     // dropped. 256 bytes leave a UART at 115200 baud in 22 ms; USB takes them at once while the host
     // reads.
     static const uint32_t WriteDeadlineMs = 250U;
-    // Queued reply bytes per stream: two whole frames.
-    static const size_t TxCapacity = 2U * NivaloCliReplyWriter::Capacity;
+    // Queued replies per stream.
+    static const size_t TxFrames = 2U;
+    // Told the absolute deadline of the bytes it is about to be given (a stream that queues them).
+    typedef void (*DeadlineHint)(Port *port, uint32_t deadlineMs);
     // The request a handler is given is parsed into a document of this size.
     static const size_t RequestDocumentBytes = 4096U;
     // hold()'s stream for a change that no stream started (the setup page, a claim resumed at boot).
@@ -96,7 +102,7 @@ public:
     // streams, whose replies are queued and written as it takes them; false for a stream of the
     // sketch's, written in one write. False when there is no room, an argument is NULL, or the
     // stream or the buffer is already added.
-    bool add(Port *port, char *buffer, bool bounded)
+    bool add(Port *port, char *buffer, bool bounded, DeadlineHint deadlineHint = NULL)
     {
         if (port == NULL || buffer == NULL || _count == Capacity) return false;
         for (size_t index = 0U; index < _count; ++index)
@@ -105,7 +111,8 @@ public:
         added.port = port;
         added.buffer = buffer;
         added.bounded = bounded;
-        added.txLength = added.txSent = 0U;
+        added.deadlineHint = deadlineHint;
+        added.queued = 0U;
         _frames[_count].reset(buffer);
         ++_count;
         return true;
@@ -153,7 +160,7 @@ public:
     bool idle() const
     {
         for (size_t index = 0U; index < _count; ++index)
-            if (_streams[index].txSent < _streams[index].txLength) return false;
+            if (_streams[index].queued > 0U) return false;
         return true;
     }
     // Before a restart: pumps until nothing is queued or untilMs (an absolute nowMs() time) passes.
@@ -168,6 +175,16 @@ public:
         _cut = 0U;
         return cut;
     }
+    // Requests over the frame limit since the last call (for one console line).
+    uint32_t takeOversizedRequests()
+    {
+        const uint32_t oversized = _oversized;
+        _oversized = 0U;
+        return oversized;
+    }
+    // The identify reply's device ID hint: a USB provision would be admitted only while nothing else
+    // holds the gate, so a busy session advertises none (journalDeviceId otherwise).
+    const char *provisionableDeviceId(const char *journalDeviceId) const { return busy() ? NULL : journalDeviceId; }
 
     // A reply on stream, as one NivaloCliReplyWriter frame: queued on the SDK's streams (true when it
     // fits a frame), written at once on the sketch's (true when the stream took all of it).
@@ -176,20 +193,15 @@ public:
         if (stream >= _count) return false;
         Stream_ &target = _streams[stream];
         if (!target.bounded) return NivaloCliReplyWriter::write(*target.port, response);
-        FrameSink frame;
-        if (!NivaloCliReplyWriter::write(frame, response)) return false;
-        // Two frames fit; a third replaces what is still queued, which then counts as cut (the new
-        // frame's leading "\n" ends whatever of it the host got).
-        if (target.txLength - target.txSent + frame.length > TxCapacity) dropTx(target, true);
-        if (target.txSent > 0U)
-        {
-            memmove(target.tx, target.tx + target.txSent, target.txLength - target.txSent);
-            target.txLength -= target.txSent;
-            target.txSent = 0U;
-        }
-        memcpy(target.tx + target.txLength, frame.bytes, frame.length);
-        target.txLength += frame.length;
-        target.txDeadline = _clock.nowMs() + WriteDeadlineMs;
+        // Two frames queue; a third makes room by dropping the oldest, which then counts as cut (the
+        // new frame's leading "\n" ends whatever of it the host got).
+        if (target.queued == TxFrames) dropHead(target);
+        TxFrame &slot = target.tx[(target.head + target.queued) % TxFrames];
+        slot.length = 0U;
+        if (!NivaloCliReplyWriter::write(slot, response)) return false;
+        slot.sent = 0U;
+        slot.deadline = _clock.nowMs() + WriteDeadlineMs;
+        ++target.queued;
         pumpStream(target);
         return true;
     }
@@ -245,22 +257,13 @@ public:
     void closeMutations() { _closed = true; }
 
 private:
-    struct Stream_
-    {
-        Port *port = NULL;
-        char *buffer = NULL;
-        bool bounded = false;
-        uint8_t tx[TxCapacity];
-        size_t txLength = 0U;
-        size_t txSent = 0U;
-        uint32_t txDeadline = 0U;
-    };
-
-    // Takes one frame whole, as NivaloCliReplyWriter writes it.
-    struct FrameSink
+    // One queued frame, as NivaloCliReplyWriter writes it, with its own deadline.
+    struct TxFrame
     {
         uint8_t bytes[NivaloCliReplyWriter::Capacity];
         size_t length = 0U;
+        size_t sent = 0U;
+        uint32_t deadline = 0U;
         size_t write(const uint8_t *data, size_t size)
         {
             if (size > sizeof(bytes) - length) return 0U;
@@ -270,30 +273,59 @@ private:
         }
     };
 
-    void dropTx(Stream_ &stream, bool counted = false)
+    struct Stream_
     {
-        if (counted && stream.txSent < stream.txLength) ++_cut;
-        volatile uint8_t *wipe = stream.tx;
-        for (size_t index = 0U; index < stream.txLength; ++index) wipe[index] = 0U;
-        stream.txLength = stream.txSent = 0U;
+        Port *port = NULL;
+        char *buffer = NULL;
+        bool bounded = false;
+        DeadlineHint deadlineHint = NULL;
+        TxFrame tx[TxFrames];
+        size_t head = 0U;
+        size_t queued = 0U;
+    };
+
+    // The oldest queued frame goes, wiped; counted as cut unless all of it was sent.
+    void dropHead(Stream_ &stream)
+    {
+        TxFrame &frame = stream.tx[stream.head];
+        if (frame.sent < frame.length) ++_cut;
+        volatile uint8_t *wipe = frame.bytes;
+        for (size_t index = 0U; index < frame.length; ++index) wipe[index] = 0U;
+        frame.length = frame.sent = 0U;
+        stream.head = (stream.head + 1U) % TxFrames;
+        --stream.queued;
+    }
+    void dropTx(Stream_ &stream)
+    {
+        while (stream.queued > 0U) dropHead(stream);
+        stream.head = 0U;
     }
 
+    // Writes what the stream takes of its frames, oldest first. A frame past its deadline is dropped
+    // before anything more of it is written.
     void pumpStream(Stream_ &stream)
     {
-        while (stream.txSent < stream.txLength)
+        while (stream.queued > 0U)
         {
+            TxFrame &frame = stream.tx[stream.head];
+            if ((int32_t)(_clock.nowMs() - frame.deadline) >= 0)
+            {
+                dropHead(stream);
+                continue;
+            }
             const int room = stream.port->availableForWrite();
-            const size_t left = stream.txLength - stream.txSent;
+            const size_t left = frame.length - frame.sent;
             const size_t piece = room <= 0 ? 0U : ((size_t)room < left ? (size_t)room : left);
-            size_t taken = piece == 0U ? 0U : stream.port->write(stream.tx + stream.txSent, piece);
+            if (piece == 0U) break;
+            if (stream.deadlineHint != NULL) stream.deadlineHint(stream.port, frame.deadline);
+            size_t taken = stream.port->write(frame.bytes + frame.sent, piece);
             if (taken > piece) taken = piece;
-            stream.txSent += taken;
-            if (taken == 0U) break;
+            frame.sent += taken;
+            if (frame.sent == frame.length)
+                dropHead(stream);
+            else if (taken == 0U)
+                break;
         }
-        if (stream.txSent >= stream.txLength)
-            dropTx(stream);
-        else if ((int32_t)(_clock.nowMs() - stream.txDeadline) >= 0)
-            dropTx(stream, true);
     }
 
     template <typename Handler>
@@ -317,8 +349,44 @@ private:
                 frame.reset(source.buffer);
             }
             else if (result == NIVALO_CLI_FRAME_DROPPED)
+            {
+                if (frame.overflowed()) refuseOversized(stream, source.buffer, frame.length());
                 frame.reset(source.buffer);
+            }
         }
+    }
+
+    // A request over the frame limit: refused on its stream when its schema and request ID are among
+    // the bytes kept (as both clients write them first), never handed to a handler.
+    void refuseOversized(size_t stream, const char *kept, size_t length)
+    {
+        ++_oversized;
+        char schema[40] = {0};
+        char requestId[33] = {0};
+        if (!member(kept, length, "\"schema\":\"", schema, sizeof(schema)) ||
+            !member(kept, length, "\"requestId\":\"", requestId, sizeof(requestId)) ||
+            !NivaloCliProvisioningPolicy::isRequestId(requestId, strlen(requestId)))
+            return;
+        const char *reply = nivaloCliReplySchema(schema);
+        if (reply != NULL) (void)replyHead(stream, reply, requestId, false);
+    }
+    // The plain string value after key in text, at most capacity - 1 characters, without escapes.
+    static bool member(const char *text, size_t length, const char *key, char *value, size_t capacity)
+    {
+        const size_t keyLength = strlen(key);
+        for (size_t at = 0U; at + keyLength <= length; ++at)
+        {
+            if (memcmp(text + at, key, keyLength) != 0) continue;
+            size_t index = 0U;
+            for (size_t from = at + keyLength; from < length && text[from] != '"'; ++from)
+            {
+                if (text[from] == '\\' || index + 1U >= capacity) return false;
+                value[index++] = text[from];
+            }
+            value[index] = '\0';
+            return index > 0U;
+        }
+        return false;
     }
 
     template <typename Handler>
@@ -359,6 +427,7 @@ private:
     size_t _holder = NoStream;
     int _heldKind = 0;
     uint32_t _cut = 0U;
+    uint32_t _oversized = 0U;
     // 32 hex digits (isRequestId()) and a NUL.
     char _heldRequestId[33] = {0};
 };

@@ -276,6 +276,13 @@ target_compile_features(nivalo_cli_session_tests PRIVATE cxx_std_11)
 nivalo_warnings(nivalo_cli_session_tests)
 add_test(NAME nivalo_cli_session_tests COMMAND nivalo_cli_session_tests)
 
+# The S2's TinyUSB CDC as the SDK writes it: ready bus, suspend and resume, deadlines, a new host.
+add_executable(nivalo_usb_tx_queue_tests test_usb_tx_queue.cpp)
+target_include_directories(nivalo_usb_tx_queue_tests PRIVATE ../../src)
+target_compile_features(nivalo_usb_tx_queue_tests PRIVATE cxx_std_11)
+nivalo_warnings(nivalo_usb_tx_queue_tests)
+add_test(NAME nivalo_usb_tx_queue_tests COMMAND nivalo_usb_tx_queue_tests)
+
 # The setup button: off touches no pin; on, a stable release arms it and a debounced 3 s hold opens setup.
 add_executable(nivalo_setup_button_tests test_setup_button.cpp)
 target_include_directories(nivalo_setup_button_tests PRIVATE ../../src)

@@ -115,9 +115,9 @@ public:
     bool variable(const char *name, String &value, const char *unit = nullptr);
 
     /// Before begin: hold this pin (active low) for 3 s, once the board is running, to open the
-    /// setup Wi-Fi. -1 uses no pin; NIVALO_BOOT_BUTTON is the board's BOOT button. Without a call
-    /// the board profile decides (no pin without one). False after begin or for a pin that isn't a
-    /// GPIO, which changes nothing.
+    /// setup Wi-Fi. Without a call the SDK uses no pin at all, also on a board profile with a BOOT
+    /// button: opt in with Nivalo.setupButton(NIVALO_BOOT_BUTTON), the board's BOOT button. -1 uses
+    /// no pin. False after begin or for a pin that isn't a GPIO, which changes nothing.
     bool setupButton(int pin);
     /// Start the service. True means started locally. Setup or connection may still be pending.
     bool begin();

@@ -6,6 +6,7 @@
 #include <WiFi.h>
 #include <NivaloDevice.h>
 #include <NivaloProvisioning.h>
+#include <NivaloSerialPorts.h>
 
 #if NIVALO_BROWSER_FLASH_ARTIFACT
 #include "nivalo_browser_flash_config.h"
@@ -125,7 +126,9 @@ void setup()
 #if NIVALO_BROWSER_FLASH_ARTIFACT
     nivaloRetainBrowserFlashDescriptor();
 #endif
-    Serial.begin(115200);
+    // Serial and, with USB CDC on boot (the S3 staging target), UART0 too, each with a receive buffer for a
+    // whole setup request: provisioning serves both (README, "Setup over USB").
+    if (!nivaloBeginStockSerial()) Serial.println("A serial port keeps its default receive buffer");
 #ifdef NIVALO_SET_LED_PIN
     pinMode(NIVALO_SET_LED_PIN, OUTPUT);
     // Start off, matching ledState: an RGB LED keeps its last colour through a warm reset.

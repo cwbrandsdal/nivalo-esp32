@@ -205,6 +205,15 @@ struct NivaloProvisioningCli
 
 bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
 {
+    // One start per object: a second begin() changes nothing (its streams, timers, held requests and
+    // the claim in progress stay the first one's), and says so.
+    if (_begun)
+    {
+        _log.line(NIVALO_LOG_ERROR, "setup: begin() was called again; nothing was changed (restart the board to "
+                                    "apply another configuration)");
+        return false;
+    }
+    _begun = true;
     // The probe's budget for this start, settled first, before any allocation or early return (#87).
     nivaloGuardRestartsAtBoot(nivaloGuardRestarts, guardReset());
     _config = config;
@@ -227,10 +236,9 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
 #endif
     _store.setConsole(&_log);
     // The setup protocol's streams: the caller's one, or the stock ones (NivaloSerialPorts.h), each
-    // with its own frame buffer. Whatever an earlier begin() set up is wiped first. A stock stream is
-    // written as the SDK writes its own (queued, bounded in time; on TinyUSB also with DTR low) also
-    // when the caller names it; another stream of the sketch's as before (NivaloCliSession.h).
-    _cli.reset();
+    // with its own frame buffer. A stock stream is written as the SDK writes its own (queued, bounded
+    // in time; on TinyUSB also with DTR low) also when the caller names it; another stream of the
+    // sketch's as before (NivaloCliSession.h).
     _cliOwnsStockStreams = false;
     Stream *streams[sizeof(_cliLines) / sizeof(_cliLines[0])] = {NULL, NULL};
     size_t streamCount = 0U;
@@ -249,8 +257,9 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
     {
         if (_cliLines[index] == NULL)
             _cliLines[index] = new (std::nothrow) char[NivaloCliProvisioningPolicy::MaximumLineLength + 1U];
+        const bool stock = nivaloStockStreamFor(streams[index]) != NULL;
         if (_cliLines[index] == NULL ||
-            !_cli.add(streams[index], _cliLines[index], nivaloStockStreamFor(streams[index]) != NULL))
+            !_cli.add(streams[index], _cliLines[index], stock, stock ? nivaloSerialWriteDeadline : NULL))
         {
             _cli.reset();
             setError("CLI serial buffer allocation failed; restart the board");
@@ -712,6 +721,9 @@ void NivaloProvisioning::loop()
                 _claimAttempt = NivaloPendingClaimAttempt();
                 _state = NIVALO_PROVISIONING_READY;
                 _log.line(NIVALO_LOG_INFO, "claim: claimed as device %s", _credentials.deviceId.c_str());
+                // A verified commit and cleanup: info.state knows the board's state again.
+                _claimStateUncertain = false;
+                _stateKnown = true;
                 reportReady();
                 finishCliMutation(true);
             }
@@ -830,6 +842,11 @@ void NivaloProvisioning::handleCliSerial()
     if (cut > 0U)
         _log.line(NIVALO_LOG_WARNING, "USB: %lu repl%s to the CLI cut short (the host is not reading)", (unsigned long)cut,
                   cut == 1U ? "y" : "ies");
+    const uint32_t oversized = _cli.takeOversizedRequests();
+    if (oversized > 0U)
+        _log.line(NIVALO_LOG_WARNING, "USB: a request longer than %u bytes was refused (the longest this firmware takes); "
+                                      "nothing was changed",
+                  (unsigned)NivaloCliProvisioningPolicy::MaximumLineLength);
 }
 
 // A provision request the identity gate holds: every stream is still read meanwhile, and any other
@@ -1192,10 +1209,12 @@ void NivaloProvisioning::sendCliResponse(size_t stream, const char *schema, cons
             // The ID a USB provision would be admitted for: the journal's, which admitCliProvision()
             // compares a request's against, whatever the session (one set aside keeps the journal).
             // None while USB provisioning is off (a developer fixture's build) or a claim is running.
-            const bool provisionable = _cliProvisioningAllowed && !cliClaimPending() &&
-                                       _deviceState.provisionableDeviceId(journalId);
+            // Only while a provision would be admitted now: never while another change holds the gate
+            // (a claim, the setup page's Wi-Fi change, a held provision), which would refuse it after
+            // the CLI had already replaced the device's credential on the platform.
+            const bool provisionable = _cliProvisioningAllowed && _deviceState.provisionableDeviceId(journalId);
             _deviceState.end();
-            identity.deviceId = provisionable ? journalId : NULL;
+            identity.deviceId = provisionable ? _cli.provisionableDeviceId(journalId) : NULL;
             nivaloCliIdentityMembers(response.as<JsonObject>(), identity);
         }
     }
@@ -1461,6 +1480,9 @@ bool NivaloProvisioning::factoryReset()
         return false;
     }
     _log.line(NIVALO_LOG_INFO, "setup: credentials erased");
+    // A verified erase: info.state knows the board's state again.
+    _claimStateUncertain = false;
+    _stateKnown = true;
     // A session begin() set aside is gone with them, so USB identification no longer reports it.
     _storedSession = NivaloSessionEnvironment::USE;
     _claimGuard.erased(true);

@@ -56,16 +56,33 @@ public:
     {
         if (_state == BUTTON_OFF) return false;
         const bool raw = io.pressed(_pin, _activeLow);
+        // A level the previous samples showed for the debounce interval counts, also when this sample
+        // already shows another one (a release seen before a gap in polling ends the hold it interrupts),
+        // and the state follows it before the new sample is taken.
+        if (settle(now)) (void)step(now, _level);
         if (raw != _candidate)
         {
             _candidate = raw;
             _candidateSince = now;
         }
-        if (_candidate != _level && (uint32_t)(now - _candidateSince) >= DebounceMs)
-        {
-            _level = _candidate;
-            _stableSince = _candidateSince;
-        }
+        (void)settle(now);
+        return step(now, raw);
+    }
+
+private:
+    // The candidate became the debounced level: it lasted DebounceMs.
+    bool settle(uint32_t now)
+    {
+        if (_candidate == _level || (uint32_t)(now - _candidateSince) < DebounceMs) return false;
+        _level = _candidate;
+        _stableSince = _candidateSince;
+        return true;
+    }
+
+    // The state for the debounced level; true when a hold completes, which needs the current sample
+    // (raw) still pressed too.
+    bool step(uint32_t now, bool raw)
+    {
         switch (_state)
         {
         case BUTTON_WAIT_RELEASE:

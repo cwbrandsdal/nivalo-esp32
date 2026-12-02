@@ -1136,22 +1136,30 @@ for its application, passes its stream as `NivaloProvisioningConfig::cliSerial`
 (that stream only) or sets `enableCliSerial` to `false`; the console then
 writes nothing to UART0 either. The starter API starts the streams; a sketch
 that uses `NivaloProvisioning` directly starts the ones it wants
-(`Serial0.setRxBufferSize(NivaloCliProvisioningPolicy::ReceiveBufferBytes)`,
-then `Serial0.begin(115200)` for UART0).
+(`nivaloBeginStockSerial()` starts both with their receive buffers sized).
+`NivaloProvisioning::begin()` runs once: a second call changes nothing and
+returns false.
 
 - **Receive buffers.** USB Serial/JTAG (S3, C3) drops whatever doesn't fit its
-  receive queue, 256 bytes by default, and the CLI and the console send a
-  request in one burst: a claim at its longest is already over 256 bytes. The
-  SDK sizes that queue for a whole request (4,097 bytes) before `setup()`, while
-  it can still be resized, and the starter API sizes UART0's buffer the same way
-  before it starts it. TinyUSB (S2) holds the host back when its queue is full.
+  receive queue, 256 bytes by default, and TinyUSB CDC (S2) the rest of a USB
+  packet after ten ticks without room, while the CLI and the console send a
+  request in one burst: a claim at its longest is already over 256 bytes.
+  `nivaloBeginStockSerial()` (the starter API calls it; a sketch that uses
+  `NivaloProvisioning` directly calls it instead of `Serial.begin()`) sizes each
+  stock port for a whole request (4,097 bytes) before it starts it. On the S2,
+  whose USB the core starts before `setup()`, it resizes the queue only while it
+  is empty, with the scheduler suspended. A port started earlier keeps its size;
+  the function returns false and the starter API says so on the console.
 - **TinyUSB and DTR.** TinyUSB CDC (S2) writes nothing while the host holds
   DTR low (`USBCDC::write()` returns 0), and the CLI and the console keep DTR
   low, since DTR and RTS reset the chip or select download mode on boards with
   an auto-reset circuit and on the chip's own USB. So the SDK writes to it
-  through TinyUSB directly whenever a host has the device configured, DTR or
-  not, through a 512-byte queue that feeds the 64-byte FIFO as the host reads.
-  Clients need not touch DTR or RTS.
+  through TinyUSB directly whenever the bus is ready (configured and not
+  suspended), DTR or not, through a 512-byte queue that feeds the 64-byte FIFO
+  as the host reads (`src/NivaloUsbTxQueue.h`). Bytes wait in it across a USB
+  suspend, a transfer left in the FIFO is started again after the resume, each
+  chunk is dropped at its deadline (a reply's own), and nothing is kept for a
+  host that went away. Clients need not touch DTR or RTS.
 
 Both streams are served at once, without one affecting the other
 (`src/NivaloCliSession.h`):
@@ -1169,7 +1177,9 @@ Both streams are served at once, without one affecting the other
   page answers 503, before anything reads or writes NVS. Every stream goes on
   being read, and identify and info are always answered;
 - on the SDK's streams a reply is queued and goes out as the stream takes it,
-  a little on every pass, and is dropped after 250 ms. Nothing waits for a
+  a little on every pass. Each reply has its own deadline, 250 ms after it was
+  queued: nothing of it is written after that, a later reply never extends it,
+  and the S2's TinyUSB queue keeps it too. Nothing waits for a
   host: a USB host that stops reading, or a cable pulled out mid-reply, never
   holds up UART0, Wi-Fi or the sketch, and startup doesn't wait either. A
   stream the sketch passes in that isn't one of these gets each reply in one
@@ -1239,11 +1249,14 @@ The requests:
   non-secret tombstone, confirms that device ID's protocol state reads back (see
   the identity rules above; a request those rules refuse changes nothing),
   clears the stage, and only then acknowledges and restarts;
-- input is NDJSON bounded to 4 KiB (the longest valid request, a provision with
-  every field at its limit and every character escaped, is 3,089 bytes), 256
-  bytes of work per loop, and a five-second
+- input is NDJSON bounded to 4 KiB, 256 bytes of work per loop, and a five-second
   frame lifetime; partial, malformed, oversized, extra-field, and unsupported
-  requests fail closed;
+  requests fail closed. The 4 KiB hold every request built from backend-issued
+  credentials (plain ASCII), whatever the Wi-Fi name and password: a provision
+  with every field at its limit and the Wi-Fi fields escaped as the platform CLI
+  escapes them is 1,844 bytes. A longer request (up to 5,684 bytes with every
+  field escaped six-fold) is answered `"ok":false` when its schema and request
+  ID come first, as both clients write them, and the console says why;
 - each response is a frame: `\n`, its JSON,
   `*` and a check, and `\n`, so the line reads `{"schema":...}*xxxx`. The
   check is the JSON's CRC-16/CCITT-FALSE (polynomial `0x1021`, initial value

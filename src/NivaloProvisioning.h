@@ -317,6 +317,8 @@ private:
     unsigned long _cliRestartAt = 0U;
     // The CLI serves the stock streams (no cliSerial): this provisioning owns them.
     bool _cliOwnsStockStreams = false;
+    // begin() ran: a second one is refused.
+    bool _begun = false;
     // info.state: begin() read storage and decided; a pending claim may have been written in part.
     bool _stateKnown = false;
     bool _claimStateUncertain = false;

@@ -156,6 +156,27 @@ void onButton()
     gap.down = true;
     require(gapped.poll(gap, 5000U + HoldMs + 15U), "a hold with a bounce shorter than the debounce didn't fire when pressed again");
 
+    // A release seen before a gap in polling ends the hold it interrupts (#107 review r2): pressed and
+    // debounced at 650 ms, released at 700 ms, pressed again when polling resumes at 4,000 ms. Setup
+    // opens only after a fresh 3 s hold from 4,000 ms.
+    FakePin resumed;
+    Button again;
+    again.configure(9, true, HoldMs);
+    again.begin(resumed, 0U);
+    uint32_t clock2 = 0U;
+    run(again, resumed, clock2, 600U);
+    resumed.down = true;
+    require(!again.poll(resumed, 600U) && !again.poll(resumed, 650U), "test setup: the press fired at once");
+    resumed.down = false;
+    require(!again.poll(resumed, 700U), "test setup: the release fired");
+    resumed.down = true;
+    require(!again.poll(resumed, 4000U), "a hold interrupted by a release before a polling gap opened setup");
+    uint32_t firedAt2 = 0U;
+    unsigned triggers2 = 0U;
+    clock2 = 4010U;
+    run(again, resumed, clock2, 4000U + HoldMs + 100U, &triggers2, &firedAt2);
+    require(triggers2 == 1U && firedAt2 >= 4000U + HoldMs, "the fresh hold after the gap didn't open setup once, 3 s after it began");
+
     // millis() wraps around during a hold.
     FakePin wrapped;
     Button late;

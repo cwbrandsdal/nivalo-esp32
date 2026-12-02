@@ -6,13 +6,16 @@
 
 namespace NivaloCliProvisioningPolicy
 {
-// The longest request line. The longest valid request, a provision with every field at its limit
-// and every character escaped the longest way JSON allows (three times its UTF-8 bytes, as for
-// "😀"), is 3,149 bytes (test_cli_session.cpp builds it).
+// The longest request line. It holds every request built from backend-issued credentials (plain
+// ASCII identifiers and password), whatever the user's Wi-Fi name and password: a provision with
+// every field at its limit and the Wi-Fi fields escaped as the platform CLI escapes them (six bytes
+// per character) is 1,844 bytes. A request escaped further, up to 5,684 bytes with every field
+// escaped, is refused {"ok":false} with nothing changed (test_cli_session.cpp builds both).
 static const size_t MaximumLineLength = 4096U;
 // What the SDK has each of its serial streams buffer before the service reads it: a whole request
 // line, sent in one burst, and its line end. USB Serial/JTAG (HWCDC) drops what doesn't fit its
-// receive queue, 256 bytes by default.
+// receive queue, 256 bytes by default; TinyUSB CDC the rest of a USB packet after ten ticks without
+// room.
 static const size_t ReceiveBufferBytes = MaximumLineLength + 1U;
 static const uint32_t FrameTimeoutMs = UINT32_C(5000);
 
