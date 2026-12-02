@@ -1,8 +1,9 @@
 // The setup protocol on two streams at once (NivaloCliSession.h), as on an ESP32-S3 or C3 whose USB
 // and UART0 are both served: partial frames on one never feed the other, every reply goes to the
-// stream and request ID that started it, one mutation at a time (another is refused before its
-// handler runs, so nothing reaches NVS), and a stream that disappears mid-mutation costs a bounded
-// write and nothing more.
+// stream and request ID that started it, one change at a time across both streams and the setup page
+// (another is refused before its handler runs, so nothing reaches NVS), a stalled or vanished stream
+// never holds up the other one, and a whole request sent in one burst fits the receive buffer the SDK
+// gives its streams.
 
 #include "NivaloCliSession.h"
 
@@ -23,20 +24,30 @@ void require(bool condition, const std::string &message)
     std::exit(1);
 }
 
-// A serial stream: input waits until read, output is what the host has received. room is what the
-// stream takes now; every tick the host reads refill bytes (a USB FIFO, a UART's TX FIFO). Unplugged,
-// it reads nothing, takes nothing and has no room.
+// A serial stream. input waits until read; receiveCapacity bounds what it buffers (bytes the host
+// sends beyond it are lost, as USB Serial/JTAG's interrupt handler drops them). wire is what the
+// host has received; room is what the stream takes now, refilled by the host reading (hostReads()).
+// Unplugged, it reads nothing, takes nothing and has no room.
 struct FakePort
 {
     std::string input;
     size_t readAt = 0U;
+    size_t receiveCapacity = SIZE_MAX;
+    size_t lost = 0U;
     std::string wire;
     size_t room = 256U;
     size_t capacity = 256U;
-    size_t refill = 256U;
     bool plugged = true;
     unsigned writes = 0U;
 
+    // The host sends bytes in one burst.
+    void send(const std::string &bytes)
+    {
+        const size_t buffered = input.size() - readAt;
+        const size_t fits = receiveCapacity - buffered < bytes.size() ? receiveCapacity - buffered : bytes.size();
+        input += bytes.substr(0U, fits);
+        lost += bytes.size() - fits;
+    }
     int available() const { return plugged ? (int)(input.size() - readAt) : 0; }
     int read()
     {
@@ -53,7 +64,7 @@ struct FakePort
         room -= taken;
         return taken;
     }
-    void tick() { room = room + refill > capacity ? capacity : room + refill; }
+    void hostReads() { room = capacity; }
     // What the stream held is gone with it.
     void unplug()
     {
@@ -63,33 +74,31 @@ struct FakePort
     }
 };
 
-// Time moves only when the session waits (or the test says so); every tick the hosts read.
+// Time moves only when the test says so, or when drain() waits.
 struct FakeClock
 {
     uint32_t now = 1000U;
     uint32_t waits = 0U;
-    std::vector<FakePort *> ports;
     uint32_t nowMs() const { return now; }
     void wait()
     {
         ++now;
         ++waits;
-        for (FakePort *port : ports) port->tick();
     }
 };
 
 typedef NivaloCliSession<FakePort, FakeClock> Session;
-const size_t MaximumLength = 512U;
+const size_t MaximumLength = NivaloCliProvisioningPolicy::MaximumLineLength;
 
 enum Held
 {
     HELD_CLAIM = 1,
-    HELD_PROVISION = 2
+    HELD_PROVISION = 2,
+    HELD_WIFI = 3
 };
 
-// Does what NivaloProvisioning does with each request: reads answered at once, a claim held (its
-// stream still read), a provision held until the test lets it through (its stream not read), a setup
-// code answered at once.
+// Does what NivaloProvisioning does with each request: reads answered at once, a claim or provision
+// held (answered later), a setup code answered at once.
 struct Handler
 {
     Session &session;
@@ -107,9 +116,9 @@ struct Handler
     {
         mutations.push_back(std::to_string(stream) + ":" + requestId);
         if (strcmp(schema, NivaloCliClaimSchema) == 0)
-            require(session.hold(stream, requestId, HELD_CLAIM, false), "a claim couldn't be held");
+            require(session.hold(stream, requestId, HELD_CLAIM), "a claim couldn't be held");
         else if (strcmp(schema, NivaloCliProvisionSchema) == 0)
-            require(session.hold(stream, requestId, HELD_PROVISION, true), "a provision couldn't be held");
+            require(session.hold(stream, requestId, HELD_PROVISION), "a provision couldn't be held");
         else
             (void)session.replyHead(stream, schema, requestId, true);
     }
@@ -178,15 +187,14 @@ Reply expect(const char *schema, char digit, bool ok)
 struct Bench
 {
     FakePort usb, uart;
-    char usbBuffer[MaximumLength + 1U];
-    char uartBuffer[MaximumLength + 1U];
-    Session session{MaximumLength, 5000U};
+    std::vector<char> usbBuffer = std::vector<char>(MaximumLength + 1U);
+    std::vector<char> uartBuffer = std::vector<char>(MaximumLength + 1U);
+    Session session;
     Handler handler{session};
     Bench()
     {
-        require(session.add(&usb, usbBuffer, true) && session.add(&uart, uartBuffer, true), "test setup: streams");
-        require(!session.add(&usb, usbBuffer, true), "a stream was added twice");
-        session.clock().ports = {&usb, &uart};
+        require(session.add(&usb, usbBuffer.data(), true) && session.add(&uart, uartBuffer.data(), true), "test setup");
+        require(!session.add(&usb, usbBuffer.data(), true), "a stream was added twice");
     }
     void poll(unsigned times = 1U)
     {
@@ -194,10 +202,10 @@ struct Bench
     }
 };
 
-// Halves of different requests arrive on the two streams in turn, across polls: each stream's
-// request is answered whole on that stream; a stream that got only the tail of a frame answers
-// nothing; a partial frame is wiped once its deadline passes; a stream flooded with bytes leaves the
-// other one answered on the same poll.
+// Halves of different requests arrive on the two streams in turn, across polls: each stream's request
+// is answered whole on that stream; a stream that got only the tail of a frame answers nothing; a
+// partial frame is wiped once its deadline passes; a stream flooded with bytes leaves the other one
+// answered on the same poll.
 void interleavedPartialFrames()
 {
     Bench bench;
@@ -205,9 +213,9 @@ void interleavedPartialFrames()
     const std::string uartRequest = request(NivaloCliInfoSchema, 'b');
     for (size_t at = 0U; at < usbRequest.size() || at < uartRequest.size(); at += 7U)
     {
-        if (at < usbRequest.size()) bench.usb.input += usbRequest.substr(at, 7U);
+        if (at < usbRequest.size()) bench.usb.send(usbRequest.substr(at, 7U));
         bench.poll();
-        if (at < uartRequest.size()) bench.uart.input += uartRequest.substr(at, 7U);
+        if (at < uartRequest.size()) bench.uart.send(uartRequest.substr(at, 7U));
         bench.poll();
     }
     require(exactly(replies(bench.usb.wire, "usb"), {expect(NivaloCliIdentifySchema, 'a', true)}),
@@ -220,47 +228,50 @@ void interleavedPartialFrames()
     bench.usb.wire.clear();
     bench.uart.wire.clear();
     const std::string split = request(NivaloCliIdentifySchema, 'c');
-    bench.usb.input += split.substr(0U, 40U);
-    bench.uart.input += split.substr(40U);
+    bench.usb.send(split.substr(0U, 40U));
+    bench.uart.send(split.substr(40U));
     bench.poll(3U);
     require(bench.usb.wire.empty() && bench.uart.wire.empty() && bench.handler.reads.size() == 2U,
             "a request split across the two streams was answered");
     // The USB stream's partial frame is wiped at its deadline and never completes another one.
-    require(memcmp(bench.usbBuffer, split.data(), 40U) == 0, "test setup: the partial frame isn't buffered");
-    bench.session.clock().now += 5000U;
+    require(memcmp(bench.usbBuffer.data(), split.data(), 40U) == 0, "test setup: the partial frame isn't buffered");
+    bench.session.clock().now += NivaloCliProvisioningPolicy::FrameTimeoutMs;
     bench.poll();
     for (size_t index = 0U; index < 40U; ++index)
         require(bench.usbBuffer[index] == '\0', "an expired partial frame was left in its buffer");
-    bench.usb.input += request(NivaloCliIdentifySchema, 'd');
+    bench.usb.send(request(NivaloCliIdentifySchema, 'd'));
     bench.poll();
     require(exactly(replies(bench.usb.wire, "usb after expiry"), {expect(NivaloCliIdentifySchema, 'd', true)}),
             "after an expired partial frame the next request isn't answered alone: " + bench.usb.wire);
 
     // A stream flooded with bytes doesn't starve the other: 256 bytes of it per poll, then the other.
     Bench flooded;
-    flooded.usb.input = std::string(100000U, 'x');
-    flooded.uart.input = request(NivaloCliIdentifySchema, 'e');
+    flooded.usb.send(std::string(100000U, 'x'));
+    flooded.uart.send(request(NivaloCliIdentifySchema, 'e'));
     flooded.poll();
     require(exactly(replies(flooded.uart.wire, "uart beside a flood"), {expect(NivaloCliIdentifySchema, 'e', true)}),
             "a flooded stream held up the other one's request");
     require(flooded.usb.readAt == Session::BytesPerPass, "a stream was read past its budget in one poll");
 }
 
-// A claim held on USB: identify on UART is answered on UART; mutations on either stream are refused
-// on their own stream with their own request ID, and never reach the handler; the claim's reply goes
-// to USB with the claim's request ID; then UART's claim gets through.
+// A claim held on USB: reads on either stream are answered; mutations on either stream are refused on
+// their own stream with their own request ID and never reach the handler; the claim's reply goes to
+// USB with the claim's request ID; then UART's claim gets through.
 void crossStreamRoutingAndRefusals()
 {
     Bench bench;
-    bench.usb.input = request(NivaloCliClaimSchema, '1');
+    bench.usb.send(request(NivaloCliClaimSchema, '1'));
     bench.poll();
     require(bench.session.held() && bench.session.holder() == 0U && bench.session.heldKind() == HELD_CLAIM &&
                 bench.usb.wire.empty(),
             "the claim isn't held, or was answered before it was done");
-    bench.uart.input = request(NivaloCliIdentifySchema, '2') + request(NivaloCliClaimSchema, '3') +
-                       request(NivaloCliProvisionSchema, '4') + request(NivaloCliSetupCodeSchema, '5');
-    bench.usb.input += request(NivaloCliSetupCodeSchema, '6') + request(NivaloCliInfoSchema, '7');
+    bench.uart.send(request(NivaloCliIdentifySchema, '2') + request(NivaloCliClaimSchema, '3') +
+                    request(NivaloCliProvisionSchema, '4'));
+    bench.usb.send(request(NivaloCliSetupCodeSchema, '6') + request(NivaloCliInfoSchema, '7'));
     bench.poll(2U);
+    bench.uart.hostReads();
+    bench.uart.send(request(NivaloCliSetupCodeSchema, '5'));
+    bench.poll();
     require(bench.handler.mutations.size() == 1U, "a competing mutation reached its handler");
     require(exactly(replies(bench.uart.wire, "uart"),
                     {expect(NivaloCliIdentifySchema, '2', true), expect(NivaloCliClaimSchema, '3', false),
@@ -273,14 +284,15 @@ void crossStreamRoutingAndRefusals()
     // The claim is done: its reply goes to USB, with its request ID, and the session is free.
     bench.usb.wire.clear();
     bench.uart.wire.clear();
+    bench.usb.hostReads();
     StaticJsonDocument<192> done;
     nivaloCliReplyHead(done.to<JsonObject>(), NivaloCliClaimSchema, bench.session.heldRequestId(), true);
-    require(bench.session.replyToHolder(done), "the held claim's reply wasn't written");
+    require(bench.session.replyToHolder(done), "the held claim's reply wasn't queued");
     bench.session.release();
     require(exactly(replies(bench.usb.wire, "usb"), {expect(NivaloCliClaimSchema, '1', true)}) && bench.uart.wire.empty(),
             "the claim's reply didn't go to the stream and request ID that started it");
     require(!bench.session.busy() && bench.session.heldRequestId() == NULL, "the released claim still holds the session");
-    bench.uart.input += request(NivaloCliClaimSchema, '8');
+    bench.uart.send(request(NivaloCliClaimSchema, '8'));
     bench.poll();
     require(bench.handler.mutations.size() == 2U && bench.handler.mutations[1] == "1:" + requestId('8') &&
                 bench.session.holder() == 1U,
@@ -289,7 +301,7 @@ void crossStreamRoutingAndRefusals()
     // A restart about to happen: every mutation refused, reads still answered.
     Bench closing;
     closing.session.closeMutations();
-    closing.usb.input = request(NivaloCliClaimSchema, '9') + request(NivaloCliIdentifySchema, 'a');
+    closing.usb.send(request(NivaloCliClaimSchema, '9') + request(NivaloCliIdentifySchema, 'a'));
     closing.poll();
     require(closing.handler.mutations.empty() &&
                 exactly(replies(closing.usb.wire, "closing"),
@@ -297,75 +309,194 @@ void crossStreamRoutingAndRefusals()
             "a mutation was let through while the board is about to restart");
 }
 
-// A provision held on USB (waiting for the identity gate): USB is not read meanwhile, UART is.
-// USB is unplugged; when the gate opens, its reply is given up within the deadline, and nothing
-// else is affected: the session is free, the request ID wiped, UART's next provision gets through.
-void unplugDuringHeldMutation()
+// The setup page's claim or Wi-Fi change holds the same gate as a USB one, in both orders: a page
+// change in progress refuses USB changes (before their handler, so before any NVS read), and a USB
+// change in progress makes the page's attempt find the session busy.
+void setupPageAndUsbShareTheGate()
+{
+    for (int kind : {(int)HELD_CLAIM, (int)HELD_WIFI})
+    {
+        Bench bench;
+        require(bench.session.hold(Session::NoStream, NULL, kind) && bench.session.busy() &&
+                    bench.session.holder() == Session::NoStream && bench.session.heldRequestId() == NULL,
+                "the setup page's change couldn't hold the gate");
+        bench.usb.send(request(NivaloCliClaimSchema, '1') + request(NivaloCliIdentifySchema, '2'));
+        bench.uart.send(request(NivaloCliProvisionSchema, '3') + request(NivaloCliSetupCodeSchema, '4'));
+        bench.poll(2U);
+        require(bench.handler.mutations.empty(), "a USB change reached its handler during the setup page's change");
+        require(exactly(replies(bench.usb.wire, "usb"),
+                        {expect(NivaloCliClaimSchema, '1', false), expect(NivaloCliIdentifySchema, '2', true)}) &&
+                    exactly(replies(bench.uart.wire, "uart"),
+                            {expect(NivaloCliProvisionSchema, '3', false), expect(NivaloCliSetupCodeSchema, '4', false)}),
+                "USB during the setup page's change: " + bench.usb.wire + " / " + bench.uart.wire);
+        StaticJsonDocument<64> nothing;
+        require(!bench.session.replyToHolder(nothing), "a change no stream started was answered on a stream");
+        bench.session.release();
+        require(!bench.session.busy(), "the setup page's change still holds the gate");
+    }
+    // USB first: the page's change can't take the gate.
+    Bench bench;
+    bench.usb.send(request(NivaloCliClaimSchema, '5'));
+    bench.poll();
+    require(bench.session.busy() && !bench.session.hold(Session::NoStream, NULL, HELD_WIFI),
+            "the setup page took the gate while a USB claim held it");
+    require(bench.session.holder() == 0U && bench.session.heldKind() == HELD_CLAIM, "the USB claim lost the gate");
+}
+
+// A provision held on USB (waiting for the identity gate): both streams go on being read, reads are
+// answered there, and a mutation on its own stream is refused at once, not queued behind it. USB is
+// then unplugged: the reply, when the gate opens, is dropped at its deadline without anything waiting
+// for it, and nothing else is affected.
+void heldProvisionAndUnplug()
 {
     Bench bench;
-    bench.usb.input = request(NivaloCliProvisionSchema, '1') + request(NivaloCliIdentifySchema, '2');
+    bench.usb.send(request(NivaloCliProvisionSchema, '1'));
     bench.poll();
-    require(bench.session.held() && bench.session.paused(0U) && bench.usb.wire.empty(), "the provision isn't held");
-    const size_t waiting = bench.usb.input.size() - bench.usb.readAt;
-    bench.uart.input = request(NivaloCliIdentifySchema, '3') + request(NivaloCliProvisionSchema, '4');
-    bench.poll(3U);
-    require(bench.usb.input.size() - bench.usb.readAt == waiting, "the held provision's stream was read");
+    require(bench.session.held() && bench.session.heldKind() == HELD_PROVISION && bench.usb.wire.empty(),
+            "the provision isn't held");
+    bench.usb.send(request(NivaloCliIdentifySchema, '2') + request(NivaloCliSetupCodeSchema, '3'));
+    bench.uart.send(request(NivaloCliIdentifySchema, '4') + request(NivaloCliProvisionSchema, '5'));
+    bench.poll(2U);
+    require(exactly(replies(bench.usb.wire, "usb"),
+                    {expect(NivaloCliIdentifySchema, '2', true), expect(NivaloCliSetupCodeSchema, '3', false)}),
+            "USB while it holds a provision: " + bench.usb.wire);
     require(exactly(replies(bench.uart.wire, "uart"),
-                    {expect(NivaloCliIdentifySchema, '3', true), expect(NivaloCliProvisionSchema, '4', false)}),
+                    {expect(NivaloCliIdentifySchema, '4', true), expect(NivaloCliProvisionSchema, '5', false)}),
             "UART while USB holds a provision: " + bench.uart.wire);
+    require(bench.handler.mutations.size() == 1U, "a mutation reached its handler during the held provision");
 
     bench.usb.unplug();
     StaticJsonDocument<192> answer;
     nivaloCliReplyHead(answer.to<JsonObject>(), NivaloCliProvisionSchema, bench.session.heldRequestId(), true);
-    const uint32_t before = bench.session.clock().now;
-    require(!bench.session.replyToHolder(answer), "a reply to an unplugged stream was reported written");
-    const uint32_t spent = bench.session.clock().now - before;
-    require(spent >= Session::WriteDeadlineMs && spent <= Session::WriteDeadlineMs + 1U,
-            "the reply to an unplugged stream wasn't given up at its deadline: " + std::to_string(spent) + " ms");
+    const uint32_t waits = bench.session.clock().waits;
+    require(bench.session.replyToHolder(answer), "the reply wasn't queued");
     bench.session.release();
-    require(!bench.session.busy() && bench.session.heldRequestId() == NULL && !bench.session.paused(0U),
-            "the given-up provision still holds the session");
+    require(bench.session.clock().waits == waits, "a reply to an unplugged stream waited");
+    require(!bench.session.busy() && bench.session.heldRequestId() == NULL, "the provision still holds the session");
+    // Its deadline passes while UART carries on; then it is dropped and counted.
     bench.uart.wire.clear();
-    bench.uart.input += request(NivaloCliProvisionSchema, '5');
+    bench.uart.hostReads();
+    bench.session.clock().now += Session::WriteDeadlineMs;
+    bench.uart.send(request(NivaloCliProvisionSchema, '6'));
     bench.poll();
-    require(bench.handler.mutations.size() == 2U && bench.handler.mutations[1] == "1:" + requestId('5'),
+    require(bench.session.idle() && bench.session.takeCutReplies() == 1U, "the unplugged stream's reply wasn't dropped");
+    require(bench.handler.mutations.size() == 2U && bench.handler.mutations[1] == "1:" + requestId('6'),
             "UART's provision didn't get through after USB's was given up");
-    // USB plugged in again: a new request there is answered there.
     bench.session.release();
+    // USB plugged in again: a new request there is answered there.
     bench.usb.plugged = true;
-    bench.usb.room = bench.usb.capacity;
-    bench.usb.input = request(NivaloCliIdentifySchema, '6');
+    bench.usb.wire.clear();
+    bench.usb.hostReads();
+    bench.usb.send(request(NivaloCliIdentifySchema, '7'));
     bench.poll();
-    require(exactly(replies(bench.usb.wire, "usb again"), {expect(NivaloCliIdentifySchema, '6', true)}),
+    require(exactly(replies(bench.usb.wire, "usb again"), {expect(NivaloCliIdentifySchema, '7', true)}),
             "USB plugged in again isn't answered: " + bench.usb.wire);
 }
 
-// The S2's TinyUSB stream takes 64 bytes at a time: a whole reply still goes out, in pieces, while
-// the host reads. A stream the sketch passed in (unbounded) gets each reply in one write, as before.
-void smallFifoAndSketchStream()
+// A USB host that stops reading never holds up UART0: its reply waits in its own queue while a UART
+// request is answered on the same poll, and nothing waits. When the host reads again the reply goes
+// out whole; a 64-byte FIFO (TinyUSB) gets it in pieces. A sketch's own stream gets one write.
+void stalledStreamNeverHoldsUpTheOther()
 {
-    FakePort tinyUsb;
-    tinyUsb.capacity = tinyUsb.room = tinyUsb.refill = 64U;
-    char buffer[MaximumLength + 1U];
-    Session session(MaximumLength, 5000U);
-    require(session.add(&tinyUsb, buffer, true), "test setup");
-    session.clock().ports = {&tinyUsb};
-    Handler handler(session);
-    tinyUsb.input = request(NivaloCliIdentifySchema, 'a');
-    session.poll(handler);
-    require(exactly(replies(tinyUsb.wire, "tinyusb"), {expect(NivaloCliIdentifySchema, 'a', true)}),
-            "a reply on a 64-byte FIFO didn't arrive whole: " + tinyUsb.wire);
-    require(session.clock().waits < Session::WriteDeadlineMs, "test setup: the reply took the whole deadline");
+    Bench bench;
+    bench.usb.room = 0U;
+    bench.usb.send(request(NivaloCliIdentifySchema, '1'));
+    bench.uart.send(request(NivaloCliIdentifySchema, '2'));
+    bench.poll();
+    require(exactly(replies(bench.uart.wire, "uart"), {expect(NivaloCliIdentifySchema, '2', true)}),
+            "UART wasn't answered while USB is stalled");
+    require(bench.usb.wire.empty() && !bench.session.idle() && bench.session.clock().waits == 0U,
+            "the stalled stream's reply was written, lost or waited for");
+    bench.usb.capacity = 64U;
+    for (int pass = 0; pass < 4; ++pass)
+    {
+        bench.usb.hostReads();
+        bench.poll();
+    }
+    require(exactly(replies(bench.usb.wire, "usb"), {expect(NivaloCliIdentifySchema, '1', true)}) && bench.session.idle(),
+            "the stalled stream's reply didn't go out whole once the host read: " + bench.usb.wire);
+    require(bench.session.takeCutReplies() == 0U, "a reply that went out was counted as cut");
 
     FakePort sketch;
-    Session own(MaximumLength, 5000U);
-    require(own.add(&sketch, buffer, false), "test setup");
+    std::vector<char> buffer(MaximumLength + 1U);
+    Session own;
+    require(own.add(&sketch, buffer.data(), false), "test setup");
     Handler ownHandler(own);
-    sketch.input = request(NivaloCliIdentifySchema, 'b');
+    sketch.send(request(NivaloCliIdentifySchema, '3'));
     own.poll(ownHandler);
-    require(sketch.writes == 1U && own.clock().waits == 0U &&
-                exactly(replies(sketch.wire, "sketch"), {expect(NivaloCliIdentifySchema, 'b', true)}),
+    require(sketch.writes == 1U && exactly(replies(sketch.wire, "sketch"), {expect(NivaloCliIdentifySchema, '3', true)}),
             "a sketch's stream wasn't written in one write");
+
+    // drain() before a restart waits for the host, but never past its deadline.
+    Bench restart;
+    restart.usb.room = 0U;
+    restart.usb.send(request(NivaloCliIdentifySchema, '4'));
+    restart.poll();
+    const uint32_t until = restart.session.clock().now + 30U;
+    restart.session.drain(until);
+    require(restart.session.clock().now == until && !restart.session.idle(), "drain() didn't stop at its deadline");
+}
+
+// The longest valid request (a provision with every field at its limit, every character escaped the
+// longest way JSON allows), sent in one burst as the CLI and the console send it, into a stream that
+// buffers ReceiveBufferBytes: it fits the frame limit and arrives whole. With HWCDC's default
+// 256-byte queue it doesn't.
+std::string longestProvision()
+{
+    // Each "😀" is one 4-byte character, escaped: 12 bytes, three times its UTF-8 bytes.
+    const auto escaped = [](size_t utf8Bytes) {
+        std::string text;
+        for (size_t index = 0U; index < utf8Bytes / 4U; ++index) text += "\\ud83d\\ude00";
+        return text + std::string(utf8Bytes % 4U, 'a');
+    };
+    std::string host;
+    while (host.size() + 64U <= 253U) host += std::string(63U, 'h') + ".";
+    host += std::string(253U - host.size(), 'h');
+    return std::string("{\"schema\":\"") + NivaloCliProvisionSchema + "\",\"requestId\":\"" + requestId('f') +
+           "\",\"wifi\":{\"ssid\":\"" + escaped(32U) + "\",\"password\":\"" + escaped(63U) +
+           "\"},\"mqtt\":{\"deviceId\":\"ffffffff-ffff-4fff-bfff-ffffffffffff\",\"host\":\"" + host +
+           "\",\"port\":8884,\"useTls\":true,\"clientId\":\"" + escaped(128U) + "\",\"username\":\"" + escaped(128U) +
+           "\",\"password\":\"" + escaped(512U) + "\"}}\n";
+}
+
+void wholeRequestInOneBurst()
+{
+    const std::string provision = longestProvision();
+    require(provision.size() - 1U <= NivaloCliProvisioningPolicy::MaximumLineLength,
+            "the longest valid request is " + std::to_string(provision.size() - 1U) + " bytes, over the frame limit");
+    std::cout << "longest valid request: " << provision.size() - 1U << " bytes of " << NivaloCliProvisioningPolicy::MaximumLineLength
+              << "\n";
+    for (size_t capacity : {NivaloCliProvisioningPolicy::ReceiveBufferBytes, (size_t)256U})
+    {
+        Bench bench;
+        bench.usb.receiveCapacity = capacity;
+        bench.usb.send(provision);
+        for (int pass = 0; pass < 20; ++pass) bench.poll();
+        const bool whole = bench.handler.mutations.size() == 1U && bench.usb.lost == 0U;
+        require(whole == (capacity == NivaloCliProvisioningPolicy::ReceiveBufferBytes),
+                "a whole request in one burst into a " + std::to_string(capacity) + "-byte receive buffer: " +
+                    (whole ? "arrived" : "was lost"));
+    }
+}
+
+// A second begin() starts from nothing: no old stream, hold, queued reply or partial frame is kept.
+void resetForgetsEverything()
+{
+    Bench bench;
+    bench.usb.room = 0U;
+    bench.usb.send(request(NivaloCliClaimSchema, '1') + request(NivaloCliIdentifySchema, '2'));
+    bench.uart.send(request(NivaloCliIdentifySchema, '3').substr(0U, 30U));
+    bench.poll();
+    require(bench.session.busy() && !bench.session.idle(), "test setup");
+    bench.session.reset();
+    require(bench.session.count() == 0U && !bench.session.busy() && bench.session.idle() &&
+                bench.session.heldRequestId() == NULL,
+            "reset() kept a stream, a hold or a queued reply");
+    for (size_t index = 0U; index < 30U; ++index)
+        require(bench.uartBuffer[index] == '\0', "reset() left a partial frame in its buffer");
+    FakePort other;
+    require(bench.session.add(&other, bench.usbBuffer.data(), true) && !bench.session.add(&bench.uart, bench.usbBuffer.data(), true),
+            "after reset() a buffer could be shared by two streams");
 }
 } // namespace
 
@@ -373,9 +504,12 @@ int main()
 {
     interleavedPartialFrames();
     crossStreamRoutingAndRefusals();
-    unplugDuringHeldMutation();
-    smallFifoAndSketchStream();
-    std::cout << "CLI session: two streams, one mutation at a time, every reply on the stream and with the request ID "
-                 "that started it, bounded writes\n";
+    setupPageAndUsbShareTheGate();
+    heldProvisionAndUnplug();
+    stalledStreamNeverHoldsUpTheOther();
+    wholeRequestInOneBurst();
+    resetForgetsEverything();
+    std::cout << "CLI session: two streams, one change at a time with the setup page, every reply on the stream and "
+                 "with the request ID that started it, nothing waits for a host\n";
     return 0;
 }

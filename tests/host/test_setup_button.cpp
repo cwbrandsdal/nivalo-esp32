@@ -132,6 +132,30 @@ void onButton()
     run(button, fake, now, now + HoldMs + 200U, &triggers);
     require(triggers == 2U, "a second hold after a release didn't open setup");
 
+    // A short press, then a gap in polling longer than the hold (a network call blocks the service):
+    // the first sample after the gap reads released, and setup doesn't open (#107 review).
+    FakePin gap;
+    Button gapped;
+    gapped.configure(9, true, HoldMs);
+    gapped.begin(gap, 0U);
+    uint32_t clock0 = 0U;
+    run(gapped, gap, clock0, 600U);
+    gap.down = true;
+    require(!gapped.poll(gap, 600U) && !gapped.poll(gap, 650U), "test setup: the press fired at once");
+    gap.down = false;
+    require(!gapped.poll(gap, 4000U) && !gapped.poll(gap, 4010U) && !gapped.poll(gap, 4060U),
+            "a short press opened setup after a gap in polling");
+    // A press that bounces released at the moment the hold completes doesn't fire either.
+    gap.down = true;
+    uint32_t clock1 = 5000U;
+    run(gapped, gap, clock1, 5000U + HoldMs - 20U);
+    gap.down = false;
+    require(!gapped.poll(gap, 5000U + HoldMs + 5U), "a hold fired on a sample that read released");
+    // The bounce was shorter than the debounce, so the hold never ended: it fires once the pin reads
+    // pressed again.
+    gap.down = true;
+    require(gapped.poll(gap, 5000U + HoldMs + 15U), "a hold with a bounce shorter than the debounce didn't fire when pressed again");
+
     // millis() wraps around during a hold.
     FakePin wrapped;
     Button late;

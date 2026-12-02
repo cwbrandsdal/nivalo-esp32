@@ -9,20 +9,22 @@
 // - Each stream has its own frame buffer, deadline (NivaloCliFrame) and byte budget per pass, and
 //   the streams take turns, so a partial frame on one never takes bytes from another, and a busy
 //   stream can't starve the other.
-// - A read-only request (identify, info) is answered on the stream it came from, at once.
-// - One mutation (provision, claim, setup code) at a time across every stream. While one is held (a
-//   claim answers once it is done, a provision waits for the identity gate) or the board is about to
-//   restart, another is refused with {"ok":false} on its own stream before its handler runs, so
-//   nothing reads or writes NVS for it.
-// - A held mutation's reply goes to the stream and request ID that started it. A held provision also
-//   stops its own stream being read until it is answered, as before; the other stream is still read.
-// - Replies are NivaloCliReplyWriter frames. On the SDK's own streams a reply is written in pieces
-//   the stream has room for and given up after WriteDeadlineMs, so a host that stops reading, or a
-//   cable pulled out, costs at most that and never stalls the service loop. A stream the sketch
-//   passes in (NivaloProvisioningConfig::cliSerial) is written as before, in one write.
+// - A read-only request (identify, info) is answered on the stream it came from, at once, whatever
+//   else is going on.
+// - One change at a time across every stream and the board's own setup page: while one is held (a
+//   USB claim answers once it is done, a provision waits for the identity gate, the setup page's
+//   claim or Wi-Fi change runs) or the board is about to restart, another USB mutation is answered
+//   {"ok":false} on its own stream before its handler runs, so nothing reads or writes NVS for it.
+//   Every stream, the holder's included, goes on being read.
+// - A held mutation's reply goes to the stream and request ID that started it.
+// - Replies are NivaloCliReplyWriter frames. On the SDK's own streams a frame is queued and written
+//   in pieces the stream has room for, a little on every poll(), and dropped once WriteDeadlineMs
+//   have passed: nothing here ever waits for a host, so a stalled USB host never holds up UART0,
+//   Wi-Fi or the sketch. A stream the sketch passes in (NivaloProvisioningConfig::cliSerial) that
+//   is none of the SDK's is written as before, in one write.
 //
 // Port: int available(), int read(), int availableForWrite(), size_t write(const uint8_t *, size_t).
-// Clock: uint32_t nowMs() and void wait() (lets other tasks run for a tick).
+// Clock: uint32_t nowMs() and void wait() (lets other tasks run for a tick; only drain() calls it).
 
 #include <ArduinoJson.h>
 #include <stddef.h>
@@ -69,13 +71,18 @@ class NivaloCliSession
 public:
     // UART0 and the chip's USB.
     static const size_t Capacity = 2U;
-    // Bytes read from one stream per poll(), as before with one.
+    // Bytes read from one stream per poll().
     static const size_t BytesPerPass = 256U;
-    // The longest a reply may take on one of the SDK's streams. 256 bytes leave a UART at 115200
-    // baud in 22 ms; USB takes them at once while the host reads.
+    // How long a queued reply may take to leave on one of the SDK's streams before the rest is
+    // dropped. 256 bytes leave a UART at 115200 baud in 22 ms; USB takes them at once while the host
+    // reads.
     static const uint32_t WriteDeadlineMs = 250U;
-    // The request a handler is given is parsed into a document of this size (as before).
+    // Queued reply bytes per stream: two whole frames.
+    static const size_t TxCapacity = 2U * NivaloCliReplyWriter::Capacity;
+    // The request a handler is given is parsed into a document of this size.
     static const size_t RequestDocumentBytes = 4096U;
+    // hold()'s stream for a change that no stream started (the setup page, a claim resumed at boot).
+    static const size_t NoStream = (size_t)-1;
 
     explicit NivaloCliSession(size_t maximumLength = NivaloCliProvisioningPolicy::MaximumLineLength,
                               uint32_t frameTimeoutMs = NivaloCliProvisioningPolicy::FrameTimeoutMs)
@@ -86,46 +93,105 @@ public:
     NivaloCliSession &operator=(const NivaloCliSession &) = delete;
 
     // A stream and its frame buffer (the maximum length and a NUL). bounded: one of the SDK's own
-    // streams, whose replies go out in pieces within WriteDeadlineMs; false for a stream the sketch
-    // passed in. False when there is no room, an argument is NULL, or the stream is already added.
+    // streams, whose replies are queued and written as it takes them; false for a stream of the
+    // sketch's, written in one write. False when there is no room, an argument is NULL, or the
+    // stream or the buffer is already added.
     bool add(Port *port, char *buffer, bool bounded)
     {
         if (port == NULL || buffer == NULL || _count == Capacity) return false;
         for (size_t index = 0U; index < _count; ++index)
-            if (_streams[index].port == port) return false;
-        _streams[_count].port = port;
-        _streams[_count].buffer = buffer;
-        _streams[_count].bounded = bounded;
+            if (_streams[index].port == port || _streams[index].buffer == buffer) return false;
+        Stream_ &added = _streams[_count];
+        added.port = port;
+        added.buffer = buffer;
+        added.bounded = bounded;
+        added.txLength = added.txSent = 0U;
         _frames[_count].reset(buffer);
         ++_count;
         return true;
+    }
+    // Back to no streams, nothing held and nothing queued, every partial frame and queued reply
+    // wiped: before a configuration is applied again.
+    void reset()
+    {
+        for (size_t index = 0U; index < _count; ++index)
+        {
+            _frames[index].reset(_streams[index].buffer);
+            dropTx(_streams[index]);
+            _streams[index] = Stream_();
+        }
+        _count = 0U;
+        _next = 0U;
+        release();
+        _closed = false;
     }
     size_t count() const { return _count; }
     Port *port(size_t stream) const { return stream < _count ? _streams[stream].port : NULL; }
     Clock &clock() { return _clock; }
 
-    // Reads what each stream has (at most BytesPerPass each, the streams in turn) and hands every
-    // complete request to handler:
+    // Sends what each stream takes of its queued replies, then reads what each has (at most
+    // BytesPerPass each, the streams in turn) and hands every complete request to handler:
     //   void cliRequestStarted(size_t stream)        a '{' arrived: the console stops writing there
     //   void cliRead(size_t stream, const char *schema, const char *requestId, JsonObject request)
     //   void cliMutate(size_t stream, const char *schema, const char *requestId, JsonObject request)
-    // A request that isn't a JSON object with a known schema and a valid requestId is dropped, as
-    // before. A mutation while busy() is refused here, and its handler is not called.
+    // A request that isn't a JSON object with a known schema and a valid requestId is dropped. A
+    // mutation while busy() is refused here, and its handler is not called. Never waits.
     template <typename Handler>
     void poll(Handler &handler)
     {
+        pump();
         for (size_t turn = 0U; turn < _count; ++turn) serviceStream((_next + turn) % _count, handler);
         if (_count > 0U) _next = (_next + 1U) % _count;
     }
 
-    // A reply on stream, as one NivaloCliReplyWriter frame. False when it was not all written.
+    // Sends what each stream takes of its queued replies now; drops what is past its deadline.
+    void pump()
+    {
+        for (size_t index = 0U; index < _count; ++index) pumpStream(_streams[index]);
+    }
+    // Nothing queued on any stream.
+    bool idle() const
+    {
+        for (size_t index = 0U; index < _count; ++index)
+            if (_streams[index].txSent < _streams[index].txLength) return false;
+        return true;
+    }
+    // Before a restart: pumps until nothing is queued or untilMs (an absolute nowMs() time) passes.
+    void drain(uint32_t untilMs)
+    {
+        for (pump(); !idle() && (int32_t)(untilMs - _clock.nowMs()) > 0; pump()) _clock.wait();
+    }
+    // Replies dropped or cut short since the last call (for one console line).
+    uint32_t takeCutReplies()
+    {
+        const uint32_t cut = _cut;
+        _cut = 0U;
+        return cut;
+    }
+
+    // A reply on stream, as one NivaloCliReplyWriter frame: queued on the SDK's streams (true when it
+    // fits a frame), written at once on the sketch's (true when the stream took all of it).
     bool reply(size_t stream, JsonVariantConst response)
     {
         if (stream >= _count) return false;
         Stream_ &target = _streams[stream];
         if (!target.bounded) return NivaloCliReplyWriter::write(*target.port, response);
-        BoundedPort bounded(*target.port, _clock);
-        return NivaloCliReplyWriter::write(bounded, response);
+        FrameSink frame;
+        if (!NivaloCliReplyWriter::write(frame, response)) return false;
+        // Two frames fit; a third replaces what is still queued, which then counts as cut (the new
+        // frame's leading "\n" ends whatever of it the host got).
+        if (target.txLength - target.txSent + frame.length > TxCapacity) dropTx(target, true);
+        if (target.txSent > 0U)
+        {
+            memmove(target.tx, target.tx + target.txSent, target.txLength - target.txSent);
+            target.txLength -= target.txSent;
+            target.txSent = 0U;
+        }
+        memcpy(target.tx + target.txLength, frame.bytes, frame.length);
+        target.txLength += frame.length;
+        target.txDeadline = _clock.nowMs() + WriteDeadlineMs;
+        pumpStream(target);
+        return true;
     }
     // The reply every refusal is: {"schema","requestId","ok"}.
     bool replyHead(size_t stream, const char *schema, const char *requestId, bool ok)
@@ -135,41 +201,48 @@ public:
         return reply(stream, response);
     }
 
-    // A mutation is held, or the board is about to restart: every other mutation is refused.
+    // A change is held, or the board is about to restart: every USB mutation is refused.
     bool busy() const { return _held || _closed; }
-    // The mutation that request started on stream answers later: from now on the session is busy,
-    // and its reply goes to that stream and request ID (replyToHolder()). pauseStream: nothing more
-    // is read from that stream until release(). kind is the caller's, returned by heldKind(). False,
-    // with nothing held, when busy or the arguments are not valid.
-    bool hold(size_t stream, const char *requestId, int kind, bool pauseStream)
+    // The change that request started on stream answers later: from now on the session is busy, and
+    // its reply goes to that stream and request ID (replyToHolder()). With stream NoStream (and any
+    // requestId) a change no stream started, which answers nobody. kind is the caller's, returned by
+    // heldKind(). False, with nothing held, when busy or the arguments are not valid.
+    bool hold(size_t stream, const char *requestId, int kind)
     {
-        if (busy() || stream >= _count || requestId == NULL ||
-            !NivaloCliProvisioningPolicy::isRequestId(requestId, strlen(requestId)))
-            return false;
-        memcpy(_heldRequestId, requestId, strlen(requestId) + 1U);
+        if (busy()) return false;
+        if (stream == NoStream)
+        {
+            _heldRequestId[0] = '\0';
+        }
+        else
+        {
+            if (stream >= _count || requestId == NULL ||
+                !NivaloCliProvisioningPolicy::isRequestId(requestId, strlen(requestId)))
+                return false;
+            memcpy(_heldRequestId, requestId, strlen(requestId) + 1U);
+        }
         _held = true;
         _holder = stream;
         _heldKind = kind;
-        _paused = pauseStream;
         return true;
     }
     bool held() const { return _held; }
     int heldKind() const { return _held ? _heldKind : 0; }
-    size_t holder() const { return _holder; }
-    const char *heldRequestId() const { return _held ? _heldRequestId : NULL; }
-    bool replyToHolder(JsonVariantConst response) { return _held && reply(_holder, response); }
-    // The held mutation is over: its request ID is wiped and its stream read again.
+    // The holder's stream, or NoStream for a change no stream started (or nothing held).
+    size_t holder() const { return _held ? _holder : NoStream; }
+    const char *heldRequestId() const { return _held && _holder != NoStream ? _heldRequestId : NULL; }
+    bool replyToHolder(JsonVariantConst response) { return _held && _holder != NoStream && reply(_holder, response); }
+    // The held change is over: its request ID is wiped.
     void release()
     {
         volatile char *wipe = _heldRequestId;
         for (size_t index = 0U; index < sizeof(_heldRequestId); ++index) wipe[index] = '\0';
         _held = false;
-        _paused = false;
+        _holder = NoStream;
         _heldKind = 0;
     }
     // The board restarts shortly: every later mutation is refused.
     void closeMutations() { _closed = true; }
-    bool paused(size_t stream) const { return _held && _paused && stream == _holder; }
 
 private:
     struct Stream_
@@ -177,48 +250,59 @@ private:
         Port *port = NULL;
         char *buffer = NULL;
         bool bounded = false;
+        uint8_t tx[TxCapacity];
+        size_t txLength = 0U;
+        size_t txSent = 0U;
+        uint32_t txDeadline = 0U;
     };
 
-    // A port as NivaloCliReplyWriter writes to it: all of a frame within WriteDeadlineMs, in pieces
-    // the port says it has room for. What it returns is what the port took.
-    class BoundedPort
+    // Takes one frame whole, as NivaloCliReplyWriter writes it.
+    struct FrameSink
     {
-    public:
-        BoundedPort(Port &port, Clock &clock) : _port(port), _clock(clock) {}
-        size_t write(const uint8_t *data, size_t length)
+        uint8_t bytes[NivaloCliReplyWriter::Capacity];
+        size_t length = 0U;
+        size_t write(const uint8_t *data, size_t size)
         {
-            size_t written = 0U;
-            const uint32_t started = _clock.nowMs();
-            while (written < length)
-            {
-                const int room = _port.availableForWrite();
-                if (room > 0)
-                {
-                    const size_t piece = (size_t)room < length - written ? (size_t)room : length - written;
-                    size_t taken = _port.write(data + written, piece);
-                    if (taken > piece) taken = piece;
-                    written += taken;
-                    if (taken == piece) continue;
-                }
-                if ((uint32_t)(_clock.nowMs() - started) >= WriteDeadlineMs) break;
-                _clock.wait();
-            }
-            return written;
+            if (size > sizeof(bytes) - length) return 0U;
+            memcpy(bytes + length, data, size);
+            length += size;
+            return size;
         }
-
-    private:
-        Port &_port;
-        Clock &_clock;
     };
+
+    void dropTx(Stream_ &stream, bool counted = false)
+    {
+        if (counted && stream.txSent < stream.txLength) ++_cut;
+        volatile uint8_t *wipe = stream.tx;
+        for (size_t index = 0U; index < stream.txLength; ++index) wipe[index] = 0U;
+        stream.txLength = stream.txSent = 0U;
+    }
+
+    void pumpStream(Stream_ &stream)
+    {
+        while (stream.txSent < stream.txLength)
+        {
+            const int room = stream.port->availableForWrite();
+            const size_t left = stream.txLength - stream.txSent;
+            const size_t piece = room <= 0 ? 0U : ((size_t)room < left ? (size_t)room : left);
+            size_t taken = piece == 0U ? 0U : stream.port->write(stream.tx + stream.txSent, piece);
+            if (taken > piece) taken = piece;
+            stream.txSent += taken;
+            if (taken == 0U) break;
+        }
+        if (stream.txSent >= stream.txLength)
+            dropTx(stream);
+        else if ((int32_t)(_clock.nowMs() - stream.txDeadline) >= 0)
+            dropTx(stream, true);
+    }
 
     template <typename Handler>
     void serviceStream(size_t stream, Handler &handler)
     {
         Stream_ &source = _streams[stream];
         NivaloCliFrame &frame = _frames[stream];
-        // A partial frame past its deadline is wiped, also on a paused stream.
+        // A partial frame past its deadline is wiped.
         frame.expire(_clock.nowMs(), source.buffer);
-        if (paused(stream)) return;
         for (size_t taken = 0U; taken < BytesPerPass && source.port->available() > 0; ++taken)
         {
             const int next = source.port->read();
@@ -231,8 +315,6 @@ private:
                 source.buffer[length] = '\0';
                 dispatch(stream, source.buffer, length, handler);
                 frame.reset(source.buffer);
-                // A held provision stops its stream here; the rest waits in the port.
-                if (paused(stream)) return;
             }
             else if (result == NIVALO_CLI_FRAME_DROPPED)
                 frame.reset(source.buffer);
@@ -273,10 +355,10 @@ private:
     size_t _count = 0U;
     size_t _next = 0U;
     bool _held = false;
-    bool _paused = false;
     bool _closed = false;
-    size_t _holder = 0U;
+    size_t _holder = NoStream;
     int _heldKind = 0;
+    uint32_t _cut = 0U;
     // 32 hex digits (isRequestId()) and a NUL.
     char _heldRequestId[33] = {0};
 };

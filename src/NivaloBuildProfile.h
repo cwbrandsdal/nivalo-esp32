@@ -11,8 +11,8 @@
 // resolved inside the SDK, so nothing in the sketch can disagree with the image descriptor.
 // Settings the profile does not cover keep their values.
 
-// Claim URL of the environment, hardware name, firmware version, plain-NVS policy and the board's
-// setup button. No local developer fixture.
+// Claim URL of the environment, hardware name, firmware version and plain-NVS policy; no setup button
+// (the sketch opts in) and no local developer fixture.
 void nivaloApplyBuildProfile(NivaloProvisioningConfig &config);
 
 // The claimed identity's MQTT session over TLS, with the environment's API origin and firmware

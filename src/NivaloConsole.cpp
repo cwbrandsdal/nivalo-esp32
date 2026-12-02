@@ -8,20 +8,21 @@
 
 namespace
 {
-// Serial as the queue writes it: a whole line, only once it accepts all of it at once.
+// Serial as the queue writes it: a whole line, only once it accepts all of it at once. On TinyUSB
+// the SDK's writer for it (NivaloSerialPorts.h), which also writes while the host holds DTR low.
 struct SerialPort
 {
-    int availableForWrite() { return Serial.availableForWrite(); }
-    size_t write(const uint8_t *bytes, size_t length) { return Serial.write(bytes, length); }
+    int availableForWrite() { return nivaloSerialPrimary()->availableForWrite(); }
+    size_t write(const uint8_t *bytes, size_t length) { return nivaloSerialPrimary()->write(bytes, length); }
 };
 
 NivaloLineQueue<Print> queue;
 SerialPort serialPortWriter;
 
 #if NIVALO_SERIAL_NATIVE_USB
-// With USB CDC on boot Serial is the chip's USB, and UART0 (Serial0) gets every line meant for
-// Serial as well, through a queue of its own: a USB host that doesn't read never holds up UART0's
-// lines, nor the other way round. Each port is silenced on its own when a CLI request starts there.
+// With USB CDC on boot Serial is the chip's USB. When the SDK owns UART0 (nivaloConsoleMirrorUart0()),
+// UART0 (Serial0) gets every line meant for Serial as well, through a queue of its own: a USB host
+// that doesn't read never holds up UART0's lines, nor the other way round.
 struct UartPort
 {
     int availableForWrite() { return Serial0.availableForWrite(); }
@@ -30,6 +31,7 @@ struct UartPort
 
 NivaloLineQueue<Print> uartQueue;
 UartPort uartPortWriter;
+bool uartMirror = false;
 #endif
 
 // FNV-1a of the last queued line: the same line straight after it is not queued again, so a step
@@ -38,7 +40,7 @@ uint32_t lastLineHash = 0U;
 bool bannerPrinted = false;
 char bannerLines[2][NivaloConsole::LineCapacity] = {{0}};
 
-Print *serialPort() { return static_cast<Print *>(&Serial); }
+Print *serialPort() { return static_cast<Print *>(nivaloSerialPrimary()); }
 
 uint32_t hashLine(const char *text)
 {
@@ -63,7 +65,7 @@ void drain(bool synchronous)
 {
     queue.drain(synchronous, serialPortWriter, serialPort());
 #if NIVALO_SERIAL_NATIVE_USB
-    uartQueue.drain(synchronous, uartPortWriter, nivaloSerialUart0());
+    uartQueue.drain(synchronous, uartPortWriter, static_cast<Print *>(nivaloSerialUart0()));
 #endif
 }
 
@@ -80,14 +82,22 @@ uint32_t queueGeneration()
 
 void nivaloConsoleCliStarted(Print *port)
 {
-#if NIVALO_SERIAL_NATIVE_USB
-    if (port != NULL && port == nivaloSerialUart0())
-    {
-        uartQueue.cliStarted(port);
-        return;
-    }
-#endif
+    // Every queue that can write to port: a console configured with that port as its output writes
+    // it through the first one.
+    if (port == static_cast<Print *>(&Serial)) port = serialPort();
     queue.cliStarted(port);
+#if NIVALO_SERIAL_NATIVE_USB
+    uartQueue.cliStarted(port);
+#endif
+}
+
+void nivaloConsoleMirrorUart0(bool mirror)
+{
+#if NIVALO_SERIAL_NATIVE_USB
+    uartMirror = mirror;
+#else
+    (void)mirror;
+#endif
 }
 void NivaloConsole::configure(const NivaloLogConfig &config)
 {
@@ -217,7 +227,8 @@ void NivaloConsole::enqueue(NivaloLogLevel level, const char *text, bool repeat)
     queue.push(_config.sink != NULL ? NULL : (_config.output != NULL ? _config.output : serialPort()), _config.sink,
                _config.sinkContext, level, text);
 #if NIVALO_SERIAL_NATIVE_USB
-    // A line for Serial goes to UART0 too.
-    if (_config.sink == NULL && _config.output == NULL) uartQueue.push(nivaloSerialUart0(), NULL, NULL, level, text);
+    // A line for Serial goes to UART0 too, when the SDK owns it.
+    if (uartMirror && _config.sink == NULL && _config.output == NULL)
+        uartQueue.push(static_cast<Print *>(nivaloSerialUart0()), NULL, NULL, level, text);
 #endif
 }

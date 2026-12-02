@@ -227,27 +227,38 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
 #endif
     _store.setConsole(&_log);
     // The setup protocol's streams: the caller's one, or the stock ones (NivaloSerialPorts.h), each
-    // with its own frame buffer. The stock streams' replies are bounded in time (NivaloCliSession.h).
+    // with its own frame buffer. Whatever an earlier begin() set up is wiped first. A stock stream is
+    // written as the SDK writes its own (queued, bounded in time; on TinyUSB also with DTR low) also
+    // when the caller names it; another stream of the sketch's as before (NivaloCliSession.h).
+    _cli.reset();
+    _cliOwnsStockStreams = false;
     Stream *streams[sizeof(_cliLines) / sizeof(_cliLines[0])] = {NULL, NULL};
     size_t streamCount = 0U;
     if (_config.enableCliSerial && _config.cliSerial != NULL)
     {
-        streams[0] = _config.cliSerial;
+        Stream *stock = nivaloStockStreamFor(_config.cliSerial);
+        streams[0] = stock != NULL ? stock : _config.cliSerial;
         streamCount = 1U;
     }
     else if (_config.enableCliSerial)
+    {
         streamCount = nivaloStockSerialStreams(streams);
+        _cliOwnsStockStreams = true;
+    }
     for (size_t index = 0U; index < streamCount; ++index)
     {
         if (_cliLines[index] == NULL)
             _cliLines[index] = new (std::nothrow) char[NivaloCliProvisioningPolicy::MaximumLineLength + 1U];
-        if (_cliLines[index] == NULL)
+        if (_cliLines[index] == NULL ||
+            !_cli.add(streams[index], _cliLines[index], nivaloStockStreamFor(streams[index]) != NULL))
         {
+            _cli.reset();
             setError("CLI serial buffer allocation failed; restart the board");
             return false;
         }
-        (void)_cli.add(streams[index], _cliLines[index], _config.cliSerial == NULL);
     }
+    // The console mirrors its lines to UART0 only while the SDK serves it.
+    nivaloConsoleMirrorUart0(_cliOwnsStockStreams && streamCount > 1U);
     bool storeAvailable = _store.begin(_config.allowPlaintextNvs);
     _cliProvisioningAllowed = storeAvailable && _config.localDeveloperFixture == NULL;
     // What _store.begin() decided; queued only.
@@ -384,6 +395,8 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
         break;
     case NivaloProvisioningBoot::RESUME_CLAIM:
         _pendingClaimCode=_claimAttempt.claimCode; _pending.wifiSsid=_claimAttempt.wifiSsid; _pending.wifiPassword=_claimAttempt.wifiPassword;
+        // A claim resumed from storage is a change in progress: USB changes wait for it (one at a time).
+        (void)_cli.hold(CliSession::NoStream, NULL, CLI_HELD_CLAIM);
         startWifi(_claimAttempt.wifiSsid,_claimAttempt.wifiPassword);
         break;
     case NivaloProvisioningBoot::SAVED_CREDENTIALS:
@@ -394,6 +407,8 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
         startPortal();
         break;
     }
+    // Storage decided what this board is: info.state can say it.
+    _stateKnown = true;
     return true;
 }
 NivaloProvisioningBoot::Start NivaloProvisioning::admitStoredSession(NivaloProvisioningBoot::Start start)
@@ -505,6 +520,8 @@ void NivaloProvisioning::continueAfterTimeSync()
             _credentials = _pending; _state = NIVALO_PROVISIONING_READY;
             _log.line(NIVALO_LOG_INFO, "Wi-Fi: \"%s\" saved; the device keeps its identity", _credentials.wifiSsid.c_str());
             reportReady();
+            // The setup page's Wi-Fi change is done.
+            finishCliMutation(true);
         }
         else
         {
@@ -696,7 +713,7 @@ void NivaloProvisioning::loop()
                 _state = NIVALO_PROVISIONING_READY;
                 _log.line(NIVALO_LOG_INFO, "claim: claimed as device %s", _credentials.deviceId.c_str());
                 reportReady();
-                answerCliClaim(true);
+                finishCliMutation(true);
             }
         }
         else if (++_claimFailures >= 5U)
@@ -801,18 +818,24 @@ void NivaloProvisioning::handleCliSerial()
 {
     if (_cliRestartAt != 0U && (long)(millis() - _cliRestartAt) >= 0)
     {
-        flushCliStreams();
+        settleCliStreams();
         ESP.restart();
         return;
     }
+    nivaloServiceStockSerial();
     serviceHeldCliProvision();
     NivaloProvisioningCli handler = {*this};
     _cli.poll(handler);
+    const uint32_t cut = _cli.takeCutReplies();
+    if (cut > 0U)
+        _log.line(NIVALO_LOG_WARNING, "USB: %lu repl%s to the CLI cut short (the host is not reading)", (unsigned long)cut,
+                  cut == 1U ? "y" : "ies");
 }
 
-// A provision request the identity gate holds: its stream is not read until it has gone through
-// (the other one is). Then it is answered there, and the kept copy wiped. Admitted first, each time
-// (#82): one the guard refuses is answered so, before the identity gate is asked anything.
+// A provision request the identity gate holds: every stream is still read meanwhile, and any other
+// change refused. Once it has gone through it is answered on its stream, and the kept copy wiped.
+// Admitted first, each time (#82): one the guard refuses is answered so, before the identity gate is
+// asked anything.
 void NivaloProvisioning::serviceHeldCliProvision()
 {
     if (!cliProvisionHeld()) return;
@@ -983,12 +1006,20 @@ bool NivaloProvisioning::handleCliClaim(size_t stream, JsonObject root, const ch
         _claimAttempt.wifiSsid = wifiSsid;
         _claimAttempt.wifiPassword = wifiPassword;
     }
-    else if (!createPendingAttempt(claimCode, wifiSsid, wifiPassword)) return false;
-    if (!_store.savePending(_claimAttempt)) return false;
+    else if (!createPendingAttempt(claimCode, wifiSsid, wifiPassword))
+    {
+        forgetUnsavedClaim(false);
+        return false;
+    }
+    if (!_store.savePending(_claimAttempt))
+    {
+        forgetUnsavedClaim(true);
+        return false;
+    }
 
     _changingWifiOnly = false;
-    // Its reply goes to this stream and request ID once the claim is done (answerCliClaim()).
-    if (!_cli.hold(stream, requestId, CLI_HELD_CLAIM, false)) return false;
+    // Its reply goes to this stream and request ID once the claim is done (finishCliMutation()).
+    if (!_cli.hold(stream, requestId, CLI_HELD_CLAIM)) return false;
     _claimFailures = 0U;
     _claimRetryAt = 0U;
     _log.line(NIVALO_LOG_INFO, "claim: claim request received over USB");
@@ -1031,7 +1062,7 @@ bool NivaloProvisioning::holdCliProvision(size_t stream, const NivaloRuntimeCred
 {
     _cliHeldCredentials = replacement;
     if (!sameManualCredentials(_cliHeldCredentials, replacement) ||
-        !_cli.hold(stream, requestId, CLI_HELD_PROVISION, true))
+        !_cli.hold(stream, requestId, CLI_HELD_PROVISION))
     {
         wipeCredentials(_cliHeldCredentials);
         return false;
@@ -1203,9 +1234,15 @@ void NivaloProvisioning::sendCliInfo(size_t stream, const char *requestId, JsonO
             info.setupCode = loadSetupCode(code, &problem);
             nivaloWipe(code, sizeof(code));
         }
-        info.claim = _credentials.valid()                                         ? "claimed"
-                     : _claimAttempt.valid() || _pendingClaimCode.length() > 0U ? "claiming"
-                                                                                : "none";
+        // What storage and the running provisioning confirm: unknown while a storage fault holds the board,
+        // before storage was read, or after a pending claim may have been written in part.
+        const bool claiming = cliClaimPending() || _state == NIVALO_PROVISIONING_CLAIMING ||
+                              (_pendingClaimCode.length() > 0U && (_state == NIVALO_PROVISIONING_CONNECTING_WIFI ||
+                                                                   _state == NIVALO_PROVISIONING_SYNCING_TIME));
+        info.claim = !_stateKnown || _claimGuard.engaged() || _claimStateUncertain ? "unknown"
+                     : _credentials.valid()                                         ? "claimed"
+                     : claiming                                                     ? "claiming"
+                                                                                    : "none";
         nivaloCliInfoMembers(response.as<JsonObject>(), part, info);
     }
     writeCliReply(stream, response);
@@ -1227,11 +1264,14 @@ void NivaloProvisioning::sendCliClaimResponse(size_t stream, const char *request
     writeCliReply(stream, response);
 }
 
-// The held claim's reply, on the stream and with the request ID that started it; the claim is over.
-void NivaloProvisioning::answerCliClaim(bool ok)
+// The claim or Wi-Fi change in progress is over: a USB claim's reply goes to the stream and request ID
+// that started it, and the next change may start. A held provision ends only through
+// serviceHeldCliProvision().
+void NivaloProvisioning::finishCliMutation(bool ok)
 {
-    if (!cliClaimPending()) return;
-    sendCliClaimResponse(_cli.holder(), _cli.heldRequestId(), ok);
+    if (!_cli.held() || cliProvisionHeld()) return;
+    if (cliClaimPending() && _cli.holder() != CliSession::NoStream)
+        sendCliClaimResponse(_cli.holder(), _cli.heldRequestId(), ok);
     _cli.release();
 }
 
@@ -1244,16 +1284,25 @@ void NivaloProvisioning::writeCliReply(size_t stream, JsonVariantConst response)
         _log.line(NIVALO_LOG_WARNING, "USB: a reply to the CLI was cut short (the host is not reading)");
 }
 
-void NivaloProvisioning::failCliClaim() { answerCliClaim(false); }
+void NivaloProvisioning::failCliClaim() { finishCliMutation(false); }
 
-void NivaloProvisioning::flushCliStreams()
+// A claim refused before it started: nothing of it stays in RAM to be sent later. When its pending
+// record may have been written in part, info.state reports the claim state as unknown until the board
+// restarts and reads storage again.
+void NivaloProvisioning::forgetUnsavedClaim(bool storeMayDiffer)
 {
-    nivaloFlushStockSerial();
-    for (size_t stream = 0U; stream < _cli.count(); ++stream)
-    {
-        Stream *port = _cli.port(stream);
-        if (port != static_cast<Stream *>(&Serial) && port != nivaloSerialUart0()) port->flush();
-    }
+    _pendingClaimCode = "";
+    _pending = NivaloRuntimeCredentials();
+    _claimAttempt = NivaloPendingClaimAttempt();
+    if (storeMayDiffer) _claimStateUncertain = true;
+}
+
+// Before a restart: queued replies leave within their deadline, then what the stock streams hold gets
+// a moment, when this provisioning owns them. Nothing waits on a stream without a deadline.
+void NivaloProvisioning::settleCliStreams()
+{
+    _cli.drain(millis() + CliSession::WriteDeadlineMs);
+    if (_cliOwnsStockStreams) nivaloSettleStockSerial(30U);
 }
 
 void NivaloProvisioning::startPortal(bool keepStation)
@@ -1495,7 +1544,7 @@ void NivaloProvisioning::checkClaimGuard()
     _log.service();
     // What is queued goes out first, the restart would drop it: the console's lines, and on the CLI's
     // streams a reply just written, such as a refused claim's.
-    flushCliStreams();
+    settleCliStreams();
     ESP.restart();
 }
 
@@ -1518,16 +1567,17 @@ void NivaloProvisioning::handlePortalSubmit()
     // Configuration is accepted only from the setup access point, never from the station side: that
     // refusal changes nothing, so it comes first (#87), and a station-side request never runs the gate.
     if (!fromSetupNetwork()) { refuseOffSetupNetwork(); return; }
+    // One change at a time, across USB and this page (NivaloCliSession.h): refused before anything
+    // reads storage.
+    if (_cli.busy())
+    {
+        _web.send(503, "text/plain", "Another setup change is in progress; nothing was changed");
+        return;
+    }
     // Then admitted (#82): refused while the board may hold a claim it can't confirm.
     if (!admit(NivaloClaimGuard::SUBMIT_SETUP))
     {
         _web.send(503, "text/plain", "The board may hold a claim its storage can't confirm yet; nothing was changed");
-        return;
-    }
-    // One change at a time, across USB and this page (NivaloCliSession.h).
-    if (_cli.busy())
-    {
-        _web.send(503, "text/plain", "A setup request over USB is in progress; nothing was changed");
         return;
     }
     String ssid = _web.arg("ssid"), password = _web.arg("wifi"), claim = _web.arg("claim"); claim.toUpperCase();
@@ -1556,14 +1606,19 @@ void NivaloProvisioning::handlePortalSubmit()
         }
         else if (!createPendingAttempt(claim, ssid, password))
         {
+            forgetUnsavedClaim(false);
             _web.send(500, "text/plain", "Could not secure pending claim"); return;
         }
         if (!_store.savePending(_claimAttempt))
         {
+            forgetUnsavedClaim(true);
             _web.send(500, "text/plain", "Could not secure pending claim"); return;
         }
     }
     if (!_changingWifiOnly) { _claimFailures = 0U; _claimRetryAt = 0U; }
+    // This page's claim or Wi-Fi change holds the shared gate until it succeeds or fails
+    // (finishCliMutation()): USB changes are refused meanwhile.
+    (void)_cli.hold(CliSession::NoStream, NULL, _changingWifiOnly ? CLI_HELD_WIFI : CLI_HELD_CLAIM);
     _log.line(NIVALO_LOG_INFO, _changingWifiOnly ? "setup: new Wi-Fi details received; the setup Wi-Fi closes now"
                                                  : "setup: claim details received; the setup Wi-Fi closes now");
     _web.send(202, "text/plain", "Connecting; this setup network will close."); startWifi(ssid, password);

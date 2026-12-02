@@ -145,9 +145,8 @@ bool registrationRefused = false;
 // Nivalo.onOta(): read and written on the sketch's task only (Nivalo.loop() runs it).
 NivaloOtaCallback otaCallback = nullptr;
 // Nivalo.setupButton(): written on the sketch's task before begin(), read by the service task it
-// then starts. SetupButtonFromProfile: never called, the board profile decides.
-const int SetupButtonFromProfile = -2;
-int setupButtonPin = SetupButtonFromProfile;
+// then starts. -1: no pin, the default.
+int setupButtonPin = -1;
 char refusedName[48] = {0};
 
 bool Service::adopt(const NivaloSdkRegistry *registered)
@@ -238,8 +237,8 @@ void Service::run()
     watch();
     NivaloProvisioningConfig config;
     nivaloApplyBuildProfile(config);
-    // Nivalo.setupButton(), when the sketch called it, over the board profile's.
-    if (setupButtonPin != SetupButtonFromProfile) config.setupButtonPin = setupButtonPin;
+    // Nivalo.setupButton(): the SDK owns no pin unless the sketch opts in.
+    config.setupButtonPin = setupButtonPin;
     _provisioning.setIdentityGate(&Service::identityMayChange, this);
     // A refusal (credentials need encrypted NVS, an unreadable record) is on the console. The loop
     // still answers the CLI over USB, so the board can be identified.
@@ -317,7 +316,8 @@ void Service::restartBoard()
     restartAfter(100U);
 }
 
-// The console's last lines, and a CLI reply provisioning has just written, leave the port first.
+// The console's last lines, and a CLI reply provisioning has just queued (a provision's), leave
+// the ports first, each within a deadline.
 void Service::restartAfter(uint32_t ms)
 {
     for (uint32_t waited = 0U; waited < ms; waited += 4U)
@@ -325,7 +325,8 @@ void Service::restartAfter(uint32_t ms)
         _log.service();
         vTaskDelay(pdMS_TO_TICKS(4));
     }
-    nivaloFlushStockSerial();
+    _provisioning.settleBeforeRestart();
+    nivaloSettleStockSerial(30U);
     ESP.restart();
 }
 
@@ -601,7 +602,8 @@ bool NivaloClass::logToConsole(const char *text, const char *severity)
 
 bool NivaloClass::setupButton(int pin)
 {
-    if (service != NULL || pin < -1 || (pin >= 0 && !GPIO_IS_VALID_GPIO(pin))) return false;
+    // GPIO_IS_VALID_GPIO() shifts by pin: anything at or past GPIO_NUM_MAX is refused before it.
+    if (service != NULL || pin < -1 || (pin >= 0 && (pin >= (int)GPIO_NUM_MAX || !GPIO_IS_VALID_GPIO(pin)))) return false;
     setupButtonPin = pin;
     return true;
 }

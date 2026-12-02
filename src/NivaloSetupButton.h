@@ -4,15 +4,15 @@
 // The setup button (README, "Setup button"): hold it for 3 s, once the board is running, to open the
 // password-protected setup Wi-Fi. Without Arduino, so the host tests run it on a simulated pin.
 //
-// - Off unless a pin is set (Nivalo.setupButton(), or a board profile that has one). An off button
-//   never configures or reads any pin, so the SDK owns no GPIO by default, and a pin the sketch
-//   uses for something else is left alone.
+// - Off unless the sketch sets a pin (Nivalo.setupButton(), NivaloProvisioningConfig::setupButtonPin),
+//   also on a board profile that has a BOOT button. An off button never configures or reads any pin,
+//   so the SDK owns no GPIO by default, and a pin the sketch uses for something else is left alone.
 // - On, its pin is configured as an input with a pull towards released at begin(), never before
 //   (the BOOT pin's reset-time strapping is the ROM's). It arms only once the pin has read
 //   released for ArmMs, so a button held through startup, or a pin the board holds active, never
 //   opens setup.
-// - Armed, a press counts once its level has been stable for DebounceMs; held for the hold time it
-//   triggers once, and it arms again only after a stable release.
+// - Armed, a press counts once its level has been stable for DebounceMs; held for the hold time, and
+//   still held at that sample, it triggers once, and it arms again only after a stable release.
 //
 // Io: void configure(int pin, bool activeLow) and bool pressed(int pin, bool activeLow).
 
@@ -84,7 +84,9 @@ public:
                 _state = BUTTON_ARMED;
                 return false;
             }
-            if ((uint32_t)(now - _pressedAt) < _holdMs) return false;
+            // Only while it is still held now: a release this sample shows (still being debounced, after a
+            // gap in polling, say) never counts as a completed hold.
+            if (!raw || !_candidate || (uint32_t)(now - _pressedAt) < _holdMs) return false;
             _state = BUTTON_WAIT_RELEASE;
             return true;
         case BUTTON_OFF:

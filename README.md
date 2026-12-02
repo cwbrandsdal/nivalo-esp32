@@ -117,8 +117,8 @@ itself may use:
 | Profile flag | PlatformIO board | Board macro | Hardware name | Setup button | Status pixel |
 | --- | --- | --- | --- | --- | --- |
 | `NIVALO_BOARD_FEATHER_ESP32` | `featheresp32` | `ARDUINO_FEATHER_ESP32` | `featheresp32` | none: set up over USB | off |
-| `NIVALO_BOARD_S3_DEVKITC_1_N8` | `esp32-s3-devkitc-1` | `ARDUINO_ESP32S3_DEV` | `esp32-s3-devkitc-1` | BOOT (GPIO0), hold 3 s after startup | off |
-| `NIVALO_BOARD_C3_DEVKITM_1` | `esp32-c3-devkitm-1` | `ARDUINO_ESP32C3_DEV` | `esp32-c3-devkitm-1` | BOOT (GPIO9), hold 3 s after startup | off |
+| `NIVALO_BOARD_S3_DEVKITC_1_N8` | `esp32-s3-devkitc-1` | `ARDUINO_ESP32S3_DEV` | `esp32-s3-devkitc-1` | BOOT (GPIO0), when the sketch opts in | off |
+| `NIVALO_BOARD_C3_DEVKITM_1` | `esp32-c3-devkitm-1` | `ARDUINO_ESP32C3_DEV` | `esp32-c3-devkitm-1` | BOOT (GPIO9), when the sketch opts in | off |
 | none | any ESP32, S3 or C3 | any | `esp32` | none | off |
 
 A profile flag compiles only where its board macro is defined. PlatformIO sets
@@ -349,9 +349,9 @@ clean, erase it first (`pio run -e <environment> -t erase`).
 
 - **`setupButton(pin)`**, before `begin()`, chooses the setup button (Setup
   button, below): `NIVALO_BOOT_BUTTON` is the board's BOOT button, `-1` none.
-  Without a call the board profile decides, and without a profile the SDK uses
-  no pin at all. Hello opts in; a sketch that uses that pin for something else
-  leaves the line out.
+  Without a call the SDK uses no pin at all, also on a board profile that has a
+  BOOT button. Hello opts in; a sketch that uses that pin for something else
+  calls `Nivalo.setupButton(-1)` instead, or leaves the line out.
 - **`begin()`** starts `Serial` at 115200 (the CLI's rate) and, in a build with
   USB CDC on boot, `Serial0` (UART0) as well (Setup over USB), and one FreeRTOS
   task, `nivalo`, with 24 KB of stack, at priority 1 like the Arduino loop
@@ -1064,20 +1064,24 @@ and NVS encryption and a stronger provisioning channel are later ESP-IDF work.
 Holding the setup button for 3 s, while the board runs, opens the setup access
 point (the password-protected portal above). By default the SDK owns no pin:
 `NivaloProvisioningConfig::setupButtonPin` is `-1`, and an off button never
-configures or reads any GPIO (`src/NivaloSetupButton.h`). It is turned on by
-`Nivalo.setupButton(pin)` before `begin()`, or by a board profile that has one
-(the S3 and C3 kits' BOOT buttons). `NIVALO_BOOT_BUTTON` is the board's BOOT
-button: the profile's setup button (none on the Feather), else GPIO9 on the
-ESP32-C3 and GPIO0 on the ESP32, S2 and S3. Hello opts in; a product sketch that
-drives that pin, or wires a peripheral to it, leaves the call out.
+configures or reads any GPIO (`src/NivaloSetupButton.h`). Only the sketch turns
+it on: `Nivalo.setupButton(pin)` before `begin()`, or `setupButtonPin` with
+`NivaloProvisioning`. A board profile with a BOOT button (the S3 and C3 kits)
+doesn't turn it on by itself. `NIVALO_BOOT_BUTTON` is the board's BOOT button:
+the profile's setup button (none on the Feather), else GPIO9 on the ESP32-C3 and
+GPIO0 on the ESP32, S2 and S3. Hello opts in; a product sketch that drives that
+pin, or wires a peripheral to it, calls `Nivalo.setupButton(-1)` (or leaves the
+call out).
 
 When it is on, the pin is configured (input, pulled up for an active-low
 button) only once provisioning starts, after boot, so the pin's reset-time
 strapping is left to the ROM. Holding BOOT through a reset still enters the ROM's
 download mode. The button arms only after the pin has read released for 0.5 s,
 so a button held through startup, or a pin something holds low, never opens
-setup. A press counts once it has been stable for 50 ms; held for 3 s it opens
-setup once, and the button arms again only after a stable release.
+setup. A press counts once it has been stable for 50 ms; held for 3 s, and still
+held at that moment, it opens setup once, and the button arms again only after
+a stable release. A short press is never taken for a hold, even when the service
+was busy (a network call) for longer than 3 s meanwhile.
 
 On a board with a USB-to-UART bridge and the usual two-transistor auto-reset
 circuit, GPIO0 is also driven by the bridge: a serial terminal that asserts DTR
@@ -1129,34 +1133,53 @@ off only `Serial` (UART0) is served; `HWCDC USBSerial` is then left alone.
 `ARDUINO_USB_CDC_ON_BOOT` on the original ESP32, which has no USB of its own,
 fails the build. A sketch that runs its own USB configuration, or uses UART0
 for its application, passes its stream as `NivaloProvisioningConfig::cliSerial`
-(that stream only, written as before) or sets `enableCliSerial` to `false`. The
-starter API starts the streams; a sketch that uses `NivaloProvisioning`
-directly starts the ones it wants (`Serial0.begin(115200)` for UART0).
+(that stream only) or sets `enableCliSerial` to `false`; the console then
+writes nothing to UART0 either. The starter API starts the streams; a sketch
+that uses `NivaloProvisioning` directly starts the ones it wants
+(`Serial0.setRxBufferSize(NivaloCliProvisioningPolicy::ReceiveBufferBytes)`,
+then `Serial0.begin(115200)` for UART0).
+
+- **Receive buffers.** USB Serial/JTAG (S3, C3) drops whatever doesn't fit its
+  receive queue, 256 bytes by default, and the CLI and the console send a
+  request in one burst: a claim at its longest is already over 256 bytes. The
+  SDK sizes that queue for a whole request (4,097 bytes) before `setup()`, while
+  it can still be resized, and the starter API sizes UART0's buffer the same way
+  before it starts it. TinyUSB (S2) holds the host back when its queue is full.
+- **TinyUSB and DTR.** TinyUSB CDC (S2) writes nothing while the host holds
+  DTR low (`USBCDC::write()` returns 0), and the CLI and the console keep DTR
+  low, since DTR and RTS reset the chip or select download mode on boards with
+  an auto-reset circuit and on the chip's own USB. So the SDK writes to it
+  through TinyUSB directly whenever a host has the device configured, DTR or
+  not, through a 512-byte queue that feeds the 64-byte FIFO as the host reads.
+  Clients need not touch DTR or RTS.
 
 Both streams are served at once, without one affecting the other
 (`src/NivaloCliSession.h`):
 
-- each has its own 16 KiB frame buffer, five-second frame lifetime and 256
+- each has its own 4 KiB frame buffer, five-second frame lifetime and 256
   bytes of reading per pass, and they take turns, so a partial request on one
   never takes bytes from the other;
 - every reply, including a claim's that comes later and a held provision's, goes
   to the stream and request ID that started it;
-- one change at a time: while a claim is in progress, a provision waits for the
-  identity gate, or the board is about to restart after a provision, any other
-  provision, claim or setup-code request, on either stream, is answered
-  `"ok":false` before anything reads or writes NVS, and the setup page answers
-  503. Identify and info are always answered;
-- a held provision stops its own stream being read until it is answered, as
-  before; the other stream is still read;
-- on the SDK's streams a reply goes out in pieces the stream has room for and
-  is given up after 250 ms, so a host that stops reading, or a cable pulled out
-  mid-reply, costs at most that. Nothing waits for a USB host: startup doesn't,
-  and the console writes a line only when the stream takes all of it;
+- one change at a time, across both streams and the setup page: while a USB
+  claim, the setup page's claim or Wi-Fi change, or a claim resumed at boot is
+  in progress, while a provision waits for the identity gate, or while the
+  board is about to restart after a provision, any other provision, claim or
+  setup-code request, on either stream, is answered `"ok":false`, and the setup
+  page answers 503, before anything reads or writes NVS. Every stream goes on
+  being read, and identify and info are always answered;
+- on the SDK's streams a reply is queued and goes out as the stream takes it,
+  a little on every pass, and is dropped after 250 ms. Nothing waits for a
+  host: a USB host that stops reading, or a cable pulled out mid-reply, never
+  holds up UART0, Wi-Fi or the sketch, and startup doesn't wait either. A
+  stream the sketch passes in that isn't one of these gets each reply in one
+  write, as before. Before a restart, queued replies get up to 250 ms and the
+  SDK's own streams 30 ms more; nothing calls `flush()`, which waits without a
+  deadline on a UART with flow control;
 - the console's lines go to both streams, each through its own queue, so a USB
-  host that doesn't read never holds up UART0. A request silences the console
-  on its own stream until reboot. On the S2's TinyUSB stream, which takes 64
-  bytes at a time, console lines longer than that wait and may be dropped;
-  UART0 has them all.
+  host that doesn't read never holds up UART0, and UART0 gets them only while
+  the SDK serves it. A request silences the console on its stream until reboot,
+  also when the console was configured to write there.
 
 The requests:
 
@@ -1193,7 +1216,7 @@ The requests:
   | `image` | `firmwareProductId` and `securityVersion` from the image descriptor (none for an image that installs over USB only) |
   | `hardware` | `chipTarget` the image was built for (`esp32`, `esp32s2`, `esp32s3`, `esp32c3`); `layoutId` once the SDK measures it |
   | `origin` | `environment` (`staging`, `production` or `developer`) and `apiOrigin`, the origin a claim code goes to (left out above 64 bytes) |
-  | `state` | `setupCode`: a valid setup code is stored; `claim`: `claimed`, `claiming` (a claim attempt is pending) or `none` |
+  | `state` | `setupCode`: a valid setup code is stored; `claim`: `claimed`, `claiming` (a claim is in progress), `none`, or `unknown` while storage can't say (the claim guard holds the board, storage wasn't read, or a pending claim may have been written in part) |
 
   A client checks `origin` and `image` before it sends a claim code: the code
   only ever goes to the origin the image was built for, and the image says so
@@ -1216,7 +1239,9 @@ The requests:
   non-secret tombstone, confirms that device ID's protocol state reads back (see
   the identity rules above; a request those rules refuse changes nothing),
   clears the stage, and only then acknowledges and restarts;
-- input is NDJSON bounded to 16 KiB, 256 bytes of work per loop, and a five-second
+- input is NDJSON bounded to 4 KiB (the longest valid request, a provision with
+  every field at its limit and every character escaped, is 3,089 bytes), 256
+  bytes of work per loop, and a five-second
   frame lifetime; partial, malformed, oversized, extra-field, and unsupported
   requests fail closed;
 - each response is a frame: `\n`, its JSON,

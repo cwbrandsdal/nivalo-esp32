@@ -157,6 +157,9 @@ public:
     // not. The stored ones may then differ from credentials() until a restart, which finishes or
     // retries an unfinished one (its stage is the recovery marker).
     bool storedCredentialsChanged() const { return _storedCredentialsChanged; }
+    // Before the caller restarts the board: replies queued for the CLI leave within their deadline,
+    // and the stock streams get a moment when this provisioning serves them. Never waits longer.
+    void settleBeforeRestart() { settleCliStreams(); }
     // Before USB provisioning replaces the device's identity (a manual provision, or a claim's
     // exchange), gate(context) must return true; until it does, the change waits and is tried again
     // each loop(). A provision request is kept, validated and with its ID, and answered once it has
@@ -174,9 +177,14 @@ private:
     // What a held CLI mutation is (NivaloCliSession::hold()).
     enum CliHeld
     {
+        // A claim: over USB (answered there), from the setup page, or resumed from storage at boot.
         CLI_HELD_CLAIM = 1,
-        CLI_HELD_PROVISION = 2
+        // A USB provision waiting for the identity gate.
+        CLI_HELD_PROVISION = 2,
+        // A Wi-Fi change from the setup page.
+        CLI_HELD_WIFI = 3
     };
+    typedef NivaloCliSession<Stream, NivaloCliDeviceClock> CliSession;
     bool identityChangeAllowed() { return _identityGate == NULL || _identityGate(_identityGateContext); }
     void handleCliSerial();
     // The session's requests (NivaloCliSession::poll()), each with the stream it came on.
@@ -209,14 +217,18 @@ private:
     bool protocolStateReady(const String &deviceId);
     void sendCliResponse(size_t stream, const char *schema, const char *requestId, bool ok,
                          bool includeIdentity = false);
-    // The claim reply for requestId on stream; answerCliClaim() sends the held claim's and ends it.
+    // The claim reply for requestId on stream.
     void sendCliClaimResponse(size_t stream, const char *requestId, bool ok);
-    void answerCliClaim(bool ok);
+    // The held claim or Wi-Fi change is over (a USB claim is answered on its stream); failCliClaim()
+    // is finishCliMutation(false).
+    void finishCliMutation(bool ok);
+    void failCliClaim();
+    void forgetUnsavedClaim(bool storeMayDiffer);
     // One reply on a stream, on a line of its own whatever the stream lost before (NivaloCliReply.h).
     void writeCliReply(size_t stream, JsonVariantConst response);
-    void failCliClaim();
-    // Every CLI stream (and Serial) sends what it holds, before a restart.
-    void flushCliStreams();
+    // Before a restart: queued replies, then the stock streams when they are this provisioning's,
+    // each with a deadline.
+    void settleCliStreams();
     void startWifi(const String &ssid, const String &password);
     void startTimeSync(bool resetAttempts);
     void continueAfterTimeSync();
@@ -299,10 +311,15 @@ private:
     uint8_t _claimFailures = 0U;
     unsigned long _claimRetryAt = 0U;
     String _lastError;
-    // The setup protocol's streams, their frame buffers, and the mutation one of them holds.
-    NivaloCliSession<Stream, NivaloCliDeviceClock> _cli;
-    char *_cliLines[NivaloCliSession<Stream, NivaloCliDeviceClock>::Capacity] = {NULL, NULL};
+    // The setup protocol's streams, their frame buffers, and the change in progress.
+    CliSession _cli;
+    char *_cliLines[CliSession::Capacity] = {NULL, NULL};
     unsigned long _cliRestartAt = 0U;
+    // The CLI serves the stock streams (no cliSerial): this provisioning owns them.
+    bool _cliOwnsStockStreams = false;
+    // info.state: begin() read storage and decided; a pending claim may have been written in part.
+    bool _stateKnown = false;
+    bool _claimStateUncertain = false;
     bool _cliProvisioningAllowed = false;
     bool _storedCredentialsChanged = false;
     NivaloSessionEnvironment::Decision _storedSession = NivaloSessionEnvironment::USE;
