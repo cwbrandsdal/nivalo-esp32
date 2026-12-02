@@ -353,7 +353,8 @@ clean, erase it first (`pio run -e <environment> -t erase`).
   BOOT button. Hello opts in; a sketch that uses that pin for something else
   calls `Nivalo.setupButton(-1)` instead, or leaves the line out.
 - **`begin()`** starts `Serial` at 115200 (the CLI's rate) and, in a build with
-  USB CDC on boot, `Serial0` (UART0) as well (Setup over USB), and one FreeRTOS
+  USB CDC on boot, `Serial0` (UART0) as well; with `NIVALO_SDK_USB_CDC` (the
+  ESP32-S2) it starts the S2's own USB too (Setup over USB). It also starts one FreeRTOS
   task, `nivalo`, with 24 KB of stack, at priority 1 like the Arduino loop
   task, on either core. The task runs `NivaloProvisioning` and `NivaloDevice`
   with the build profile (`nivaloApplyBuildProfile()`), and the console reports
@@ -383,9 +384,11 @@ clean, erase it first (`pio run -e <environment> -t erase`).
   after. While the service is blocked, it keeps its last value. A connection
   attempt can block for about 45 s, an OTA update for its whole download.
 - **`Serial` belongs to the service**, and so does `Serial0` in a build with
-  USB CDC on boot. The service reads them for the CLI and writes the console
-  and CLI replies there. The sketch must not read them, and text it writes
-  there can land inside a console line or a CLI reply; use `Nivalo.log()`.
+  USB CDC on boot, and the S2's USB with `NIVALO_SDK_USB_CDC`. The service
+  reads them for the CLI and writes the console and CLI replies there. The
+  sketch must not read them, and text it writes there can land inside a
+  console line or a CLI reply; use `Nivalo.log()`, which also reaches the S2's
+  USB, where `Serial` is UART0.
 - **One owner per SDK object.** Don't combine `Nivalo` with a
   `NivaloProvisioning` or `NivaloDevice` of the sketch's own. Call `Nivalo`'s
   methods from the sketch's task (`setup()` and `loop()`).
@@ -1120,18 +1123,50 @@ Nivalo CLI and the console's installer. It serves every serial stream the
 board has (`src/NivaloSerialPorts.h`), at 115200 baud 8N1 (on USB the baud rate
 is only line coding):
 
-| Chip and build flags | `Serial` | UART0 | Served |
-| --- | --- | --- | --- |
-| ESP32, or USB CDC on boot off | UART0 (`HardwareSerial`) | `Serial` | `Serial` |
-| ESP32-S3 or C3, `ARDUINO_USB_MODE=1`, `ARDUINO_USB_CDC_ON_BOOT=1` | USB Serial/JTAG (`HWCDC`) | `Serial0` | both |
-| ESP32-S2, `ARDUINO_USB_MODE=0`, `ARDUINO_USB_CDC_ON_BOOT=1` | TinyUSB CDC (`USBCDC`), started by the core | `Serial0` | both |
+| Chip and build flags | `Serial` | UART0 | The chip's USB | Served |
+| --- | --- | --- | --- | --- |
+| ESP32, or USB CDC on boot off | UART0 (`HardwareSerial`) | `Serial` | not served | `Serial` |
+| ESP32-S3 or C3, `ARDUINO_USB_MODE=1`, `ARDUINO_USB_CDC_ON_BOOT=1` | USB Serial/JTAG (`HWCDC`) | `Serial0` | `Serial` | both |
+| ESP32-S2, `ARDUINO_USB_MODE=0`, `ARDUINO_USB_CDC_ON_BOOT=0`, `NIVALO_SDK_USB_CDC=1` | UART0 (`HardwareSerial`) | `Serial` | TinyUSB CDC, started by the SDK | both |
+| ESP32-S2, `ARDUINO_USB_MODE=0`, `ARDUINO_USB_CDC_ON_BOOT=1` | TinyUSB CDC (`USBCDC`), started by the core | `Serial0` | `Serial`, not sized | both |
 
 So a board whose USB connector goes to the chip itself (Unexpected Maker ProS3,
 Seeed XIAO ESP32-C3, LOLIN S2 Mini) is set up over that cable, and one with a
 USB-to-UART bridge, or a 3.3 V adapter on UART0, over UART0. With CDC on boot
 off only `Serial` (UART0) is served; `HWCDC USBSerial` is then left alone.
 `ARDUINO_USB_CDC_ON_BOOT` on the original ESP32, which has no USB of its own,
-fails the build. A sketch that runs its own USB configuration, or uses UART0
+fails the build.
+
+**The ESP32-S2's USB belongs to the SDK** with `NIVALO_SDK_USB_CDC=1` (the
+`esp32s2` chip target sets it, with CDC on boot off; another combination
+fails the build). The core then starts no CDC and no USB before `setup()`,
+and `nivaloBeginStockSerial()` (`Nivalo.begin()` calls it) makes the CDC on
+interface 0, gives it a receive queue for a whole request, and only then
+starts USB (`src/NivaloUsbStart.h`). Nothing is enumerated before that, so no
+host can send into a smaller queue, and no queue is replaced while USB runs.
+The CDC enumerates whether or not anything is written to it, and the core's
+1200-baud and DTR/RTS resets into download mode work on it. On such a build:
+
+- `Serial` is UART0. The sketch's own text reaches the USB port through
+  `Nivalo.log()` (or a `NivaloConsole` line with `NivaloProvisioning`), not
+  `Serial.print()`.
+- A sketch that starts USB itself (`USB.begin()`, for HID or MIDI of its own)
+  before `Nivalo.begin()` keeps it: the SDK leaves the running USB alone, serves
+  setup on UART0 only and says so on the console. Interfaces the sketch
+  registers before then (HID, MIDI) are enumerated with the SDK's CDC.
+- The core has one CDC interface. A `USBCDC` of the sketch's shares it with the
+  SDK's: whichever object's `begin()` ran last receives what the host sends.
+  Don't make one; write to the port with `Nivalo.log()`.
+
+An S2 build with CDC on boot gets the core's CDC as `Serial`, started before
+`setup()` with a 256-byte receive queue that a host may already be sending
+into. The SDK serves it as it is and says on the console that the port isn't
+sized: a request longer than the queue that arrives while the service is busy
+loses bytes. A native-USB-only board such as the LOLIN S2 Mini is set up
+reliably with the `esp32s2` chip target, or another build with
+`NIVALO_SDK_USB_CDC=1` and CDC on boot off.
+
+A sketch that runs its own USB configuration, or uses UART0
 for its application, passes its stream as `NivaloProvisioningConfig::cliSerial`
 (that stream only) or sets `enableCliSerial` to `false`; the console then
 writes nothing to UART0 either. The starter API starts the streams; a sketch
@@ -1146,10 +1181,11 @@ returns false.
   request in one burst: a claim at its longest is already over 256 bytes.
   `nivaloBeginStockSerial()` (the starter API calls it; a sketch that uses
   `NivaloProvisioning` directly calls it instead of `Serial.begin()`) sizes each
-  stock port for a whole request (4,097 bytes) before it starts it. On the S2,
-  whose USB the core starts before `setup()`, it resizes the queue only while it
-  is empty, with the scheduler suspended. A port started earlier keeps its size;
-  the function returns false and the starter API says so on the console.
+  stock port for a whole request (4,097 bytes) before it starts it; on the S2
+  with `NIVALO_SDK_USB_CDC`, before USB starts. A port started earlier keeps
+  its size (also the S2's CDC when the core starts it); the function returns
+  false, `nivaloStockSerialProblem()` says why, and the starter API puts that
+  on the console.
 - **TinyUSB and DTR.** TinyUSB CDC (S2) writes nothing while the host holds
   DTR low (`USBCDC::write()` returns 0), and the CLI and the console keep DTR
   low, since DTR and RTS reset the chip or select download mode on boards with

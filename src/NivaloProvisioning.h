@@ -60,7 +60,8 @@ struct NivaloProvisioningConfig
     bool allowPlaintextNvs = false;
     const NivaloRuntimeCredentials *localDeveloperFixture = NULL;
     // The setup protocol (README, "Setup over USB"). By default on Serial and, in a build with USB
-    // CDC on boot, on Serial0 (UART0) too (NivaloSerialPorts.h); the sketch starts them. cliSerial
+    // CDC on boot, on Serial0 (UART0) too; on an S2 with NIVALO_SDK_USB_CDC on its USB and Serial
+    // (UART0) (NivaloSerialPorts.h); the sketch starts them. cliSerial
     // replaces them with that one stream; enableCliSerial = false turns the protocol off. The
     // starter API starts the stock streams; a sketch that uses this class directly starts them itself.
     bool enableCliSerial = true;

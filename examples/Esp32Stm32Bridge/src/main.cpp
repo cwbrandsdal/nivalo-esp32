@@ -16,6 +16,8 @@ namespace
 {
 NivaloDevice device;
 NivaloProvisioning provisioning;
+// A problem at start is said on the SDK's console, written from provisioning.loop().
+NivaloConsole console;
 bool deviceStartAttempted = false;
 bool deviceStarted = false;
 
@@ -57,7 +59,7 @@ bool startDevice(const NivaloRuntimeCredentials &runtime)
 void setup()
 {
     // Serial with a receive buffer for a whole setup request (README, "Setup over USB").
-    if (!nivaloBeginStockSerial()) Serial.println("Serial keeps its default receive buffer");
+    const bool serialReady = nivaloBeginStockSerial();
 
     NivaloProvisioningConfig config;
     config.claimUrl = NIVALO_DEVICE_CLAIM_URL;
@@ -82,6 +84,7 @@ void setup()
 #endif
 
     provisioning.begin(config);
+    if (!serialReady) console.line(NIVALO_LOG_WARNING, "serial: %s", nivaloStockSerialProblem());
 }
 
 void loop()

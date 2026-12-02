@@ -11,8 +11,10 @@
 //
 // The build profile (platformio.ini, README "Build profile") supplies the environment, firmware
 // identity and board. begin() starts one service task that claims the board, keeps it online and
-// owns the serial ports: Serial and, in a build with USB CDC on boot, UART0 (Serial0) as well (README,
-// "Setup over USB"). The sketch's own task never waits for the network, USB or flash. Call every
+// owns the serial ports: Serial and, in a build with USB CDC on boot, UART0 (Serial0) as well; with
+// NIVALO_SDK_USB_CDC (the esp32s2 chip target) UART0, which is Serial there, and the S2's USB, which
+// begin() starts (README, "Setup over USB"; write to that USB with Nivalo.log()). The sketch's own
+// task never waits for the network, USB or flash. Call every
 // method from the sketch's task (setup() and loop()); function handlers run there too, from
 // Nivalo.loop().
 

@@ -2,7 +2,8 @@
 #define NIVALO_CLI_SESSION_H
 
 // The setup protocol on every serial stream the board offers (README, "Setup over USB"): UART0 and,
-// on an ESP32-S2, S3 or C3 built with USB CDC on boot, the chip's own USB as well. Without Arduino,
+// on an ESP32-S2, S3 or C3 built with USB CDC on boot (or an S2 with NIVALO_SDK_USB_CDC), the chip's own
+// USB as well. Without Arduino,
 // so the host tests run it on streams that interleave, stall or disappear (NivaloProvisioning.cpp is
 // the device's use).
 //

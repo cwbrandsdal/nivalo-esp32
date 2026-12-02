@@ -136,9 +136,9 @@ private:
 // Set once the service task exists. Read and written on the sketch's task only.
 Service *service = NULL;
 bool serialStarted = false;
-// Every stock port got a receive buffer for a whole request (nivaloBeginStockSerial()); the service says
-// so once when not.
-bool serialBuffersSized = true;
+// Why a stock port isn't served as it should be (nivaloBeginStockSerial()), or NULL; the service says
+// so once.
+const char *serialProblem = NULL;
 // Functions and variables registered before begin(), checked by the registry's own rules. Made by the
 // first registration. begin() hands the functions and the variables' definitions to the device; the
 // registry stays, as the sketch's task reads the variables from it (reportChanges()).
@@ -200,7 +200,8 @@ void Service::onHandlerTimer(void *argument)
     // Nothing here waits on the port, which a USB host may not be reading: the line is written only
     // if the port takes it whole now, and gets a moment to leave.
     const size_t length = sizeof(Line) - 1U;
-    if (Serial.availableForWrite() >= (int)length) (void)Serial.write(reinterpret_cast<const uint8_t *>(Line), length);
+    Print *primary = nivaloSerialPrimaryPort();
+    if (primary->availableForWrite() >= (int)length) (void)primary->write(reinterpret_cast<const uint8_t *>(Line), length);
     Print *uart0 = nivaloSerialUart0();
     if (uart0 != NULL && uart0->availableForWrite() >= (int)length)
         (void)uart0->write(reinterpret_cast<const uint8_t *>(Line), length);
@@ -243,9 +244,7 @@ void Service::run()
     // Nivalo.setupButton(): the SDK owns no pin unless the sketch opts in.
     config.setupButtonPin = setupButtonPin;
     _provisioning.setIdentityGate(&Service::identityMayChange, this);
-    if (!serialBuffersSized)
-        _log.line(NIVALO_LOG_WARNING, "serial: a port keeps its default receive buffer (it was started before Nivalo.begin(), "
-                                      "or memory ran short); a long request sent at once may be lost");
+    if (serialProblem != NULL) _log.line(NIVALO_LOG_WARNING, "serial: %s", serialProblem);
     // A refusal (credentials need encrypted NVS, an unreadable record) is on the console. The loop
     // still answers the CLI over USB, so the board can be identified.
     (void)_provisioning.begin(config);
@@ -478,8 +477,9 @@ bool NivaloClass::begin()
     if (service != NULL) return true;
     if (!serialStarted)
     {
-        // Serial and, with USB CDC on boot, UART0: neither waits for a USB host.
-        serialBuffersSized = nivaloBeginStockSerial();
+        // Serial, and UART0 when the chip's USB is served too (on the S2 the SDK starts its USB): none
+        // waits for a USB host.
+        serialProblem = nivaloBeginStockSerial() ? NULL : nivaloStockSerialProblem();
         serialStarted = true;
     }
     // The application's catalog is never published without a function the sketch registered.

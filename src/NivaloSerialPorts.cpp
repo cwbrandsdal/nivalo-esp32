@@ -3,14 +3,30 @@
 #include "NivaloCliProvisioningPolicy.h"
 
 #if NIVALO_SERIAL_TINYUSB
+#include "USB.h"
+#include "USBCDC.h"
 #include "esp32-hal-tinyusb.h"
-#include "NivaloEarlyReceive.h"
 #include "NivaloUsbTxQueue.h"
+#endif
+#if NIVALO_SERIAL_SDK_USB
+#include <new>
+
+#include "NivaloUsbStart.h"
 #endif
 
 namespace
 {
 const size_t ReceiveBytes = NivaloCliProvisioningPolicy::ReceiveBufferBytes;
+
+const char *problem = NULL;
+
+void reportProblem(const char *text)
+{
+    if (problem == NULL) problem = text;
+}
+
+const char PortUnsized[] = "a port keeps its default receive buffer (it was started before Nivalo.begin(), or memory "
+                           "ran short); a long request sent at once may be lost";
 
 #if NIVALO_SERIAL_TINYUSB
 // TinyUSB CDC interface 0, as NivaloUsbTxQueue drives it.
@@ -23,59 +39,84 @@ struct TinyUsbCdc
     void flush() { (void)tud_cdc_n_write_flush(0); }
 };
 
-// The core's CDC receive queue, as NivaloEarlyReceive.h replaces it.
-struct CoreCdcReceiver
-{
-    int available() { return Serial.available(); }
-    int read() { return Serial.read(); }
-    size_t setRxBufferSize(size_t bytes) { return Serial.setRxBufferSize(bytes); }
-};
-// USBCDC::begin()'s queue, which the core starts before setup().
-const size_t CoreCdcQueueBytes = 256U;
-
-// Serial's TinyUSB CDC as the SDK uses it: writes through NivaloUsbTxQueue, DTR or not, never while the
-// bus is suspended; reads first what was taken out of the core's receive queue when it was replaced,
-// then Serial (its receive queue is filled whatever DTR says). Used from the service task only.
+// The chip's TinyUSB CDC as the SDK uses it: reads its object's receive queue (filled whatever DTR
+// says), and writes through NivaloUsbTxQueue, DTR or not, never while the bus is suspended. Used from
+// the service task only.
 class TinyUsbSerial : public Stream
 {
 public:
+    explicit TinyUsbSerial(USBCDC *cdc) : _cdc(cdc) {}
+    void attach(USBCDC *cdc) { _cdc = cdc; }
+    USBCDC *cdc() { return _cdc; }
     int available() override
     {
-        const int queued = Serial.available();
-        return _early.available() + (queued > 0 ? queued : 0);
+        const int queued = _cdc != NULL ? _cdc->available() : 0;
+        return queued > 0 ? queued : 0;
     }
-    int read() override { return _early.available() > 0 ? _early.read() : Serial.read(); }
-    int peek() override { return _early.available() > 0 ? _early.peek() : Serial.peek(); }
+    int read() override { return _cdc != NULL ? _cdc->read() : -1; }
+    int peek() override { return _cdc != NULL ? _cdc->peek() : -1; }
     void flush() override { pump(); }
-    int availableForWrite() override { return _queue.availableForWrite(_cdc, millis()); }
+    int availableForWrite() override { return _queue.availableForWrite(_usb, millis()); }
     size_t write(uint8_t byte) override { return write(&byte, 1U); }
-    size_t write(const uint8_t *data, size_t size) override { return _queue.write(_cdc, millis(), data, size); }
-    void pump() { _queue.pump(_cdc, millis()); }
+    size_t write(const uint8_t *data, size_t size) override { return _queue.write(_usb, millis(), data, size); }
+    void pump() { _queue.pump(_usb, millis()); }
     void setNextDeadline(uint32_t deadlineMs) { _queue.setNextDeadline(deadlineMs); }
-    NivaloEarlyBytes &early() { return _early; }
 
 private:
-    TinyUsbCdc _cdc;
-    NivaloEarlyBytes _early;
+    USBCDC *_cdc;
+    TinyUsbCdc _usb;
     NivaloUsbTxQueue<TinyUsbCdc> _queue;
 };
+#endif
 
-TinyUsbSerial tinyUsbSerial;
+#if NIVALO_SERIAL_CORE_TINYUSB
+// Serial is the core's CDC.
+TinyUsbSerial tinyUsbSerial(&Serial);
+#elif NIVALO_SERIAL_SDK_USB
+// The SDK's CDC, once nivaloBeginStockSerial() started USB with it; until then Serial (UART0) alone.
+TinyUsbSerial tinyUsbSerial(NULL);
+
+// USB as NivaloUsbStart.h starts it.
+struct CoreUsb
+{
+    typedef USBCDC Cdc;
+    // ESPUSB has no started(): its setters take a value only before USB starts, and setting the VID
+    // it has changes nothing.
+    bool started() { return !USB.VID(USB.VID()); }
+    // Interface 0, the core's one CDC interface.
+    Cdc *makeCdc() { return new (std::nothrow) USBCDC(0); }
+    bool begin() { return USB.begin(); }
+};
+
+bool sdkUsbRunning() { return tinyUsbSerial.cdc() != NULL; }
 #endif
 } // namespace
 
 Stream *nivaloSerialPrimary()
 {
-#if NIVALO_SERIAL_TINYUSB
+#if NIVALO_SERIAL_SDK_USB
+    if (sdkUsbRunning()) return &tinyUsbSerial;
+    return &Serial;
+#elif NIVALO_SERIAL_CORE_TINYUSB
     return &tinyUsbSerial;
 #else
     return &Serial;
 #endif
 }
 
+Print *nivaloSerialPrimaryPort()
+{
+#if NIVALO_SERIAL_SDK_USB
+    if (sdkUsbRunning()) return tinyUsbSerial.cdc();
+#endif
+    return &Serial;
+}
+
 Stream *nivaloSerialUart0()
 {
-#if NIVALO_SERIAL_NATIVE_USB
+#if NIVALO_SERIAL_SDK_USB
+    return sdkUsbRunning() ? &Serial : NULL;
+#elif NIVALO_SERIAL_NATIVE_USB
     return &Serial0;
 #else
     return NULL;
@@ -92,8 +133,11 @@ size_t nivaloStockSerialStreams(Stream *streams[2])
 Stream *nivaloStockStreamFor(Stream *stream)
 {
     if (stream == NULL) return NULL;
-    if (stream == static_cast<Stream *>(&Serial) || stream == nivaloSerialPrimary()) return nivaloSerialPrimary();
-    if (stream == nivaloSerialUart0()) return stream;
+#if NIVALO_SERIAL_CORE_TINYUSB
+    // Serial named by the sketch: the SDK's writer for it.
+    if (stream == static_cast<Stream *>(&Serial)) return &tinyUsbSerial;
+#endif
+    if (stream == nivaloSerialPrimary() || stream == nivaloSerialUart0()) return stream;
     return NULL;
 }
 
@@ -109,43 +153,57 @@ void nivaloSerialWriteDeadline(Stream *stream, uint32_t deadlineMs)
 
 bool nivaloBeginStockSerial()
 {
-    bool sized = true;
-#if NIVALO_SERIAL_TINYUSB
-    // The core started TinyUSB CDC before setup(), with a 256-byte receive queue, and a host may have
-    // sent already. Each attempt runs with the scheduler suspended, so on the single-core S2 the
-    // TinyUSB task (which fills the queue) can't run meanwhile and no byte arrives or is dropped: the
-    // queued bytes move to the stream's early bytes, read back first, and an empty queue is replaced
-    // with one for a whole request. A full one may have that task waiting for room, so it is only
-    // emptied, and the next attempt follows once the task is done (the core waits at most ten ticks).
-    sized = false;
-#if CONFIG_FREERTOS_UNICORE
-    for (int attempt = 0; attempt < 5; attempt++)
+    problem = NULL;
+#if NIVALO_SERIAL_SDK_USB
+    // Serial is UART0. A UART's receive buffer can be sized only before it starts.
+    if (Serial.setRxBufferSize(ReceiveBytes) != ReceiveBytes) reportProblem(PortUnsized);
+    Serial.begin(NivaloSerialBaud);
+    if (sdkUsbRunning()) return problem == NULL;
+    CoreUsb usb;
+    USBCDC *cdc = NULL;
+    switch (nivaloStartUsbCdc(usb, cdc, ReceiveBytes))
     {
-        CoreCdcReceiver core;
-        vTaskSuspendAll();
-        const NivaloEnlargeResult result =
-            nivaloEnlargeReceiveQueue(core, tinyUsbSerial.early(), ReceiveBytes, CoreCdcQueueBytes);
-        (void)xTaskResumeAll();
-        sized = result == NIVALO_ENLARGE_DONE;
-        if (result != NIVALO_ENLARGE_RETRY) break;
-        delay(20);
+    case NIVALO_USB_START_SIZED:
+        break;
+    case NIVALO_USB_START_UNSIZED:
+        reportProblem("the USB port keeps a 256-byte receive queue (memory ran short); a long request sent at once "
+                      "may be lost");
+        break;
+    case NIVALO_USB_START_SKETCH_OWNED:
+        reportProblem("USB was started before Nivalo.begin() (USB.begin()), so the port is the sketch's: setup is "
+                      "served on UART0 only");
+        break;
+    case NIVALO_USB_START_FAILED:
+        reportProblem("the USB port could not start (memory ran short, or USB failed): setup is served on UART0 only");
+        break;
     }
-#endif
+    tinyUsbSerial.attach(cdc);
+#else
+#if NIVALO_SERIAL_CORE_TINYUSB
+    // The core started USB before setup() with a 256-byte receive queue, and a host may be sending
+    // into it already: replacing the queue then can lose bytes or free it under the USB task, so it
+    // stays as it is.
+    reportProblem("the USB port, started by the core (ARDUINO_USB_CDC_ON_BOOT), keeps its 256-byte receive "
+                  "queue; a long request sent at once may be lost (the esp32s2 chip target builds without CDC on "
+                  "boot, with NIVALO_SDK_USB_CDC=1)");
 #elif NIVALO_SERIAL_NATIVE_USB
     // USB Serial/JTAG (HWCDC) drops what doesn't fit its receive queue, and the queue can be resized
     // only before the port starts (its interrupt handler uses it): available() is -1 until then.
-    sized = Serial.available() < 0 && Serial.setRxBufferSize(ReceiveBytes) == ReceiveBytes;
+    if (!(Serial.available() < 0 && Serial.setRxBufferSize(ReceiveBytes) == ReceiveBytes)) reportProblem(PortUnsized);
 #else
     // A UART's receive buffer can be sized only before it starts.
-    sized = Serial.setRxBufferSize(ReceiveBytes) == ReceiveBytes;
+    if (Serial.setRxBufferSize(ReceiveBytes) != ReceiveBytes) reportProblem(PortUnsized);
 #endif
 #if NIVALO_SERIAL_NATIVE_USB
-    sized = Serial0.setRxBufferSize(ReceiveBytes) == ReceiveBytes && sized;
+    if (Serial0.setRxBufferSize(ReceiveBytes) != ReceiveBytes) reportProblem(PortUnsized);
     Serial0.begin(NivaloSerialBaud);
 #endif
     Serial.begin(NivaloSerialBaud);
-    return sized;
+#endif
+    return problem == NULL;
 }
+
+const char *nivaloStockSerialProblem() { return problem; }
 
 void nivaloServiceStockSerial()
 {
