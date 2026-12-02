@@ -1125,21 +1125,23 @@ is only line coding):
 
 | Chip and build flags | `Serial` | UART0 | The chip's USB | Served |
 | --- | --- | --- | --- | --- |
-| ESP32, or USB CDC on boot off | UART0 (`HardwareSerial`) | `Serial` | not served | `Serial` |
+| ESP32, or USB CDC on boot off without `NIVALO_SDK_USB_CDC` | UART0 (`HardwareSerial`) | `Serial` | not served | `Serial` |
 | ESP32-S3 or C3, `ARDUINO_USB_MODE=1`, `ARDUINO_USB_CDC_ON_BOOT=1` | USB Serial/JTAG (`HWCDC`) | `Serial0` | `Serial` | both |
-| ESP32-S2, `ARDUINO_USB_MODE=0`, `ARDUINO_USB_CDC_ON_BOOT=0`, `NIVALO_SDK_USB_CDC=1` | UART0 (`HardwareSerial`) | `Serial` | TinyUSB CDC, started by the SDK | both |
-| ESP32-S2, `ARDUINO_USB_MODE=0`, `ARDUINO_USB_CDC_ON_BOOT=1` | TinyUSB CDC (`USBCDC`), started by the core | `Serial0` | `Serial`, not sized | both |
+| ESP32-S2, `ARDUINO_USB_MODE=0`, CDC, MSC and DFU on boot off, `NIVALO_SDK_USB_CDC=1` | UART0 (`HardwareSerial`) | `Serial` | TinyUSB CDC, started by the SDK | both |
+| ESP32-S2, `ARDUINO_USB_MODE=0`, `ARDUINO_USB_CDC_ON_BOOT=1` | TinyUSB CDC (`USBCDC`), started by the core | `Serial0` | `Serial`, identify and info only | both |
 
 So a board whose USB connector goes to the chip itself (Unexpected Maker ProS3,
 Seeed XIAO ESP32-C3, LOLIN S2 Mini) is set up over that cable, and one with a
 USB-to-UART bridge, or a 3.3 V adapter on UART0, over UART0. With CDC on boot
-off only `Serial` (UART0) is served; `HWCDC USBSerial` is then left alone.
+off and the SDK's USB off (no `NIVALO_SDK_USB_CDC`), only `Serial` (UART0) is
+served; `HWCDC USBSerial` is then left alone.
 `ARDUINO_USB_CDC_ON_BOOT` on the original ESP32, which has no USB of its own,
 fails the build.
 
 **The ESP32-S2's USB belongs to the SDK** with `NIVALO_SDK_USB_CDC=1` (the
-`esp32s2` chip target sets it, with CDC on boot off; another combination
-fails the build). The core then starts no CDC and no USB before `setup()`,
+`esp32s2` chip target sets it, with CDC, MSC and DFU on boot off, since any
+of them makes the core start USB first; another combination fails the build,
+`src/NivaloSerialFlags.h`). The core then starts no CDC and no USB before `setup()`,
 and `nivaloBeginStockSerial()` (`Nivalo.begin()` calls it) makes the CDC on
 interface 0, gives it a receive queue for a whole request, and only then
 starts USB (`src/NivaloUsbStart.h`). Nothing is enumerated before that, so no
@@ -1150,21 +1152,29 @@ The CDC enumerates whether or not anything is written to it, and the core's
 - `Serial` is UART0. The sketch's own text reaches the USB port through
   `Nivalo.log()` (or a `NivaloConsole` line with `NivaloProvisioning`), not
   `Serial.print()`.
-- A sketch that starts USB itself (`USB.begin()`, for HID or MIDI of its own)
-  before `Nivalo.begin()` keeps it: the SDK leaves the running USB alone, serves
-  setup on UART0 only and says so on the console. Interfaces the sketch
-  registers before then (HID, MIDI) are enumerated with the SDK's CDC.
+- A sketch that starts USB itself (`USB.begin()`, or another `ESPUSB`'s, for
+  HID or MIDI of its own) before `Nivalo.begin()` keeps it: the SDK leaves the
+  running USB alone, serves setup on UART0 only and says so on the console.
+  Interfaces the sketch registers before then (HID, MIDI) are enumerated with
+  the SDK's CDC.
+- When memory for the whole-request queue runs short, the CDC gets the core's
+  256-byte one and the port is **read-only**: it answers identify and info, and
+  refuses claim, provision and setup code `{"ok":false,"reason":"read-only-port"}`;
+  info's `state` part says `"port":"read-only"` there, and identify names no
+  `device`. Without any queue the port isn't served at all (USB still runs, for
+  the resets into download mode). Either is said on the console; UART0 is
+  served as ever.
 - The core has one CDC interface. A `USBCDC` of the sketch's shares it with the
   SDK's: whichever object's `begin()` ran last receives what the host sends.
   Don't make one; write to the port with `Nivalo.log()`.
 
 An S2 build with CDC on boot gets the core's CDC as `Serial`, started before
 `setup()` with a 256-byte receive queue that a host may already be sending
-into. The SDK serves it as it is and says on the console that the port isn't
-sized: a request longer than the queue that arrives while the service is busy
-loses bytes. A native-USB-only board such as the LOLIN S2 Mini is set up
-reliably with the `esp32s2` chip target, or another build with
-`NIVALO_SDK_USB_CDC=1` and CDC on boot off.
+into, so the SDK leaves the queue alone and the port is read-only, as above: a
+claim longer than the queue that arrives while the service is busy would lose
+bytes. A native-USB-only board such as the LOLIN S2 Mini is set up over its
+USB with the `esp32s2` chip target, or another build with
+`NIVALO_SDK_USB_CDC=1` and CDC, MSC and DFU on boot off.
 
 A sketch that runs its own USB configuration, or uses UART0
 for its application, passes its stream as `NivaloProvisioningConfig::cliSerial`
@@ -1262,7 +1272,7 @@ The requests:
   | `image` | `firmwareProductId` and `securityVersion` from the image descriptor (none for an image that installs over USB only) |
   | `hardware` | `chipTarget` the image was built for (`esp32`, `esp32s2`, `esp32s3`, `esp32c3`); `layoutId` once the SDK measures it |
   | `origin` | `environment` (`staging`, `production` or `developer`) and `apiOrigin`, the origin a claim code goes to (left out above 64 bytes) |
-  | `state` | `setupCode`: a valid setup code is stored; `claim`: `claimed`, `claiming` (a claim is in progress), `none`, or `unknown` while storage can't say (the claim guard holds the board, storage wasn't read, or a pending claim may have been written in part) |
+  | `state` | `setupCode`: a valid setup code is stored; `claim`: `claimed`, `claiming` (a claim is in progress), `none`, or `unknown` while storage can't say (the claim guard holds the board, storage wasn't read, or a pending claim may have been written in part); `port`: `read-only` when the port the request came on takes no changes (the S2's USB with a small receive queue, above), else left out |
 
   A client checks `origin` and `image` before it sends a claim code: the code
   only ever goes to the origin the image was built for, and the image says so

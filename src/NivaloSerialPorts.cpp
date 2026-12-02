@@ -20,10 +20,26 @@ const size_t ReceiveBytes = NivaloCliProvisioningPolicy::ReceiveBufferBytes;
 
 const char *problem = NULL;
 
+#if NIVALO_SERIAL_SDK_USB
+char problems[320];
+
+// The USB port's reason first, the other port's after it.
+void reportProblems(const char *usb, const char *other)
+{
+    if (usb != NULL && other != NULL)
+    {
+        snprintf(problems, sizeof(problems), "%s; also %s", usb, other);
+        problem = problems;
+    }
+    else
+        problem = usb != NULL ? usb : other;
+}
+#else
 void reportProblem(const char *text)
 {
     if (problem == NULL) problem = text;
 }
+#endif
 
 const char PortUnsized[] = "a port keeps its default receive buffer (it was started before Nivalo.begin(), or memory "
                            "ran short); a long request sent at once may be lost";
@@ -73,8 +89,13 @@ private:
 // Serial is the core's CDC.
 TinyUsbSerial tinyUsbSerial(&Serial);
 #elif NIVALO_SERIAL_SDK_USB
-// The SDK's CDC, once nivaloBeginStockSerial() started USB with it; until then Serial (UART0) alone.
+// The SDK's CDC, once nivaloBeginStockSerial() started USB with it and it has a receive queue; until
+// then Serial (UART0) alone.
 TinyUsbSerial tinyUsbSerial(NULL);
+// Made once per boot (NivaloUsbStart.h), kept also when USB then failed to start.
+USBCDC *sdkCdc = NULL;
+// Its queue holds a whole request.
+bool sdkUsbTakesChanges = false;
 
 // USB as NivaloUsbStart.h starts it.
 struct CoreUsb
@@ -83,19 +104,21 @@ struct CoreUsb
     // ESPUSB has no started(): its setters take a value only before USB starts, and setting the VID
     // it has changes nothing.
     bool started() { return !USB.VID(USB.VID()); }
+    // TinyUSB runs, also when the sketch started it through an ESPUSB of its own.
+    bool controllerRunning() { return tud_inited(); }
     // Interface 0, the core's one CDC interface.
     Cdc *makeCdc() { return new (std::nothrow) USBCDC(0); }
     bool begin() { return USB.begin(); }
 };
 
-bool sdkUsbRunning() { return tinyUsbSerial.cdc() != NULL; }
+bool sdkUsbServed() { return tinyUsbSerial.cdc() != NULL; }
 #endif
 } // namespace
 
 Stream *nivaloSerialPrimary()
 {
 #if NIVALO_SERIAL_SDK_USB
-    if (sdkUsbRunning()) return &tinyUsbSerial;
+    if (sdkUsbServed()) return &tinyUsbSerial;
     return &Serial;
 #elif NIVALO_SERIAL_CORE_TINYUSB
     return &tinyUsbSerial;
@@ -107,7 +130,7 @@ Stream *nivaloSerialPrimary()
 Print *nivaloSerialPrimaryPort()
 {
 #if NIVALO_SERIAL_SDK_USB
-    if (sdkUsbRunning()) return tinyUsbSerial.cdc();
+    if (sdkUsbServed()) return tinyUsbSerial.cdc();
 #endif
     return &Serial;
 }
@@ -115,7 +138,7 @@ Print *nivaloSerialPrimaryPort()
 Stream *nivaloSerialUart0()
 {
 #if NIVALO_SERIAL_SDK_USB
-    return sdkUsbRunning() ? &Serial : NULL;
+    return sdkUsbServed() ? &Serial : NULL;
 #elif NIVALO_SERIAL_NATIVE_USB
     return &Serial0;
 #else
@@ -156,36 +179,44 @@ bool nivaloBeginStockSerial()
     problem = NULL;
 #if NIVALO_SERIAL_SDK_USB
     // Serial is UART0. A UART's receive buffer can be sized only before it starts.
-    if (Serial.setRxBufferSize(ReceiveBytes) != ReceiveBytes) reportProblem(PortUnsized);
+    const char *uart = Serial.setRxBufferSize(ReceiveBytes) != ReceiveBytes ? PortUnsized : NULL;
     Serial.begin(NivaloSerialBaud);
-    if (sdkUsbRunning()) return problem == NULL;
-    CoreUsb usb;
-    USBCDC *cdc = NULL;
-    switch (nivaloStartUsbCdc(usb, cdc, ReceiveBytes))
+    const char *usb = NULL;
+    if (!sdkUsbServed())
     {
-    case NIVALO_USB_START_SIZED:
-        break;
-    case NIVALO_USB_START_UNSIZED:
-        reportProblem("the USB port keeps a 256-byte receive queue (memory ran short); a long request sent at once "
-                      "may be lost");
-        break;
-    case NIVALO_USB_START_SKETCH_OWNED:
-        reportProblem("USB was started before Nivalo.begin() (USB.begin()), so the port is the sketch's: setup is "
-                      "served on UART0 only");
-        break;
-    case NIVALO_USB_START_FAILED:
-        reportProblem("the USB port could not start (memory ran short, or USB failed): setup is served on UART0 only");
-        break;
+        CoreUsb controller;
+        switch (nivaloStartUsbCdc(controller, sdkCdc, ReceiveBytes))
+        {
+        case NIVALO_USB_START_SIZED:
+            tinyUsbSerial.attach(sdkCdc);
+            sdkUsbTakesChanges = true;
+            break;
+        case NIVALO_USB_START_SMALL_QUEUE:
+            tinyUsbSerial.attach(sdkCdc);
+            usb = "the USB port got only the core's 256-byte receive queue (memory ran short): it answers identify "
+                  "and info but takes no claim, provision or setup code; use UART0";
+            break;
+        case NIVALO_USB_START_NO_QUEUE:
+            usb = "the USB port got no receive queue (memory ran short): no setup over USB, only on UART0";
+            break;
+        case NIVALO_USB_START_SKETCH_OWNED:
+            usb = "USB was started before the SDK (USB.begin()), so the port is the sketch's: setup is served on "
+                  "UART0 only";
+            break;
+        case NIVALO_USB_START_FAILED:
+            usb = "the USB port could not start (memory ran short, or USB failed): setup is served on UART0 only";
+            break;
+        }
     }
-    tinyUsbSerial.attach(cdc);
+    reportProblems(usb, uart);
 #else
 #if NIVALO_SERIAL_CORE_TINYUSB
     // The core started USB before setup() with a 256-byte receive queue, and a host may be sending
     // into it already: replacing the queue then can lose bytes or free it under the USB task, so it
-    // stays as it is.
-    reportProblem("the USB port, started by the core (ARDUINO_USB_CDC_ON_BOOT), keeps its 256-byte receive "
-                  "queue; a long request sent at once may be lost (the esp32s2 chip target builds without CDC on "
-                  "boot, with NIVALO_SDK_USB_CDC=1)");
+    // stays as it is, and the port takes no changes (nivaloStockStreamTakesChanges()).
+    reportProblem("the USB port, started by the core (ARDUINO_USB_CDC_ON_BOOT), has a 256-byte receive queue: it "
+                  "answers identify and info but takes no claim, provision or setup code; use UART0 (the esp32s2 "
+                  "chip target builds without CDC on boot, with NIVALO_SDK_USB_CDC=1)");
 #elif NIVALO_SERIAL_NATIVE_USB
     // USB Serial/JTAG (HWCDC) drops what doesn't fit its receive queue, and the queue can be resized
     // only before the port starts (its interrupt handler uses it): available() is -1 until then.
@@ -205,10 +236,24 @@ bool nivaloBeginStockSerial()
 
 const char *nivaloStockSerialProblem() { return problem; }
 
+bool nivaloStockStreamTakesChanges(Stream *stream)
+{
+#if NIVALO_SERIAL_CORE_TINYUSB
+    if (stream == &tinyUsbSerial || stream == static_cast<Stream *>(&Serial)) return false;
+#elif NIVALO_SERIAL_SDK_USB
+    if (stream == &tinyUsbSerial) return sdkUsbTakesChanges;
+#endif
+    (void)stream;
+    return true;
+}
+
 void nivaloServiceStockSerial()
 {
-#if NIVALO_SERIAL_TINYUSB
+#if NIVALO_SERIAL_CORE_TINYUSB
     tinyUsbSerial.pump();
+#elif NIVALO_SERIAL_SDK_USB
+    // Only the SDK's own CDC: with the sketch's USB, interface 0 is the sketch's to flush.
+    if (sdkUsbServed()) tinyUsbSerial.pump();
 #endif
 }
 

@@ -34,6 +34,11 @@ static const char NivaloCliClaimSchema[] = "nivalo.cli.claim.v1";
 static const char NivaloCliSetupCodeSchema[] = "nivalo.cli.setup-code.v1";
 static const char NivaloCliInfoSchema[] = "nivalo.cli.info.v1";
 
+// A port that takes no changes (NivaloCliSession::refuseChanges()): the reason its refusals give, and
+// what info's state part says of it.
+static const char NivaloCliReasonReadOnlyPort[] = "read-only-port";
+static const char NivaloCliPortReadOnly[] = "read-only";
+
 // The members every reply starts with. requestId is 32 hex digits (isRequestId()).
 inline void nivaloCliReplyHead(JsonObject reply, const char *schema, const char *requestId, bool ok)
 {
@@ -140,9 +145,11 @@ struct NivaloCliInfo
     const char *environment = NULL;
     const char *apiOrigin = NULL;
     // state: a valid setup code is stored; claim is claimed, claiming (a claim attempt is pending)
-    // or none.
+    // or none; port is NivaloCliPortReadOnly when the port the request came on takes no changes,
+    // else NULL (left out).
     bool setupCode = false;
     const char *claim = NULL;
+    const char *port = NULL;
 };
 
 // The longest API origin an origin part carries; a longer one is left out.
@@ -177,6 +184,7 @@ inline void nivaloCliInfoMembers(JsonObject reply, const char *part, const Nival
     {
         reply["setupCode"] = info.setupCode;
         if (info.claim != NULL) reply["claim"] = info.claim;
+        if (info.port != NULL) reply["port"] = info.port;
     }
 }
 

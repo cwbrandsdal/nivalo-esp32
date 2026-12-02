@@ -265,6 +265,9 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
             setError("CLI serial buffer allocation failed; restart the board");
             return false;
         }
+        // A stock port whose receive queue can't hold a whole request answers identify and info only.
+        if (stock && !nivaloStockStreamTakesChanges(streams[index]))
+            (void)_cli.refuseChanges(index, NivaloCliReasonReadOnlyPort);
     }
     // The console mirrors its lines to UART0 only while the SDK serves it.
     nivaloConsoleMirrorUart0(_cliOwnsStockStreams && streamCount > 1U);
@@ -1214,7 +1217,9 @@ void NivaloProvisioning::sendCliResponse(size_t stream, const char *schema, cons
             // the CLI had already replaced the device's credential on the platform.
             const bool provisionable = _cliProvisioningAllowed && _deviceState.provisionableDeviceId(journalId);
             _deviceState.end();
-            identity.deviceId = provisionable ? _cli.provisionableDeviceId(journalId) : NULL;
+            // Not on a port that takes no changes: a provision there is refused.
+            identity.deviceId =
+                provisionable && _cli.changesRefused(stream) == NULL ? _cli.provisionableDeviceId(journalId) : NULL;
             nivaloCliIdentityMembers(response.as<JsonObject>(), identity);
         }
     }
@@ -1262,6 +1267,7 @@ void NivaloProvisioning::sendCliInfo(size_t stream, const char *requestId, JsonO
                      : _credentials.valid()                                         ? "claimed"
                      : claiming                                                     ? "claiming"
                                                                                     : "none";
+        if (_cli.changesRefused(stream) != NULL) info.port = NivaloCliPortReadOnly;
         nivaloCliInfoMembers(response.as<JsonObject>(), part, info);
     }
     writeCliReply(stream, response);

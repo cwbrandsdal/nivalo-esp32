@@ -309,6 +309,46 @@ void crossStreamRoutingAndRefusals()
             "a mutation was let through while the board is about to restart");
 }
 
+// A port that takes no changes (the S2's USB with a receive queue too small for a whole request):
+// identify and info answered, every change refused there with its reason before its handler runs,
+// while the other stream takes changes as before.
+void readOnlyStreamRefusesChanges()
+{
+    Bench bench;
+    require(bench.session.refuseChanges(0U, NivaloCliReasonReadOnlyPort) &&
+                bench.session.changesRefused(0U) == NivaloCliReasonReadOnlyPort && bench.session.changesRefused(1U) == NULL,
+            "test setup");
+    // One at a time, the host reading every reply.
+    const char *schemas[] = {NivaloCliIdentifySchema, NivaloCliClaimSchema, NivaloCliProvisionSchema,
+                             NivaloCliSetupCodeSchema, NivaloCliInfoSchema};
+    for (size_t index = 0U; index < 5U; ++index)
+    {
+        bench.usb.send(request(schemas[index], (char)('1' + index)));
+        bench.poll(2U);
+        bench.usb.hostReads();
+    }
+    require(bench.handler.mutations.empty() && bench.handler.reads.size() == 2U && !bench.session.busy(),
+            "a change on a read-only port reached its handler, or a read didn't");
+    require(exactly(replies(bench.usb.wire, "read-only"),
+                    {expect(NivaloCliIdentifySchema, '1', true), expect(NivaloCliClaimSchema, '2', false),
+                     expect(NivaloCliProvisionSchema, '3', false), expect(NivaloCliSetupCodeSchema, '4', false),
+                     expect(NivaloCliInfoSchema, '5', true)}),
+            "the read-only port's replies: " + bench.usb.wire);
+    // Each refusal names the reason; the reads carry none.
+    size_t reasons = 0U;
+    for (size_t at = bench.usb.wire.find("\"reason\":\"read-only-port\""); at != std::string::npos;
+         at = bench.usb.wire.find("\"reason\":\"read-only-port\"", at + 1U))
+        ++reasons;
+    require(reasons == 3U, "the refusals don't all give the read-only port as their reason: " + bench.usb.wire);
+    bench.uart.send(request(NivaloCliClaimSchema, '6'));
+    bench.poll();
+    require(bench.handler.mutations.size() == 1U && bench.session.holder() == 1U, "UART's claim didn't get through");
+    // reset() forgets it with the streams.
+    bench.session.reset();
+    require(bench.session.add(&bench.usb, bench.usbBuffer.data(), true) && bench.session.changesRefused(0U) == NULL,
+            "a reset session kept a stream's refusal");
+}
+
 // The setup page's claim or Wi-Fi change holds the same gate as a USB one, in both orders: a page
 // change in progress refuses USB changes (before their handler, so before any NVS read), and a USB
 // change in progress makes the page's attempt find the session busy.
@@ -583,6 +623,7 @@ int main()
 {
     interleavedPartialFrames();
     crossStreamRoutingAndRefusals();
+    readOnlyStreamRefusesChanges();
     setupPageAndUsbShareTheGate();
     heldProvisionAndUnplug();
     stalledStreamNeverHoldsUpTheOther();

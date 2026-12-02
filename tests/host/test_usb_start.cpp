@@ -3,7 +3,9 @@
 // while the service is busy, and every byte reaches the setup stream in order, without a receive
 // queue ever replaced while USB runs. The core's CDC is modelled as in Arduino-ESP32 2.0.17: 64-byte
 // packets, each byte sent into the receive queue with a ten-tick wait, the rest of the packet dropped
-// when the wait runs out. The same burst into the core's default 256-byte queue loses bytes.
+// when the wait runs out. The same burst into the core's default 256-byte queue loses bytes, and that
+// start is reported as such (the SDK then takes no changes there). USB started by the sketch, through
+// the core's object or another one, is left alone, and a failed start keeps its one CDC for the next.
 
 #include "NivaloCliSession.h"
 #include "NivaloUsbStart.h"
@@ -35,6 +37,7 @@ struct FakeCdc
     std::vector<std::string> &calls;
     bool &usbRunning;
     bool allocationFails = false;
+    bool defaultAllocationFails = false;
     size_t capacity = 0U;
     std::deque<uint8_t> queue;
     size_t replacedWhileRunning = 0U;
@@ -56,7 +59,7 @@ struct FakeCdc
     void begin()
     {
         calls.push_back("cdc.begin");
-        if (capacity == 0U) capacity = 256U;
+        if (capacity == 0U && !defaultAllocationFails) capacity = 256U;
     }
     // One tick of the USB task: moves bytes of the current packet while there is room; a byte that
     // waited ten ticks is dropped with the rest of its packet.
@@ -80,7 +83,7 @@ struct FakeCdc
             packetAt = packet.size();
         }
     }
-    int available() const { return (int)queue.size(); }
+    int available() const { return capacity == 0U ? -1 : (int)queue.size(); }
     int read()
     {
         if (queue.empty()) return -1;
@@ -90,26 +93,39 @@ struct FakeCdc
     }
 };
 
-// ESPUSB: an interface is registered only before USB starts; begin() enumerates.
+// ESPUSB and TinyUSB: an interface is registered only before USB starts; begin() enumerates. The
+// sketch may have started TinyUSB through another ESPUSB, which the core's object doesn't know.
 struct FakeUsb
 {
     typedef FakeCdc Cdc;
     std::vector<std::string> calls;
     bool running = false;
+    bool startedElsewhere = false;
     bool cdcAllocationFails = false;
-    std::unique_ptr<FakeCdc> cdc;
+    bool cdcDefaultAllocationFails = false;
+    int failingBegins = 0;
+    size_t made = 0U;
+    std::vector<std::unique_ptr<FakeCdc>> cdcs;
 
     bool started() { return running; }
+    bool controllerRunning() { return running || startedElsewhere; }
     FakeCdc *makeCdc()
     {
-        require(!running, "a CDC was made after USB started: its interface isn't enumerated");
-        cdc.reset(new FakeCdc(calls, running));
-        cdc->allocationFails = cdcAllocationFails;
-        return cdc.get();
+        require(!running && !startedElsewhere, "a CDC was made after USB started: its interface isn't enumerated");
+        ++made;
+        cdcs.emplace_back(new FakeCdc(calls, running));
+        cdcs.back()->allocationFails = cdcAllocationFails;
+        cdcs.back()->defaultAllocationFails = cdcDefaultAllocationFails;
+        return cdcs.back().get();
     }
     bool begin()
     {
         calls.push_back("usb.begin");
+        if (failingBegins > 0)
+        {
+            --failingBegins;
+            return false;
+        }
         running = true;
         return true;
     }
@@ -255,25 +271,59 @@ void burstAfterEnumerationIsReceivedWhole()
     // Negative control: without memory for the queue the CDC keeps the core's 256 bytes, which is
     // reported, and the same burst loses bytes.
     const Run unsized = run(sent, true, 200U);
-    require(unsized.result == NIVALO_USB_START_UNSIZED && unsized.capacity == 256U, "a 256-byte queue was reported sized");
+    require(unsized.result == NIVALO_USB_START_SMALL_QUEUE && unsized.capacity == 256U,
+            "a 256-byte queue wasn't reported as such");
     require(unsized.dropped > 0U, "test setup: the 256-byte queue kept the burst");
+}
+
+void noQueueIsReportedAsNone()
+{
+    FakeUsb usb;
+    usb.cdcAllocationFails = true;
+    usb.cdcDefaultAllocationFails = true;
+    FakeCdc *cdc = NULL;
+    require(nivaloStartUsbCdc(usb, cdc, NivaloCliProvisioningPolicy::ReceiveBufferBytes) == NIVALO_USB_START_NO_QUEUE,
+            "a CDC without a receive queue wasn't reported as having none");
+    require(cdc != NULL && cdc->available() < 0 && usb.running, "USB didn't run for the resets into download mode");
 }
 
 void usbStartedBySketchIsLeftAlone()
 {
+    for (int elsewhere = 0; elsewhere < 2; ++elsewhere)
+    {
+        FakeUsb usb;
+        usb.running = elsewhere == 0;
+        usb.startedElsewhere = elsewhere == 1;
+        FakeCdc *cdc = NULL;
+        require(nivaloStartUsbCdc(usb, cdc, NivaloCliProvisioningPolicy::ReceiveBufferBytes) ==
+                    NIVALO_USB_START_SKETCH_OWNED,
+                elsewhere ? "USB the sketch started through another ESPUSB wasn't reported"
+                          : "USB started by the sketch wasn't reported");
+        require(cdc == NULL && usb.made == 0U && usb.calls.empty(), "the sketch's running USB was touched");
+    }
+}
+
+void failedStartKeepsItsCdc()
+{
     FakeUsb usb;
-    usb.running = true;
+    usb.failingBegins = 1;
     FakeCdc *cdc = NULL;
-    require(nivaloStartUsbCdc(usb, cdc, NivaloCliProvisioningPolicy::ReceiveBufferBytes) == NIVALO_USB_START_SKETCH_OWNED,
-            "USB started by the sketch wasn't reported");
-    require(cdc == NULL && usb.cdc == nullptr && usb.calls.empty(), "the sketch's running USB was touched");
+    require(nivaloStartUsbCdc(usb, cdc, NivaloCliProvisioningPolicy::ReceiveBufferBytes) == NIVALO_USB_START_FAILED,
+            "a failed USB.begin() wasn't reported");
+    FakeCdc *const first = cdc;
+    require(first != NULL, "the CDC the core points at was dropped after a failed start");
+    require(nivaloStartUsbCdc(usb, cdc, NivaloCliProvisioningPolicy::ReceiveBufferBytes) == NIVALO_USB_START_SIZED,
+            "the next attempt didn't start");
+    require(cdc == first && usb.made == 1U, "the next attempt made another CDC");
 }
 } // namespace
 
 int main()
 {
     burstAfterEnumerationIsReceivedWhole();
+    noQueueIsReportedAsNone();
     usbStartedBySketchIsLeftAlone();
+    failedStartKeepsItsCdc();
     std::cout << "usb start: the S2's CDC is sized before USB enumerates, and a whole request sent at once arrives\n";
     return 0;
 }

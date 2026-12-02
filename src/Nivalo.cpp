@@ -244,10 +244,11 @@ void Service::run()
     // Nivalo.setupButton(): the SDK owns no pin unless the sketch opts in.
     config.setupButtonPin = setupButtonPin;
     _provisioning.setIdentityGate(&Service::identityMayChange, this);
-    if (serialProblem != NULL) _log.line(NIVALO_LOG_WARNING, "serial: %s", serialProblem);
     // A refusal (credentials need encrypted NVS, an unreadable record) is on the console. The loop
     // still answers the CLI over USB, so the board can be identified.
     (void)_provisioning.begin(config);
+    // After provisioning.begin(), which decides whether the console writes to UART0 as well.
+    if (serialProblem != NULL) _log.line(NIVALO_LOG_WARNING, "serial: %s", serialProblem);
     for (;;)
     {
         // Never waits: records what the sketch returned, or withdraws an offer whose deadline has

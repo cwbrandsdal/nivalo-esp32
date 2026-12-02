@@ -738,12 +738,16 @@ void worstCaseFrames()
         StaticJsonDocument<384> document;
         nivaloCliReplyHead(document.to<JsonObject>(), NivaloCliIdentifySchema, requestId.c_str(), ok != 0);
         identify = std::max(identify, frameLength(document, "an identify reply without members"));
+        // A refusal on a port that takes no changes names its reason (NivaloCliSession.h).
         nivaloCliReplyHead(document.to<JsonObject>(), NivaloCliClaimSchema, requestId.c_str(), ok != 0);
         if (ok != 0) nivaloCliClaimMembers(document.as<JsonObject>(), hardwareId.c_str(), deviceId);
+        else document["reason"] = NivaloCliReasonReadOnlyPort;
         claim = std::max(claim, frameLength(document, "a claim reply"));
         nivaloCliReplyHead(document.to<JsonObject>(), NivaloCliProvisionSchema, requestId.c_str(), ok != 0);
+        if (ok == 0) document["reason"] = NivaloCliReasonReadOnlyPort;
         provision = std::max(provision, frameLength(document, "a provision reply"));
         nivaloCliReplyHead(document.to<JsonObject>(), NivaloCliSetupCodeSchema, requestId.c_str(), ok != 0);
+        if (ok == 0) document["reason"] = NivaloCliReasonReadOnlyPort;
         setupCode = std::max(setupCode, frameLength(document, "a setup-code reply"));
     }
     for (const char *environment : {"staging", "production", "developer"})
@@ -788,6 +792,7 @@ void worstCaseFrames()
                 values.apiOrigin = longestOrigin.c_str();
                 values.setupCode = true;
                 values.claim = "claiming";
+                values.port = NivaloCliPortReadOnly;
                 nivaloCliInfoMembers(document.as<JsonObject>(), selected, values);
                 require(document["part"] == selected && document["hardwareId"] == hardwareId.c_str(),
                         std::string("an info part without its part or hardware ID: ") + part);

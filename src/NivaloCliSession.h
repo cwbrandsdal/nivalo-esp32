@@ -18,6 +18,9 @@
 //   {"ok":false} on its own stream before its handler runs, so nothing reads or writes NVS for it.
 //   Every stream, the holder's included, goes on being read.
 // - A held mutation's reply goes to the stream and request ID that started it.
+// - A stream that takes no changes (refuseChanges(): the S2's USB when its receive queue can't hold a
+//   whole request, NivaloSerialPorts.h) answers reads as ever and every mutation {"ok":false} with
+//   its reason, before its handler runs.
 // - Replies are NivaloCliReplyWriter frames. On the SDK's own streams a frame is queued and written
 //   in pieces the stream has room for, a little on every poll(). Each frame has its own absolute
 //   deadline, WriteDeadlineMs after it was queued: nothing of it is written after that, and a frame
@@ -214,6 +217,17 @@ public:
         return reply(stream, response);
     }
 
+    // From now on stream refuses every change, with reason (a constant, referenced). False for no
+    // such stream or no reason.
+    bool refuseChanges(size_t stream, const char *reason)
+    {
+        if (stream >= _count || reason == NULL) return false;
+        _streams[stream].changesRefused = reason;
+        return true;
+    }
+    // Why stream refuses changes, or NULL when it takes them.
+    const char *changesRefused(size_t stream) const { return stream < _count ? _streams[stream].changesRefused : NULL; }
+
     // A change is held, or the board is about to restart: every USB mutation is refused.
     bool busy() const { return _held || _closed; }
     // The change that request started on stream answers later: from now on the session is busy, and
@@ -280,6 +294,7 @@ private:
         char *buffer = NULL;
         bool bounded = false;
         DeadlineHint deadlineHint = NULL;
+        const char *changesRefused = NULL;
         TxFrame tx[TxFrames];
         size_t head = 0U;
         size_t queued = 0U;
@@ -408,7 +423,14 @@ private:
             handler.cliRead(stream, nivaloCliReplySchema(schema), requestId, root);
             break;
         case NIVALO_CLI_REQUEST_MUTATION:
-            if (busy())
+            if (_streams[stream].changesRefused != NULL)
+            {
+                StaticJsonDocument<192> response;
+                nivaloCliReplyHead(response.to<JsonObject>(), nivaloCliReplySchema(schema), requestId, false);
+                response["reason"] = _streams[stream].changesRefused;
+                (void)reply(stream, response);
+            }
+            else if (busy())
                 (void)replyHead(stream, nivaloCliReplySchema(schema), requestId, false);
             else
                 handler.cliMutate(stream, nivaloCliReplySchema(schema), requestId, root);
