@@ -256,10 +256,8 @@ void Service::run()
     // takes Wi-Fi, lwIP and larger buffers (92 KB internal then stay free), and Arduino starts it at
     // boot only in a build with -DBOARD_HAS_PSRAM, as the chip pack's recipe has.
     if (!psramFound())
-        _log.line(NIVALO_LOG_WARNING, "memory: this ESP32-S2 runs without PSRAM (the board has none, or the build lacks "
-                                      "-DBOARD_HAS_PSRAM), so it lacks the memory for a TLS connection and can't be "
-                                      "claimed or come online; use an S2 board with PSRAM (an S2R2 or S2FN4R2 chip, or a "
-                                      "WROVER module)");
+        _log.line(NIVALO_LOG_WARNING, "memory: no PSRAM (none on the board, or no -DBOARD_HAS_PSRAM in the build): too "
+                                      "little RAM for TLS, so this S2 can't be claimed; Nivalo needs an S2 with PSRAM");
 #endif
     for (;;)
     {
