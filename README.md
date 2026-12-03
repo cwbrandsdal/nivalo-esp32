@@ -444,7 +444,9 @@ one timeout for every watched task. The subscription survives device starts
 that fail. It's fed on every pass, so only a hang resets the board, and USB
 doesn't go unanswered forever. A claim feeds it once more between its two
 network steps, so a sketch that watches its own provisioning task at 60 s
-isn't reset either. The steps are:
+normally isn't reset either. Each step's time is an estimate of separately
+bounded waits, though: slow DNS or several MQTT reads can stretch one step. The
+steps are:
 
 - the claim exchange: an answer counts only when it is complete within 40 s
   of starting to connect, but DNS (up to 15 s), the TCP connect (5 s) and the
