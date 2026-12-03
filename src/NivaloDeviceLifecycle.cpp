@@ -219,7 +219,7 @@ boolean NivaloDevice::begin(const NivaloDeviceConfig &config)
     if (config.watchdogEnabled && config.watchdogTimeoutSeconds < NIVALO_MIN_WATCHDOG_SECONDS)
     {
         return startFailed(NIVALO_START_PERMANENT,
-                           "device: watchdogTimeoutSeconds must be at least 50 (one connect can block about 45 s)");
+                           "device: watchdogTimeoutSeconds must be at least 70 (one connect can block about 65 s)");
     }
     _pins = config.pins;
     _hardSerial = config.secondarySerial;

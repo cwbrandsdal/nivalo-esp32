@@ -694,7 +694,7 @@ void NivaloProvisioning::loop()
         // nothing is offered while the exchange and the commit below run on this task.
         if (!identityChangeAllowed()) return;
         bool claimed = exchangeClaim();
-        // The claim exchange (at most 40 s) and the broker probe (about 35 s: DNS, connect, TLS,
+        // The claim exchange (at most 40 s) and the broker probe (about 55 s: DNS, connect, TLS,
         // CONNACK) together can outlast a 60 s task watchdog on this task, so it is fed between
         // them. Without a watchdog on this task this does nothing.
         (void)esp_task_wdt_reset();

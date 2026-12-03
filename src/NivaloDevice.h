@@ -112,9 +112,9 @@ struct NivaloDeviceConfig
     unsigned long secondaryBaud = 115200;
     bool watchdogEnabled = true;
     // At least NIVALO_MIN_WATCHDOG_SECONDS: one MQTT connect or OTA request blocks the loop for
-    // up to about 45 s (DNS 15 s, TCP 5 s, TLS handshake 10 s, MQTT/HTTP response 5-8 s, request
+    // up to about 65 s (DNS 15 s, TCP 5 s, TLS handshake 30 s, MQTT/HTTP response 5-8 s, request
     // write 5 s), and the loop cannot feed the watchdog inside it.
-    uint16_t watchdogTimeoutSeconds = 60;
+    uint16_t watchdogTimeoutSeconds = 90;
     // The serial console: connection phases, OTA progress and start failures (README, "What the
     // serial console shows"). On by default, on Serial.
     NivaloLogConfig log;
@@ -123,7 +123,7 @@ struct NivaloDeviceConfig
     bool statusPixel = true;
 };
 
-#define NIVALO_MIN_WATCHDOG_SECONDS 50
+#define NIVALO_MIN_WATCHDOG_SECONDS 70
 
 // How the last begin() ended.
 typedef enum

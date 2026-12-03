@@ -16,9 +16,11 @@
 typedef const char *(*NivaloWillBuilder)(void *context);
 
 // Bounds on one blocking connect, so it stays inside the loop's watchdog budget. DNS adds up to
-// 15 s that the Arduino core does not let us shorten.
+// 15 s that the Arduino core does not let us shorten. The TLS handshake verifies Let's Encrypt's
+// ECDSA chain (three P-384 signatures) in software: about 6 s on a C3 and 11 s on an ESP32-S2,
+// whose 8 KB instruction cache keeps the maths slow (#112).
 static const uint32_t NivaloTcpConnectTimeoutS = 5U;
-static const uint32_t NivaloTlsHandshakeTimeoutS = 10U;
+static const uint32_t NivaloTlsHandshakeTimeoutS = 30U;
 static const uint16_t NivaloMqttSocketTimeoutS = 5U;
 
 class NivaloConnection
