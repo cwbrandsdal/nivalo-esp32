@@ -20,7 +20,7 @@ uploads or writes to a device.
 | Pack | Board | Chip | Revisions | Flash | Layout: each OTA slot |
 | --- | --- | --- | --- | --- | --- |
 | `esp32-min4m-r1` | any (chip target `esp32`) | original ESP32, dual-core | v0.0 to v3.99 | at least 4 MiB; DIO, 80 MHz | `min4m-v1`: 1,920 KiB |
-| `esp32s2-min4m-r1` | any (`esp32s2`) | ESP32-S2 | v0.0 to v1.99 | at least 4 MiB; DIO, 80 MHz | `min4m-v1`: 1,920 KiB |
+| `esp32s2-min4m-r1` | any (`esp32s2`) with PSRAM; GPIO26 reserved | ESP32-S2 | v0.0 to v1.99 | at least 4 MiB; DIO, 80 MHz | `min4m-v1`: 1,920 KiB |
 | `esp32s3-min4m-r1` | any (`esp32s3`) | ESP32-S3 | v0.0 to v0.99 | at least 4 MiB; DIO, 80 MHz | `min4m-v1`: 1,920 KiB |
 | `esp32c3-min4m-r1` | any (`esp32c3`) | ESP32-C3 | v0.3 to v1.99 | at least 4 MiB; DIO, 80 MHz | `min4m-v1`: 1,920 KiB |
 | `featheresp32-r1` | Adafruit HUZZAH32 ESP32 Feather (`featheresp32`) | original ESP32: ESP32-D0WD, ESP32-D0WDQ6, ESP32-D0WD-V3 | (not declared) | 4 MiB | `default.csv`: 1,280 KiB |

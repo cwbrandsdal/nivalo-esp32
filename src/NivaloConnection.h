@@ -16,17 +16,34 @@
 typedef const char *(*NivaloWillBuilder)(void *context);
 
 // Bounds on one blocking connect, so it stays inside the loop's watchdog budget. DNS adds up to
-// 15 s that the Arduino core does not let us shorten.
+// 15 s that the Arduino core does not let us shorten. The TLS handshake verifies Let's Encrypt's
+// ECDSA chain (three P-384 signatures) in software: about 6 s on a C3 and 11 s on an ESP32-S2,
+// whose 8 KB instruction cache keeps the maths slow (#112). 30 s at most; a watchdog shorter than
+// that plus the rest of a connect gets less (nivaloTlsHandshakeTimeoutS()).
 static const uint32_t NivaloTcpConnectTimeoutS = 5U;
-static const uint32_t NivaloTlsHandshakeTimeoutS = 10U;
+static const uint32_t NivaloTlsHandshakeTimeoutS = 30U;
 static const uint16_t NivaloMqttSocketTimeoutS = 5U;
+// What one connect or OTA request can block for besides its TLS handshake, estimated: DNS 15 s,
+// TCP 5 s, an MQTT or HTTP answer 5-8 s, a request write 5 s, and some slack.
+static const uint32_t NivaloConnectBesidesTlsS = 35U;
+
+// The TLS handshake bound under a task watchdog of watchdogSeconds (0: none watches): what the
+// watchdog leaves after the rest of a connect, up to NivaloTlsHandshakeTimeoutS. 15 s at the
+// device's minimum watchdog (50 s), 25 s at its default (60 s), 30 s from 65 s on.
+inline uint32_t nivaloTlsHandshakeTimeoutS(uint32_t watchdogSeconds)
+{
+    if (watchdogSeconds == 0U || watchdogSeconds >= NivaloConnectBesidesTlsS + NivaloTlsHandshakeTimeoutS)
+        return NivaloTlsHandshakeTimeoutS;
+    return watchdogSeconds > NivaloConnectBesidesTlsS + 1U ? watchdogSeconds - NivaloConnectBesidesTlsS : 1U;
+}
 
 class NivaloConnection
 {
 public:
     NivaloConnection();
     static const char *defaultCaCertificate();
-    void useTls(const char *caCertificate);
+    // handshakeTimeoutS: nivaloTlsHandshakeTimeoutS() of the loop's watchdog.
+    void useTls(const char *caCertificate, uint32_t handshakeTimeoutS = NivaloTlsHandshakeTimeoutS);
     void usePlaintext();
     // The packet buffer, allocated before any state changes; false when it cannot be.
     bool reserve(uint16_t bufferBytes);

@@ -1,6 +1,6 @@
 // The starter API's one object and its service task (README, "Starter API").
 //
-// The SDK's work is synchronous: a connection attempt can block for about 45 s, an OTA update for
+// The SDK's work is synchronous: a connection attempt can block for about 65 s, an OTA update for
 // its whole download, a CLI reply until the port takes it. So it runs on one FreeRTOS task of its
 // own, never on the sketch's: that task owns NivaloProvisioning, NivaloDevice, the serial port's
 // reads and the console, every network and flash operation and every journal write. The sketch's
@@ -15,6 +15,7 @@
 #include "Nivalo.h"
 
 #include <driver/gpio.h>
+#include <esp32-hal-psram.h>
 #include <esp_task_wdt.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
@@ -50,7 +51,7 @@ const UBaseType_t ServicePriority = 1U;
 // The task watchdog of the service task from its first pass on, and its device's
 // (NivaloDeviceConfig::watchdogTimeoutSeconds). Arduino-ESP32 2.0.17 has one watchdog timeout for
 // every task it watches. Generous, so only a hang resets the board: a whole claim (its exchange
-// bounded at 40 s, then the broker probe, about 35 s) or an MQTT connect (about 45 s) fits within it.
+// bounded at 40 s, then the broker probe, about 55 s) or an MQTT connect (about 65 s) fits within it.
 const uint16_t ServiceWatchdogSeconds = 120U;
 
 // The sketch's reporting (NivaloReporter.h): its helpers run on the sketch's task, deliver() on the
@@ -186,7 +187,7 @@ bool Service::startHandlerTimer()
     return true;
 }
 
-// The esp_timer task, whatever the service's task is doing (a connect can block it for about 45 s).
+// The esp_timer task, whatever the service's task is doing (a connect can block it for about 65 s).
 // A handler that has not returned keeps its output as it set it, so the board restarts, and
 // setup() brings the outputs up safe; the claimed command then reads "may have run". The console's
 // queue is the service task's, so the one line goes straight to the port.
@@ -249,6 +250,15 @@ void Service::run()
     // ports it serves (nivaloStockSerialProblem() then says it of those).
     const char *serialProblem = nivaloStockSerialProblem();
     if (serialProblem != NULL) _log.line(NIVALO_LOG_WARNING, "serial: %s", serialProblem);
+#if CONFIG_IDF_TARGET_ESP32S2
+    // An ESP32-S2 has too little internal RAM for TLS once Wi-Fi runs (28 KB free, largest block
+    // 14 KB, where Arduino-ESP32 2.0.17's mbedTLS takes two 16 KiB record buffers; #112). Its PSRAM
+    // takes Wi-Fi, lwIP and larger buffers (92 KB internal then stay free), and Arduino starts it at
+    // boot only in a build with -DBOARD_HAS_PSRAM, as the chip pack's recipe has.
+    if (!psramFound())
+        _log.line(NIVALO_LOG_WARNING, "memory: no PSRAM (none on the board, or no -DBOARD_HAS_PSRAM in the build): too "
+                                      "little RAM for TLS, so this S2 can't be claimed; Nivalo needs an S2 with PSRAM");
+#endif
     for (;;)
     {
         // Never waits: records what the sketch returned, or withdraws an offer whose deadline has

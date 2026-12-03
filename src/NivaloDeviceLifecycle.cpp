@@ -219,12 +219,13 @@ boolean NivaloDevice::begin(const NivaloDeviceConfig &config)
     if (config.watchdogEnabled && config.watchdogTimeoutSeconds < NIVALO_MIN_WATCHDOG_SECONDS)
     {
         return startFailed(NIVALO_START_PERMANENT,
-                           "device: watchdogTimeoutSeconds must be at least 50 (one connect can block about 45 s)");
+                           "device: watchdogTimeoutSeconds must be at least 50 (one connect can block about 35 s besides its TLS handshake)");
     }
     _pins = config.pins;
     _hardSerial = config.secondarySerial;
     _statusPixel.setEnabled(config.statusPixel);
     _watchdogEnabled = config.watchdogEnabled;
+    _tlsHandshakeTimeoutS = nivaloTlsHandshakeTimeoutS(config.watchdogEnabled ? config.watchdogTimeoutSeconds : 0U);
     if (_watchdogEnabled)
     {
         esp_task_wdt_init(config.watchdogTimeoutSeconds, true);
@@ -307,7 +308,8 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
         {
             return startFailed(NIVALO_START_PERMANENT, "device: MQTT configuration rejected: CA certificate is empty");
         }
-        _connection.useTls(config.caCertificate != NULL ? config.caCertificate : NivaloConnection::defaultCaCertificate());
+        _connection.useTls(config.caCertificate != NULL ? config.caCertificate : NivaloConnection::defaultCaCertificate(),
+                           _tlsHandshakeTimeoutS);
     }
     else
     {

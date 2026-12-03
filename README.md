@@ -310,12 +310,24 @@ and Nivalo Build and the chip packs (`docs/board-packs.md`, "Chip packs") use
 exactly its values: the PlatformIO board only selects the chip (`esp32dev`,
 `esp32-s2-saola-1`, `esp32-s3-devkitc-1`, `esp32-c3-devkitm-1`); 4 MiB of
 address space, DIO at 80 MHz, the core's `min_spiffs.csv` (layout `min4m-v1`:
-two 1,920 KiB OTA slots), the `dio_qspi` libraries and no PSRAM. 80 MHz is the
+two 1,920 KiB OTA slots), the `dio_qspi` libraries and no PSRAM, except on the
+ESP32-S2. 80 MHz is the
 clock flash runs at: the core's prebuilt SDK is configured for it, so a board
 whose flash can't take DIO at 80 MHz isn't one these targets serve. Each pins
 the core package itself (`platform_packages`,
 `framework-arduinoespressif32 @ 3.20017.241212+sha.dcc1105b`), not only the
-platform. A board with more flash or PSRAM runs the same bytes. The S2, S3 and
+platform. A board with more flash or PSRAM runs the same bytes.
+
+**Nivalo supports the ESP32-S2 only with PSRAM, and GPIO26 is reserved on
+every S2.** Once Wi-Fi runs, an S2 without PSRAM has about 28 KB of internal RAM
+left, with no free block above 14 KB. A TLS connection takes two 16 KiB record
+buffers (Arduino-ESP32 2.0.17's mbedTLS), so it can't start. The `esp32s2`
+recipe therefore sets `BOARD_HAS_PSRAM`, and Arduino starts the PSRAM at boot,
+before `setup()`: an S2R2 or S2FN4R2 chip, or a WROVER module. Wi-Fi, lwIP and
+larger buffers then go there, and about 92 KB of internal RAM stays free. The
+start probes the PSRAM's chip select, GPIO26, on every S2 board. A board without
+PSRAM then has GPIO26 driven at boot and can't be claimed (the console says
+so), so GPIO26 is never a sketch's pin on an S2. The S2, S3 and
 C3 serve the setup protocol on UART0 and on the chip's own USB (Setup over
 USB). No board profile: the hardware name is the chip target, and the SDK uses
 no pin of its own. The original ESP32's stock libraries are dual-core, so a
@@ -415,7 +427,7 @@ clean, erase it first (`pio run -e <environment> -t erase`).
   session with a valid clock. Use it for display or sampling, never as
   permission to switch an output, because the session can end the moment
   after. While the service is blocked, it keeps its last value. A connection
-  attempt can block for about 45 s, an OTA update for its whole download.
+  attempt can block for about 65 s, an OTA update for its whole download.
 - **`Serial` belongs to the service**, and so does `Serial0` in a build with
   USB CDC on boot, and the S2's USB with `NIVALO_SDK_USB_CDC`. The service
   reads them for the CLI and writes the console and CLI replies there. The
@@ -432,11 +444,15 @@ one timeout for every watched task. The subscription survives device starts
 that fail. It's fed on every pass, so only a hang resets the board, and USB
 doesn't go unanswered forever. A claim feeds it once more between its two
 network steps, so a sketch that watches its own provisioning task at 60 s
-isn't reset either. The steps are:
+normally isn't reset either. Each step's time is an estimate of separately
+bounded waits, though: slow DNS or several MQTT reads can stretch one step. The
+steps are:
 
-- the claim exchange, limited to 40 s from connecting to the last byte of the
-  answer;
-- the broker probe after it, which takes about 35 s at most.
+- the claim exchange: an answer counts only when it is complete within 40 s
+  of starting to connect, but DNS (up to 15 s), the TCP connect (5 s) and the
+  TLS handshake (30 s) can hold the task for an estimated 50 s before that
+  limit is checked;
+- the broker probe after it, an estimated 55 s at most.
 
 An answer that takes longer than 40 s counts as a network failure, and the
 claim is retried with the same attempt. Connecting and the TLS handshake have
@@ -1664,9 +1680,14 @@ every 30 s).
 
 Connection management is non-blocking between attempts: failed attempts use
 exponential backoff from 1 to 60 seconds plus up to 25% random jitter. One
-attempt blocks the loop, bounded by a 5 s TCP connect, a 10 s TLS handshake and
-a 5 s MQTT socket timeout, plus up to 15 s of DNS that the Arduino core does not
-let us shorten; an OTA request adds an 8 s response timeout. The loop
+attempt blocks the loop, bounded by a 5 s TCP connect, a TLS handshake bound
+and a 5 s MQTT socket timeout, plus up to 15 s of DNS that the Arduino core does
+not let us shorten; an OTA request adds an 8 s response timeout. These are
+estimates, about 35 s besides the handshake, not a guaranteed total: each
+timeout bounds one wait. The handshake verifies Let's Encrypt's ECDSA chain
+(three P-384 signatures) in software: about 6 s on an ESP32-C3 and 11 s on an
+ESP32-S2. It gets what the watchdog leaves after those 35 s, up to 30 s: 25 s
+at the default watchdog, 15 s at the minimum. The loop
 registers/resets the ESP task watchdog by default (60 seconds, at least 50,
 configurable through `NivaloDeviceConfig`) and feeds it before each blocking
 write; a `begin()` that fails unsubscribes the task again.

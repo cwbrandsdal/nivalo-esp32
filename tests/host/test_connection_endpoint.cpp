@@ -38,6 +38,18 @@ bool attempt(const char *host, uint16_t port, std::vector<PubSubClient::Connect>
 
 int main()
 {
+    // #112: the TLS handshake gets what the task watchdog leaves after the rest of a connect (35 s),
+    // up to 30 s, so a slow chip's handshake (11 s on an S2) never outlasts the watchdog that the
+    // device was given (50 s at least).
+    check(nivaloTlsHandshakeTimeoutS(0U) == 30U, "no watchdog: the handshake bound is not 30 s");
+    check(nivaloTlsHandshakeTimeoutS(120U) == 30U, "the starter's watchdog: the handshake bound is not 30 s");
+    check(nivaloTlsHandshakeTimeoutS(65U) == 30U, "a 65 s watchdog: the handshake bound is not 30 s");
+    check(nivaloTlsHandshakeTimeoutS(64U) == 29U, "a 64 s watchdog: the handshake bound is not 29 s");
+    check(nivaloTlsHandshakeTimeoutS(60U) == 25U, "the default watchdog: the handshake bound is not 25 s");
+    check(nivaloTlsHandshakeTimeoutS(50U) == 15U, "the minimum watchdog: the handshake bound is not 15 s");
+    check(nivaloTlsHandshakeTimeoutS(36U) == 1U && nivaloTlsHandshakeTimeoutS(1U) == 1U,
+          "a watchdog below the rest of a connect: the handshake bound is not 1 s");
+
     std::vector<PubSubClient::Connect> connects;
     bool refused = false;
 #if NIVALO_BUILD_RELEASE_PROFILE

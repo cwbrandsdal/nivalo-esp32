@@ -174,7 +174,7 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     }
     WiFiClientSecure tls;
     tls.setCACert(_apiCaCertificate != NULL ? _apiCaCertificate : NivaloConnection::defaultCaCertificate());
-    tls.setHandshakeTimeout(NivaloTlsHandshakeTimeoutS);
+    tls.setHandshakeTimeout(_tlsHandshakeTimeoutS);
     HTTPClient http;
     // Pauses the NivaloLink transport in bridge builds and restores it on every return path.
     NivaloOtaSession session(_link.transport(), _otaPins, http);

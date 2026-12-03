@@ -112,8 +112,9 @@ struct NivaloDeviceConfig
     unsigned long secondaryBaud = 115200;
     bool watchdogEnabled = true;
     // At least NIVALO_MIN_WATCHDOG_SECONDS: one MQTT connect or OTA request blocks the loop for
-    // up to about 45 s (DNS 15 s, TCP 5 s, TLS handshake 10 s, MQTT/HTTP response 5-8 s, request
-    // write 5 s), and the loop cannot feed the watchdog inside it.
+    // an estimated 35 s besides its TLS handshake (DNS 15 s, TCP 5 s, MQTT/HTTP response 5-8 s,
+    // request write 5 s), and the loop cannot feed the watchdog inside it. The handshake gets what
+    // this leaves, up to 30 s: 25 s at the default, 15 s at the minimum (nivaloTlsHandshakeTimeoutS()).
     uint16_t watchdogTimeoutSeconds = 60;
     // The serial console: connection phases, OTA progress and start failures (README, "What the
     // serial console shows"). On by default, on Serial.
@@ -452,6 +453,9 @@ private:
     uint32_t _otaReportedSeq = 0U;
 
     bool _watchdogEnabled = false;
+    // The TLS handshake bound the watchdog leaves room for (nivaloTlsHandshakeTimeoutS()): the
+    // broker's connection and every OTA download.
+    uint32_t _tlsHandshakeTimeoutS = NivaloTlsHandshakeTimeoutS;
     HardwareSerial *_hardSerial;
     unsigned long _baud;
 
