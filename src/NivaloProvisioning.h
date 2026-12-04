@@ -362,6 +362,10 @@ private:
     char _scanRequestId[33] = {0};
     int _scanModeBefore = 0;
     bool _scanAddedStation = false;
+    // A scan of ours that was stopped and may still complete: no other starts until it is resolved.
+    static const uint32_t StaleScanMs = 10000UL;
+    bool _scanStale = false;
+    uint32_t _scanStoppedAt = 0U;
     // The setup protocol's streams, their frame buffers, and the change in progress.
     CliSession _cli;
     char *_cliLines[CliSession::Capacity] = {NULL, NULL};
