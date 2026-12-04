@@ -372,6 +372,12 @@ private:
     // A scan of ours that was stopped and may still complete: no other starts until its completion event.
     // _scansDoneAtStart: the scans finished when ours started (its completion is the next).
     bool _scanStale = false;
+    uint32_t _scanStoppedAt = 0U;
+    // A scan lost its completion when none came in this long (one of ours stopped, or one the core still holds).
+    static const uint32_t OrphanScanMs = 60000UL;
+    // The core's scan start that holds the next scan back, and when it was first seen doing so.
+    uint32_t _orphanStarted = 0U;
+    uint32_t _orphanSeenAt = 0U;
     uint32_t _scansDoneAtStart = 0U;
     // The setup protocol's streams, their frame buffers, and the change in progress.
     CliSession _cli;

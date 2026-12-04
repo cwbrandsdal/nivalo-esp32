@@ -1379,7 +1379,11 @@ The requests:
   was ended, or ran past its 15 s limit, holds the next one back (`busy`) until
   its own completion event arrives (ESP-IDF posts one for a stopped scan),
   so its late result never answers another, and a scan counts as done only
-  when the core says it no longer runs; its results are never freed while the
+  when the core says it no longer runs. A scan the core started whose
+  completion it hasn't taken yet (a sketch's scan given up by `scanComplete()`)
+  holds the next one back too. A completion lost on the way (Arduino forwards
+  each event through an allocation that can fail) frees the scanner a minute
+  later; its results are never freed while the
   radio may still be storing them. A scan the sketch runs is left alone;
 - `nivalo.cli.claim.v1` accepts that exact hardware ID, one bounded Wi-Fi
   object, and an eight-character one-use code matching

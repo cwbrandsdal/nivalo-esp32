@@ -1174,6 +1174,13 @@ bool NivaloProvisioning::wifiScanAllowed() const
            _state != NIVALO_PROVISIONING_STARTING;
 }
 
+// Arduino-ESP32 2.0.17 keeps when its last scan started (_scanStarted, protected) until its own event handler took that
+// scan's completion (_scanDone()), also after scanComplete() gave the scan up after 6 s: read through a subclass.
+struct NivaloScanCore : public WiFiScanClass
+{
+    static uint32_t started() { return _scanStarted; }
+};
+
 // nivalo.cli.wifi-scan.v1 (NivaloCliReply.h): {"schema","requestId"} starts a scan, answered with the
 // count once it is done (serviceWifiScan(); the service goes on meanwhile, both ports included);
 // {"schema","requestId","index"} answers one network of the last scan.
@@ -1203,8 +1210,33 @@ void NivaloProvisioning::sendCliWifiScan(size_t stream, const char *requestId, J
     // is its own. Until then no other starts, so its late completion never answers the next one. Its results are never
     // freed here (the next scan's start does), and a scan the core runs for the sketch is left alone: it refuses this
     // one, as the core would answer that a scan runs without starting one.
-    if (_scanStale && nivaloStaSnapshot().scansDone != _scansDoneAtStart) _scanStale = false;
-    if (_scanStale || !wifiScanAllowed() || (WiFiGenericClass::getStatusBits() & WIFI_SCANNING_BIT) != 0)
+    const uint32_t now = millis();
+    if (_scanStale && nivaloStaSnapshot().scansDone != _scansDoneAtStart)
+    {
+        _scanStale = false;
+    }
+    else if (_scanStale && (uint32_t)(now - _scanStoppedAt) >= OrphanScanMs)
+    {
+        // No completion in a minute: Arduino lost it (it forwards each event through an allocation that can fail),
+        // and the radio finished long ago. The core's running flag clears through scanComplete(), past its 6 s limit.
+        (void)WiFi.scanComplete();
+        if ((WiFiGenericClass::getStatusBits() & WIFI_SCANNING_BIT) == 0) _scanStale = false;
+    }
+    // A scan the core started and hasn't taken the completion of (a sketch's scan given up by scanComplete() after 6 s,
+    // whose completion is still queued) would complete this one when it comes: none starts beside it, until a minute
+    // shows its completion was lost.
+    bool orphan = false;
+    const uint32_t coreStarted = NivaloScanCore::started();
+    if (coreStarted != 0U && (WiFiGenericClass::getStatusBits() & WIFI_SCANNING_BIT) == 0)
+    {
+        if (coreStarted != _orphanStarted)
+        {
+            _orphanStarted = coreStarted;
+            _orphanSeenAt = now;
+        }
+        orphan = (uint32_t)(now - _orphanSeenAt) < OrphanScanMs;
+    }
+    if (_scanStale || orphan || !wifiScanAllowed() || (WiFiGenericClass::getStatusBits() & WIFI_SCANNING_BIT) != 0)
     {
         nivaloCliReplyHead(reply, NivaloCliWifiScanSchema, requestId, false);
         reply["reason"] = NivaloCliReasonBusy;
@@ -1242,6 +1274,7 @@ void NivaloProvisioning::abandonWifiScan()
     _scanRunning = false;
     (void)esp_wifi_scan_stop();
     _scanStale = true;
+    _scanStoppedAt = millis();
     _log.line(NIVALO_LOG_INFO, "Wi-Fi: scan stopped (the radio is needed)");
     StaticJsonDocument<192> response;
     JsonObject reply = response.to<JsonObject>();
@@ -1274,6 +1307,7 @@ void NivaloProvisioning::serviceWifiScan()
         // event task may be storing them right now.
         (void)esp_wifi_scan_stop();
         _scanStale = true;
+        _scanStoppedAt = millis();
     }
     const int16_t found = done ? WiFi.scanComplete() : (int16_t)WIFI_SCAN_FAILED;
     for (int16_t index = 0; index < found; ++index)
