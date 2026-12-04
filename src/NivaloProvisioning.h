@@ -68,6 +68,10 @@ struct NivaloProvisioningConfig
     // starter API starts the stock streams; a sketch that uses this class directly starts them itself.
     bool enableCliSerial = true;
     Stream *cliSerial = NULL;
+    // nivalo.cli.wifi-scan.v1 scans with Arduino's scanner as if it were the SDK's own. A sketch that runs Wi-Fi scans
+    // itself (WiFi.scanNetworks(), also from a Wi-Fi event callback) sets this to false: the board then answers every
+    // scan request "busy" before touching the radio, and Add device takes a typed network name.
+    bool offerWifiScan = true;
     // Shown in the boot banner only (the device reports its own in every birth).
     const char *firmwareVersion = NULL;
     // The serial console: banner, setup phases and what to do next (README, "What the serial

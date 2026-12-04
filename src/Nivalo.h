@@ -121,6 +121,10 @@ public:
     /// button: opt in with Nivalo.setupButton(NIVALO_BOOT_BUTTON), the board's BOOT button. -1 uses
     /// no pin. False after begin or for a pin that isn't a GPIO, which changes nothing.
     bool setupButton(int pin);
+    /// Before begin: whether the setup protocol answers Wi-Fi scans (Add device's network list), with Arduino's
+    /// scanner as its own. A sketch that runs Wi-Fi scans itself passes false: scans are then answered busy and Add
+    /// device takes a typed network name. True by default. False after begin, which changes nothing.
+    bool offerWifiScan(bool offer);
     /// Start the service. True means started locally. Setup or connection may still be pending.
     bool begin();
     /// Service one ready sketch callback and bounded local work, then return.

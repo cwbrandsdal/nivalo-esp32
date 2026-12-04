@@ -1169,7 +1169,7 @@ void NivaloProvisioning::handleCliRead(size_t stream, const char *schema, const 
 // scan shares its radio).
 bool NivaloProvisioning::wifiScanAllowed() const
 {
-    return !_scanRunning && !_cli.busy() && !_outagePortal && _state != NIVALO_PROVISIONING_CONNECTING_WIFI &&
+    return _config.offerWifiScan && !_scanRunning && !_cli.busy() && !_outagePortal && _state != NIVALO_PROVISIONING_CONNECTING_WIFI &&
            _state != NIVALO_PROVISIONING_SYNCING_TIME && _state != NIVALO_PROVISIONING_CLAIMING &&
            _state != NIVALO_PROVISIONING_STARTING;
 }
@@ -1290,8 +1290,25 @@ void NivaloProvisioning::serviceWifiScan()
     // A completion counted since this scan started may be an earlier scan's (its callback can run late, after the core
     // already let this one start): only the core's own flags, this scan no longer running and done, make it this one's.
     const int bits = WiFiGenericClass::getStatusBits();
-    const bool done = nivaloStaSnapshot().scansDone != _scansDoneAtStart && (bits & WIFI_SCANNING_BIT) == 0 &&
-                      (bits & WIFI_SCAN_DONE_BIT) != 0;
+    const uint32_t counted = nivaloStaSnapshot().scansDone - _scansDoneAtStart;
+    const bool finished = counted != 0U && (bits & WIFI_SCANNING_BIT) == 0 && (bits & WIFI_SCAN_DONE_BIT) != 0;
+    // Another scan took the scanner over after this one (a sketch's, started from its own completion callback): it
+    // counted a second completion, or its marks replaced the board's. Its results aren't the board's, and the scanner
+    // is the sketch's: the request is answered busy, nothing freed, the radio left as it is.
+    if ((finished || counted > 1U) &&
+        (counted != 1U || !NivaloScanCore::async() || NivaloScanCore::timeout() != NivaloScanChannelMs * 20U))
+    {
+        _scanRunning = false;
+        _log.line(NIVALO_LOG_INFO, "Wi-Fi: scan taken over by another scan (the sketch's?); answered busy");
+        StaticJsonDocument<192> busy;
+        JsonObject refusal = busy.to<JsonObject>();
+        nivaloCliReplyHead(refusal, NivaloCliWifiScanSchema, _scanRequestId, false);
+        refusal["reason"] = NivaloCliReasonBusy;
+        if (_scanStream < _cli.count()) writeCliReply(_scanStream, busy);
+        _scanRequestId[0] = '\0';
+        return;
+    }
+    const bool done = finished;
     if (!done && (uint32_t)(millis() - _scanStartedAt) < ScanLimitMs) return;
     _scanRunning = false;
     if (!done)

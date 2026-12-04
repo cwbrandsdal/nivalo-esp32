@@ -392,6 +392,9 @@ uses a session saved for the other environment (Switching environments): the
 board starts as an unclaimed one until a claim replaces that session. To start
 clean, erase it first (`pio run -e <environment> -t erase`).
 
+- **`offerWifiScan(false)`**, before `begin()`, for a sketch that runs Wi-Fi
+  scans itself: the setup protocol then answers scan requests `busy` (Setup
+  over USB), and Add device takes a typed network name.
 - **`setupButton(pin)`**, before `begin()`, chooses the setup button (Setup
   button, below): `NIVALO_BOOT_BUTTON` is the board's BOOT button, `-1` none.
   Without a call the SDK uses no pin at all, also on a board profile that has a
@@ -1384,7 +1387,13 @@ The requests:
   core says it no longer runs, and its results are never freed while the radio
   may still be storing them. A completion Arduino loses on the way (its event
   allocation failed when the heap ran out) leaves scans refused until the
-  board restarts; a client then takes a typed name;
+  board restarts; a client then takes a typed name. The scan treats Arduino's
+  scanner as the SDK's own: a sketch that runs Wi-Fi scans itself (also from a
+  Wi-Fi event callback) calls `Nivalo.offerWifiScan(false)` before `begin()`
+  (or sets `NivaloProvisioningConfig::offerWifiScan` to `false`), and every
+  scan request is answered `busy` before the radio is touched. A scan another
+  one took over (a second completion counted, or the board's marks gone) is
+  answered `busy` too, its results left alone;
 - `nivalo.cli.claim.v1` accepts that exact hardware ID, one bounded Wi-Fi
   object, and an eight-character one-use code matching
   `tests/cli_claim_request_v1.json`. It reuses the captive portal's
