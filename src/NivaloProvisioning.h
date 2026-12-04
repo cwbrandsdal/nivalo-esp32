@@ -14,6 +14,7 @@
 #include "NivaloCliSession.h"
 #include "NivaloClaimGuard.h"
 #include "NivaloCliTransaction.h"
+#include "NivaloClaimWifi.h"
 #include "NivaloConsole.h"
 #include "NivaloCredentials.h"
 #include "NivaloDeviceStore.h"
@@ -21,6 +22,7 @@
 #include "NivaloProvisioningStoreCore.h"
 #include "NivaloSessionEnvironment.h"
 #include "NivaloSetupButton.h"
+#include "NivaloWifiScan.h"
 
 enum NivaloProvisioningState
 {
@@ -203,9 +205,15 @@ private:
     void releaseHeldCliProvision();
     void answerCliProvision(size_t stream, const char *requestId, bool ok);
     void serviceHeldCliProvision();
-    bool handleCliClaim(size_t stream, JsonObject root, const char *requestId);
+    // A USB claim: true once it is held (answered when it is done); false, with refusal set to why
+    // (a NivaloClaimFailure reason), when it is refused now.
+    bool handleCliClaim(size_t stream, JsonObject root, const char *requestId, const char *&refusal);
     bool handleCliSetupCode(JsonObject root);
     void sendCliInfo(size_t stream, const char *requestId, JsonObject root);
+    // nivalo.cli.wifi-scan.v1: a scan (refused while a change holds the board or Wi-Fi is joining), or
+    // one network of the last scan.
+    void sendCliWifiScan(size_t stream, const char *requestId, JsonObject root);
+    bool wifiScanAllowed() const;
     // The per-unit setup code from the factory namespace, which no reset clears. When there is
     // none, *problem says why (for the serial console only).
     bool loadSetupCode(char code[17], const char **problem);
@@ -218,15 +226,28 @@ private:
     bool protocolStateReady(const String &deviceId);
     void sendCliResponse(size_t stream, const char *schema, const char *requestId, bool ok,
                          bool includeIdentity = false);
-    // The claim reply for requestId on stream.
-    void sendCliClaimResponse(size_t stream, const char *requestId, bool ok);
+    // The claim reply for requestId on stream; a refusal carries reason when there is one.
+    void sendCliClaimResponse(size_t stream, const char *requestId, bool ok, const char *reason = NULL);
     // The held claim or Wi-Fi change is over (a USB claim is answered on its stream); failCliClaim()
     // is finishCliMutation(false).
     void finishCliMutation(bool ok);
     void failCliClaim();
+    // The claim in progress failed for reason (a NivaloClaimFailure reason): kept for info's state part
+    // until the next claim starts, and a USB claim is answered with it.
+    void failClaim(const char *reason);
+    // A claim is joining Wi-Fi (not a Wi-Fi change of a claimed unit): its attempts follow
+    // NivaloClaimWifi.h.
+    bool joiningForClaim() const { return _pendingClaimCode.length() > 0U && !_changingWifiOnly; }
+    void beginWifiAttempt();
+    void serviceClaimWifi();
     void forgetUnsavedClaim(bool storeMayDiffer);
     // One reply on a stream, on a line of its own whatever the stream lost before (NivaloCliReply.h).
+    // It leaves before the caller goes on (settleCliReplies()).
     void writeCliReply(size_t stream, JsonVariantConst response);
+    // Pumps what the CLI queued until it has left, or its 250 ms deadline passes (#115): this task
+    // alone moves the S2's TinyUSB queue into the FIFO, so a reply still queued when the task blocks
+    // (a broker connect, a claim exchange) would expire there.
+    void settleCliReplies();
     // Before a restart: queued replies, then the stock streams when they are this provisioning's,
     // each with a deadline.
     void settleCliStreams();
@@ -265,6 +286,7 @@ private:
     void reportReady();
     void reportOutage();
     void reportWifiFailure();
+    void reportClaimWifiFailure(const char *failure);
 
     NivaloProvisioningConfig _config;
     // _config.claimUrl's storage: the configured URL, scheme and host lower-cased.
@@ -312,6 +334,20 @@ private:
     uint8_t _claimFailures = 0U;
     unsigned long _claimRetryAt = 0U;
     String _lastError;
+    // Why the last claim since boot failed (a NivaloClaimFailure reason), until the next one starts.
+    const char *_claimFailure = NULL;
+    // Why the last claim exchange or broker probe failed (exchangeClaim(), verifyExistingIdentity()).
+    const char *_attemptFailure = NULL;
+    // The claim's Wi-Fi attempts (NivaloClaimWifi.h): when the current one began, the disconnects
+    // already seen, and the one that ends it.
+    NivaloClaimWifi::Attempts _wifiAttempts;
+    uint32_t _wifiAttemptAt = 0U;
+    uint32_t _wifiSeenDisconnects = 0U;
+    bool _wifiDisconnected = false;
+    uint8_t _wifiAttemptReason = 0U;
+    uint32_t _wifiDisconnectAt = 0U;
+    // The last Wi-Fi scan's networks (nivalo.cli.wifi-scan.v1).
+    NivaloWifiScan _wifiScan;
     // The setup protocol's streams, their frame buffers, and the change in progress.
     CliSession _cli;
     char *_cliLines[CliSession::Capacity] = {NULL, NULL};

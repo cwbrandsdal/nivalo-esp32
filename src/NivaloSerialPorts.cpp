@@ -64,6 +64,7 @@ public:
     size_t write(uint8_t byte) override { return write(&byte, 1U); }
     size_t write(const uint8_t *data, size_t size) override { return _queue.write(_usb, millis(), data, size); }
     void pump() { _queue.pump(_usb, millis()); }
+    bool idle() const { return _queue.empty(); }
     void setNextDeadline(uint32_t deadlineMs) { _queue.setNextDeadline(deadlineMs); }
 
 private:
@@ -286,6 +287,23 @@ void nivaloServiceStockSerial()
 #elif NIVALO_SERIAL_SDK_USB
     // Only the SDK's own CDC: with the sketch's USB, interface 0 is the sketch's to flush.
     if (sdkUsbServed()) tinyUsbSerial.pump();
+#endif
+}
+
+void nivaloDrainStockSerial(uint32_t untilMs)
+{
+#if NIVALO_SERIAL_CORE_TINYUSB || NIVALO_SERIAL_SDK_USB
+#if NIVALO_SERIAL_CORE_TINYUSB
+    const bool served = coreUsbServed;
+#else
+    const bool served = sdkUsbServed();
+#endif
+    if (!served) return;
+    // Every pass moves what the FIFO has room for; a chunk past its deadline is dropped, so the queue
+    // empties by the deadline of the last thing written to it at the latest.
+    for (tinyUsbSerial.pump(); !tinyUsbSerial.idle() && (int32_t)(untilMs - millis()) > 0; tinyUsbSerial.pump()) delay(1);
+#else
+    (void)untilMs;
 #endif
 }
 

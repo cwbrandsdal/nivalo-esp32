@@ -168,6 +168,17 @@ static IPAddress setupNetworkAddress() { return IPAddress(192, 168, 4, 1); }
 // RTC memory: survives esp_restart(), not a power cycle (NivaloGuardRestarts).
 RTC_NOINIT_ATTR static NivaloGuardRestarts nivaloGuardRestarts;
 
+// The station's disconnects (NivaloClaimWifi.h): how many, and the last one's ESP-IDF reason. Written
+// on Arduino's event task, read by the service task; a reason read beside a count it doesn't belong to
+// only makes one attempt's classification that of the next disconnect.
+static volatile uint32_t nivaloStaDisconnects = 0U;
+static volatile uint8_t nivaloStaDisconnectReason = 0U;
+static void nivaloStaDisconnected(arduino_event_id_t, arduino_event_info_t info)
+{
+    nivaloStaDisconnectReason = info.wifi_sta_disconnected.reason;
+    nivaloStaDisconnects = nivaloStaDisconnects + 1U;
+}
+
 // Why the chip reset, as the guard's restart budget counts it. On the ESP32-C3 and ESP32-S3 a chip-level
 // brown-out and a super watchdog reset read as ESP_RST_POWERON (NivaloGuardRestarts).
 static NivaloGuardReset guardReset()
@@ -180,6 +191,11 @@ static NivaloGuardReset guardReset()
     default: return NivaloGuardReset::OTHER;
     }
 }
+
+// Claim exchanges before a claim gives up: a USB claim's fewer, so its answer comes while the client
+// still waits for it (Add device waits 4 minutes).
+static const uint8_t ClaimAttempts = 5U;
+static const uint8_t UsbClaimAttempts = 3U;
 
 NivaloProvisioning::NivaloProvisioning() : _web(setupNetworkAddress(), 80) {}
 NivaloProvisioning::~NivaloProvisioning()
@@ -236,6 +252,8 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
     (void)NIVALO_BUILD_IDENTITY_FUNCTION();
 #endif
     _store.setConsole(&_log);
+    // Once per boot (begin() runs once): the claim's Wi-Fi attempts read why the station disconnected.
+    WiFi.onEvent(nivaloStaDisconnected, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
     // The setup protocol's streams: the caller's one, or the stock ones (NivaloSerialPorts.h), each
     // with its own frame buffer. A stock stream is written as the SDK writes its own (queued, bounded
     // in time; on TinyUSB also with DTR low) also when the caller names it; another stream of the
@@ -499,7 +517,62 @@ void NivaloProvisioning::startWifi(const String &ssid, const String &password)
     _wifiLostAt = 0U; _timeSyncFailures = 0U; _timeSyncRetryAt = 0U;
     _timeSyncWaitingToRetry = false;
     _joiningSsid = ssid;
+    // A claim starts again: the last one's failure is over.
+    if (joiningForClaim()) _claimFailure = NULL;
+    _wifiAttempts.reset();
+    beginWifiAttempt();
     _log.state(NIVALO_LOG_INFO, "Wi-Fi: connecting to \"%s\"", ssid.c_str());
+}
+
+void NivaloProvisioning::beginWifiAttempt()
+{
+    _wifiAttemptAt = millis();
+    _wifiSeenDisconnects = nivaloStaDisconnects;
+    _wifiDisconnected = false;
+    _wifiAttemptReason = 0U;
+}
+
+// A claim's join (NivaloClaimWifi.h): an attempt that ended is followed by the next, until one connects,
+// the reasons agree that it can't, or the window passes. A claimed unit's own join keeps its outage
+// portal (loop()).
+void NivaloProvisioning::serviceClaimWifi()
+{
+    const uint32_t now = millis();
+    const uint32_t disconnects = nivaloStaDisconnects;
+    if (disconnects != _wifiSeenDisconnects)
+    {
+        _wifiSeenDisconnects = disconnects;
+        const uint8_t reason = nivaloStaDisconnectReason;
+        if (!NivaloClaimWifi::ownDisconnect(reason))
+        {
+            _wifiDisconnected = true;
+            _wifiAttemptReason = reason;
+            _wifiDisconnectAt = now;
+        }
+    }
+    if (!NivaloClaimWifi::attemptEnded(now, _wifiAttemptAt, _wifiDisconnected, _wifiDisconnectAt)) return;
+    const uint8_t reason = _wifiDisconnected ? _wifiAttemptReason : 0U;
+    const bool windowPassed = (uint32_t)(now - _stateStartedAt) >= NivaloClaimWifi::WindowMs;
+    const char *failure = _wifiAttempts.ended(NivaloClaimWifi::classify(reason), windowPassed);
+    if (failure != NULL)
+    {
+        reportClaimWifiFailure(failure);
+        // The station stops trying: Arduino's reconnect doesn't follow the station's own disconnect.
+        WiFi.disconnect(false, false);
+        failClaim(failure);
+        startOutagePortal();
+        return;
+    }
+    if (reason != 0U)
+        _log.line(NIVALO_LOG_INFO, "Wi-Fi: no connection to \"%s\" yet (reason %u); trying again", _joiningSsid.c_str(),
+                  (unsigned)reason);
+    else
+        _log.line(NIVALO_LOG_INFO, "Wi-Fi: no connection to \"%s\" within %lu s; trying again", _joiningSsid.c_str(),
+                  (unsigned long)(NivaloClaimWifi::AttemptMs / 1000UL));
+    // The same network again: WiFi.begin() without arguments joins the station's configuration.
+    WiFi.disconnect(false, false);
+    beginWifiAttempt();
+    WiFi.begin();
 }
 
 bool NivaloProvisioning::clockPermitsTls() const
@@ -596,6 +669,17 @@ void NivaloProvisioning::reportWifiFailure()
               (_config.wifiConnectTimeoutMs + 999UL) / 1000UL, reason);
 }
 
+void NivaloProvisioning::reportClaimWifiFailure(const char *failure)
+{
+    const char *why = failure == NivaloClaimFailureWifiNotFound
+                          ? "network not found; check the name, and that it is a 2.4 GHz network in range"
+                      : failure == NivaloClaimFailureWifiRefused
+                          ? "the network refused the board; check the password"
+                          : "no connection; check the network name and password, and that it is in range";
+    _log.line(NIVALO_LOG_WARNING, "Wi-Fi: could not join \"%s\" in %u attempt%s: %s", _joiningSsid.c_str(),
+              (unsigned)_wifiAttempts.endedCount(), _wifiAttempts.endedCount() == 1U ? "" : "s", why);
+}
+
 void NivaloProvisioning::reportOutage()
 {
     _reportedWifiRetryMs = _wifiRetryDelayMs;
@@ -628,10 +712,14 @@ void NivaloProvisioning::loop()
         {
             startTimeSync(true);
         }
+        else if (joiningForClaim())
+        {
+            serviceClaimWifi();
+        }
         else if (millis() - _stateStartedAt >= _config.wifiConnectTimeoutMs)
         {
             reportWifiFailure();
-            failCliClaim();
+            failClaim(NivaloClaimFailureWifiFailed);
             startOutagePortal();
         }
     }
@@ -645,7 +733,7 @@ void NivaloProvisioning::loop()
             {
                 _log.line(NIVALO_LOG_WARNING, "Wi-Fi: the connection to \"%s\" was lost while waiting for network time",
                           _joiningSsid.c_str());
-                failCliClaim();
+                failClaim(NivaloClaimFailureWifiLost);
                 startOutagePortal();
             }
             return;
@@ -668,7 +756,7 @@ void NivaloProvisioning::loop()
                 _log.line(NIVALO_LOG_WARNING,
                           "clock: no network time after %u attempts; check that the network allows NTP (UDP port 123)",
                           (unsigned)_timeSyncFailures);
-                failCliClaim();
+                failClaim(NivaloClaimFailureTime);
                 startOutagePortal();
             }
             else
@@ -693,6 +781,7 @@ void NivaloProvisioning::loop()
         // A running device's invocation is withdrawn or finishes before its identity can change;
         // nothing is offered while the exchange and the commit below run on this task.
         if (!identityChangeAllowed()) return;
+        _attemptFailure = NULL;
         bool claimed = exchangeClaim();
         // The claim exchange (at most 40 s) and the broker probe (about 55 s: DNS, connect, TLS,
         // CONNACK) together can outlast a 60 s task watchdog on this task, so it is fed between
@@ -702,7 +791,11 @@ void NivaloProvisioning::loop()
         if (claimed)
         {
             claimed = _store.commit(_pending, false);
-            if (!claimed) _lastError = "The claimed identity could not be stored";
+            if (!claimed)
+            {
+                _lastError = "The claimed identity could not be stored";
+                _attemptFailure = NivaloClaimFailureStorage;
+            }
             if (!claimed && _store.commitFault() != NULL)
             {
                 // The selector may name a committed slot (#82): exchanging the claim again can't help
@@ -726,7 +819,7 @@ void NivaloProvisioning::loop()
             if (!prepared || !_store.clearPending())
             {
                 _lastError = prepared ? "Committed claim cleanup failed" : "Device state could not be initialized";
-                failCliClaim();
+                failClaim(NivaloClaimFailureStorage);
                 _state = NIVALO_PROVISIONING_ERROR;
                 _log.state(NIVALO_LOG_ERROR, "claim: claimed as device %s, but: %s; restart the board to finish",
                            _credentials.deviceId.c_str(), _lastError.c_str());
@@ -735,6 +828,7 @@ void NivaloProvisioning::loop()
             {
                 _pendingClaimCode = "";
                 _claimAttempt = NivaloPendingClaimAttempt();
+                _claimFailure = NULL;
                 _state = NIVALO_PROVISIONING_READY;
                 _log.line(NIVALO_LOG_INFO, "claim: claimed as device %s", _credentials.deviceId.c_str());
                 // A verified commit and cleanup: info.state knows the board's state again.
@@ -744,11 +838,19 @@ void NivaloProvisioning::loop()
                 finishCliMutation(true);
             }
         }
-        else if (++_claimFailures >= 5U)
+        else if (_attemptFailure == NivaloClaimFailureRefused)
+        {
+            // Every claim the service doesn't accept gets the same refusal (an unknown, expired, used or
+            // locked code, or a full plan): trying the same code again changes nothing.
+            _log.line(NIVALO_LOG_WARNING, "claim: %s; claim again with a current code", _lastError.c_str());
+            failClaim(NivaloClaimFailureRefused);
+            startPortal();
+        }
+        else if (++_claimFailures >= (cliClaimPending() ? UsbClaimAttempts : ClaimAttempts))
         {
             _log.line(NIVALO_LOG_WARNING, "claim: gave up after %u attempts (%s); claim again from the setup Wi-Fi or over USB",
                       (unsigned)_claimFailures, _lastError.c_str());
-            failCliClaim();
+            failClaim(_attemptFailure != NULL ? _attemptFailure : NivaloClaimFailureFailed);
             startPortal();
         }
         else
@@ -854,6 +956,8 @@ void NivaloProvisioning::handleCliSerial()
     serviceHeldCliProvision();
     NivaloProvisioningCli handler = {*this};
     _cli.poll(handler);
+    // The session's own refusals too (busy, read-only port, oversized) leave before this pass goes on.
+    settleCliReplies();
     const uint32_t cut = _cli.takeCutReplies();
     if (cut > 0U)
         _log.line(NIVALO_LOG_WARNING, "USB: %lu repl%s to the CLI cut short (the host is not reading)", (unsigned long)cut,
@@ -895,6 +999,75 @@ void NivaloProvisioning::handleCliRead(size_t stream, const char *schema, const 
     }
     else if (strcmp(schema, NivaloCliInfoSchema) == 0)
         sendCliInfo(stream, requestId, root);
+    else if (strcmp(schema, NivaloCliWifiScanSchema) == 0)
+        sendCliWifiScan(stream, requestId, root);
+}
+
+// Not while a change holds the board or Wi-Fi is joining for a claim or a commissioned unit: a scan
+// moves the station across every channel. The setup access point may run (the scan shares its radio).
+bool NivaloProvisioning::wifiScanAllowed() const
+{
+    return !_cli.busy() && !_outagePortal && _state != NIVALO_PROVISIONING_CONNECTING_WIFI &&
+           _state != NIVALO_PROVISIONING_SYNCING_TIME && _state != NIVALO_PROVISIONING_CLAIMING &&
+           _state != NIVALO_PROVISIONING_STARTING;
+}
+
+// nivalo.cli.wifi-scan.v1 (NivaloCliReply.h): {"schema","requestId"} scans (blocking, a few seconds)
+// and answers the count; {"schema","requestId","index"} answers one network of the last scan.
+void NivaloProvisioning::sendCliWifiScan(size_t stream, const char *requestId, JsonObject root)
+{
+    StaticJsonDocument<256> response;
+    JsonObject reply = response.to<JsonObject>();
+    if (root.size() == 3U)
+    {
+        JsonVariant index = root["index"];
+        const NivaloWifiScan::Network *network =
+            index.is<unsigned int>() ? _wifiScan.at(index.as<unsigned int>()) : NULL;
+        nivaloCliReplyHead(reply, NivaloCliWifiScanSchema, requestId, network != NULL);
+        if (network != NULL)
+            nivaloCliWifiScanNetworkMembers(reply, index.as<unsigned int>(), network->ssid, network->rssi, network->secure);
+        writeCliReply(stream, response);
+        return;
+    }
+    if (root.size() != 2U)
+    {
+        nivaloCliReplyHead(reply, NivaloCliWifiScanSchema, requestId, false);
+        writeCliReply(stream, response);
+        return;
+    }
+    if (!wifiScanAllowed())
+    {
+        nivaloCliReplyHead(reply, NivaloCliWifiScanSchema, requestId, false);
+        reply["reason"] = NivaloCliReasonBusy;
+        writeCliReply(stream, response);
+        return;
+    }
+    // The station is needed for the scan; the radio is left as it was found.
+    const wifi_mode_t before = WiFi.getMode();
+    const bool addStation = (before & WIFI_MODE_STA) == 0;
+    _wifiScan.clear();
+    int16_t found = -1;
+    if (!addStation || WiFi.mode((wifi_mode_t)(before | WIFI_MODE_STA))) found = WiFi.scanNetworks(false, false);
+    for (int16_t index = 0; index < found; ++index)
+    {
+        const String ssid = WiFi.SSID(index);
+        const wifi_auth_mode_t auth = WiFi.encryptionType(index);
+        const NivaloWifiScan::Security security =
+            auth == WIFI_AUTH_OPEN ? NivaloWifiScan::OPEN
+            : auth == WIFI_AUTH_WPA2_ENTERPRISE ? NivaloWifiScan::ENTERPRISE
+                                                : NivaloWifiScan::PASSPHRASE;
+        _wifiScan.add(ssid.c_str(), ssid.length(), WiFi.RSSI(index), security);
+    }
+    WiFi.scanDelete();
+    if (addStation) (void)WiFi.mode(before);
+    _log.line(NIVALO_LOG_INFO, "Wi-Fi: scan found %d network%s (%u listed)", found < 0 ? 0 : (int)found,
+              found == 1 ? "" : "s", (unsigned)_wifiScan.count());
+    nivaloCliReplyHead(reply, NivaloCliWifiScanSchema, requestId, found >= 0);
+    if (found >= 0)
+        nivaloCliWifiScanCountMembers(reply, _wifiScan.count());
+    else
+        reply["reason"] = NivaloClaimFailureFailed;
+    writeCliReply(stream, response);
 }
 
 // The session has checked that no other mutation is held (NivaloCliSession.h).
@@ -928,7 +1101,8 @@ void NivaloProvisioning::handleCliMutation(size_t stream, const char *schema, co
     }
     else if (strcmp(schema, NivaloCliClaimSchema) == 0)
     {
-        if (!handleCliClaim(stream, root, requestId)) sendCliClaimResponse(stream, requestId, false);
+        const char *refusal = NivaloClaimFailureInvalid;
+        if (!handleCliClaim(stream, root, requestId, refusal)) sendCliClaimResponse(stream, requestId, false, refusal);
     }
     else if (strcmp(schema, NivaloCliSetupCodeSchema) == 0)
     {
@@ -936,12 +1110,20 @@ void NivaloProvisioning::handleCliMutation(size_t stream, const char *schema, co
         sendCliResponse(stream, NivaloCliSetupCodeSchema, requestId, handleCliSetupCode(root));
     }
 }
-bool NivaloProvisioning::handleCliClaim(size_t stream, JsonObject root, const char *requestId)
+bool NivaloProvisioning::handleCliClaim(size_t stream, JsonObject root, const char *requestId, const char *&refusal)
 {
     // Admitted first: the board may hold a committed claim it can't confirm, so no other claim (#82).
+    refusal = NivaloClaimFailureStorage;
     if (!admit(NivaloClaimGuard::USB_CLAIM)) return false;
+    refusal = NivaloClaimFailureInvalid;
     if (!claimServiceAllowed()) return false;
-    if (!_cliProvisioningAllowed || cliClaimPending() || root.size() != 5U ||
+    // USB claims need storage they may use (encrypted NVS, or plain NVS the build allows).
+    refusal = NivaloClaimFailureStorage;
+    if (!_cliProvisioningAllowed) return false;
+    refusal = NivaloCliReasonBusy;
+    if (cliClaimPending()) return false;
+    refusal = NivaloClaimFailureInvalid;
+    if (root.size() != 5U ||
         !root["expectedHardwareId"].is<const char *>() ||
         !root["wifi"].is<JsonObject>() || !root["claim"].is<JsonObject>()) return false;
     JsonObject wifi = root["wifi"].as<JsonObject>();
@@ -963,9 +1145,12 @@ bool NivaloProvisioning::handleCliClaim(size_t stream, JsonObject root, const ch
         !NivaloCliProvisioningPolicy::isClaimCode(claimCode.c_str(), claimCode.length())) return false;
 
     String claimReceipt;
+    refusal = NivaloClaimFailureFailed;
     if (!sha256Text(claimCode, claimReceipt)) return false;
     if (_credentials.valid())
     {
+        // A claimed board takes only the claim it committed again (its receipt), never another code.
+        refusal = NivaloClaimRefusedClaimed;
         const bool matches = isLowerHexSha256(_credentials.claimCodeSha256) &&
                              constantTimeEqual(_credentials.claimCodeSha256, claimReceipt) &&
                              _credentials.wifiSsid == wifiSsid &&
@@ -996,6 +1181,7 @@ bool NivaloProvisioning::handleCliClaim(size_t stream, JsonObject root, const ch
         // pending record is its recovery marker. No recovery ACK and no marker cleanup happen
         // before this identity's protocol state reads back (a marker that could not be read at
         // boot leaves nothing to finish it with, so such a unit is refused here).
+        refusal = NivaloClaimFailureStorage;
         if (pendingIdentityWasCommitted(_credentials, _claimAttempt) && !prepareClaimedState(_credentials.deviceId))
             return false;
         if (!protocolStateReady(_credentials.deviceId)) return false;
@@ -1041,17 +1227,20 @@ bool NivaloProvisioning::handleCliClaim(size_t stream, JsonObject root, const ch
     }
     else if (!createPendingAttempt(claimCode, wifiSsid, wifiPassword))
     {
+        refusal = NivaloClaimFailureFailed;
         forgetUnsavedClaim(false);
         return false;
     }
     if (!_store.savePending(_claimAttempt))
     {
+        refusal = NivaloClaimFailureStorage;
         forgetUnsavedClaim(true);
         return false;
     }
 
     _changingWifiOnly = false;
     // Its reply goes to this stream and request ID once the claim is done (finishCliMutation()).
+    refusal = NivaloCliReasonBusy;
     if (!_cli.hold(stream, requestId, CLI_HELD_CLAIM)) return false;
     _claimFailures = 0U;
     _claimRetryAt = 0U;
@@ -1284,6 +1473,9 @@ void NivaloProvisioning::sendCliInfo(size_t stream, const char *requestId, JsonO
                      : _credentials.valid()                                         ? "claimed"
                      : claiming                                                     ? "claiming"
                                                                                     : "none";
+        // Why the last claim since boot failed, while none is held or running.
+        if (_stateKnown && !_claimGuard.engaged() && !_claimStateUncertain && !_credentials.valid() && !claiming)
+            info.claimFailure = _claimFailure;
         if (_cli.changesRefused(stream) != NULL) info.port = NivaloCliPortReadOnly;
         info.usb = nivaloUsbSetupStatus();
         nivaloCliInfoMembers(response.as<JsonObject>(), part, info);
@@ -1291,7 +1483,7 @@ void NivaloProvisioning::sendCliInfo(size_t stream, const char *requestId, JsonO
     writeCliReply(stream, response);
 }
 
-void NivaloProvisioning::sendCliClaimResponse(size_t stream, const char *requestId, bool ok)
+void NivaloProvisioning::sendCliClaimResponse(size_t stream, const char *requestId, bool ok, const char *reason)
 {
     if (stream >= _cli.count()) return;
     StaticJsonDocument<256> response;
@@ -1302,6 +1494,7 @@ void NivaloProvisioning::sendCliClaimResponse(size_t stream, const char *request
         ok = false;
     nivaloCliReplyHead(response.to<JsonObject>(), NivaloCliClaimSchema, requestId, ok);
     if (ok) nivaloCliClaimMembers(response.as<JsonObject>(), currentHardwareId.c_str(), _credentials.deviceId.c_str());
+    else if (reason != NULL) response["reason"] = reason;
     // No flush() after it (#49): HWCDC's drops everything still queued, this acknowledgement
     // included, once the host stops taking bytes, and it held up the loop meanwhile.
     writeCliReply(stream, response);
@@ -1314,7 +1507,8 @@ void NivaloProvisioning::finishCliMutation(bool ok)
 {
     if (!_cli.held() || cliProvisionHeld()) return;
     if (cliClaimPending() && _cli.holder() != CliSession::NoStream)
-        sendCliClaimResponse(_cli.holder(), _cli.heldRequestId(), ok);
+        sendCliClaimResponse(_cli.holder(), _cli.heldRequestId(), ok,
+                             ok ? NULL : _claimFailure != NULL ? _claimFailure : NivaloClaimFailureFailed);
     _cli.release();
 }
 
@@ -1325,9 +1519,26 @@ void NivaloProvisioning::writeCliReply(size_t stream, JsonVariantConst response)
     nivaloConsoleCliStarted(_cli.port(stream));
     if (!_cli.reply(stream, response))
         _log.line(NIVALO_LOG_WARNING, "USB: a reply to the CLI was cut short (the host is not reading)");
+    settleCliReplies();
+}
+
+void NivaloProvisioning::settleCliReplies()
+{
+    // A host waiting for an answer reads it within milliseconds; one that doesn't read costs at most
+    // the reply's own deadline, after which the reply is gone anyway.
+    const uint32_t until = millis() + CliSession::WriteDeadlineMs;
+    _cli.drain(until);
+    if (_cliOwnsStockStreams) nivaloDrainStockSerial(until);
 }
 
 void NivaloProvisioning::failCliClaim() { finishCliMutation(false); }
+
+void NivaloProvisioning::failClaim(const char *reason)
+{
+    // Only a claim's failure: a claimed unit's Wi-Fi change or start fails without one.
+    if (joiningForClaim() || cliClaimPending()) _claimFailure = reason;
+    failCliClaim();
+}
 
 // A claim refused before it started: nothing of it stays in RAM to be sent later. When its pending
 // record may have been written in part, info.state reports the claim state as unknown until the board
@@ -1359,6 +1570,8 @@ void NivaloProvisioning::startPortal(bool keepStation)
     }
     // Entering local setup terminates any in-flight serial claim. This also
     // covers explicit setup-button and factory-reset interruptions.
+    // A held Wi-Fi change of the setup page's ends here too.
+    if (cliClaimPending()) _claimFailure = NivaloClaimFailureInterrupted;
     failCliClaim();
     // The setup access point is WPA2-protected by the unit's setup code; there is no open
     // fallback. The portal itself is plain HTTP on that isolated network (see README).
@@ -1558,6 +1771,7 @@ void NivaloProvisioning::engageClaimGuard(NivaloClaimGuard::Cause cause, const c
 
 void NivaloProvisioning::holdBoard(const char *why)
 {
+    if (cliClaimPending()) _claimFailure = NivaloClaimFailureStorage;
     failCliClaim();
     if (_portalRunning || _outagePortal) stopPortal();
     _outagePortal = false;
@@ -1806,7 +2020,9 @@ private:
 
 bool NivaloProvisioning::exchangeClaim()
 {
+    _attemptFailure = NivaloClaimFailureTime;
     if (!clockPermitsTls()) { _lastError="Clock is not synchronized; claim HTTPS was not attempted"; return false; }
+    _attemptFailure = NivaloClaimFailureInvalid;
     if (_config.claimUrl == NULL || strncmp(_config.claimUrl, "https://", 8) != 0 || !_claimAttempt.valid()) { _lastError="Pending claim is invalid"; return false; }
     // The claim code and proposed credential go only to the service the attempt was made for.
     if (!NivaloBuild::claimUrlAllowed(_config.claimUrl) || !NivaloCredentialRecords::pendingMadeFor(_claimAttempt, _config.claimUrl)) { _lastError="Pending claim belongs to another environment"; return false; }
@@ -1823,12 +2039,21 @@ bool NivaloProvisioning::exchangeClaim()
     tls.setTimeout(NivaloTcpConnectTimeoutS);
     tls.setHandshakeTimeout(NivaloTlsHandshakeTimeoutS);
     HTTPClient http; http.setConnectTimeout(5000); http.setTimeout(5000); http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+    _attemptFailure = NivaloClaimFailureFailed;
     if (!http.begin(tls, _config.claimUrl)) { _lastError="Claim HTTPS setup failed"; return false; }
     http.addHeader("Content-Type", "application/json"); int status=http.POST((uint8_t*)body.c_str(), body.length()); body="";
     const size_t capacity = NivaloClaimResponse::MaxBytes;
     if (status != 200 && status != 201)
     {
         http.end();
+        // A connection that failed in TLS (an mbedTLS error; DNS, TCP and a handshake timeout give -1),
+        // a 4xx refusal (but 408 and 429, which say "later"), or the service or the way to it.
+        char tlsText[2];
+        _attemptFailure = tls.expired()                                  ? NivaloClaimFailureTooSlow
+                          : status < 0 && tls.lastError(tlsText, sizeof(tlsText)) < -1 ? NivaloClaimFailureTls
+                          : status >= 400 && status < 500 && status != 408 && status != 429
+                              ? NivaloClaimFailureRefused
+                              : NivaloClaimFailureUnreachable;
         // The service gives one generic refusal for every claim it does not accept; the body is
         // never read or shown.
         _lastError = tls.expired() ? String(TooSlow)
@@ -1851,7 +2076,12 @@ bool NivaloProvisioning::exchangeClaim()
     const bool parsed = read >= 0 && !tls.expired() && !sink.overflow() && claim.parse(response, length);
     nivaloWipe(response, capacity + 1U);
     delete[] response;
-    if (!parsed) { _lastError = tls.expired() ? TooSlow : "Claim response invalid"; return false; }
+    if (!parsed)
+    {
+        _lastError = tls.expired() ? TooSlow : "Claim response invalid";
+        _attemptFailure = tls.expired() ? NivaloClaimFailureTooSlow : NivaloClaimFailureFailed;
+        return false;
+    }
     _pending.deviceId=claim.deviceId(); _pending.mqttHost=claim.mqttHost(); _pending.mqttPort=claim.mqttPort();
     _pending.mqttClientId=claim.mqttClientId(); _pending.mqttUsername=claim.mqttUsername();
     _pending.mqttPassword=_claimAttempt.mqttCredential; _pending.mqttCaCertificate=claim.mqttCaCertificate();
@@ -1874,7 +2104,12 @@ bool NivaloProvisioning::verifyExistingIdentity()
 {
     // Used only for a newly claimed identity, which has no runtime session that the probe could
     // displace (a Wi-Fi change is checked by the device's own counted session instead).
-    if (!clockPermitsTls()) { _lastError="Clock is not synchronized; MQTT TLS was not attempted"; return false; }
+    if (!clockPermitsTls())
+    {
+        _lastError = "Clock is not synchronized; MQTT TLS was not attempted";
+        _attemptFailure = NivaloClaimFailureTime;
+        return false;
+    }
     WiFiClientSecure tls;
     tls.setCACert(_pending.mqttCaCertificate.length() > 0U ? _pending.mqttCaCertificate.c_str() : NivaloConnection::defaultCaCertificate());
     tls.setTimeout(NivaloTcpConnectTimeoutS);
@@ -1884,7 +2119,15 @@ bool NivaloProvisioning::verifyExistingIdentity()
     mqtt.setSocketTimeout(3);
     bool connected = mqtt.connect(_pending.mqttClientId.c_str(), _pending.mqttUsername.c_str(), _pending.mqttPassword.c_str());
     if (connected) mqtt.disconnect();
-    else _lastError = String("The MQTT broker did not accept the new identity: ") + NivaloConnection::describeState(mqtt.state());
+    else
+    {
+        _lastError = String("The MQTT broker did not accept the new identity: ") + NivaloConnection::describeState(mqtt.state());
+        // A CONNACK refusal is the broker's answer; anything else is the way to it.
+        char tlsText[2];
+        _attemptFailure = mqtt.state() > 0                            ? NivaloClaimFailureBroker
+                          : tls.lastError(tlsText, sizeof(tlsText)) < -1 ? NivaloClaimFailureTls
+                                                                         : NivaloClaimFailureUnreachable;
+    }
     return connected;
 }
 void NivaloProvisioning::setError(const char *message)

@@ -10,13 +10,13 @@
 // - Each stream has its own frame buffer, deadline (NivaloCliFrame) and byte budget per pass, and
 //   the streams take turns, so a partial frame on one never takes bytes from another, and a busy
 //   stream can't starve the other.
-// - A read-only request (identify, info) is answered on the stream it came from, at once, whatever
-//   else is going on.
+// - A read-only request (identify, info, wifi-scan) is answered on the stream it came from, at once,
+//   whatever else is going on (a Wi-Fi scan is refused while a change holds the board).
 // - One change at a time across every stream and the board's own setup page: while one is held (a
 //   USB claim answers once it is done, a provision waits for the identity gate, the setup page's
 //   claim or Wi-Fi change runs) or the board is about to restart, another USB mutation is answered
-//   {"ok":false} on its own stream before its handler runs, so nothing reads or writes NVS for it.
-//   Every stream, the holder's included, goes on being read.
+//   {"ok":false,"reason":"busy"} on its own stream before its handler runs, so nothing reads or writes
+//   NVS for it. Every stream, the holder's included, goes on being read.
 // - A held mutation's reply goes to the stream and request ID that started it.
 // - A stream that takes no changes (refuseChanges(): the S2's USB when its receive queue can't hold a
 //   whole request, NivaloSerialPorts.h) answers reads as ever and every mutation {"ok":false} with
@@ -55,7 +55,10 @@ enum NivaloCliRequestKind
 inline NivaloCliRequestKind nivaloCliRequestKind(const char *schema)
 {
     if (schema == NULL) return NIVALO_CLI_REQUEST_UNKNOWN;
-    if (strcmp(schema, NivaloCliIdentifySchema) == 0 || strcmp(schema, NivaloCliInfoSchema) == 0)
+    // A Wi-Fi scan changes nothing stored: it is answered at once, and refused while a change holds
+    // the board (NivaloProvisioning::handleCliRead()).
+    if (strcmp(schema, NivaloCliIdentifySchema) == 0 || strcmp(schema, NivaloCliInfoSchema) == 0 ||
+        strcmp(schema, NivaloCliWifiScanSchema) == 0)
         return NIVALO_CLI_REQUEST_READ;
     if (strcmp(schema, NivaloCliProvisionSchema) == 0 || strcmp(schema, NivaloCliClaimSchema) == 0 ||
         strcmp(schema, NivaloCliSetupCodeSchema) == 0)
@@ -67,7 +70,7 @@ inline NivaloCliRequestKind nivaloCliRequestKind(const char *schema)
 inline const char *nivaloCliReplySchema(const char *schema)
 {
     static const char *const Schemas[] = {NivaloCliIdentifySchema, NivaloCliInfoSchema, NivaloCliProvisionSchema,
-                                          NivaloCliClaimSchema, NivaloCliSetupCodeSchema};
+                                          NivaloCliClaimSchema, NivaloCliSetupCodeSchema, NivaloCliWifiScanSchema};
     for (size_t index = 0U; schema != NULL && index < sizeof(Schemas) / sizeof(Schemas[0]); ++index)
         if (strcmp(schema, Schemas[index]) == 0) return Schemas[index];
     return NULL;
@@ -214,6 +217,15 @@ public:
     {
         StaticJsonDocument<192> response;
         nivaloCliReplyHead(response.to<JsonObject>(), schema, requestId, ok);
+        return reply(stream, response);
+    }
+
+    // A refusal with its reason (a constant, referenced): {"schema","requestId","ok":false,"reason"}.
+    bool replyRefusal(size_t stream, const char *schema, const char *requestId, const char *reason)
+    {
+        StaticJsonDocument<192> response;
+        nivaloCliReplyHead(response.to<JsonObject>(), schema, requestId, false);
+        response["reason"] = reason;
         return reply(stream, response);
     }
 
@@ -424,14 +436,9 @@ private:
             break;
         case NIVALO_CLI_REQUEST_MUTATION:
             if (_streams[stream].changesRefused != NULL)
-            {
-                StaticJsonDocument<192> response;
-                nivaloCliReplyHead(response.to<JsonObject>(), nivaloCliReplySchema(schema), requestId, false);
-                response["reason"] = _streams[stream].changesRefused;
-                (void)reply(stream, response);
-            }
+                (void)replyRefusal(stream, nivaloCliReplySchema(schema), requestId, _streams[stream].changesRefused);
             else if (busy())
-                (void)replyHead(stream, nivaloCliReplySchema(schema), requestId, false);
+                (void)replyRefusal(stream, nivaloCliReplySchema(schema), requestId, NivaloCliReasonBusy);
             else
                 handler.cliMutate(stream, nivaloCliReplySchema(schema), requestId, root);
             break;
