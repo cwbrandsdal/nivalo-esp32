@@ -77,6 +77,11 @@ bool nivaloStockStreamTakesChanges(Stream *stream);
 void nivaloSerialWriteDeadline(Stream *stream, uint32_t deadlineMs);
 // Each service pass: on TinyUSB, moves what the SDK queued into the CDC FIFO as the host reads it.
 void nivaloServiceStockSerial();
+// After a CLI reply on stream (#115): when stream is the SDK's TinyUSB writer, moves what it queued into
+// the CDC FIFO now, and says whether nothing is left (true for any other stream). Only this task moves
+// those bytes, so a reply left queued while the task then blocks (a broker connect, a claim exchange)
+// would pass its deadline and be lost; NivaloProvisioning pumps until it is gone or the deadline passes.
+bool nivaloPumpStockStream(Stream *stream);
 // Before a restart: lets what the SDK wrote to its streams leave for at most ms. Never flush(),
 // which waits without a deadline on a UART with flow control.
 void nivaloSettleStockSerial(uint32_t ms);

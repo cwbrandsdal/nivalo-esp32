@@ -149,6 +149,8 @@ NivaloOtaCallback otaCallback = nullptr;
 // Nivalo.setupButton(): written on the sketch's task before begin(), read by the service task it
 // then starts. -1: no pin, the default.
 int setupButtonPin = -1;
+// Nivalo.offerWifiScan(): written on the sketch's task before begin(), read by the service task it then starts.
+bool wifiScanOffered = true;
 char refusedName[48] = {0};
 
 bool Service::adopt(const NivaloSdkRegistry *registered)
@@ -242,6 +244,8 @@ void Service::run()
     nivaloApplyBuildProfile(config);
     // Nivalo.setupButton(): the SDK owns no pin unless the sketch opts in.
     config.setupButtonPin = setupButtonPin;
+    // Nivalo.offerWifiScan(): off for a sketch that scans Wi-Fi itself.
+    config.offerWifiScan = wifiScanOffered;
     _provisioning.setIdentityGate(&Service::identityMayChange, this);
     // A refusal (credentials need encrypted NVS, an unreadable record) is on the console. The loop
     // still answers the CLI over USB, so the board can be identified.
@@ -622,6 +626,13 @@ bool NivaloClass::setupButton(int pin)
     // GPIO_IS_VALID_GPIO() shifts by pin: anything at or past GPIO_NUM_MAX is refused before it.
     if (service != NULL || pin < -1 || (pin >= 0 && (pin >= (int)GPIO_NUM_MAX || !GPIO_IS_VALID_GPIO(pin)))) return false;
     setupButtonPin = pin;
+    return true;
+}
+
+bool NivaloClass::offerWifiScan(bool offer)
+{
+    if (service != NULL) return false;
+    wifiScanOffered = offer;
     return true;
 }
 

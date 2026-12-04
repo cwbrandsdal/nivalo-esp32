@@ -392,6 +392,9 @@ uses a session saved for the other environment (Switching environments): the
 board starts as an unclaimed one until a claim replaces that session. To start
 clean, erase it first (`pio run -e <environment> -t erase`).
 
+- **`offerWifiScan(false)`**, before `begin()`, for a sketch that runs Wi-Fi
+  scans itself: the setup protocol then answers scan requests `busy` (Setup
+  over USB), and Add device takes a typed network name.
 - **`setupButton(pin)`**, before `begin()`, chooses the setup button (Setup
   button, below): `NIVALO_BOOT_BUTTON` is the board's BOOT button, `-1` none.
   Without a call the SDK uses no pin at all, also on a board profile that has a
@@ -880,7 +883,22 @@ rejected.
 On first boot it starts a `Nivalo-Setup-xxxxxx` access point protected by the
 unit's setup code (below), a wildcard DNS captive portal and a non-blocking web
 server. The user submits Wi-Fi plus an eight-character
-one-use claim code. Wi-Fi is tried for a bounded 20 seconds. Once connected,
+one-use claim code. A claim joins Wi-Fi in attempts within a 45-second window
+(`src/NivaloClaimWifi.h`). The SDK owns the retries: Arduino's auto-reconnect
+is off until the claim's network is connected, so only the core's single
+retry per boot runs beside them. An attempt ends 3 s after a disconnect the
+station didn't cause (unless it associated again meanwhile), 10 s after an
+association that got no address, after 15 s without either, or when the
+window passes; the next one joins the claim's own network and password again.
+Two attempts in a row that don't find the network, or three that the network
+refuses (a 4-way or handshake timeout, an authentication failure: mostly a
+wrong password), end the claim early with that reason; otherwise the last
+attempt's reason ends it once the window has passed. A single failed
+association no longer decides a claim. A connection counts only when the
+station associated since the join began and its configuration is exactly the
+claim's network and password; any other counts as a failed attempt. A claim that fails keeps its
+pending attempt: the same code with corrected Wi-Fi, or a new code, starts it
+again (over USB at once), and the next boot resumes it. Once connected,
 provisioning starts SNTP and waits for a valid clock using bounded attempts
 with backoff; claim HTTPS and MQTT identity validation fail closed until then.
 "Valid" is the device clock of the MQTT session (an SNTP synchronisation in this
@@ -1273,15 +1291,23 @@ Both streams are served at once, without one affecting the other
   claim, the setup page's claim or Wi-Fi change, or a claim resumed at boot is
   in progress, while a provision waits for the identity gate, or while the
   board is about to restart after a provision, any other provision, claim or
-  setup-code request, on either stream, is answered `"ok":false`, and the setup
-  page answers 503, before anything reads or writes NVS. Every stream goes on
-  being read, and identify and info are always answered;
-- on the SDK's streams a reply is queued and goes out as the stream takes it,
-  a little on every pass. Each reply has its own deadline, 250 ms after it was
-  queued: nothing of it is written after that, a later reply never extends it,
-  and the S2's TinyUSB queue keeps it too. Nothing waits for a
-  host: a USB host that stops reading, or a cable pulled out mid-reply, never
-  holds up UART0, Wi-Fi or the sketch, and startup doesn't wait either. A
+  setup-code request, on either stream, is answered
+  `{"ok":false,"reason":"busy"}`, and the setup page answers 503, before
+  anything reads or writes NVS. Every stream goes on being read, and identify
+  and info are always answered;
+- on the SDK's streams a reply is queued and then pumped out at once, until it
+  has left or its deadline passes, before the service goes on to anything that
+  may block it for seconds (a broker connect, a claim exchange). The S2's
+  TinyUSB queue moves into the 64-byte FIFO only when the service pumps it, so
+  a reply left there while the service blocked would expire: a claim's answer
+  was lost that way until #115. Each reply has its own deadline, 250 ms after
+  it was queued: nothing of it is written after that, a later reply never
+  extends it, and the S2's TinyUSB queue keeps it too. Only a stream that
+  replied is pumped, and only its own port. A host waiting for an answer
+  takes it within milliseconds; one that doesn't read costs the service at
+  most those 250 ms, never more: a USB host that stops reading, or a cable
+  pulled out mid-reply, never holds up UART0, Wi-Fi or the sketch for longer,
+  and startup doesn't wait. A
   stream the sketch passes in that isn't one of these gets each reply in one
   write, as before. Before a restart, queued replies get up to 250 ms and the
   SDK's own streams 30 ms more; nothing calls `flush()`, which waits without a
@@ -1327,12 +1353,47 @@ The requests:
   | `hardware` | `chipTarget` the image was built for (`esp32`, `esp32s2`, `esp32s3`, `esp32c3`); `layoutId` once the SDK measures it |
   | `origin` | `environment` (`staging`, `production` or `developer`) and `apiOrigin`, the origin a claim code goes to (left out above 64 bytes) |
   | `state` | `setupCode`: a valid setup code is stored; `claim`: `claimed`, `claiming` (a claim is in progress), `none`, or `unknown` while storage can't say (the claim guard holds the board, storage wasn't read, or a pending claim may have been written in part); `port`: `read-only` when the port the request came on takes no changes (the S2's USB with a small receive queue, above), else left out; `usb`: the chip's USB setup when it isn't as it should be, on any port: `read-only`, or `unavailable` (the S2's USB couldn't start, has no receive queue or USB task, got no frame buffer, or is the sketch's), else left out |
+  | `claim` | `failure`: while `state`'s `claim` is `none`, why the last claim since boot failed (one of the claim's reasons below), until the next claim starts, else left out. A part of its own, so a client that checks the `state` part's members reads a board that failed a claim as before; firmware from before it refuses the part |
 
   A client checks `origin` and `image` before it sends a claim code: the code
   only ever goes to the origin the image was built for, and the image says so
   before any secret leaves the browser. These are the image's own statements,
   not attestation: they catch a wrong build or environment;
 - `nivalo.cli.setup-code.v1` stores the unit's setup code (above);
+- `nivalo.cli.wifi-scan.v1` lists the Wi-Fi networks a claim could join, so a
+  client can offer a list instead of a typed name.
+  `{"schema":"nivalo.cli.wifi-scan.v1","requestId":"<32 hex>"}` starts a scan
+  and answers `count` once it is done, in 2 to 6 seconds (at most 15); the
+  service, both ports included, goes on meanwhile. `{...,"index":<n>}`
+  answers network `n` of the last scan: `index`, `ssid`, `rssi` (dBm) and
+  `secure` (it asks for a password). The list holds at most 16 networks,
+  strongest first, one entry per SSID at its strongest signal, only visible
+  names of 1 to 32 bytes of printable UTF-8, and only networks the stock core
+  can join: open, or WPA2/WPA3 personal (`src/NivaloWifiScan.h`). The chips'
+  radios are 2.4 GHz only, so a 5 GHz network never appears. A scan is
+  refused `{"ok":false,"reason":"busy"}` while another runs, a change holds
+  the board or Wi-Fi is joining (a claim, a commissioned unit's outage
+  retries), and a claim is refused `busy` while a scan runs; an index past
+  the list, another member or no scan yet is `"ok":false`. The station is
+  switched on for the scan and the radio put back as it was found; the setup
+  access point stays up. A radio change while it runs (a claim from the setup
+  page, the access point opening, a provision's restart) ends it: its request
+  is answered `busy`, and the radio stays as the change left it. A scan starts
+  only while Arduino's scanner has taken the completion of every scan before
+  it (one of the board's, a sketch's, one that was ended or given up), and
+  only when the scan the core then reports is the one the board started (its
+  own channel time marks it; a sketch's scan begun at the same moment answers
+  `busy`), so no other scan's result can ever answer it; a scan counts as done only when the
+  core says it no longer runs, and its results are never freed while the radio
+  may still be storing them. A completion Arduino loses on the way (its event
+  allocation failed when the heap ran out) leaves scans refused until the
+  board restarts; a client then takes a typed name. The scan treats Arduino's
+  scanner as the SDK's own: a sketch that runs Wi-Fi scans itself (also from a
+  Wi-Fi event callback) calls `Nivalo.offerWifiScan(false)` before `begin()`
+  (or sets `NivaloProvisioningConfig::offerWifiScan` to `false`), and every
+  scan request is answered `busy` before the radio is touched. A scan another
+  one took over (a second completion counted, or the board's marks gone) is
+  answered `busy` too, its results left alone;
 - `nivalo.cli.claim.v1` accepts that exact hardware ID, one bounded Wi-Fi
   object, and an eight-character one-use code matching
   `tests/cli_claim_request_v1.json`. It reuses the captive portal's
@@ -1341,7 +1402,41 @@ The requests:
   exchange and MQTT TLS verification itself, and acknowledges only after the
   A/B identity commit and pending-secret cleanup. Its success response contains
   only the request ID, hardware ID, device ID, and success state; proof keys and
-  MQTT credentials never cross the serial boundary;
+  MQTT credentials never cross the serial boundary. A claim that is refused,
+  or fails on the board, is answered `{"ok":false,"reason":"<reason>"}` (#113),
+  and info's `claim` part keeps it as `failure` (above) until the next claim
+  starts:
+
+  | Reason | What happened |
+  | --- | --- |
+  | `wifi-not-found` | the board saw no 2.4 GHz network of that name |
+  | `wifi-refused` | the network refused the board, mostly a wrong password |
+  | `wifi-failed` | no connection within the Wi-Fi window for another reason |
+  | `wifi-lost` | the board joined the network and lost it before the claim finished (also when an exchange or broker probe failed with the network down) |
+  | `time` | no network time (NTP, UDP port 123), which TLS needs |
+  | `unreachable` | Nivalo's claim service couldn't be reached (DNS, TCP, a handshake timeout, HTTP 5xx, 408 or 429) |
+  | `tls` | the secure connection failed (an mbedTLS error: a certificate, the board's memory) |
+  | `too-slow` | no complete answer within 40 s |
+  | `refused` | the service refused the code (unknown, expired, used, locked, or the plan is full: one answer for all of them, so the board tries the same attempt again like any other failure) |
+  | `broker` | the code was accepted, but the MQTT broker refused the new identity |
+  | `storage` | the board couldn't store the claim, may hold one its storage can't confirm, or takes no USB claims (plain NVS not allowed) |
+  | `invalid` | the request doesn't fit this board (another hardware ID, a field out of bounds, another environment's claim service) |
+  | `interrupted` | the setup button, the setup page or an erase ended the claim |
+  | `busy` | another change holds the board, or a Wi-Fi scan runs (never a `failure`) |
+  | `claimed` | the board is claimed already, with another code or other Wi-Fi details (never a `failure`) |
+  | `read-only-port` | the port the request came on takes no changes (above; never a `failure`) |
+  | `failed` | anything else |
+
+  A failed exchange is tried again with backoff, up to three times for a USB
+  claim (five for one from the setup page or resumed at boot). A USB claim not
+  done within 150 s of its request ends then, in whichever phase it waits
+  (joining Wi-Fi: `wifi-failed`; network time: `time`; a retry wait or a
+  sketch's handler still running: the last attempt's reason, or `too-slow`),
+  after the storage gate (a board that may hold a claim it can't confirm
+  answers `storage`); an exchange already running finishes first. An exchange and its broker probe take at most about 95 s, so a USB
+  claim's answer comes within about four minutes; Add device waits five (a
+  client that waits less may miss it). Any refused claim request gets a
+  reason, an oversized one `invalid`;
 - `nivalo.cli.provision.v1` accepts one exact Wi-Fi object and seven-field MQTT
   TLS identity matching `tests/cli_provision_request_v1.json`, writes a
   durable recovery stage, commits to the inactive Preferences slot, verifies

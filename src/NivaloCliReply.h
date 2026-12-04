@@ -33,11 +33,51 @@ static const char NivaloCliProvisionSchema[] = "nivalo.cli.provision.v1";
 static const char NivaloCliClaimSchema[] = "nivalo.cli.claim.v1";
 static const char NivaloCliSetupCodeSchema[] = "nivalo.cli.setup-code.v1";
 static const char NivaloCliInfoSchema[] = "nivalo.cli.info.v1";
+static const char NivaloCliWifiScanSchema[] = "nivalo.cli.wifi-scan.v1";
 
 // A port that takes no changes (NivaloCliSession::refuseChanges()): the reason its refusals give, and
 // what info's state part says of it.
 static const char NivaloCliReasonReadOnlyPort[] = "read-only-port";
 static const char NivaloCliPortReadOnly[] = "read-only";
+// Another change holds the board (a claim, a provision, the setup page's Wi-Fi change), or it is about
+// to restart: a mutation, or a Wi-Fi scan, is refused with this reason.
+static const char NivaloCliReasonBusy[] = "busy";
+
+// Why a claim was refused or didn't finish (#113): the claim reply's reason, and info's state part's
+// claimFailure until the next claim starts. One word a client maps to its own message; the board's
+// console says more.
+// - wifi-not-found: the board saw no 2.4 GHz network of that name.
+// - wifi-refused: the network refused the board, which mostly means a wrong password.
+// - wifi-failed: no connection to the network within the claim's Wi-Fi window, for another reason.
+// - wifi-lost: the board joined the network and lost it before the claim finished.
+// - time: no network time (NTP, UDP port 123), which TLS needs.
+// - unreachable: Nivalo's claim service couldn't be reached (DNS, TCP, an HTTP 5xx, 408 or 429).
+// - tls: the secure connection to Nivalo failed (a certificate, the board's memory).
+// - too-slow: no complete answer from the claim service within 40 s.
+// - refused: the claim service refused the code (unknown, expired, used, locked, or the plan is full).
+// - broker: the code was accepted, but Nivalo's MQTT broker refused the new identity.
+// - storage: the board couldn't store the claim, may hold one its storage can't confirm, or takes no USB claims.
+// - invalid: the request doesn't fit this board (another hardware ID, a field out of bounds).
+// - interrupted: the setup button, the setup page or an erase ended the claim.
+// - failed: anything else.
+// A claim refused before it started may also give busy (another change holds the board) or claimed
+// (the board is claimed already, with another code or other Wi-Fi details); those never become
+// claimFailure.
+static const char NivaloClaimFailureWifiNotFound[] = "wifi-not-found";
+static const char NivaloClaimFailureWifiRefused[] = "wifi-refused";
+static const char NivaloClaimFailureWifiFailed[] = "wifi-failed";
+static const char NivaloClaimFailureWifiLost[] = "wifi-lost";
+static const char NivaloClaimFailureTime[] = "time";
+static const char NivaloClaimFailureUnreachable[] = "unreachable";
+static const char NivaloClaimFailureTls[] = "tls";
+static const char NivaloClaimFailureTooSlow[] = "too-slow";
+static const char NivaloClaimFailureRefused[] = "refused";
+static const char NivaloClaimFailureBroker[] = "broker";
+static const char NivaloClaimFailureStorage[] = "storage";
+static const char NivaloClaimFailureInvalid[] = "invalid";
+static const char NivaloClaimFailureInterrupted[] = "interrupted";
+static const char NivaloClaimFailureFailed[] = "failed";
+static const char NivaloClaimRefusedClaimed[] = "claimed";
 
 // The members every reply starts with. requestId is 32 hex digits (isRequestId()).
 inline void nivaloCliReplyHead(JsonObject reply, const char *schema, const char *requestId, bool ok)
@@ -110,6 +150,19 @@ inline void nivaloCliClaimMembers(JsonObject reply, const char *hardwareId, cons
     reply["deviceId"] = deviceId;
 }
 
+// nivalo.cli.wifi-scan.v1 (README, "Setup over USB"): {"schema","requestId"} scans and answers how
+// many networks it kept; {"schema","requestId","index"} answers one of them, strongest first. A
+// network's SSID is printable UTF-8 of 1 to 32 bytes (NivaloWifiScan.h), so the longest frame, every
+// SSID byte a quote, is well under Capacity (test_cli_reply.cpp).
+inline void nivaloCliWifiScanCountMembers(JsonObject reply, size_t count) { reply["count"] = count; }
+inline void nivaloCliWifiScanNetworkMembers(JsonObject reply, size_t index, const char *ssid, int rssi, bool secure)
+{
+    reply["index"] = index;
+    reply["ssid"] = ssid;
+    reply["rssi"] = rssi;
+    reply["secure"] = secure;
+}
+
 // nivalo.cli.info.v1 (README, "Setup over USB"): read-only facts about the running image, one part
 // per request, {"schema","requestId","part"} with part image, hardware, origin or state. Each reply
 // repeats part and the board's hardware ID, so a client can tell that every part came from the same
@@ -119,12 +172,15 @@ static const char NivaloCliInfoImage[] = "image";
 static const char NivaloCliInfoHardware[] = "hardware";
 static const char NivaloCliInfoOrigin[] = "origin";
 static const char NivaloCliInfoState[] = "state";
+// claim (#113): why the last claim since boot failed. Its own part, so clients that check the state part's
+// members (the console's installer) read boards that failed a claim as before.
+static const char NivaloCliInfoClaim[] = "claim";
 
 // The part a request names, as the SDK's constant, or NULL for anything else.
 inline const char *nivaloCliInfoPart(const char *part)
 {
     static const char *const Parts[] = {NivaloCliInfoImage, NivaloCliInfoHardware, NivaloCliInfoOrigin,
-                                        NivaloCliInfoState};
+                                        NivaloCliInfoState, NivaloCliInfoClaim};
     for (size_t index = 0U; part != NULL && index < sizeof(Parts) / sizeof(Parts[0]); ++index)
         if (strcmp(part, Parts[index]) == 0) return Parts[index];
     return NULL;
@@ -152,6 +208,9 @@ struct NivaloCliInfo
     const char *claim = NULL;
     const char *port = NULL;
     const char *usb = NULL;
+    // claim: why the last claim since boot failed (a NivaloClaimFailure reason, failure) while the state
+    // part's claim is none, else NULL (left out).
+    const char *claimFailure = NULL;
 };
 
 // The longest API origin an origin part carries; a longer one is left out.
@@ -188,6 +247,10 @@ inline void nivaloCliInfoMembers(JsonObject reply, const char *part, const Nival
         if (info.claim != NULL) reply["claim"] = info.claim;
         if (info.port != NULL) reply["port"] = info.port;
         if (info.usb != NULL) reply["usb"] = info.usb;
+    }
+    else if (strcmp(part, NivaloCliInfoClaim) == 0)
+    {
+        if (info.claimFailure != NULL) reply["failure"] = info.claimFailure;
     }
 }
 

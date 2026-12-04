@@ -120,6 +120,20 @@ foreach(variant production developer)
     add_test(NAME ${target} COMMAND ${target})
 endforeach()
 
+# A claim's Wi-Fi attempts (NivaloClaimWifi.h, #115): one failed association never decides a claim.
+add_executable(nivalo_claim_wifi_tests test_claim_wifi.cpp)
+target_include_directories(nivalo_claim_wifi_tests PRIVATE ../../src "${NIVALO_HOST_INCLUDE}")
+target_compile_features(nivalo_claim_wifi_tests PRIVATE cxx_std_11)
+nivalo_warnings(nivalo_claim_wifi_tests)
+add_test(NAME nivalo_claim_wifi_tests COMMAND nivalo_claim_wifi_tests)
+
+# The networks a Wi-Fi scan lists (NivaloWifiScan.h, #115): printable UTF-8 names only, one per SSID.
+add_executable(nivalo_wifi_scan_tests test_wifi_scan.cpp)
+target_include_directories(nivalo_wifi_scan_tests PRIVATE ../../src)
+target_compile_features(nivalo_wifi_scan_tests PRIVATE cxx_std_11)
+nivalo_warnings(nivalo_wifi_scan_tests)
+add_test(NAME nivalo_wifi_scan_tests COMMAND nivalo_wifi_scan_tests)
+
 add_executable(nivalo_provisioning_time_policy_tests test_provisioning_time_policy.cpp)
 target_include_directories(nivalo_provisioning_time_policy_tests PRIVATE ../../src)
 target_compile_features(nivalo_provisioning_time_policy_tests PRIVATE cxx_std_11)

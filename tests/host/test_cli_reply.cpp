@@ -732,6 +732,20 @@ void worstCaseFrames()
         }
     guards.push_back(std::string(NivaloClaimGuard::DescribeCapacity - 1U, 'x'));
 
+    // Every reason a claim refusal gives (NivaloCliReply.h, #113).
+    const char *const claimReasons[] = {NivaloCliReasonReadOnlyPort, NivaloCliReasonBusy,
+                                        NivaloClaimFailureWifiNotFound, NivaloClaimFailureWifiRefused,
+                                        NivaloClaimFailureWifiFailed, NivaloClaimFailureWifiLost,
+                                        NivaloClaimFailureTime, NivaloClaimFailureUnreachable,
+                                        NivaloClaimFailureTls, NivaloClaimFailureTooSlow,
+                                        NivaloClaimFailureRefused, NivaloClaimFailureBroker,
+                                        NivaloClaimFailureStorage, NivaloClaimFailureInvalid,
+                                        NivaloClaimFailureInterrupted, NivaloClaimFailureFailed,
+                                        NivaloClaimRefusedClaimed};
+    const char *longestReason = claimReasons[0];
+    for (const char *reason : claimReasons)
+        if (strlen(reason) > strlen(longestReason)) longestReason = reason;
+
     size_t identify = 0U, identifyWithDevice = 0U, claim = 0U, provision = 0U, setupCode = 0U;
     for (int ok = 0; ok < 2; ++ok)
     {
@@ -741,7 +755,7 @@ void worstCaseFrames()
         // A refusal on a port that takes no changes names its reason (NivaloCliSession.h).
         nivaloCliReplyHead(document.to<JsonObject>(), NivaloCliClaimSchema, requestId.c_str(), ok != 0);
         if (ok != 0) nivaloCliClaimMembers(document.as<JsonObject>(), hardwareId.c_str(), deviceId);
-        else document["reason"] = NivaloCliReasonReadOnlyPort;
+        else document["reason"] = longestReason;
         claim = std::max(claim, frameLength(document, "a claim reply"));
         nivaloCliReplyHead(document.to<JsonObject>(), NivaloCliProvisionSchema, requestId.c_str(), ok != 0);
         if (ok == 0) document["reason"] = NivaloCliReasonReadOnlyPort;
@@ -773,7 +787,7 @@ void worstCaseFrames()
     const std::string longestOrigin = "https://" + std::string(NivaloCliMaxInfoOriginLength - 8U, 'x');
     const std::string tooLongOrigin = longestOrigin + "x";
     const std::string layout(32U, 'x');
-    for (const char *part : {"image", "hardware", "origin", "state", "other"})
+    for (const char *part : {"image", "hardware", "origin", "state", "claim", "other"})
         for (int ok = 0; ok < 2; ++ok)
         {
             const char *selected = nivaloCliInfoPart(part);
@@ -794,11 +808,16 @@ void worstCaseFrames()
                 values.claim = "claiming";
                 values.port = NivaloCliPortReadOnly;
                 values.usb = "unavailable";
+                values.claimFailure = longestReason;
                 nivaloCliInfoMembers(document.as<JsonObject>(), selected, values);
                 require(document["part"] == selected && document["hardwareId"] == hardwareId.c_str(),
                         std::string("an info part without its part or hardware ID: ") + part);
                 if (strcmp(part, "state") == 0)
-                    require(document["usb"] == "unavailable", "the state part doesn't say the USB setup is unavailable");
+                    require(document["usb"] == "unavailable" && !document.containsKey("failure"),
+                            "the state part doesn't say the USB setup is unavailable, or names a claim failure");
+                if (strcmp(part, "claim") == 0)
+                    require(document["failure"] == longestReason && !document.containsKey("claim"),
+                            "the claim part doesn't say why the claim failed, or says more");
                 if (strcmp(part, "origin") == 0)
                 {
                     require(document["apiOrigin"] == longestOrigin.c_str(), "the longest API origin was left out");
@@ -812,9 +831,26 @@ void worstCaseFrames()
             }
             info = std::max(info, frameLength(document, std::string("an info reply: ") + part));
         }
+    // nivalo.cli.wifi-scan.v1 (#115): the count, a refusal with its reason, and a network at its longest,
+    // an SSID of 32 quotes (each escaped to 2 bytes: NivaloWifiScan.h keeps printable UTF-8 only, whose
+    // longest JSON form is that) at the lowest RSSI and the last index.
+    size_t scan = 0U;
+    {
+        StaticJsonDocument<384> document;
+        nivaloCliReplyHead(document.to<JsonObject>(), NivaloCliWifiScanSchema, requestId.c_str(), true);
+        nivaloCliWifiScanCountMembers(document.as<JsonObject>(), 16U);
+        scan = std::max(scan, frameLength(document, "a wifi-scan count"));
+        nivaloCliReplyHead(document.to<JsonObject>(), NivaloCliWifiScanSchema, requestId.c_str(), false);
+        document["reason"] = longestReason;
+        scan = std::max(scan, frameLength(document, "a wifi-scan refusal"));
+        const std::string quotes(32U, '"');
+        nivaloCliReplyHead(document.to<JsonObject>(), NivaloCliWifiScanSchema, requestId.c_str(), true);
+        nivaloCliWifiScanNetworkMembers(document.as<JsonObject>(), 15U, quotes.c_str(), -128, true);
+        scan = std::max(scan, frameLength(document, "a wifi-scan network"));
+    }
     std::cout << "longest frames: identify " << identify << " (with a device " << identifyWithDevice << "), claim " << claim
-              << ", provision " << provision << ", setup code " << setupCode << ", info " << info << ", of "
-              << NivaloCliReplyWriter::Capacity << "\n";
+              << ", provision " << provision << ", setup code " << setupCode << ", info " << info << ", wifi-scan " << scan
+              << ", of " << NivaloCliReplyWriter::Capacity << "\n";
 }
 
 int main()
