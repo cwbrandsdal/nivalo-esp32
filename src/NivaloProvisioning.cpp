@@ -175,19 +175,26 @@ RTC_NOINIT_ATTR static NivaloGuardRestarts nivaloGuardRestarts;
 // lastDisconnected says which came last, so a poll that finds both counts moved (an association and a
 // disconnect between two polls) knows the station's state now. The event task writes and the service task
 // copies them under one lock, so a copy is always one consistent snapshot.
+// scansDone counts the scans the radio finished: Arduino calls this after its own handler stored the results and
+// set its done bit, so a scan whose count moved has its results in place (NivaloProvisioning::serviceWifiScan()).
 struct NivaloStaEvents
 {
     uint32_t disconnects;
     uint32_t associations;
     bool lastDisconnected;
     uint8_t reason;
+    uint32_t scansDone;
 };
 static portMUX_TYPE nivaloStaLock = portMUX_INITIALIZER_UNLOCKED;
-static NivaloStaEvents nivaloStaEvents = {0U, 0U, false, 0U};
+static NivaloStaEvents nivaloStaEvents = {0U, 0U, false, 0U, 0U};
 static void nivaloStaEvent(arduino_event_id_t event, arduino_event_info_t info)
 {
     portENTER_CRITICAL(&nivaloStaLock);
-    if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED)
+    if (event == ARDUINO_EVENT_WIFI_SCAN_DONE)
+    {
+        ++nivaloStaEvents.scansDone;
+    }
+    else if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED)
     {
         nivaloStaEvents.reason = info.wifi_sta_disconnected.reason;
         nivaloStaEvents.lastDisconnected = true;
@@ -304,6 +311,7 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
     // and when it associated.
     WiFi.onEvent(nivaloStaEvent, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
     WiFi.onEvent(nivaloStaEvent, ARDUINO_EVENT_WIFI_STA_CONNECTED);
+    WiFi.onEvent(nivaloStaEvent, ARDUINO_EVENT_WIFI_SCAN_DONE);
     // The setup protocol's streams: the caller's one, or the stock ones (NivaloSerialPorts.h), each
     // with its own frame buffer. A stock stream is written as the SDK writes its own (queued, bounded
     // in time; on TinyUSB also with DTR low) also when the caller names it; another stream of the
@@ -564,7 +572,16 @@ void NivaloProvisioning::startWifi(const String &ssid, const String &password)
     _outagePortal = false;
     // A claim's join retries by itself (serviceClaimWifi()): Arduino's auto-reconnect stays off until it
     // connected, so the two never restart one association; a claimed unit's join keeps it on.
-    stopPortal(); WiFi.mode(WIFI_STA); WiFi.setAutoReconnect(_pendingClaimCode.length() == 0U || _changingWifiOnly);
+    stopPortal(); WiFi.mode(WIFI_STA);
+    if (_pendingClaimCode.length() == 0U || _changingWifiOnly)
+    {
+        WiFi.setAutoReconnect(true);
+        _autoReconnectOverridden = false;
+    }
+    else
+    {
+        overrideAutoReconnect();
+    }
     // The attempt's baseline before begin(): every station event from here on is this join's.
     _wifiAttempts.reset();
     _wifiAssociatedSinceJoin = false;
@@ -581,6 +598,19 @@ void NivaloProvisioning::startWifi(const String &ssid, const String &password)
         _attemptFailure = NULL;
     }
     _log.state(NIVALO_LOG_INFO, "Wi-Fi: connecting to \"%s\"", ssid.c_str());
+}
+
+void NivaloProvisioning::overrideAutoReconnect()
+{
+    WiFi.setAutoReconnect(false);
+    _autoReconnectOverridden = true;
+}
+
+void NivaloProvisioning::restoreAutoReconnect()
+{
+    if (!_autoReconnectOverridden) return;
+    WiFi.setAutoReconnect(true);
+    _autoReconnectOverridden = false;
 }
 
 void NivaloProvisioning::beginWifiAttempt()
@@ -629,7 +659,7 @@ void NivaloProvisioning::serviceClaimWifi()
             nivaloStationConfiguredFor(_pending.wifiSsid, _pending.wifiPassword))
         {
             // The device's own reconnects from now on.
-            WiFi.setAutoReconnect(true);
+            restoreAutoReconnect();
             startTimeSync(true);
             return;
         }
@@ -648,7 +678,7 @@ void NivaloProvisioning::serviceClaimWifi()
         // The station stops trying: Arduino's reconnect doesn't follow the station's own disconnect. Its
         // auto-reconnect is the sketch's default again.
         WiFi.disconnect(false, false);
-        WiFi.setAutoReconnect(true);
+        restoreAutoReconnect();
         failClaim(failure);
         startOutagePortal();
         return;
@@ -759,6 +789,32 @@ void NivaloProvisioning::reportWifiFailure()
               (_config.wifiConnectTimeoutMs + 999UL) / 1000UL, reason);
 }
 
+// A USB claim past its deadline: answered with what held it (the storage gate first: a board that may hold a claim
+// it can't confirm answers "storage" and stays held, with its pending record), and the station's join, if it was
+// still joining, stopped. The pending attempt stays; a resend or the next start takes it up.
+void NivaloProvisioning::expireUsbClaim()
+{
+    if (!admit(NivaloClaimGuard::EXCHANGE_CLAIM) && _claimGuard.engaged())
+    {
+        _claimFailure = NivaloClaimFailureStorage;
+        failCliClaim();
+        return;
+    }
+    const char *reason = _state == NIVALO_PROVISIONING_CONNECTING_WIFI ? NivaloClaimFailureWifiFailed
+                         : _state == NIVALO_PROVISIONING_SYNCING_TIME  ? NivaloClaimFailureTime
+                         : _attemptFailure != NULL                     ? _attemptFailure
+                                                                       : NivaloClaimFailureTooSlow;
+    _log.line(NIVALO_LOG_WARNING, "claim: not done within %lu s of the USB request (%s); it ends here",
+              (unsigned long)(UsbClaimBudgetMs / 1000UL), reason);
+    if (_state == NIVALO_PROVISIONING_CONNECTING_WIFI)
+    {
+        WiFi.disconnect(false, false);
+        restoreAutoReconnect();
+    }
+    failClaim(reason);
+    startPortal();
+}
+
 void NivaloProvisioning::reportClaimWifiFailure(const char *failure)
 {
     const char *why = failure == NivaloClaimFailureWifiNotFound
@@ -796,6 +852,15 @@ void NivaloProvisioning::loop()
     }
     serviceOutagePortal();
     if (_setupButton.poll(_setupButtonPin, millis())) enterSetupMode();
+    // A USB claim ends on its own deadline (its client's wait), in whichever phase it is: joining Wi-Fi, network
+    // time, or waiting for an exchange (the retry wait, the identity gate).
+    if (usbClaimHeld() && (uint32_t)(millis() - _usbClaimAt) >= UsbClaimBudgetMs &&
+        (_state == NIVALO_PROVISIONING_CONNECTING_WIFI || _state == NIVALO_PROVISIONING_SYNCING_TIME ||
+         _state == NIVALO_PROVISIONING_CLAIMING))
+    {
+        expireUsbClaim();
+        return;
+    }
     if (_state == NIVALO_PROVISIONING_CONNECTING_WIFI)
     {
         if (joiningForClaim())
@@ -862,16 +927,6 @@ void NivaloProvisioning::loop()
                           (delayMs + 999UL) / 1000UL);
             }
         }
-    }
-    else if (_state == NIVALO_PROVISIONING_CLAIMING && usbClaimHeld() &&
-             (uint32_t)(millis() - _usbClaimAt) >= UsbClaimBudgetMs)
-    {
-        // A USB claim ends on its own deadline (its client's wait), whatever holds the next exchange back: the
-        // retry wait, the identity gate. The pending attempt stays; a resend or the next start takes it up.
-        _log.line(NIVALO_LOG_WARNING, "claim: no exchange started within %lu s of the USB request; it ends here",
-                  (unsigned long)(UsbClaimBudgetMs / 1000UL));
-        failClaim(_attemptFailure != NULL ? _attemptFailure : NivaloClaimFailureTooSlow);
-        startPortal();
     }
     else if (_state == NIVALO_PROVISIONING_CLAIMING && (int32_t)(millis() - _claimRetryAt) >= 0)
     {
@@ -1025,6 +1080,7 @@ void NivaloProvisioning::serviceOutagePortal()
         stopPortal();
         WiFi.mode(WIFI_STA);
         WiFi.setAutoReconnect(true);
+        _autoReconnectOverridden = false;
         startTimeSync(true);
         return;
     }
@@ -1142,19 +1198,23 @@ void NivaloProvisioning::sendCliWifiScan(size_t stream, const char *requestId, J
         writeCliReply(stream, response);
         return;
     }
-    // A scan of ours that was stopped (abandoned, or past its limit) is resolved first: by its own completion
-    // (the done bit, which no scan since has cleared) or, at the latest, StaleScanMs after it stopped. Until then
-    // no other starts, so its late completion never answers the next one. A scan the core runs for the sketch
-    // stays its own: it refuses this one, as the core would answer that a scan runs without starting one.
+    // A scan of ours that was stopped (abandoned, or past its limit) is resolved first, by its own completion event
+    // (the radio runs one scan at a time, so the next completion is its own), or StaleScanMs after it stopped when
+    // none ever comes. Until then no other starts, so its late completion never answers the next one. Its results
+    // are never freed here (the next scan's start does), and a scan the core runs for the sketch is left alone: it
+    // refuses this one, as the core would answer that a scan runs without starting one.
     if (_scanStale)
     {
-        const bool completed = (WiFiGenericClass::getStatusBits() & WIFI_SCAN_DONE_BIT) != 0;
-        if (completed || (uint32_t)(millis() - _scanStoppedAt) >= StaleScanMs)
+        if (nivaloStaSnapshot().scansDone != _scansDoneAtStart)
         {
-            // Past the core's own 6 s limit, scanComplete() clears its running flag; the results are freed.
-            (void)WiFi.scanComplete();
-            WiFi.scanDelete();
             _scanStale = false;
+        }
+        else if ((uint32_t)(millis() - _scanStoppedAt) >= StaleScanMs)
+        {
+            _scanStale = false;
+            // No completion ever came: the core's running flag is still this scan's (no other could start beside
+            // it), and scanComplete() clears it, past the core's own 6 s limit.
+            if ((WiFiGenericClass::getStatusBits() & WIFI_SCANNING_BIT) != 0) (void)WiFi.scanComplete();
         }
     }
     if (_scanStale || !wifiScanAllowed() || (WiFiGenericClass::getStatusBits() & WIFI_SCANNING_BIT) != 0)
@@ -1168,6 +1228,8 @@ void NivaloProvisioning::sendCliWifiScan(size_t stream, const char *requestId, J
     _scanModeBefore = (int)WiFi.getMode();
     _scanAddedStation = (_scanModeBefore & WIFI_MODE_STA) == 0;
     _wifiScan.clear();
+    // Its completion is the next one counted from here.
+    _scansDoneAtStart = nivaloStaSnapshot().scansDone;
     const bool started = (!_scanAddedStation || WiFi.mode((wifi_mode_t)(_scanModeBefore | WIFI_MODE_STA))) &&
                          WiFi.scanNetworks(true, false) == WIFI_SCAN_RUNNING;
     if (!started)
@@ -1209,15 +1271,17 @@ void NivaloProvisioning::serviceWifiScan()
 {
     static const uint32_t ScanLimitMs = 15000UL;
     if (!_scanRunning) return;
-    // Done once the scan's event set its bit. WiFi.scanComplete() isn't asked before: in Arduino-ESP32 2.0.17
-    // it fails a scan still running after 20 times the channel time (6 s), which the first scan after the
-    // radio starts takes on an ESP32. Once done it answers the count.
-    const bool done = (WiFiGenericClass::getStatusBits() & WIFI_SCAN_DONE_BIT) != 0;
+    // Done once its completion event came: Arduino calls the SDK's handler after its own stored the results.
+    // WiFi.scanComplete() isn't asked before: in Arduino-ESP32 2.0.17 it fails a scan still running after 20
+    // times the channel time (6 s), which the first scan after the radio starts takes on an ESP32. Once done it
+    // answers the count.
+    const bool done = nivaloStaSnapshot().scansDone != _scansDoneAtStart;
     if (!done && (uint32_t)(millis() - _scanStartedAt) < ScanLimitMs) return;
     _scanRunning = false;
     if (!done)
     {
-        // Stopped; resolved before the next scan starts (sendCliWifiScan()).
+        // Stopped, and resolved before the next scan starts (sendCliWifiScan()). Its results aren't touched: the
+        // event task may be storing them right now.
         (void)esp_wifi_scan_stop();
         _scanStale = true;
         _scanStoppedAt = millis();
@@ -1244,7 +1308,8 @@ void NivaloProvisioning::serviceWifiScan()
         }
         _wifiScan.add(ssid.c_str(), ssid.length(), WiFi.RSSI(index), security);
     }
-    WiFi.scanDelete();
+    // Only a finished scan's results, which are this scan's, are freed.
+    if (done) WiFi.scanDelete();
     if (_scanAddedStation) (void)WiFi.mode((wifi_mode_t)_scanModeBefore);
     _log.line(NIVALO_LOG_INFO, "Wi-Fi: scan found %d network%s (%u listed)", found < 0 ? 0 : (int)found,
               found == 1 ? "" : "s", (unsigned)_wifiScan.count());
@@ -1790,7 +1855,7 @@ void NivaloProvisioning::startPortal(bool keepStation)
     abandonWifiScan();
     // A claim's join that ended here leaves auto-reconnect as the sketch expects it (the outage portal
     // turns it off again below, on purpose).
-    WiFi.setAutoReconnect(true);
+    restoreAutoReconnect();
     // The setup access point is WPA2-protected by the unit's setup code; there is no open
     // fallback. The portal itself is plain HTTP on that isolated network (see README).
     char setupCode[17] = {0};
@@ -1820,7 +1885,7 @@ void NivaloProvisioning::startPortal(bool keepStation)
     {
         // The station stays configured; its retries are paced by serviceOutagePortal(), not by
         // the driver's automatic reconnect, which would keep moving the access point's channel.
-        WiFi.setAutoReconnect(false);
+        overrideAutoReconnect();
         WiFi.mode(WIFI_AP_STA);
     }
     else
@@ -1994,8 +2059,9 @@ void NivaloProvisioning::holdBoard(const char *why)
     if (cliClaimPending()) _claimFailure = NivaloClaimFailureStorage;
     failCliClaim();
     if (_portalRunning || _outagePortal) stopPortal();
-    // A claim's join (or the outage portal) turned auto-reconnect off; a held board's sketch gets it back.
-    WiFi.setAutoReconnect(true);
+    // A claim's join (or the outage portal) turned auto-reconnect off; a held board's sketch gets it back. One
+    // provisioning never turned off stays as the sketch set it.
+    restoreAutoReconnect();
     _outagePortal = false;
     _claimGuardCheckAt = millis() + NivaloClaimGuardCheckMs;
     // One line per fault: its cause and what the board does now. Each caller is one event (a held
@@ -2289,9 +2355,10 @@ bool NivaloProvisioning::exchangeClaim()
     char *response = new (std::nothrow) char[capacity + 1U];
     if (response == NULL) { http.end(); _lastError="Claim response buffer unavailable"; return false; }
     BoundedSink sink(response, capacity);
-    // The declared length, when the answer has one: only then does a byte count prove the body complete.
-    const int declared = http.getSize();
     const int read = http.writeToStream(&sink);
+    // The body's length once read: the declared one, or a chunked body's decoded one (known only at its last chunk);
+    // -1 for a body the close ended, which no byte count proves complete. Read before end() clears it.
+    const int declared = http.getSize();
     http.end();
     const size_t length = sink.length();
     response[length] = '\0';

@@ -1377,7 +1377,9 @@ The requests:
   page, the access point opening, a provision's restart) ends it: its request
   is answered `busy`, and the radio stays as the change left it. A scan that
   was ended, or ran past its 15 s limit, holds the next one back (`busy`) until
-  it completes or 10 s have passed, so its late result never answers another;
+  its own completion event arrives (a minute when none ever comes), so its
+  late result never answers another; its results are never freed while the
+  radio may still be storing them. A scan the sketch runs is left alone;
 - `nivalo.cli.claim.v1` accepts that exact hardware ID, one bounded Wi-Fi
   object, and an eight-character one-use code matching
   `tests/cli_claim_request_v1.json`. It reuses the captive portal's
@@ -1412,10 +1414,12 @@ The requests:
   | `failed` | anything else |
 
   A failed exchange is tried again with backoff, up to three times for a USB
-  claim (five for one from the setup page or resumed at boot). A USB claim that
-  hasn't started an exchange within 150 s of its request ends then, whatever
-  holds it back (a retry wait, a sketch's handler still running), with
-  `too-slow` or the last attempt's reason. An exchange and its broker probe take at most about 95 s, so a USB
+  claim (five for one from the setup page or resumed at boot). A USB claim not
+  done within 150 s of its request ends then, in whichever phase it waits
+  (joining Wi-Fi: `wifi-failed`; network time: `time`; a retry wait or a
+  sketch's handler still running: the last attempt's reason, or `too-slow`),
+  after the storage gate (a board that may hold a claim it can't confirm
+  answers `storage`); an exchange already running finishes first. An exchange and its broker probe take at most about 95 s, so a USB
   claim's answer comes within about four minutes; Add device waits five (a
   client that waits less may miss it). Any refused claim request gets a
   reason, an oversized one `invalid`;

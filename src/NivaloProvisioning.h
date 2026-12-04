@@ -242,6 +242,13 @@ private:
     bool usbClaimHeld() const { return cliClaimPending() && _cli.holder() != CliSession::NoStream; }
     void beginWifiAttempt();
     void serviceClaimWifi();
+    // A USB claim past its deadline ends, in any phase before its answer (expireUsbClaim()).
+    void expireUsbClaim();
+    // Arduino's auto-reconnect, turned off by provisioning (a claim's join, the outage portal) and only then
+    // turned back on: a sketch's own setting stays as it is.
+    void overrideAutoReconnect();
+    void restoreAutoReconnect();
+    bool _autoReconnectOverridden = false;
     // A Wi-Fi scan's answer once it is done (nivalo.cli.wifi-scan.v1), or "busy" when the radio changes first.
     void serviceWifiScan();
     void abandonWifiScan();
@@ -362,10 +369,12 @@ private:
     char _scanRequestId[33] = {0};
     int _scanModeBefore = 0;
     bool _scanAddedStation = false;
-    // A scan of ours that was stopped and may still complete: no other starts until it is resolved.
-    static const uint32_t StaleScanMs = 10000UL;
+    // A scan of ours that was stopped and may still complete: no other starts until its completion event, or
+    // StaleScanMs when none comes. _scansDoneAtStart: the scans finished when ours started (its completion is the next).
+    static const uint32_t StaleScanMs = 60000UL;
     bool _scanStale = false;
     uint32_t _scanStoppedAt = 0U;
+    uint32_t _scansDoneAtStart = 0U;
     // The setup protocol's streams, their frame buffers, and the change in progress.
     CliSession _cli;
     char *_cliLines[CliSession::Capacity] = {NULL, NULL};
