@@ -307,11 +307,17 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
     (void)NIVALO_BUILD_IDENTITY_FUNCTION();
 #endif
     _store.setConsole(&_log);
-    // Once per boot (begin() runs once): the claim's Wi-Fi attempts read why the station disconnected,
-    // and when it associated.
-    WiFi.onEvent(nivaloStaEvent, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
-    WiFi.onEvent(nivaloStaEvent, ARDUINO_EVENT_WIFI_STA_CONNECTED);
-    WiFi.onEvent(nivaloStaEvent, ARDUINO_EVENT_WIFI_SCAN_DONE);
+    // Once per boot, whichever provisioning object asks (a sketch may make another): the claim's Wi-Fi attempts read why
+    // the station disconnected and when it associated, and the scan counts its completions. A second registration would
+    // count every event twice.
+    static bool stationEventsRegistered = false;
+    if (!stationEventsRegistered)
+    {
+        WiFi.onEvent(nivaloStaEvent, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+        WiFi.onEvent(nivaloStaEvent, ARDUINO_EVENT_WIFI_STA_CONNECTED);
+        WiFi.onEvent(nivaloStaEvent, ARDUINO_EVENT_WIFI_SCAN_DONE);
+        stationEventsRegistered = true;
+    }
     // The setup protocol's streams: the caller's one, or the stock ones (NivaloSerialPorts.h), each
     // with its own frame buffer. A stock stream is written as the SDK writes its own (queued, bounded
     // in time; on TinyUSB also with DTR low) also when the caller names it; another stream of the
