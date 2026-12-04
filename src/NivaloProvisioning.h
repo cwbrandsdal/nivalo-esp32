@@ -242,8 +242,9 @@ private:
     bool usbClaimHeld() const { return cliClaimPending() && _cli.holder() != CliSession::NoStream; }
     void beginWifiAttempt();
     void serviceClaimWifi();
-    // A Wi-Fi scan's answer once it is done (nivalo.cli.wifi-scan.v1).
+    // A Wi-Fi scan's answer once it is done (nivalo.cli.wifi-scan.v1), or "busy" when the radio changes first.
     void serviceWifiScan();
+    void abandonWifiScan();
     void forgetUnsavedClaim(bool storeMayDiffer);
     // One reply on a stream, on a line of its own whatever the stream lost before (NivaloCliReply.h).
     // It leaves before the caller goes on (settleCliReplies()).
@@ -348,6 +349,8 @@ private:
     NivaloClaimWifi::Attempt _wifiAttempt;
     uint32_t _wifiSeenDisconnects = 0U;
     uint32_t _wifiSeenAssociations = 0U;
+    // The station associated since this join began (startWifi()): a connection without that is an earlier one.
+    bool _wifiAssociatedSinceJoin = false;
     // When the USB claim held now arrived (its exchanges' budget).
     uint32_t _usbClaimAt = 0U;
     // The last Wi-Fi scan's networks, and the scan running now: when it started, the stream and request

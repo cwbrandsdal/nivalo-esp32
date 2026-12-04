@@ -891,8 +891,9 @@ Two attempts in a row that don't find the network, or three that the network
 refuses (a 4-way or handshake timeout, an authentication failure: mostly a
 wrong password), end the claim early with that reason; otherwise the last
 attempt's reason ends it once the window has passed. A single failed
-association no longer decides a claim, and a connection to any other network
-than the claim's counts as a failed attempt. A claim that fails keeps its
+association no longer decides a claim. A connection counts only when the
+station associated since the join began and its configuration is exactly the
+claim's network and password; any other counts as a failed attempt. A claim that fails keeps its
 pending attempt: the same code with corrected Wi-Fi, or a new code, starts it
 again (over USB at once), and the next boot resumes it. Once connected,
 provisioning starts SNTP and waits for a valid clock using bounded attempts
@@ -1372,7 +1373,9 @@ The requests:
   retries), and a claim is refused `busy` while a scan runs; an index past
   the list, another member or no scan yet is `"ok":false`. The station is
   switched on for the scan and the radio put back as it was found; the setup
-  access point stays up;
+  access point stays up. A radio change while it runs (a claim from the setup
+  page, the access point opening) ends it: its request is answered `busy`, and
+  the radio stays as the change left it;
 - `nivalo.cli.claim.v1` accepts that exact hardware ID, one bounded Wi-Fi
   object, and an eight-character one-use code matching
   `tests/cli_claim_request_v1.json`. It reuses the captive portal's
@@ -1383,7 +1386,8 @@ The requests:
   only the request ID, hardware ID, device ID, and success state; proof keys and
   MQTT credentials never cross the serial boundary. A claim that is refused,
   or fails on the board, is answered `{"ok":false,"reason":"<reason>"}` (#113),
-  and info's `state` part keeps the reason as `claimFailure`:
+  and info's `claim` part keeps it as `failure` (above) until the next claim
+  starts:
 
   | Reason | What happened |
   | --- | --- |
@@ -1400,16 +1404,19 @@ The requests:
   | `storage` | the board couldn't store the claim, may hold one its storage can't confirm, or takes no USB claims (plain NVS not allowed) |
   | `invalid` | the request doesn't fit this board (another hardware ID, a field out of bounds, another environment's claim service) |
   | `interrupted` | the setup button, the setup page or an erase ended the claim |
-  | `busy` | another change holds the board (never a `claimFailure`) |
-  | `claimed` | the board is claimed already, with another code or other Wi-Fi details (never a `claimFailure`) |
+  | `busy` | another change holds the board, or a Wi-Fi scan runs (never a `failure`) |
+  | `claimed` | the board is claimed already, with another code or other Wi-Fi details (never a `failure`) |
+  | `read-only-port` | the port the request came on takes no changes (above; never a `failure`) |
   | `failed` | anything else |
 
   A failed exchange is tried again with backoff, up to three times for a USB
-  claim (five for one from the setup page or resumed at boot), and no new
-  exchange of a USB claim starts once 150 s have passed since its request
-  arrived. An exchange and its broker probe take at most about 95 s, so a USB
-  claim's answer comes within about four minutes; Add device waits five. Any
-  refused claim request gets a reason, an oversized one `invalid`;
+  claim (five for one from the setup page or resumed at boot). No exchange of a
+  USB claim starts once 150 s have passed since its request arrived, the
+  first one included (it then ends `too-slow`, or with the last attempt's
+  reason). An exchange and its broker probe take at most about 95 s, so a USB
+  claim's answer comes within about four minutes; Add device waits five (a
+  client that waits less may miss it). Any refused claim request gets a
+  reason, an oversized one `invalid`;
 - `nivalo.cli.provision.v1` accepts one exact Wi-Fi object and seven-field MQTT
   TLS identity matching `tests/cli_provision_request_v1.json`, writes a
   durable recovery stage, commits to the inactive Preferences slot, verifies

@@ -290,7 +290,7 @@ void nivaloServiceStockSerial()
 #endif
 }
 
-void nivaloDrainStockStream(Stream *stream, uint32_t untilMs)
+bool nivaloPumpStockStream(Stream *stream)
 {
 #if NIVALO_SERIAL_CORE_TINYUSB || NIVALO_SERIAL_SDK_USB
 #if NIVALO_SERIAL_CORE_TINYUSB
@@ -298,13 +298,14 @@ void nivaloDrainStockStream(Stream *stream, uint32_t untilMs)
 #else
     const bool served = sdkUsbServed();
 #endif
-    if (!served || stream != &tinyUsbSerial) return;
-    // Every pass moves what the FIFO has room for; a chunk past its deadline is dropped, so the queue
-    // empties by the deadline of the last thing written to it at the latest.
-    for (tinyUsbSerial.pump(); !tinyUsbSerial.idle() && (int32_t)(untilMs - millis()) > 0; tinyUsbSerial.pump()) delay(1);
+    if (!served || stream != &tinyUsbSerial) return true;
+    // Moves what the FIFO has room for; a chunk past its deadline is dropped, so the queue empties by the
+    // deadline of the last thing written to it at the latest.
+    tinyUsbSerial.pump();
+    return tinyUsbSerial.idle();
 #else
     (void)stream;
-    (void)untilMs;
+    return true;
 #endif
 }
 

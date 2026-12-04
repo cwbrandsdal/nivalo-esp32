@@ -213,6 +213,8 @@ public:
         pumpStream(target);
         return true;
     }
+    // Nothing of stream's replies is queued here any more (its port may still hold them).
+    bool streamIdle(size_t stream) const { return stream >= _count || _streams[stream].queued == 0U; }
     // Whether stream got a reply since the last call (NivaloProvisioning pumps it out before going on).
     bool takeReplied(size_t stream)
     {
