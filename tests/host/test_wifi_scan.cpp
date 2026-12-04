@@ -28,7 +28,7 @@ void keepsJoinableNetworks()
     NivaloWifiScan scan;
     add(scan, "", -40, NivaloWifiScan::PASSPHRASE);
     add(scan, std::string(33U, 'x'), -40, NivaloWifiScan::PASSPHRASE);
-    add(scan, "Office", -40, NivaloWifiScan::ENTERPRISE);
+    add(scan, "Office", -40, NivaloWifiScan::UNSUPPORTED);
     add(scan, std::string("tab\tname"), -40, NivaloWifiScan::OPEN);
     add(scan, std::string("del\x7f"), -40, NivaloWifiScan::OPEN);
     add(scan, std::string("bad\xc3"), -40, NivaloWifiScan::OPEN);

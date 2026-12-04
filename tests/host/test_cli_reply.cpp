@@ -787,7 +787,7 @@ void worstCaseFrames()
     const std::string longestOrigin = "https://" + std::string(NivaloCliMaxInfoOriginLength - 8U, 'x');
     const std::string tooLongOrigin = longestOrigin + "x";
     const std::string layout(32U, 'x');
-    for (const char *part : {"image", "hardware", "origin", "state", "other"})
+    for (const char *part : {"image", "hardware", "origin", "state", "claim", "other"})
         for (int ok = 0; ok < 2; ++ok)
         {
             const char *selected = nivaloCliInfoPart(part);
@@ -813,8 +813,11 @@ void worstCaseFrames()
                 require(document["part"] == selected && document["hardwareId"] == hardwareId.c_str(),
                         std::string("an info part without its part or hardware ID: ") + part);
                 if (strcmp(part, "state") == 0)
-                    require(document["usb"] == "unavailable" && document["claimFailure"] == longestReason,
-                            "the state part doesn't say the USB setup is unavailable, or why the claim failed");
+                    require(document["usb"] == "unavailable" && !document.containsKey("failure"),
+                            "the state part doesn't say the USB setup is unavailable, or names a claim failure");
+                if (strcmp(part, "claim") == 0)
+                    require(document["failure"] == longestReason && !document.containsKey("claim"),
+                            "the claim part doesn't say why the claim failed, or says more");
                 if (strcmp(part, "origin") == 0)
                 {
                     require(document["apiOrigin"] == longestOrigin.c_str(), "the longest API origin was left out");

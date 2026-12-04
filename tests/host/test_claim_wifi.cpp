@@ -83,15 +83,32 @@ void windowEnds()
     require(same(attempts.ended(NOT_FOUND, true), NivaloClaimFailureWifiNotFound), "the window's last missing network isn't the reason");
 }
 
-// An attempt ends SettleMs after a disconnect, or AttemptMs after it began, across the millis() wrap.
+// An attempt ends SettleMs after a disconnect, DhcpMs after an association without an address, or
+// AttemptMs after it began, across the millis() wrap. The core's own retry (an association after the
+// disconnect) and the station's own disconnects end nothing.
 void attemptsEnd()
 {
     using namespace NivaloClaimWifi;
     const uint32_t begun = 0xFFFFF000U;
-    require(!attemptEnded(begun + 1000U, begun, false, 0U), "an attempt ended early");
-    require(attemptEnded(begun + AttemptMs, begun, false, 0U), "an attempt outlived its limit across the wrap");
-    require(!attemptEnded(begun + 3000U, begun, true, begun + 2000U), "an attempt ended before its disconnect settled");
-    require(attemptEnded(begun + 2000U + SettleMs, begun, true, begun + 2000U), "a settled disconnect didn't end the attempt");
+    Attempt attempt;
+    attempt.begin(begun);
+    require(!attempt.ended(begun + 1000U), "an attempt ended early");
+    require(attempt.ended(begun + AttemptMs) && attempt.outcome() == FAILED, "an attempt outlived its limit across the wrap");
+
+    attempt.begin(begun);
+    attempt.disconnect(begun + 1000U, ReasonAssocLeave);
+    require(!attempt.disconnected && !attempt.ended(begun + 1000U + SettleMs), "the station's own disconnect ended the attempt");
+    attempt.disconnect(begun + 2000U, ReasonFourWayHandshakeTimeout);
+    require(!attempt.ended(begun + 2000U + SettleMs - 1U), "an attempt ended before its disconnect settled");
+    require(attempt.ended(begun + 2000U + SettleMs) && attempt.outcome() == REFUSED, "a settled disconnect didn't end the attempt");
+
+    // The core retried once by itself and associated: the station gets DhcpMs for an address.
+    attempt.associate(begun + 2500U);
+    require(!attempt.ended(begun + 2000U + SettleMs) && !attempt.ended(begun + 2500U + DhcpMs - 1U),
+            "an association waiting for its address was torn down");
+    require(attempt.ended(begun + 2500U + DhcpMs) && attempt.outcome() == FAILED, "an association without an address never ended");
+    attempt.disconnect(begun + 3000U, ReasonNoApFound);
+    require(!attempt.associated && attempt.outcome() == NOT_FOUND, "a disconnect after the association didn't count");
 }
 } // namespace
 

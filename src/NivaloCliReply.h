@@ -56,7 +56,7 @@ static const char NivaloCliReasonBusy[] = "busy";
 // - too-slow: no complete answer from the claim service within 40 s.
 // - refused: the claim service refused the code (unknown, expired, used, locked, or the plan is full).
 // - broker: the code was accepted, but Nivalo's MQTT broker refused the new identity.
-// - storage: the board couldn't store the claim.
+// - storage: the board couldn't store the claim, may hold one its storage can't confirm, or takes no USB claims.
 // - invalid: the request doesn't fit this board (another hardware ID, a field out of bounds).
 // - interrupted: the setup button, the setup page or an erase ended the claim.
 // - failed: anything else.
@@ -172,12 +172,15 @@ static const char NivaloCliInfoImage[] = "image";
 static const char NivaloCliInfoHardware[] = "hardware";
 static const char NivaloCliInfoOrigin[] = "origin";
 static const char NivaloCliInfoState[] = "state";
+// claim (#113): why the last claim since boot failed. Its own part, so clients that check the state part's
+// members (the console's installer) read boards that failed a claim as before.
+static const char NivaloCliInfoClaim[] = "claim";
 
 // The part a request names, as the SDK's constant, or NULL for anything else.
 inline const char *nivaloCliInfoPart(const char *part)
 {
     static const char *const Parts[] = {NivaloCliInfoImage, NivaloCliInfoHardware, NivaloCliInfoOrigin,
-                                        NivaloCliInfoState};
+                                        NivaloCliInfoState, NivaloCliInfoClaim};
     for (size_t index = 0U; part != NULL && index < sizeof(Parts) / sizeof(Parts[0]); ++index)
         if (strcmp(part, Parts[index]) == 0) return Parts[index];
     return NULL;
@@ -205,8 +208,8 @@ struct NivaloCliInfo
     const char *claim = NULL;
     const char *port = NULL;
     const char *usb = NULL;
-    // state: why the last claim since boot failed (a NivaloClaimFailure reason) while claim is none,
-    // else NULL (left out).
+    // claim: why the last claim since boot failed (a NivaloClaimFailure reason, failure) while the state
+    // part's claim is none, else NULL (left out).
     const char *claimFailure = NULL;
 };
 
@@ -244,7 +247,10 @@ inline void nivaloCliInfoMembers(JsonObject reply, const char *part, const Nival
         if (info.claim != NULL) reply["claim"] = info.claim;
         if (info.port != NULL) reply["port"] = info.port;
         if (info.usb != NULL) reply["usb"] = info.usb;
-        if (info.claimFailure != NULL) reply["claimFailure"] = info.claimFailure;
+    }
+    else if (strcmp(part, NivaloCliInfoClaim) == 0)
+    {
+        if (info.claimFailure != NULL) reply["failure"] = info.claimFailure;
     }
 }
 

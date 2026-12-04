@@ -238,8 +238,12 @@ private:
     // A claim is joining Wi-Fi (not a Wi-Fi change of a claimed unit): its attempts follow
     // NivaloClaimWifi.h.
     bool joiningForClaim() const { return _pendingClaimCode.length() > 0U && !_changingWifiOnly; }
+    // A claim a USB request holds (answered on its stream), not the setup page's or one resumed at boot.
+    bool usbClaimHeld() const { return cliClaimPending() && _cli.holder() != CliSession::NoStream; }
     void beginWifiAttempt();
     void serviceClaimWifi();
+    // A Wi-Fi scan's answer once it is done (nivalo.cli.wifi-scan.v1).
+    void serviceWifiScan();
     void forgetUnsavedClaim(bool storeMayDiffer);
     // One reply on a stream, on a line of its own whatever the stream lost before (NivaloCliReply.h).
     // It leaves before the caller goes on (settleCliReplies()).
@@ -338,16 +342,23 @@ private:
     const char *_claimFailure = NULL;
     // Why the last claim exchange or broker probe failed (exchangeClaim(), verifyExistingIdentity()).
     const char *_attemptFailure = NULL;
-    // The claim's Wi-Fi attempts (NivaloClaimWifi.h): when the current one began, the disconnects
-    // already seen, and the one that ends it.
+    // The claim's Wi-Fi attempts (NivaloClaimWifi.h): the current one, and the station's disconnects and
+    // associations already seen.
     NivaloClaimWifi::Attempts _wifiAttempts;
-    uint32_t _wifiAttemptAt = 0U;
+    NivaloClaimWifi::Attempt _wifiAttempt;
     uint32_t _wifiSeenDisconnects = 0U;
-    bool _wifiDisconnected = false;
-    uint8_t _wifiAttemptReason = 0U;
-    uint32_t _wifiDisconnectAt = 0U;
-    // The last Wi-Fi scan's networks (nivalo.cli.wifi-scan.v1).
+    uint32_t _wifiSeenAssociations = 0U;
+    // When the USB claim held now arrived (its exchanges' budget).
+    uint32_t _usbClaimAt = 0U;
+    // The last Wi-Fi scan's networks, and the scan running now: when it started, the stream and request
+    // that asked, and the radio mode to put back (nivalo.cli.wifi-scan.v1).
     NivaloWifiScan _wifiScan;
+    bool _scanRunning = false;
+    uint32_t _scanStartedAt = 0U;
+    size_t _scanStream = 0U;
+    char _scanRequestId[33] = {0};
+    int _scanModeBefore = 0;
+    bool _scanAddedStation = false;
     // The setup protocol's streams, their frame buffers, and the change in progress.
     CliSession _cli;
     char *_cliLines[CliSession::Capacity] = {NULL, NULL};

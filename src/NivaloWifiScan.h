@@ -6,8 +6,9 @@
 //
 // - Only networks a claim can join: a visible SSID of 1 to 32 bytes that is printable UTF-8 (no
 //   control characters, no malformed sequences, so the reply is plain JSON a client shows as it is),
-//   open or protected by a passphrase (WPA/WPA2/WPA3 personal, WEP). Enterprise networks need more
-//   than a password, so they are left out.
+//   open, or protected by a passphrase the stock core can join with: WPA2 or WPA3 personal (its
+//   minimum security for a password is WPA2-PSK). WEP, WPA-only, enterprise and the other modes are
+//   left out: choosing one of them could never work.
 // - One entry per SSID, with its strongest signal; secure when any of its access points asks for a
 //   password.
 // - Strongest first, at most Capacity entries.
@@ -22,12 +23,13 @@ public:
     static const size_t Capacity = 16U;
     static const size_t MaxSsidBytes = 32U;
 
-    // How an access point is protected, as the scan reports it.
+    // How an access point is protected, as a claim could join it: open, a WPA2/WPA3 passphrase, or not
+    // at all (NivaloProvisioning maps the scan's authentication mode).
     enum Security
     {
         OPEN,
         PASSPHRASE,
-        ENTERPRISE
+        UNSUPPORTED
     };
 
     struct Network
@@ -46,7 +48,7 @@ public:
     // list is full of stronger ones.
     void add(const char *ssid, size_t length, int rssi, Security security)
     {
-        if (ssid == NULL || length == 0U || length > MaxSsidBytes || security == ENTERPRISE ||
+        if (ssid == NULL || length == 0U || length > MaxSsidBytes || security == UNSUPPORTED ||
             !printableUtf8(ssid, length))
             return;
         const bool secure = security != OPEN;

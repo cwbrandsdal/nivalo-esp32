@@ -209,7 +209,15 @@ public:
         slot.sent = 0U;
         slot.deadline = _clock.nowMs() + WriteDeadlineMs;
         ++target.queued;
+        target.replied = true;
         pumpStream(target);
+        return true;
+    }
+    // Whether stream got a reply since the last call (NivaloProvisioning pumps it out before going on).
+    bool takeReplied(size_t stream)
+    {
+        if (stream >= _count || !_streams[stream].replied) return false;
+        _streams[stream].replied = false;
         return true;
     }
     // The reply every refusal is: {"schema","requestId","ok"}.
@@ -310,6 +318,7 @@ private:
         TxFrame tx[TxFrames];
         size_t head = 0U;
         size_t queued = 0U;
+        bool replied = false;
     };
 
     // The oldest queued frame goes, wiped; counted as cut unless all of it was sent.
@@ -396,7 +405,7 @@ private:
             !NivaloCliProvisioningPolicy::isRequestId(requestId, strlen(requestId)))
             return;
         const char *reply = nivaloCliReplySchema(schema);
-        if (reply != NULL) (void)replyHead(stream, reply, requestId, false);
+        if (reply != NULL) (void)replyRefusal(stream, reply, requestId, NivaloClaimFailureInvalid);
     }
     // The plain string value after key in text: 1 to capacity - 1 characters up to the closing quote,
     // without escapes. The value is measured first and copied once, with its checked length.
