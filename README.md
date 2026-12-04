@@ -1375,16 +1375,14 @@ The requests:
   switched on for the scan and the radio put back as it was found; the setup
   access point stays up. A radio change while it runs (a claim from the setup
   page, the access point opening, a provision's restart) ends it: its request
-  is answered `busy`, and the radio stays as the change left it. A scan that
-  was ended, or ran past its 15 s limit, holds the next one back (`busy`) until
-  its own completion event arrives (ESP-IDF posts one for a stopped scan),
-  so its late result never answers another, and a scan counts as done only
-  when the core says it no longer runs. A scan the core started whose
-  completion it hasn't taken yet (a sketch's scan given up by `scanComplete()`)
-  holds the next one back too. A completion lost on the way (Arduino forwards
-  each event through an allocation that can fail) frees the scanner a minute
-  later; its results are never freed while the
-  radio may still be storing them. A scan the sketch runs is left alone;
+  is answered `busy`, and the radio stays as the change left it. A scan starts
+  only while Arduino's scanner has taken the completion of every scan before
+  it (one of the board's, a sketch's, one that was ended or given up), so no
+  other scan's result can ever answer it; a scan counts as done only when the
+  core says it no longer runs, and its results are never freed while the radio
+  may still be storing them. A completion Arduino loses on the way (its event
+  allocation failed when the heap ran out) leaves scans refused until the
+  board restarts; a client then takes a typed name;
 - `nivalo.cli.claim.v1` accepts that exact hardware ID, one bounded Wi-Fi
   object, and an eight-character one-use code matching
   `tests/cli_claim_request_v1.json`. It reuses the captive portal's
