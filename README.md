@@ -1377,8 +1377,10 @@ The requests:
   page, the access point opening, a provision's restart) ends it: its request
   is answered `busy`, and the radio stays as the change left it. A scan starts
   only while Arduino's scanner has taken the completion of every scan before
-  it (one of the board's, a sketch's, one that was ended or given up), so no
-  other scan's result can ever answer it; a scan counts as done only when the
+  it (one of the board's, a sketch's, one that was ended or given up), and
+  only when the scan the core then reports is the one the board started (its
+  own channel time marks it; a sketch's scan begun at the same moment answers
+  `busy`), so no other scan's result can ever answer it; a scan counts as done only when the
   core says it no longer runs, and its results are never freed while the radio
   may still be storing them. A completion Arduino loses on the way (its event
   allocation failed when the heap ran out) leaves scans refused until the

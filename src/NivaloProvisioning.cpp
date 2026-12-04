@@ -1179,7 +1179,15 @@ bool NivaloProvisioning::wifiScanAllowed() const
 struct NivaloScanCore : public WiFiScanClass
 {
     static uint32_t started() { return _scanStarted; }
+    static uint32_t timeout() { return _scanTimeout; }
+    static bool async() { return _scanAsync; }
 };
+
+// The board's own scans dwell this long on each channel. scanNetworks() records 20 times it as the scan's timeout
+// only when it starts a scan: with the start time and the asynchronous mode, the mark that the scan the core reports
+// is the one this call started, not a sketch's that began between the idle check and the call (scanNetworks() then
+// answers "running" without starting one).
+static const uint32_t NivaloScanChannelMs = 301U;
 
 // nivalo.cli.wifi-scan.v1 (NivaloCliReply.h): {"schema","requestId"} starts a scan, answered with the
 // count once it is done (serviceWifiScan(); the service goes on meanwhile, both ports included);
@@ -1225,9 +1233,20 @@ void NivaloProvisioning::sendCliWifiScan(size_t stream, const char *requestId, J
     _wifiScan.clear();
     // Its completion is the next one counted from here.
     _scansDoneAtStart = nivaloStaSnapshot().scansDone;
-    const bool started = (!_scanAddedStation || WiFi.mode((wifi_mode_t)(_scanModeBefore | WIFI_MODE_STA))) &&
-                         WiFi.scanNetworks(true, false) == WIFI_SCAN_RUNNING;
-    if (!started)
+    const uint32_t callAt = millis();
+    const bool running = (!_scanAddedStation || WiFi.mode((wifi_mode_t)(_scanModeBefore | WIFI_MODE_STA))) &&
+                         WiFi.scanNetworks(true, false, false, NivaloScanChannelMs) == WIFI_SCAN_RUNNING;
+    const bool ours = running && NivaloScanCore::async() && NivaloScanCore::timeout() == NivaloScanChannelMs * 20U &&
+                      (uint32_t)(NivaloScanCore::started() - callAt) < 1000U;
+    if (running && !ours)
+    {
+        // A sketch's scan began between the idle check and the call: it is the sketch's, and so is the radio.
+        nivaloCliReplyHead(reply, NivaloCliWifiScanSchema, requestId, false);
+        reply["reason"] = NivaloCliReasonBusy;
+        writeCliReply(stream, response);
+        return;
+    }
+    if (!running)
     {
         if (_scanAddedStation) (void)WiFi.mode((wifi_mode_t)_scanModeBefore);
         nivaloCliReplyHead(reply, NivaloCliWifiScanSchema, requestId, false);
