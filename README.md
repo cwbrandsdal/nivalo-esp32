@@ -1377,8 +1377,9 @@ The requests:
   page, the access point opening, a provision's restart) ends it: its request
   is answered `busy`, and the radio stays as the change left it. A scan that
   was ended, or ran past its 15 s limit, holds the next one back (`busy`) until
-  its own completion event arrives (a minute when none ever comes), so its
-  late result never answers another; its results are never freed while the
+  its own completion event arrives (ESP-IDF posts one for a stopped scan),
+  so its late result never answers another, and a scan counts as done only
+  when the core says it no longer runs; its results are never freed while the
   radio may still be storing them. A scan the sketch runs is left alone;
 - `nivalo.cli.claim.v1` accepts that exact hardware ID, one bounded Wi-Fi
   object, and an eight-character one-use code matching

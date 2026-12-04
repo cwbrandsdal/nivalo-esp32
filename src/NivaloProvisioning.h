@@ -369,11 +369,9 @@ private:
     char _scanRequestId[33] = {0};
     int _scanModeBefore = 0;
     bool _scanAddedStation = false;
-    // A scan of ours that was stopped and may still complete: no other starts until its completion event, or
-    // StaleScanMs when none comes. _scansDoneAtStart: the scans finished when ours started (its completion is the next).
-    static const uint32_t StaleScanMs = 60000UL;
+    // A scan of ours that was stopped and may still complete: no other starts until its completion event.
+    // _scansDoneAtStart: the scans finished when ours started (its completion is the next).
     bool _scanStale = false;
-    uint32_t _scanStoppedAt = 0U;
     uint32_t _scansDoneAtStart = 0U;
     // The setup protocol's streams, their frame buffers, and the change in progress.
     CliSession _cli;
