@@ -2155,11 +2155,15 @@ selected, when it names another chip target, when the board's flash is octal
 (the recipes drive flash in DIO; on an ESP32-S2 or S3 the eFuse flash type says
 octal, or the running image was built for octal flash), or outside a measured
 `min4m-v1` layout (`docs/board-packs.md`). These checks are the installed
-firmware's: a board on an SDK from before one of them doesn't make it. A
-download that ends refused has its slot's first sector (the image header)
-erased, so no bootloader fallback can start it: after a selected image stops
-loading, ESP-IDF 4.4 leaves otadata selecting it, and the slots it tries before
-the running image depend on the partition table. The image must
+firmware's: a board on an SDK from before one of them doesn't make it. Once a
+download starts writing, `esp_ota_begin()` has erased the image's sectors in
+the slot, and the image's first 16 bytes (with the header's magic byte) are
+written last, only after every check above accepted it. So a download that
+ends refused, cut off or stopped leaves nothing in the slot a bootloader
+fallback could start (after a selected image stops loading, ESP-IDF 4.4 leaves
+otadata selecting it, and the slots it tries before the running image depend on
+the partition table). A job refused before the download starts leaves the slot
+as it was. The image must
 contain the descriptor magic exactly once at any byte offset, overlapping
 occurrences included. The download starts only while the clock is valid and the
 deadline allows it, and stops as soon as a fresh reading shows the job can no

@@ -2,8 +2,8 @@
 #define NIVALO_UPDATE_CHECK_H
 
 // Whether a downloaded update may become the boot target (NivaloDeviceOta.cpp, once all its bytes are
-// in and their digest and identity match, before ESP-IDF validates the slot and the target is
-// recorded), from its descriptor extension (NivaloOtaPolicy.h):
+// in and their digest and identity match, before its first bytes are written and ESP-IDF validates
+// it), from its descriptor extension (NivaloOtaPolicy.h):
 // - an extension that is there but isn't valid, or of a version this SDK doesn't know, refuses the
 //   image. Signing checks only the 64-byte descriptor before it, so it is never taken for an image
 //   of an SDK before the extension;
@@ -14,8 +14,8 @@
 //   rollback only catches an image that resets before Arduino marks it valid, early in its start, so
 //   an image that fails there later may take a USB reflash;
 // - any other image (no extension: an older SDK's; or a board profile, or none) is a legacy update.
-// A refused image's slot loses its image header right away (NivaloDeviceOta.cpp), so no bootloader
-// fallback starts it. Arduino-free, so the host tests run it on scanned images, for any chip and flash.
+// A refused image never gets its first bytes written (NivaloStagedImage.h), so no bootloader fallback
+// starts it. Arduino-free, so the host tests run it on scanned images, for any chip and flash.
 
 #include <string.h>
 

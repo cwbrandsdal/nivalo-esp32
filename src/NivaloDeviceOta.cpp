@@ -1,20 +1,20 @@
 // OTA install of specs/cloud-mqtt-v1.1.md section 11.4 on Arduino-ESP32 2.0.17 (ESP-IDF 4.4).
 //
 // The image streams over certificate-validating HTTPS, without redirects, straight into the
-// inactive application slot while its SHA-256 and embedded identity are computed. esp_ota_end()
+// inactive application slot while its SHA-256 and embedded identity are computed; its first 16 bytes
+// are written last, once every check accepted it (NivaloStagedImage.h). esp_ota_end() then
 // validates the image; the boot partition is only selected later, by the executor's single
 // activation call, after the pending record is durable and a fresh clock reading allows it.
 // (Update.end() would do both at once, which leaves no room for that ordering.)
 
 #include "NivaloDevice.h"
 #include "NivaloChip.h"
+#include "NivaloStagedImage.h"
 #include "NivaloUpdateCheck.h"
 
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <esp_ota_ops.h>
-#include <esp_partition.h>
-#include <esp_spi_flash.h>
 #include <esp_task_wdt.h>
 #include <mbedtls/sha256.h>
 #include <new>
@@ -27,6 +27,13 @@ static constexpr unsigned long ServiceIntervalMs = 250UL;
 // HTTP connect and response-header bounds (the TLS handshake bound is NivaloTlsHandshakeTimeoutS).
 static constexpr int32_t HttpConnectTimeoutMs = 5000;
 static constexpr uint16_t HttpReadTimeoutMs = 8000U;
+
+// NivaloStagedImageWriter's write: esp_ota_begin() erased the image's sectors, so blocks go in at their
+// offsets (the first one last).
+bool writeOtaSlot(void *context, uint32_t offset, const uint8_t *data, size_t size)
+{
+    return esp_ota_write_with_offset(*static_cast<esp_ota_handle_t *>(context), data, size, offset) == ESP_OK;
+}
 } // namespace
 
 // Serial console lines only: nothing below changes what the device decides or does, and with
@@ -221,14 +228,9 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         _log.line(NIVALO_LOG_WARNING, "OTA: the update slot could not be prepared");
         return NIVALO_DOWNLOAD_REJECTED;
     }
-    // A download that ends refused leaves no image the bootloader could start: the slot's first sector,
-    // with the image header, is erased. Otherwise a bootloader fallback could start it at a reset,
-    // without its checks: after a selected image stops loading, ESP-IDF 4.4.7 leaves otadata selecting
-    // it, and which slots the bootloader tries before the running image depends on the table.
-    auto discardDownload = [&]() {
-        if (esp_partition_erase_range(target, 0, SPI_FLASH_SEC_SIZE) != ESP_OK)
-            _log.line(NIVALO_LOG_WARNING, "OTA: the refused image's header could not be erased");
-    };
+    // The image's first 16 bytes are written last, once every check below accepted it (NivaloStagedImage.h):
+    // until then the slot holds nothing the bootloader could start.
+    NivaloStagedImageWriter staged(writeOtaSlot, &handle);
 
     mbedtls_sha256_context sha;
     mbedtls_sha256_init(&sha);
@@ -292,8 +294,7 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
                 break;
             }
         }
-        ok = mbedtls_sha256_update_ret(&sha, chunk, (size_t)read) == 0 &&
-             esp_ota_write(handle, chunk, (size_t)read) == ESP_OK;
+        ok = mbedtls_sha256_update_ret(&sha, chunk, (size_t)read) == 0 && staged.append(chunk, (size_t)read);
         scanner.update(chunk, (size_t)read);
         received += (uint32_t)read;
         lastData = millis();
@@ -313,7 +314,7 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         ok = false;
     }
     uint8_t digest[32];
-    ok = ok && received == manifest.sizeBytes && mbedtls_sha256_finish_ret(&sha, digest) == 0;
+    ok = ok && received == manifest.sizeBytes && staged.finish() && mbedtls_sha256_finish_ret(&sha, digest) == 0;
     mbedtls_sha256_free(&sha);
     delete[] chunk;
     session.closeDownload();
@@ -329,7 +330,6 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     if (!ok)
     {
         esp_ota_abort(handle);
-        discardDownload();
         if (aborted)
         {
             _log.line(NIVALO_LOG_WARNING, "OTA: download stopped (the update expired or the clock became invalid)");
@@ -348,8 +348,7 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     // Its descriptor extension decides the rest (NivaloUpdateCheck.h): an invalid one refuses it, a
     // chip-target recipe's image installs only on this chip, not on octal flash, and on the layout it
     // was built for, measured at boot, and any other image is a legacy (board-pack) update. Decided on
-    // the streamed bytes before ESP-IDF validates the whole slot, so a refused image loses its header
-    // right after its last byte is written.
+    // the streamed bytes, while the slot's first bytes are still held back.
     char profile[33] = {0};
     bool portable = false;
     const char *chip = nivaloRunningChipTarget();
@@ -359,7 +358,6 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     if (decision != NIVALO_UPDATE_ALLOWED)
     {
         esp_ota_abort(handle);
-        discardDownload();
     }
     switch (decision)
     {
@@ -388,10 +386,16 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
                                           "layout");
         return NIVALO_DOWNLOAD_REJECTED;
     }
-    // Validates the image in the slot; does not select it.
+    // Accepted: its first block makes the slot an image, which ESP-IDF validates; nothing is selected.
+    // An image that fails validation fails the bootloader's own verification of it too.
+    if (!staged.release())
+    {
+        esp_ota_abort(handle);
+        _log.line(NIVALO_LOG_WARNING, "OTA: the image's first bytes could not be written");
+        return NIVALO_DOWNLOAD_REJECTED;
+    }
     if (esp_ota_end(handle) != ESP_OK)
     {
-        discardDownload();
         _log.line(NIVALO_LOG_WARNING, "OTA: image validation failed");
         return NIVALO_DOWNLOAD_REJECTED;
     }

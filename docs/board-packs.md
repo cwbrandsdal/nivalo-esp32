@@ -202,9 +202,10 @@ C3 have no octal flash) or when the running image was built for octal flash
 or any other build's, or one without the extension) keeps the earlier rule: on
 a device without a measured layout, the running table's OTA logic picks the
 slot. An update whose extension is there but isn't valid ("Environment and
-board: the image descriptor") is refused on every board. A refused image loses
-its image header (the slot's first sector is erased), so no bootloader fallback
-starts it (README, "Firmware updates (OTA)").
+board: the image descriptor") is refused on every board. A download writes its
+first 16 bytes, with the image header's magic byte, only once every check
+accepted it, so a refused one leaves nothing in the slot a bootloader fallback
+could start (README, "Firmware updates (OTA)").
 
 The device also refuses an update whose header names another chip, after its
 first 16 bytes. That compares with the chip target the device was built for,

@@ -408,6 +408,13 @@ target_compile_definitions(nivalo_update_check_tests PRIVATE ARDUINOJSON_USE_LON
 target_link_libraries(nivalo_update_check_tests PRIVATE nivalo_host_mbedtls)
 nivalo_warnings(nivalo_update_check_tests)
 add_test(NAME nivalo_update_check_tests COMMAND nivalo_update_check_tests)
+# How a download is written into its slot (NivaloStagedImage.h): its first block, with the image header,
+# stays erased until the image is accepted.
+add_executable(nivalo_staged_image_tests test_staged_image.cpp)
+target_include_directories(nivalo_staged_image_tests PRIVATE ../../src)
+target_compile_features(nivalo_staged_image_tests PRIVATE cxx_std_11)
+nivalo_warnings(nivalo_staged_image_tests)
+add_test(NAME nivalo_staged_image_tests COMMAND nivalo_staged_image_tests)
 target_compile_definitions(nivalo_portable_identity_portable_tests PRIVATE NIVALO_PORTABLE_TARGET=1 EXPECT_BOARD_PROFILE="esp32s3")
 target_compile_definitions(nivalo_portable_identity_unprofiled_tests PRIVATE EXPECT_BOARD_PROFILE="")
 target_compile_definitions(nivalo_build_identity_source_tests PRIVATE NIVALO_IDENTITY_SOURCE=1)
