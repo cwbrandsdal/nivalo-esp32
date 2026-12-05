@@ -124,4 +124,52 @@
 // The BOOT buttons pull their pin to ground.
 #define NIVALO_BOARD_SETUP_BUTTON_ACTIVE_LOW 1
 
+// The board presets (README, "Board presets"): a reference kit's wiring for the sketch's own pins. A
+// chip-target build with a preset gives the sketch's files -DNIVALO_PRESET_<ID>=1 (build_src_flags in
+// Nivalo Build and in the product page's PlatformIO export), so the SDK's own files compile without it.
+// A sketch written for the kits' board profiles picks its pins with the kit's NIVALO_BOARD_* flag
+// instead (every lesson before nivalo-examples #37), and would take its #else pins without one: Safe
+// relay's is GPIO6, the original ESP32's flash clock. So, in a build without a board profile, a kit's
+// preset defines that kit's flag here as an alias for the sketch's pin choices only. It comes after the
+// profile above is resolved and checked, and nothing reads the profile flags after that, so the profile
+// stays unselected: the hardware name, the image descriptor's board profile, the setup button and the
+// status pixel stay the chip target's, and the flash layout stays the recipe's (platformio.ini). A
+// source file sees the alias only once it has included this header, which Nivalo.h and NivaloDevice.h
+// do and some other SDK headers (NivaloClock.h, say) don't: a pin choice must come after one of them.
+//
+//   Preset                             Its kit's profile flag (the alias)   Chip
+//   NIVALO_PRESET_FEATHERESP32         NIVALO_BOARD_FEATHER_ESP32           ESP32
+//   NIVALO_PRESET_ESP32_S3_DEVKITC_1   NIVALO_BOARD_S3_DEVKITC_1_N8         ESP32-S3
+//   NIVALO_PRESET_ESP32_C3_DEVKITM_1   NIVALO_BOARD_C3_DEVKITM_1            ESP32-C3
+//
+// A preset is the kit's wiring, which is only right on the kit's chip; a build names one kit at most.
+#if defined(NIVALO_PRESET_FEATHERESP32) + defined(NIVALO_PRESET_ESP32_S3_DEVKITC_1) + defined(NIVALO_PRESET_ESP32_C3_DEVKITM_1) > 1
+#error "Select one board preset: NIVALO_PRESET_FEATHERESP32, NIVALO_PRESET_ESP32_S3_DEVKITC_1 or NIVALO_PRESET_ESP32_C3_DEVKITM_1"
+#endif
+#if defined(CONFIG_IDF_TARGET)
+#if defined(NIVALO_PRESET_FEATHERESP32) && !defined(CONFIG_IDF_TARGET_ESP32)
+#error "NIVALO_PRESET_FEATHERESP32 is the Feather ESP32's wiring, but this build is for another chip: build it for the ESP32"
+#endif
+#if defined(NIVALO_PRESET_ESP32_S3_DEVKITC_1) && !defined(CONFIG_IDF_TARGET_ESP32S3)
+#error "NIVALO_PRESET_ESP32_S3_DEVKITC_1 is the ESP32-S3-DevKitC-1's wiring, but this build is for another chip: build it for the ESP32-S3"
+#endif
+#if defined(NIVALO_PRESET_ESP32_C3_DEVKITM_1) && !defined(CONFIG_IDF_TARGET_ESP32C3)
+#error "NIVALO_PRESET_ESP32_C3_DEVKITM_1 is the ESP32-C3-DevKitM-1's wiring, but this build is for another chip: build it for the ESP32-C3"
+#endif
+#endif
+#if NIVALO_BOARD_PROFILE_SELECTED
+// A kit's own build already defines its flag; a preset there can only be the same kit's.
+#if (defined(NIVALO_PRESET_FEATHERESP32) && !defined(NIVALO_BOARD_FEATHER_ESP32)) || \
+    (defined(NIVALO_PRESET_ESP32_S3_DEVKITC_1) && !defined(NIVALO_BOARD_S3_DEVKITC_1_N8)) || \
+    (defined(NIVALO_PRESET_ESP32_C3_DEVKITM_1) && !defined(NIVALO_BOARD_C3_DEVKITM_1))
+#error "The board preset is another kit's than this build's board profile: remove the preset or the profile flag"
+#endif
+#elif defined(NIVALO_PRESET_FEATHERESP32)
+#define NIVALO_BOARD_FEATHER_ESP32 1
+#elif defined(NIVALO_PRESET_ESP32_S3_DEVKITC_1)
+#define NIVALO_BOARD_S3_DEVKITC_1_N8 1
+#elif defined(NIVALO_PRESET_ESP32_C3_DEVKITM_1)
+#define NIVALO_BOARD_C3_DEVKITM_1 1
+#endif
+
 #endif

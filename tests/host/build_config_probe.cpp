@@ -89,6 +89,31 @@
 #define ARDUINO_NodeMCU_32S 1
 #define NIVALO_BOARD_FEATHER_ESP32 1
 
+// --- Rejected: board preset (its kit's wiring, NivaloBoard.h) ----------------------------------
+// Each kit's preset on another chip, whose pins would be other GPIOs there.
+#elif defined(NIVALO_PROBE_REJECT_PRESET_FEATHER_ON_OTHER_CHIP)
+#define CONFIG_IDF_TARGET "esp32s3"
+#define CONFIG_IDF_TARGET_ESP32S3 1
+#define NIVALO_PORTABLE_TARGET 1
+#define NIVALO_PRESET_FEATHERESP32 1
+#elif defined(NIVALO_PROBE_REJECT_PRESET_S3_ON_OTHER_CHIP)
+#define CONFIG_IDF_TARGET "esp32c3"
+#define CONFIG_IDF_TARGET_ESP32C3 1
+#define NIVALO_PORTABLE_TARGET 1
+#define NIVALO_PRESET_ESP32_S3_DEVKITC_1 1
+#elif defined(NIVALO_PROBE_REJECT_PRESET_C3_ON_OTHER_CHIP)
+#define CONFIG_IDF_TARGET "esp32"
+#define CONFIG_IDF_TARGET_ESP32 1
+#define NIVALO_PORTABLE_TARGET 1
+#define NIVALO_PRESET_ESP32_C3_DEVKITM_1 1
+#elif defined(NIVALO_PROBE_REJECT_TWO_PRESETS)
+#define NIVALO_PRESET_FEATHERESP32 1
+#define NIVALO_PRESET_ESP32_C3_DEVKITM_1 1
+// A kit's build with another kit's preset (a host build: no chip to refuse it first).
+#elif defined(NIVALO_PROBE_REJECT_PRESET_OF_OTHER_KIT)
+#define NIVALO_BOARD_FEATHER_ESP32 1
+#define NIVALO_PRESET_ESP32_C3_DEVKITM_1 1
+
 // --- Rejected: the identity's own source file (NIVALO_IDENTITY_SOURCE=1, NivaloBuildIdentity.h) ----
 #elif defined(NIVALO_PROBE_REJECT_IDENTITY_SOURCE_TWO)
 #define NIVALO_IDENTITY_SOURCE 2
@@ -174,6 +199,7 @@
 #define EXPECT_PLAINTEXT_NVS 0
 #define EXPECT_SETUP_BUTTON_PIN (-1)
 #define EXPECT_STATUS_PIXEL 0
+#define EXPECT_BOARD_FLAG 0
 #elif defined(NIVALO_PROBE_ACCEPT_GENERIC_AFTER_PIXEL_DEFAULTS)
 // NivaloStatusPixel.h was included first and applied its defaults (GPIO27): the profile still
 // leaves the pixel off.
@@ -191,6 +217,7 @@
 #define EXPECT_PLAINTEXT_NVS 0
 #define EXPECT_SETUP_BUTTON_PIN (-1)
 #define EXPECT_STATUS_PIXEL 0
+#define EXPECT_BOARD_FLAG 0
 #elif defined(NIVALO_PROBE_ACCEPT_STAGING_FEATHER_USB_ONLY)
 #define CONFIG_IDF_TARGET "esp32"
 #define CONFIG_IDF_TARGET_ESP32 1
@@ -209,6 +236,7 @@
 #define EXPECT_PLAINTEXT_NVS 1
 #define EXPECT_SETUP_BUTTON_PIN (-1)
 #define EXPECT_STATUS_PIXEL 0
+#define EXPECT_BOARD_FLAG 1
 #elif defined(NIVALO_PROBE_ACCEPT_PRODUCTION_S3_BOUND)
 // A board profile that names its status pixel.
 #define CONFIG_IDF_TARGET "esp32s3"
@@ -232,6 +260,7 @@
 #define EXPECT_PLAINTEXT_NVS 1
 #define EXPECT_SETUP_BUTTON_PIN 0
 #define EXPECT_STATUS_PIXEL 1
+#define EXPECT_BOARD_FLAG 2
 #elif defined(NIVALO_PROBE_ACCEPT_DEVELOPER_OWN_KEYS)
 // A developer build without an environment keeps its own keys and any HTTPS claim service.
 #define NIVALO_FIRMWARE_CURRENT_KEY_ID "local-dev"
@@ -245,6 +274,7 @@
 #define EXPECT_PLAINTEXT_NVS 0
 #define EXPECT_SETUP_BUTTON_PIN (-1)
 #define EXPECT_STATUS_PIXEL 0
+#define EXPECT_BOARD_FLAG 0
 #elif defined(NIVALO_PROBE_ACCEPT_STAGING_C3_BOUND)
 #define CONFIG_IDF_TARGET "esp32c3"
 #define CONFIG_IDF_TARGET_ESP32C3 1
@@ -263,6 +293,96 @@
 #define EXPECT_PLAINTEXT_NVS 0
 #define EXPECT_SETUP_BUTTON_PIN 9
 #define EXPECT_STATUS_PIXEL 0
+#define EXPECT_BOARD_FLAG 3
+// A chip-target recipe's build with a kit's preset (README, "Board presets"): the sketch sees the
+// kit's profile flag, and the build is still the chip target's, without the kit's setup button.
+#elif defined(NIVALO_PROBE_ACCEPT_PORTABLE_PRESET_FEATHER)
+#define CONFIG_IDF_TARGET "esp32"
+#define CONFIG_IDF_TARGET_ESP32 1
+#define ARDUINO_ESP32_DEV 1
+#define NIVALO_PORTABLE_TARGET 1
+#define NIVALO_ENVIRONMENT_PRODUCTION 1
+#define NIVALO_PRESET_FEATHERESP32 1
+#define EXPECT_PRODUCTION 1
+#define EXPECT_RELEASE_PROFILE 1
+#define EXPECT_HARDWARE_NAME "esp32"
+#define EXPECT_FIRMWARE_VERSION "0.0.0-dev"
+#define EXPECT_PRODUCT_ID ""
+#define EXPECT_SECURITY_VERSION 0
+#define EXPECT_PLAINTEXT_NVS 0
+#define EXPECT_SETUP_BUTTON_PIN (-1)
+#define EXPECT_STATUS_PIXEL 0
+#define EXPECT_BOARD_FLAG 1
+#elif defined(NIVALO_PROBE_ACCEPT_PORTABLE_PRESET_S3)
+// The S3 recipe's PlatformIO board is the kit's own (esp32-s3-devkitc-1), board macro included.
+#define CONFIG_IDF_TARGET "esp32s3"
+#define CONFIG_IDF_TARGET_ESP32S3 1
+#define ARDUINO_ESP32S3_DEV 1
+#define NIVALO_PORTABLE_TARGET 1
+#define NIVALO_ENVIRONMENT_STAGING 1
+#define NIVALO_PRESET_ESP32_S3_DEVKITC_1 1
+#define EXPECT_PRODUCTION 0
+#define EXPECT_RELEASE_PROFILE 1
+#define EXPECT_HARDWARE_NAME "esp32s3"
+#define EXPECT_FIRMWARE_VERSION "0.0.0-dev"
+#define EXPECT_PRODUCT_ID ""
+#define EXPECT_SECURITY_VERSION 0
+#define EXPECT_PLAINTEXT_NVS 0
+#define EXPECT_SETUP_BUTTON_PIN (-1)
+#define EXPECT_STATUS_PIXEL 0
+#define EXPECT_BOARD_FLAG 2
+#elif defined(NIVALO_PROBE_ACCEPT_PORTABLE_PRESET_C3)
+#define CONFIG_IDF_TARGET "esp32c3"
+#define CONFIG_IDF_TARGET_ESP32C3 1
+#define ARDUINO_ESP32C3_DEV 1
+#define NIVALO_PORTABLE_TARGET 1
+#define NIVALO_ENVIRONMENT_PRODUCTION 1
+#define NIVALO_PRESET_ESP32_C3_DEVKITM_1 1
+#define EXPECT_PRODUCTION 1
+#define EXPECT_RELEASE_PROFILE 1
+#define EXPECT_HARDWARE_NAME "esp32c3"
+#define EXPECT_FIRMWARE_VERSION "0.0.0-dev"
+#define EXPECT_PRODUCT_ID ""
+#define EXPECT_SECURITY_VERSION 0
+#define EXPECT_PLAINTEXT_NVS 0
+#define EXPECT_SETUP_BUTTON_PIN (-1)
+#define EXPECT_STATUS_PIXEL 0
+#define EXPECT_BOARD_FLAG 3
+// The same recipe without a preset defines no profile flag.
+#elif defined(NIVALO_PROBE_ACCEPT_PORTABLE_BARE)
+#define CONFIG_IDF_TARGET "esp32"
+#define CONFIG_IDF_TARGET_ESP32 1
+#define ARDUINO_ESP32_DEV 1
+#define NIVALO_PORTABLE_TARGET 1
+#define NIVALO_ENVIRONMENT_PRODUCTION 1
+#define EXPECT_PRODUCTION 1
+#define EXPECT_RELEASE_PROFILE 1
+#define EXPECT_HARDWARE_NAME "esp32"
+#define EXPECT_FIRMWARE_VERSION "0.0.0-dev"
+#define EXPECT_PRODUCT_ID ""
+#define EXPECT_SECURITY_VERSION 0
+#define EXPECT_PLAINTEXT_NVS 0
+#define EXPECT_SETUP_BUTTON_PIN (-1)
+#define EXPECT_STATUS_PIXEL 0
+#define EXPECT_BOARD_FLAG 0
+// A kit's own build with its own preset keeps its profile.
+#elif defined(NIVALO_PROBE_ACCEPT_KIT_WITH_OWN_PRESET)
+#define CONFIG_IDF_TARGET "esp32c3"
+#define CONFIG_IDF_TARGET_ESP32C3 1
+#define ARDUINO_ESP32C3_DEV 1
+#define NIVALO_ENVIRONMENT_STAGING 1
+#define NIVALO_BOARD_C3_DEVKITM_1 1
+#define NIVALO_PRESET_ESP32_C3_DEVKITM_1 1
+#define EXPECT_PRODUCTION 0
+#define EXPECT_RELEASE_PROFILE 1
+#define EXPECT_HARDWARE_NAME "esp32-c3-devkitm-1"
+#define EXPECT_FIRMWARE_VERSION "0.0.0-dev"
+#define EXPECT_PRODUCT_ID ""
+#define EXPECT_SECURITY_VERSION 0
+#define EXPECT_PLAINTEXT_NVS 0
+#define EXPECT_SETUP_BUTTON_PIN 9
+#define EXPECT_STATUS_PIXEL 0
+#define EXPECT_BOARD_FLAG 3
 #else
 #error "Select a probe: NIVALO_PROBE_REJECT_* or NIVALO_PROBE_ACCEPT_*"
 #endif
@@ -344,6 +464,21 @@ int main()
     expect(NIVALO_BOARD_SETUP_BUTTON_PIN == EXPECT_SETUP_BUTTON_PIN && NIVALO_BOARD_SETUP_BUTTON_ACTIVE_LOW == 1,
            "setup button");
     expect(NIVALO_BUILD_STATUS_PIXEL == EXPECT_STATUS_PIXEL, "status pixel");
+
+    // The profile flag a sketch sees after the SDK's headers: its kit build's own, or its preset's
+    // alias (1 Feather, 2 S3 kit, 3 C3 kit), never two, and none on a bare chip target.
+#if defined(NIVALO_BOARD_FEATHER_ESP32) + defined(NIVALO_BOARD_S3_DEVKITC_1_N8) + defined(NIVALO_BOARD_C3_DEVKITM_1) > 1
+    const int boardFlag = -1;
+#elif defined(NIVALO_BOARD_FEATHER_ESP32)
+    const int boardFlag = 1;
+#elif defined(NIVALO_BOARD_S3_DEVKITC_1_N8)
+    const int boardFlag = 2;
+#elif defined(NIVALO_BOARD_C3_DEVKITM_1)
+    const int boardFlag = 3;
+#else
+    const int boardFlag = 0;
+#endif
+    expect(boardFlag == EXPECT_BOARD_FLAG, "the board profile flag the sketch sees");
     return failures == 0 ? 0 : 1;
 }
 #endif
