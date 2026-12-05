@@ -316,7 +316,9 @@ clock flash runs at: the core's prebuilt SDK is configured for it, so a board
 whose flash can't take DIO at 80 MHz isn't one these targets serve. Nor is a
 board with octal flash (some ESP32-S3 modules): the browser's Add device
 refuses one, and a device on octal flash refuses a chip-target image over the
-air (Firmware updates). Each pins
+air (Firmware updates). That refusal is the installed firmware's, so a board
+set up with an earlier SDK doesn't make it: update it over USB with a build
+for its octal flash before it takes updates over the air. Each pins
 the core package itself (`platform_packages`,
 `framework-arduinoespressif32 @ 3.20017.241212+sha.dcc1105b`), not only the
 platform. A board with more flash or PSRAM runs the same bytes.
@@ -2142,7 +2144,11 @@ URL is not covered by the signature. Otherwise the job is refused before any
 download (`ota_rejected`, and the console names the environment's host).
 
 The image then streams over certificate-validating HTTPS without redirects
-straight into the inactive slot; exactly `sizeBytes` bytes (an exact
+straight into the inactive slot, never into the slot the bootloader starts
+next: after a selected image failed to load and the board fell back to the
+running one, ESP-IDF 4.4 leaves otadata selecting the failed slot, so the job is
+refused before any download (as it is when otadata can't be read) and the board
+needs a USB reinstall. Exactly `sizeBytes` bytes (an exact
 Content-Length is required), the SHA-256 and the embedded product ID and
 security version must match, and `esp_ota_end()` validates it. An image whose
 header names another chip is refused after its first 16 bytes. On a measured
@@ -2152,7 +2158,9 @@ checked again just before the slot is selected. A chip-target recipe's image
 selected, when it names another chip target, when the board's flash is octal
 (the recipes drive flash in DIO; on an ESP32-S2 or S3 the eFuse flash type says
 octal, or the running image was built for octal flash), or outside a measured
-`min4m-v1` layout (`docs/board-packs.md`). The image must
+`min4m-v1` layout (`docs/board-packs.md`). These checks are the installed
+firmware's: a board on an SDK from before one of them doesn't make it. The
+image must
 contain the descriptor magic exactly once at any byte offset, overlapping
 occurrences included. The download starts only while the clock is valid and the
 deadline allows it, and stops as soon as a fresh reading shows the job can no

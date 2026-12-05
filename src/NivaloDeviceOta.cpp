@@ -164,6 +164,14 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         _log.line(NIVALO_LOG_WARNING, "OTA: the update slot is not the other slot of this board's layout");
         return NIVALO_DOWNLOAD_REJECTED;
     }
+    // Never into the slot the bootloader starts next (NivaloUpdateCheck.h): a refused image left there
+    // would start at the next reset.
+    if (!nivaloUpdateSlotIsFree(nivaloAppPartition(esp_ota_get_boot_partition()), nivaloAppPartition(target)))
+    {
+        _log.line(NIVALO_LOG_WARNING, "OTA: the update slot is the one this board starts next (its selected image "
+                                      "didn't load, or otadata can't be read); reinstall over USB");
+        return NIVALO_DOWNLOAD_REJECTED;
+    }
 
     // The claim and its ACK may have taken a while: TLS starts only under the shared clock's
     // validity and while the image could still be activated.

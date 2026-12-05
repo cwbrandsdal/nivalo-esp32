@@ -192,7 +192,10 @@ updates from one of its slots into the other. On a device whose layout is
 unknown it's refused after the download, before it's selected. Octal flash
 isn't in the birth, so the platform can't tell such a board from one with quad
 flash; the device itself refuses the image, because the recipes drive flash in
-DIO and a failed start would take a USB reflash. It counts as octal when the
+DIO. The bootloader's app rollback only catches an image that resets before
+Arduino marks it valid, early in its start, so a later failure may take a USB
+reflash. The check is the installed firmware's: a board on firmware from
+before it takes such an image. It counts as octal when the
 eFuse flash type says so (`FLASH_TYPE`, on the ESP32-S2 and S3; the ESP32 and
 C3 have no octal flash) or when the running image was built for octal flash
 (`CONFIG_ESPTOOLPY_OCT_FLASH`). An update that names no chip target (a kit's,

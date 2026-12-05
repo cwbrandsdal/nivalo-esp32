@@ -82,6 +82,15 @@ int main()
     const NivaloLayout *measured = nivaloPortableLayout();
     bool portable = false;
 
+    // The download never goes into the slot the bootloader starts next: there, a refused image would
+    // start at the next reset. Booting the running slot (App0) leaves App1 free; a fallback boot that
+    // still selects App1, or otadata that can't be read, leaves nothing to write to (#110).
+    const NivaloAppPartition none = {false, 0U, 0U, 0U};
+    check(nivaloUpdateSlotIsFree(App0, App1), "the other slot while the running one is selected");
+    check(!nivaloUpdateSlotIsFree(App1, App1), "the selected slot after a fallback boot");
+    check(!nivaloUpdateSlotIsFree(none, App1), "otadata that can't be read");
+    check(!nivaloUpdateSlotIsFree(App0, none), "no update slot");
+
     // A chip-target recipe's image: its chip, the measured layout's other slot only.
     const NivaloImageDescriptorScanner own = scanned(descriptorFor("esp32s3"), false);
     check(decide(own, measured, App1, &portable) == NIVALO_UPDATE_ALLOWED && portable, "chip-target image on its layout");
