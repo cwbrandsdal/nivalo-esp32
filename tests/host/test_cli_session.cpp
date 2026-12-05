@@ -661,6 +661,111 @@ void resetForgetsEverything()
     require(bench.session.add(&other, bench.usbBuffer.data(), true) && !bench.session.add(&bench.uart, bench.usbBuffer.data(), true),
             "after reset() a buffer could be shared by two streams");
 }
+
+// How many replies on wire refuse with reason invalid.
+size_t invalidRefusals(const std::string &wire)
+{
+    size_t found = 0U;
+    for (size_t at = wire.find("\"reason\":\"invalid\""); at != std::string::npos; at = wire.find("\"reason\":\"invalid\"", at + 1U))
+        ++found;
+    return found;
+}
+
+// A request cut off before its line end stays as a partial frame, and the next request's line end
+// completes it (#111). The joined frame runs neither request: it is refused invalid with the first
+// request's schema and ID (the one the board would have run), and the second gets no answer, so its
+// client times out and sends it again, which then runs alone. Where the object ends is ArduinoJson's
+// reading of it, so braces and escaped quotes in a string don't end it, and whitespace after it (a
+// space, a tab, the \r of a \r\n line end) changes nothing.
+void joinedFramesRunNothing()
+{
+    const auto cut = [](const char *schema, char digit) {
+        std::string text = request(schema, digit);
+        text.pop_back();
+        return text;
+    };
+
+    // A claim cut off before its line end, then an identify: the claim's code is never used.
+    Bench bench;
+    bench.usb.send(cut(NivaloCliClaimSchema, '1'));
+    bench.poll();
+    require(bench.usb.wire.empty() && bench.handler.mutations.empty(), "test setup: the cut-off claim ran on its own");
+    bench.usb.send(request(NivaloCliIdentifySchema, '2'));
+    bench.poll();
+    require(bench.handler.mutations.empty() && bench.handler.reads.empty() && !bench.session.busy(),
+            "a cut-off claim joined with the next request ran a request");
+    require(exactly(replies(bench.usb.wire, "joined"), {expect(NivaloCliClaimSchema, '1', false)}) &&
+                invalidRefusals(bench.usb.wire) == 1U,
+            "a joined frame wasn't refused invalid with the first request's ID: " + bench.usb.wire);
+    require(bench.session.takeOversizedRequests() == 0U, "a joined frame was counted as oversized");
+    bench.usb.wire.clear();
+    bench.usb.hostReads();
+    bench.usb.send(request(NivaloCliIdentifySchema, '2'));
+    bench.poll();
+    require(exactly(replies(bench.usb.wire, "sent again"), {expect(NivaloCliIdentifySchema, '2', true)}) &&
+                bench.handler.reads.size() == 1U,
+            "the request sent again after a joined frame isn't answered: " + bench.usb.wire);
+
+    // The other way round, on UART0: an identify cut off, then a claim; the claim never runs either.
+    Bench reverse;
+    reverse.uart.send(cut(NivaloCliIdentifySchema, '3') + request(NivaloCliClaimSchema, '4'));
+    reverse.poll();
+    require(reverse.handler.reads.empty() && reverse.handler.mutations.empty() && !reverse.session.busy() &&
+                exactly(replies(reverse.uart.wire, "reverse"), {expect(NivaloCliIdentifySchema, '3', false)}),
+            "a cut-off identify joined with a claim: " + reverse.uart.wire);
+
+    // Whatever follows the object (another value, a stray brace, a check like a reply's) is refused the
+    // same way; whitespace before or after it is answered as ever.
+    const std::string identify = cut(NivaloCliIdentifySchema, '5');
+    for (const char *tail : {"x", "}", " {", "\t1", " \"\"", "*29b1"})
+    {
+        Bench extra;
+        extra.usb.send(identify + tail + "\n");
+        extra.poll();
+        require(extra.handler.reads.empty() && exactly(replies(extra.usb.wire, "extra"), {expect(NivaloCliIdentifySchema, '5', false)}),
+                std::string("a request followed by \"") + tail + "\" was answered as a request: " + extra.usb.wire);
+    }
+    for (const char *tail : {"", " ", "\t", "  \t ", "\r", " \t\r"})
+    {
+        Bench spaced;
+        spaced.usb.send(std::string(" \t") + identify + tail + "\n");
+        spaced.poll();
+        require(spaced.handler.reads.size() == 1U && invalidRefusals(spaced.usb.wire) == 0U &&
+                    exactly(replies(spaced.usb.wire, "spaced"), {expect(NivaloCliIdentifySchema, '5', true)}),
+                "a request with whitespace around it wasn't answered: " + spaced.usb.wire);
+    }
+
+    // Braces, quotes and backslashes in a string, as ArduinoJson reads them.
+    const std::string tricky = std::string("{\"schema\":\"") + NivaloCliIdentifySchema + "\",\"requestId\":\"" + requestId('6') +
+                               "\",\"note\":\"} {\\\"\\\\\"}";
+    Bench strings;
+    for (const char *tail : {" ", "}", "{\"x\":1}"})
+    {
+        strings.usb.send(tricky + tail + "\n");
+        strings.poll();
+        strings.usb.hostReads();
+    }
+    require(strings.handler.reads.size() == 1U &&
+                exactly(replies(strings.usb.wire, "strings"), {expect(NivaloCliIdentifySchema, '6', true),
+                                                               expect(NivaloCliIdentifySchema, '6', false),
+                                                               expect(NivaloCliIdentifySchema, '6', false)}),
+            "a string with braces and quotes was misread: " + strings.usb.wire);
+
+    // A request cut off inside its JSON, then the next: not JSON, dropped without an answer, as before.
+    Bench partial;
+    partial.usb.send(request(NivaloCliClaimSchema, '7').substr(0U, 60U) + request(NivaloCliIdentifySchema, '8'));
+    partial.poll();
+    require(partial.handler.reads.empty() && partial.handler.mutations.empty() && partial.usb.wire.empty(),
+            "a request cut off inside its JSON, joined with the next, was answered: " + partial.usb.wire);
+    // The console's frame reset ("\0\n", at the start of every link) still ends a cut-off request before
+    // the next one, which then runs alone.
+    Bench reset;
+    reset.usb.send(cut(NivaloCliClaimSchema, '9') + std::string(1U, '\0') + "\n" + request(NivaloCliIdentifySchema, 'a'));
+    reset.poll();
+    require(reset.handler.mutations.empty() && reset.handler.reads.size() == 1U &&
+                exactly(replies(reset.usb.wire, "reset"), {expect(NivaloCliIdentifySchema, 'a', true)}),
+            "after a frame reset the next request didn't run alone: " + reset.usb.wire);
+}
 } // namespace
 
 int main()
@@ -676,6 +781,7 @@ int main()
     eachReplyKeepsItsDeadline();
     identifyHintFollowsTheGate();
     resetForgetsEverything();
+    joinedFramesRunNothing();
     std::cout << "CLI session: two streams, one change at a time with the setup page, every reply on the stream and "
                  "with the request ID that started it, nothing waits for a host\n";
     return 0;

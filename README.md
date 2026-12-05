@@ -1436,7 +1436,8 @@ The requests:
   answers `storage`); an exchange already running finishes first. An exchange and its broker probe take at most about 95 s, so a USB
   claim's answer comes within about four minutes; Add device waits five (a
   client that waits less may miss it). Any refused claim request gets a
-  reason, an oversized one `invalid`;
+  reason; an oversized one, or one with more after it on its line (below),
+  `invalid`;
 - `nivalo.cli.provision.v1` accepts one exact Wi-Fi object and seven-field MQTT
   TLS identity matching `tests/cli_provision_request_v1.json`, writes a
   durable recovery stage, commits to the inactive Preferences slot, verifies
@@ -1452,6 +1453,17 @@ The requests:
   escapes them is 1,844 bytes. A longer request (up to 5,684 bytes with every
   field escaped six-fold) is answered `"ok":false` when its schema and request
   ID come first, as both clients write them, and the console says why;
+- a line is one request: one JSON object, and nothing after it but whitespace
+  (spaces and tabs; a `\r\n` line end is fine). A request line carries no
+  check; the `*xxxx` is the responses' alone. A request cut off before its
+  line end stays on the board as a partial line for up to five seconds, and
+  the next request's line end completes it (#111). Such a line, or any with
+  something else after its object, runs nothing: it is answered
+  `{"ok":false,"reason":"invalid"}` with the first object's schema and request
+  ID, the request the board would have run. The request after it gets no
+  answer, so its client times out and sends it again. The console's frame
+  reset (`\0\n` at the start of every link) discards a partial line before it
+  can join anything;
 - each response is a frame: `\n`, its JSON,
   `*` and a check, and `\n`, so the line reads `{"schema":...}*xxxx`. The
   check is the JSON's CRC-16/CCITT-FALSE (polynomial `0x1021`, initial value
