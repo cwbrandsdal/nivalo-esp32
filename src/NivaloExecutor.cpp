@@ -523,6 +523,21 @@ void NivaloExecutor::finishOta(const NivaloResult &result, bool deferred)
     }
 }
 
+void NivaloExecutor::finishUnselected(const NivaloResult &result, bool deferred)
+{
+    // The verified image is still in the update slot. When otadata selects that slot while another
+    // image runs (after a selected image stopped loading, or a factory app with boot_app0's otadata),
+    // an ordinary reset would start it, past its deadline and with nothing left to reconcile. So it is
+    // discarded before the result is stored, and the result stands only once the slot holds no image.
+    // Otherwise the effect is unknown; still no restart, which could start it at once.
+    if (_platform.discardImage())
+    {
+        finishOta(result, deferred);
+        return;
+    }
+    finishOta(nivaloResult(NIVALO_ACK_INDETERMINATE, NIVALO_CODE_EXECUTION_UNKNOWN), deferred);
+}
+
 bool NivaloExecutor::completeFunction(uint32_t token, NivaloFunctionOutcome outcome)
 {
     if (_blocked || !_busy || _offered || token == 0U || token != _token ||
@@ -618,10 +633,12 @@ void NivaloExecutor::afterDownload(NivaloDownloadOutcome outcome)
     pending.securityVersion = _manifest.securityVersion;
     pending.sizeBytes = _manifest.sizeBytes;
     memcpy(pending.sha256, _manifest.sha256, sizeof(pending.sha256));
+    // From here the verified image is in the update slot; every path that does not select it ends
+    // through finishUnselected().
     if (!_platform.writePending(pending))
     {
         // Possibly partly written: cleared only once the failure is durable.
-        finishOta(nivaloResult(NIVALO_ACK_FAILED, NIVALO_CODE_STORAGE_ERROR));
+        finishUnselected(nivaloResult(NIVALO_ACK_FAILED, NIVALO_CODE_STORAGE_ERROR));
         _platform.otaPhase(NIVALO_OTA_PHASE_FAILED);
         return;
     }
@@ -631,7 +648,7 @@ void NivaloExecutor::afterDownload(NivaloDownloadOutcome outcome)
     // The reading that gates activation is taken after the pending record is durable.
     if (!recheck(&rejected, &rejectedDeferred))
     {
-        finishOta(rejected, rejectedDeferred);
+        finishUnselected(rejected, rejectedDeferred);
         _platform.otaPhase(NIVALO_OTA_PHASE_FAILED);
         return;
     }
@@ -639,7 +656,7 @@ void NivaloExecutor::afterDownload(NivaloDownloadOutcome outcome)
     const NivaloActivationOutcome activation = _platform.activateImage();
     if (activation == NIVALO_ACTIVATION_REJECTED)
     {
-        finishOta(nivaloResult(NIVALO_ACK_FAILED, NIVALO_CODE_OTA_REJECTED));
+        finishUnselected(nivaloResult(NIVALO_ACK_FAILED, NIVALO_CODE_OTA_REJECTED));
         _platform.otaPhase(NIVALO_OTA_PHASE_FAILED);
         return;
     }

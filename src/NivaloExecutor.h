@@ -140,6 +140,12 @@ public:
     // OTA. A download may call NivaloExecutor::deadlinePermits() while it runs.
     virtual NivaloDownloadOutcome downloadImage(const NivaloOperation &operation, uint32_t token) = 0;
     virtual NivaloActivationOutcome activateImage() = 0;
+    // A verified download the job ends without selecting (the pending write failed, the activation
+    // reading refused it, or activateImage() rejected it) is removed from the update slot before the
+    // result is stored: a bootloader fallback could otherwise start it later, past its deadline and
+    // with no pending record. True when the slot then holds no image the bootloader could start; false
+    // ends the job indeterminate/execution_unknown, still without a restart. Never the running slot.
+    virtual bool discardImage() { return true; }
     // SHA-256 (lowercase hex) of the first sizeBytes bytes of the running image's slot.
     virtual bool hashRunningSlot(uint32_t sizeBytes, char sha256Hex[65]) = 0;
     // Restarts the device; does not return on hardware.
@@ -277,6 +283,9 @@ private:
     bool finish(const NivaloResult &result, bool deferred = false);
     // Terminal result, then (only when that is durable) the pending record is cleared.
     void finishOta(const NivaloResult &result, bool deferred = false);
+    // A job that ends with its verified image unselected: the image is discarded first (discardImage()),
+    // and result stands only when the slot then holds no image; otherwise indeterminate/execution_unknown.
+    void finishUnselected(const NivaloResult &result, bool deferred = false);
     void afterDownload(NivaloDownloadOutcome outcome);
     void ack(NivaloOperationClass operationClass, const char *id, uint32_t seq, const NivaloResult &result,
              bool deferred = false);

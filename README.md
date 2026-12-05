@@ -2200,6 +2200,16 @@ longer be activated (`expired` or `clock_unsynced`). A pending record
 and deadline are re-checked on a reading taken after that write, and only then
 is `esp_ota_set_boot_partition()` called, exactly once. A definite refusal is a
 zero-effect `ota_rejected`; an uncertain activation keeps the claim and reboots.
+A job that ends without selecting its verified image (the pending record can't
+be written, that reading refuses it, or the selection is refused) first erases
+the slot's first sector and reads it back, as above, before it stores its
+result. Otherwise a bootloader fallback could start the image later, past its
+deadline and with nothing left to reconcile: an ordinary reset starts it when
+otadata selects that slot while another image runs (a selected image that
+stopped loading, or a factory app installed with `boot_app0.bin`, which selects
+`ota_0`). The result (`storage_error`, `expired`, `clock_unsynced`,
+`ota_rejected`) stands only when the slot then holds no image; otherwise the job
+ends `indeterminate` / `execution_unknown`, also without a restart.
 At boot, before connecting, a claimed OTA record with a matching pending record
 is reconciled by hashing exactly `sizeBytes` bytes of the running slot: on a
 match the floor is raised to at least the installed version (a higher floor is

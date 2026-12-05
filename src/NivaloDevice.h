@@ -273,6 +273,7 @@ private:
         NivaloRefreshOutcome refreshCatalog() override;
         NivaloDownloadOutcome downloadImage(const NivaloOperation &operation, uint32_t token) override;
         NivaloActivationOutcome activateImage() override;
+        bool discardImage() override;
         bool hashRunningSlot(uint32_t sizeBytes, char sha256Hex[65]) override;
         void restart() override;
         bool otaPhase(NivaloOtaPhase phase) override;
@@ -436,6 +437,9 @@ private:
 
     // OTA: the inactive slot written by the current job, for the single activation call.
     const esp_partition_t *_otaTarget = NULL;
+    // The slot holding the current job's verified image until it is selected or discarded
+    // (Platform::discardImage()).
+    const esp_partition_t *_otaStaged = NULL;
     // The flash layout measured at boot (NivaloChip.h), or NULL: an update is written and selected only
     // within it.
     const NivaloLayout *_layout = NULL;
