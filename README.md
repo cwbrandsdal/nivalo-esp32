@@ -114,6 +114,7 @@ invalid or conflicting value:
 | `NIVALO_IOT_HARDWARE_NAME=\"<name>\"` | the board profile's name | Same text rule. |
 | `NIVALO_ALLOW_PLAINTEXT_NVS=0` or `1` | `0` | `1` stores credentials in plain NVS (Credential storage). |
 | `NIVALO_BOARD_FEATHER_ESP32=1`, `NIVALO_BOARD_S3_DEVKITC_1_N8=1` or `NIVALO_BOARD_C3_DEVKITM_1=1` | none: the chip target (any ESP32, S2, S3 or C3 board) | At most one, and only on its own chip and board. |
+| `NIVALO_PRESET_FEATHERESP32=1`, `NIVALO_PRESET_ESP32_S3_DEVKITC_1=1` or `NIVALO_PRESET_ESP32_C3_DEVKITM_1=1`, as `build_src_flags` | none | At most one, only on its kit's chip, and in a kit's own build only that kit's (Board presets). |
 
 The board profiles (`src/NivaloBoard.h`) name the hardware and the pins the SDK
 itself may use:
@@ -190,6 +191,49 @@ pass its own origin, claim URL, CA and keys in `NivaloMqttConfig` and
 policy, setup button) and, for a claimed identity, a `NivaloDeviceConfig` (MQTT
 over TLS, API origin, firmware keys, firmware version, hardware name, status
 pixel) from the profile.
+
+### Board presets
+
+A board preset is a reference kit's wiring for the sketch's own pins, in a
+chip-target build. Nivalo Build and the product page's PlatformIO export add it
+to the chip's environment as one line:
+
+```ini
+build_src_flags = -DNIVALO_PRESET_FEATHERESP32=1
+```
+
+`build_src_flags` reach only the project's own `src/` files, so the framework,
+the libraries and the SDK compile exactly as without a preset. The lessons
+from nivalo-examples #37 on pick their pins with the preset's define. Sketches
+written for the kits' board profiles pick them with the kit's profile flag
+instead, which a chip target doesn't define, so they would take their `#else`
+pins there: Safe relay's is GPIO6, the original ESP32's flash clock, where the
+Feather's relay is on GPIO33. So in a build without a board profile,
+`src/NivaloBoard.h` defines the preset's kit's profile flag for the sketch, as
+a pin alias:
+
+| Preset | Kit | Alias for the sketch | Chip |
+| --- | --- | --- | --- |
+| `NIVALO_PRESET_FEATHERESP32` | Adafruit HUZZAH32 ESP32 Feather | `NIVALO_BOARD_FEATHER_ESP32` | ESP32 |
+| `NIVALO_PRESET_ESP32_S3_DEVKITC_1` | ESP32-S3-DevKitC-1-N8 | `NIVALO_BOARD_S3_DEVKITC_1_N8` | ESP32-S3 |
+| `NIVALO_PRESET_ESP32_C3_DEVKITM_1` | ESP32-C3-DevKitM-1 | `NIVALO_BOARD_C3_DEVKITM_1` | ESP32-C3 |
+
+- The alias selects no board profile. It is defined after the profile is
+  resolved and checked, so the hardware name, the descriptor's board profile,
+  the setup button and the status pixel stay the chip target's, and the flash
+  layout stays the recipe's. Only the sketch's `#if
+  defined(NIVALO_BOARD_...)` pin choices change: an old lesson gets the same
+  pins as in its kit's own build.
+- A source file sees it only after it has included `Nivalo.h`, `NivaloDevice.h`
+  or `NivaloBoard.h`. Other SDK headers, such as `NivaloClock.h`, don't define
+  it. Each file that picks pins with a profile flag must include one of the
+  three first, above its pin choice, or it takes its `#else` pins.
+- The build fails for a preset on another chip than its kit's, for two
+  presets, and for a kit's own build (its profile flag) with another kit's
+  preset.
+- A chip-target build without a preset has no kit and defines no profile flag.
+  A sketch that picks pins with one still takes its `#else` pins there: give
+  the build its kit's preset, or write the pin numbers in the sketch.
 
 ### Build identity
 
@@ -2218,6 +2262,16 @@ longer be activated (`expired` or `clock_unsynced`). A pending record
 and deadline are re-checked on a reading taken after that write, and only then
 is `esp_ota_set_boot_partition()` called, exactly once. A definite refusal is a
 zero-effect `ota_rejected`; an uncertain activation keeps the claim and reboots.
+A job that ends without selecting its verified image (the pending record can't
+be written, that reading refuses it, or the selection is refused) first erases
+the slot's first sector and reads it back, as above, before it stores its
+result. Otherwise a bootloader fallback could start the image later, past its
+deadline and with nothing left to reconcile: an ordinary reset starts it when
+otadata selects that slot while another image runs (a selected image that
+stopped loading, or a factory app installed with `boot_app0.bin`, which selects
+`ota_0`). The result (`storage_error`, `expired`, `clock_unsynced`,
+`ota_rejected`) stands only when the slot then holds no image; otherwise the job
+ends `indeterminate` / `execution_unknown`, also without a restart.
 At boot, before connecting, a claimed OTA record with a matching pending record
 is reconciled by hashing exactly `sizeBytes` bytes of the running slot: on a
 match the floor is raised to at least the installed version (a higher floor is
@@ -2378,12 +2432,19 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   environment, trust (and which keys a release profile's `NivaloDevice`
   accepts, answered with the SDK's own entries), claim services (a release
   profile's own only, in any letter case; any HTTPS service in a developer
-  build, which may also bring its own keys), identity, board and status pixel;
+  build, which may also bring its own keys), identity, board, status pixel and
+  the profile flag a sketch sees (a kit preset's alias on its chip target, none
+  without a preset);
   each invalid or conflicting input (both environments, another environment's
   origin or claim URL, a release build's own keys, resolved values set from
   outside the SDK, a malformed or half product identity, bad text, two boards, a
-  board on another chip) fails to compile with its own message as an error
+  board on another chip, a preset on another chip, two presets, another kit's
+  preset in a kit build) fails to compile with its own message as an error
   (`compile_must_fail.cmake`);
+- `nivalo_preset_pins_*_tests`: the pin choices of the lessons before
+  nivalo-examples #37, compiled for a chip target with each kit's preset, give
+  that kit's pins, and a chip target without a preset defines no profile flag
+  (Board presets);
 - `nivalo_firmware_trust_tests`: every key in `src/NivaloFirmwareTrust.cpp`,
   current and previous, is an ECDSA P-256 public key the device's mbedtls
   parses, with a unique key ID;

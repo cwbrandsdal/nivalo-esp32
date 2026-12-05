@@ -2,14 +2,19 @@
 // of the four reviewed chip-target recipes (NIVALO_PORTABLE_TARGET=1) names its chip target in the
 // descriptor extension's board profile field. Any other build without a board profile (an older
 // project, the advanced sketch's Feather build with default.csv) leaves it empty. CMakeLists.txt builds
-// this file both ways for an ESP32-S3 image. The OTA scanner reads the field back from an image, and
-// nothing from an extension that isn't valid.
+// this file both ways for an ESP32-S3 image, and a third way with the S3 kit's preset, whose profile
+// flag alias (NivaloBoard.h) leaves the field the chip target's. The OTA scanner reads the field back
+// from an image, and nothing from an extension that isn't valid.
 #include <cstdio>
 #include <cstring>
 #include <vector>
 
 #include "NivaloBuildConfig.h"
 #include "NivaloOtaPolicy.h"
+
+#if defined(NIVALO_PRESET_ESP32_S3_DEVKITC_1) && !defined(NIVALO_BOARD_S3_DEVKITC_1_N8)
+#error "the S3 kit's preset defines the kit's profile flag for the sketch"
+#endif
 
 namespace
 {
@@ -46,6 +51,7 @@ int main()
     char field[33] = {0};
     std::memcpy(field, running + 76, 32U);
     check(std::strcmp(field, EXPECT_BOARD_PROFILE) == 0, "the descriptor's board profile field");
+    check(std::strcmp(NIVALO_BUILD_HARDWARE_NAME, "esp32s3") == 0, "the hardware name is the chip target's");
     for (size_t index = std::strlen(field); index < 32U; index++) check(running[76 + index] == 0U, "NUL padding");
 
     std::vector<uint8_t> descriptor(running, running + 112);

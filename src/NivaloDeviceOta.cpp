@@ -5,7 +5,8 @@
 // are written last, once every check accepted it (NivaloStagedImage.h). esp_ota_end() then
 // validates the image; the boot partition is only selected later, by the executor's single
 // activation call, after the pending record is durable and a fresh clock reading allows it.
-// (Update.end() would do both at once, which leaves no room for that ordering.)
+// (Update.end() would do both at once, which leaves no room for that ordering.) A job that ends
+// without selecting a verified image erases its header again (Platform::discardImage()).
 
 #include "NivaloDevice.h"
 #include "NivaloChip.h"
@@ -49,6 +50,16 @@ bool slotHoldsNoImage(const esp_partition_t *slot)
     if (slotHeaderErased(slot)) return true;
     uint8_t magic = ImageMagic;
     return esp_partition_read(slot, 0, &magic, sizeof(magic)) == ESP_OK && magic != ImageMagic;
+}
+
+// Erases the slot's first sector, which holds the image header: the bootloader then refuses the slot
+// (esp_image_format.c, verify_image_header()) and tries the next one, as after esp_ota_begin()'s erase.
+// True when the slot then holds no image. The read-back decides, also after an erase that reported an
+// error: one that timed out may still have finished.
+bool clearSlot(const esp_partition_t *slot)
+{
+    (void)esp_partition_erase_range(slot, 0, SPI_FLASH_SEC_SIZE);
+    return slotHoldsNoImage(slot);
 }
 
 // NivaloStagedImageWriter's write: esp_ota_begin() erased the image's sectors, so blocks go in at their
@@ -182,6 +193,7 @@ void NivaloDevice::reportOtaAck(const NivaloAck &ack)
 NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &operation)
 {
     _otaTarget = NULL;
+    _otaStaged = NULL;
     const NivaloOtaManifest &manifest = operation.manifest;
     const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
     if (target == NULL || target->size < manifest.sizeBytes)
@@ -425,10 +437,7 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     // otherwise the outcome is uncertain (NivaloExecutor.h).
     auto clearReleased = [&](const char *why) -> NivaloDownloadOutcome {
         _log.line(NIVALO_LOG_WARNING, "OTA: %s", why);
-        // The read-back decides, also after an erase that reported an error: one that timed out may
-        // still have finished.
-        (void)esp_partition_erase_range(target, 0, SPI_FLASH_SEC_SIZE);
-        if (slotHoldsNoImage(target)) return NIVALO_DOWNLOAD_REJECTED;
+        if (clearSlot(target)) return NIVALO_DOWNLOAD_REJECTED;
         _log.line(NIVALO_LOG_WARNING, "OTA: the update slot could not be cleared; it may hold the image");
         return NIVALO_DOWNLOAD_UNCERTAIN;
     };
@@ -442,6 +451,7 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         return clearReleased("image validation failed");
     }
     _otaTarget = target;
+    _otaStaged = target;
     _otaTargetPortable = portable;
     _log.line(NIVALO_LOG_INFO, "OTA: image downloaded and verified");
     return NIVALO_DOWNLOAD_VERIFIED;
@@ -490,6 +500,29 @@ NivaloActivationOutcome NivaloDevice::Platform::activateImage()
                       "OTA: selecting the new image may have failed; restarting to find out which image runs");
     _device._log.pump();
     return NIVALO_ACTIVATION_UNCERTAIN;
+}
+
+bool NivaloDevice::Platform::discardImage()
+{
+    // The job ends with its verified image unselected (NivaloExecutor.h): it must not stay in the slot,
+    // where a bootloader fallback could start it later. Called once, before the result is stored.
+    const esp_partition_t *slot = _device._otaStaged;
+    _device._otaStaged = NULL;
+    _device._otaTarget = NULL;
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    // esp_ota_begin() never accepts the running slot, so it can't be this one; the check keeps it so.
+    if (slot == NULL || running == NULL || slot->address == running->address)
+    {
+        _device._log.line(NIVALO_LOG_WARNING, "OTA: the update slot is not known, so it may still hold the image");
+        return false;
+    }
+    if (clearSlot(slot))
+    {
+        _device._log.line(NIVALO_LOG_INFO, "OTA: the downloaded image was removed from the update slot");
+        return true;
+    }
+    _device._log.line(NIVALO_LOG_WARNING, "OTA: the update slot could not be cleared; it may hold the image");
+    return false;
 }
 
 bool NivaloDevice::Platform::hashRunningSlot(uint32_t sizeBytes, char sha256Hex[65])
