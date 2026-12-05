@@ -673,8 +673,8 @@ size_t invalidRefusals(const std::string &wire)
 
 // A request cut off before its line end stays as a partial frame, and the next request's line end
 // completes it (#111). The joined frame runs neither request: it is refused invalid with the first
-// request's schema and ID (the one the board would have run), and the second gets no answer, so its
-// client times out and sends it again, which then runs alone. Where the object ends is ArduinoJson's
+// request's schema and ID (the one the board would have run), and the second gets no answer; sent
+// again on its own, it runs. Where the object ends is ArduinoJson's
 // reading of it, so braces and escaped quotes in a string don't end it, and whitespace after it (a
 // space, a tab, the \r of a \r\n line end) changes nothing.
 void joinedFramesRunNothing()

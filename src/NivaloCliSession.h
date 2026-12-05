@@ -446,10 +446,12 @@ private:
             return taken;
         }
     };
-    // The bytes of line its first JSON value takes, as ArduinoJson reads it: up to an object's closing
-    // brace, the last byte ArduinoJson reads of it. A filter that keeps nothing skips the whole value,
-    // so nothing of it (a code, a password) is copied anywhere. False when line doesn't start with a
-    // whole JSON value. dispatch()'s parse reads an object the same way, and stops at the same brace.
+    // Where the value line starts with ends, as ArduinoJson skips it: after an object's closing brace,
+    // the last byte ArduinoJson reads of it. A filter that keeps nothing skips the whole value, so
+    // nothing of it (a code, a password) is copied anywhere. Only a boundary, not a validation: the
+    // skip is more lenient than the parse (a member without a value passes it), so dispatch()'s parse
+    // still decides whether line is a request. For an object that parse accepts, both stop at the
+    // same brace. False when ArduinoJson can't skip a value from line's start.
     static bool objectEnd(const char *line, size_t length, size_t &end)
     {
         CountingReader_ reader = {line, line + length};
@@ -470,7 +472,7 @@ private:
     // A frame is one request: one JSON object, and nothing after it but whitespace. A frame with more
     // (a request cut off before its line end, completed by the next request's) runs nothing: it is
     // refused invalid with the first object's schema and request ID, the request it would have run.
-    // The request after it gets no answer, so its client's timeout and retry stand. ArduinoJson parses
+    // The request after it gets no answer; sent again on its own, it runs. ArduinoJson parses
     // the request in place (its strings stay in the frame buffer, which is wiped after), so where the
     // object ends is read first, before the parse changes the buffer.
     template <typename Handler>
