@@ -123,7 +123,11 @@ public:
     int handlerCalls = 0;
     int refreshes = 0;
     int activations = 0;
-    // Platform calls in order ("prepare", "clock", "claim", "done", "invoke", ...).
+    int discards = 0;
+    // The update slot holds a verified image that no activation selected (download() verified it and
+    // no discardImage() removed it): one a bootloader fallback could start.
+    bool slotHoldsImage = false;
+    // Platform calls in order ("prepare", "clock", "claim", "done", "invoke", "activate", "discard", ...).
     std::vector<std::string> calls;
     // The invocation token handed to the last handler or download.
     uint32_t lastToken = 0U;
@@ -136,6 +140,11 @@ public:
     bool failTerminalWrite = false;
     bool failBootJournalWrite = false;
     bool powerCutOnClearPending = false;
+    // The pending record's write fails after storing it (possibly partly written).
+    bool failPendingWrite = false;
+    // discardImage(): whether the slot then holds no image, and a reset during it.
+    bool discardClears = true;
+    bool powerCutOnDiscard = false;
     // How a stored pending record and the floor read (OK reads the stored value).
     NivaloStoreRead pendingReadResult = NIVALO_STORE_OK;
     NivaloStoreRead floorReadResult = NIVALO_STORE_OK;
@@ -160,7 +169,7 @@ public:
     void beginStep(JsonVariantConst step)
     {
         acks.clear();
-        handlerCalls = refreshes = activations = 0;
+        handlerCalls = refreshes = activations = discards = 0;
         handler = str(step["handler"]);
         clock = step["clock"];
         // Synchronisations queued in an earlier step and not yet folded stay queued, as on the
@@ -224,7 +233,7 @@ public:
         {
             throw PowerCut();
         }
-        return true;
+        return !failPendingWrite;
     }
 
     bool clearPending() override
@@ -402,11 +411,13 @@ public:
             return NIVALO_DOWNLOAD_UNCERTAIN;
         }
         stage = STAGE_DOWNLOADED;
+        slotHoldsImage = true;
         return NIVALO_DOWNLOAD_VERIFIED;
     }
 
     NivaloActivationOutcome activateImage() override
     {
+        calls.push_back("activate");
         activations++;
         if (handler == "activationRejected")
         {
@@ -416,7 +427,22 @@ public:
         {
             return NIVALO_ACTIVATION_UNCERTAIN;
         }
+        // Selected: the bootloader starts it at the restart, which boot reconciliation expects.
+        slotHoldsImage = false;
         return NIVALO_ACTIVATION_SELECTED;
+    }
+
+    bool discardImage() override
+    {
+        calls.push_back("discard");
+        discards++;
+        V11_CHECK(slotHoldsImage, "discard without a verified image in the slot");
+        if (powerCutOnDiscard)
+        {
+            throw PowerCut();
+        }
+        slotHoldsImage = !discardClears;
+        return discardClears;
     }
 
     bool hashRunningSlot(uint32_t sizeBytes, char output[65]) override
@@ -1403,13 +1429,16 @@ int otaPhaseCases(JsonObjectConst root)
         const char *handler;
         const char *phases;
         bool restarts;
+        // discardImage() calls: only a verified image the job ends without selecting is discarded (#119);
+        // a selected (or possibly selected) one is left for the restart, and a refused download left none.
+        int discards;
     };
     const Path paths[] = {
-        {"installed", "starting restarting", true},
-        {"activationUncertain", "starting restarting", true},
-        {"imageRejected", "starting failed", false},
-        {"downloadUncertain", "starting failed", false},
-        {"activationRejected", "starting failed", false},
+        {"installed", "starting restarting", true, 0},
+        {"activationUncertain", "starting restarting", true, 0},
+        {"imageRejected", "starting failed", false, 0},
+        {"downloadUncertain", "starting failed", false, 0},
+        {"activationRejected", "starting failed", false, 1},
     };
     for (const Path &path : paths)
     {
@@ -1429,8 +1458,9 @@ int otaPhaseCases(JsonObjectConst root)
         {
             restarted = true;
         }
-        V11_CHECK(restarted == path.restarts && phasesText(focus.device().otaPhases) == path.phases,
-                  phasesText(focus.device().otaPhases));
+        V11_CHECK(restarted == path.restarts && phasesText(focus.device().otaPhases) == path.phases &&
+                      focus.device().discards == path.discards,
+                  phasesText(focus.device().otaPhases) << ", " << focus.device().discards << " discards");
         checked++;
     }
 
@@ -1526,6 +1556,157 @@ int otaPhaseCases(JsonObjectConst root)
     return checked;
 }
 
+// #119: a job that ends with its verified image unselected discards it from the update slot before the
+// result is stored, so a bootloader fallback can't start it later. The result stands only when the slot
+// then holds no image; otherwise the job ends indeterminate/execution_unknown, still without a restart.
+int unselectedImageCases(JsonObjectConst root)
+{
+    int checked = 0;
+    std::string id;
+    const std::string payload = otaPayload(root, &id);
+    struct Path
+    {
+        const char *name;
+        // The step: the claim at 12:00:30, then the activation reading ("start"), when there is one.
+        const char *step;
+        bool failPendingWrite;
+        // activateImage() calls: none when the job ends before the activation.
+        int activations;
+        // The terminal ACK once the image is discarded, and when it can't be.
+        const char *discarded;
+        const char *kept;
+    };
+    const Path paths[] = {
+        {"the pending record can't be written",
+         "{\"handler\":\"installed\",\"clock\":{\"valid\":true,\"now\":\"2026-11-24T12:00:30Z\"}}", true, 0,
+         "{43 failed storage_error}", "{43 indeterminate execution_unknown}"},
+        {"the activation reading is past expiresAt",
+         "{\"handler\":\"installed\",\"clock\":{\"valid\":true,\"now\":\"2026-11-24T12:00:30Z\","
+         "\"start\":{\"valid\":true,\"now\":\"2026-11-24T14:00:01Z\",\"elapsed\":7171}}}",
+         false, 0, "{43 failed expired}", "{43 indeterminate execution_unknown}"},
+        {"the clock is not valid at the activation reading",
+         "{\"handler\":\"installed\",\"clock\":{\"valid\":true,\"now\":\"2026-11-24T12:00:30Z\","
+         "\"start\":{\"valid\":false,\"elapsed\":60}}}",
+         false, 0, "{43 failed clock_unsynced deferred}", "{43 indeterminate execution_unknown deferred}"},
+        {"the activation is rejected",
+         "{\"handler\":\"activationRejected\",\"clock\":{\"valid\":true,\"now\":\"2026-11-24T12:00:30Z\","
+         "\"start\":{\"valid\":true,\"now\":\"2026-11-24T12:10:00Z\",\"elapsed\":570}}}",
+         false, 1, "{43 failed ota_rejected}", "{43 indeterminate execution_unknown}"},
+    };
+    for (const Path &path : paths)
+    {
+        for (int clears = 1; clears >= 0; clears--)
+        {
+            context() = std::string("#119: ") + path.name + (clears ? ", image discarded" : ", image not discarded");
+            Focus focus(root);
+            focus.step(path.step);
+            focus.device().failPendingWrite = path.failPendingWrite;
+            focus.device().discardClears = clears != 0;
+            bool restarted = false;
+            try
+            {
+                focus.executor().deliver(parsed("ota", id, payload));
+            }
+            catch (const PowerCut &)
+            {
+                restarted = true;
+            }
+            const std::vector<std::string> &calls = focus.device().calls;
+            const std::string expected = std::string("{43 accepted}") + (clears ? path.discarded : path.kept);
+            V11_CHECK(!restarted && focus.device().discards == 1 && focus.device().activations == path.activations &&
+                          focus.acks() == expected &&
+                          focus.device().slotHoldsImage == !clears && !focus.executor().busy() &&
+                          focus.device().journal.phase == NIVALO_PHASE_DONE && !focus.device().pendingStored &&
+                          phasesText(focus.device().otaPhases) == "starting failed",
+                      focus.acks() << " expected " << expected << ", " << focus.device().discards << " discards"
+                                   << (restarted ? ", restarted" : ""));
+            // The discard comes first: no definite failure is stored while the image may still be startable.
+            V11_CHECK(indexOf(calls, "discard") < indexOf(calls, "done") &&
+                          indexOf(calls, "done") < indexOf(calls, "clearPending"),
+                      "discard, result and clear out of order");
+            // ...and after the single activation call, when there is one.
+            if (path.activations == 1)
+            {
+                V11_CHECK(indexOf(calls, "activate") < indexOf(calls, "discard"), "discarded before the activation");
+            }
+            const std::string result = resultText(focus.device().journal.result);
+            focus.harness->boot(NULL, false);
+            V11_CHECK(resultText(focus.device().journal.result) == result && focus.device().discards == 1,
+                      "boot changed the result to " << resultText(focus.device().journal.result));
+            checked++;
+        }
+    }
+
+    // A reset during the discard leaves the claim and the pending record to boot reconciliation, whichever
+    // image the bootloader then starts: the old one (indeterminate), or the candidate, when otadata selects
+    // its slot and the erase hadn't reached it (succeeded, with the floor raised: that image does run).
+    for (int candidateBoots = 0; candidateBoots <= 1; candidateBoots++)
+    {
+        context() = std::string("#119: a reset during the discard, then the ") +
+                    (candidateBoots ? "candidate" : "old image") + " boots";
+        Focus focus(root);
+        focus.step(paths[1].step);
+        focus.device().powerCutOnDiscard = true;
+        try
+        {
+            focus.executor().deliver(parsed("ota", id, payload));
+            V11_CHECK(false, "the discard was not reached");
+        }
+        catch (const PowerCut &)
+        {
+        }
+        V11_CHECK(focus.device().journal.phase == NIVALO_PHASE_CLAIMED && focus.device().pendingStored &&
+                      focus.acks() == "{43 accepted}",
+                  "a result was stored before the discard finished: " << focus.acks());
+        focus.device().powerCutOnDiscard = false;
+        NivaloImageIdentity candidate;
+        if (candidateBoots)
+        {
+            candidate = imageFrom(activatedImage(root), focus.device());
+        }
+        focus.harness->boot(candidateBoots ? &candidate : NULL, false);
+        const std::string expected = candidateBoots ? "succeeded" : "indeterminate/execution_unknown";
+        V11_CHECK(resultText(focus.device().journal.result) == expected && !focus.device().pendingStored &&
+                      focus.device().floor == (candidateBoots ? 7U : 6U),
+                  "result " << resultText(focus.device().journal.result) << ", floor " << focus.device().floor);
+        checked++;
+    }
+
+    context() = "#119: an asynchronous download completed as verified and then expired is discarded too";
+    {
+        Focus focus(root);
+        focus.step("{\"handler\":\"downloading\",\"clock\":{\"valid\":true,\"now\":\"2026-11-24T12:00:30Z\"}}");
+        focus.executor().deliver(parsed("ota", id, payload));
+        const uint32_t token = focus.device().lastToken;
+        focus.step(paths[1].step);
+        V11_CHECK(focus.executor().completeDownload(token, focus.device().download("installed")) &&
+                      focus.device().discards == 1 && !focus.device().slotHoldsImage &&
+                      focus.acks() == "{43 failed expired}",
+                  focus.acks() << ", " << focus.device().discards << " discards");
+        checked++;
+    }
+
+    context() = "#119: a job that never verified an image discards nothing";
+    {
+        Focus focus(root);
+        focus.step("{\"handler\":\"installed\",\"clock\":{\"valid\":true,\"now\":\"2026-11-24T12:00:30Z\"}}");
+        focus.device().startingTold = false;
+        focus.executor().deliver(parsed("ota", id, payload));
+        V11_CHECK(focus.device().downloads == 0 && focus.device().discards == 0 &&
+                      focus.acks() == "{43 accepted}{43 failed ota_rejected}",
+                  focus.acks());
+        checked++;
+    }
+
+    context() = "#119: a platform without its own discard confirms nothing, so no definite failure follows";
+    {
+        Focus focus(root);
+        V11_CHECK(!focus.device().NivaloExecutorPlatform::discardImage(), "the default discard claims an empty slot");
+        checked++;
+    }
+    return checked;
+}
+
 int firmwarePlacementCases(JsonObjectConst root)
 {
     int checked = 0;
@@ -1571,5 +1752,6 @@ int main()
     checked += reconciliationCases(root);
     checked += firmwarePlacementCases(root);
     checked += otaPhaseCases(root);
+    checked += unselectedImageCases(root);
     return finish("command-execution vectors", checked);
 }

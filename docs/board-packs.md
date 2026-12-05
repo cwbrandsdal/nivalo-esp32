@@ -207,7 +207,8 @@ starts writing, its first 32 bytes, with the image header's magic byte, are
 written only after its size, digest, identity and descriptor checks accepted it,
 so a download those checks refuse leaves nothing in the slot a bootloader
 fallback could start. ESP-IDF validates the image after that; what a failure
-there leaves is in the README ("Firmware updates (OTA)").
+there leaves, and how a job that then ends without selecting the image erases
+it again, is in the README ("Firmware updates (OTA)").
 
 The device also refuses an update whose header names another chip, after its
 first 16 bytes. That compares with the chip target the device was built for,
