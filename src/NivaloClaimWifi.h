@@ -26,6 +26,7 @@
 #include <stdint.h>
 
 #include "NivaloCliReply.h"
+#include "NivaloWifiPower.h"
 
 namespace NivaloClaimWifi
 {
@@ -34,7 +35,9 @@ static const uint32_t AttemptMs = 15000UL;
 static const uint32_t SettleMs = 3000UL;
 static const uint32_t DhcpMs = 10000UL;
 static const uint8_t NotFoundInARow = 2U;
-static const uint8_t RefusedInARow = 3U;
+// One at each transmit power step: a handshake timeout lowers it, so a board that loses its handshakes at full
+// power tries every step before its password is called wrong.
+static const uint8_t RefusedInARow = NivaloWifiPower::Steps;
 
 enum Outcome
 {

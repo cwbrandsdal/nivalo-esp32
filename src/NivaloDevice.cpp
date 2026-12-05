@@ -131,7 +131,7 @@ void NivaloDevice::serviceConnection()
     notePowerOutcome();
     if (_connection.takeJustConnected())
     {
-        nivaloWifiPower().reached();
+        nivaloWifiPower().clearStreak();
         onConnected();
     }
     reportConnection();
@@ -142,13 +142,13 @@ void NivaloDevice::notePowerOutcome()
     const uint32_t failures = _connection.failures();
     if (failures == _powerFailuresSeen) return;
     _powerFailuresSeen = failures;
-    if (WiFi.status() != WL_CONNECTED) return;
     NivaloWifiPower::Policy &power = nivaloWifiPower();
     const int reason = _connection.lastFailure();
-    // A broker's answer (a refusal), or a failure on the device's side, got through the network.
-    if (reason != MQTT_CONNECT_FAILED && reason != MQTT_CONNECTION_TIMEOUT)
+    // Only failures in the network with the station connected, in a row: one with the station down, a broker's
+    // answer (a refusal) or a failure on the device's side ends the streak.
+    if (WiFi.status() != WL_CONNECTED || (reason != MQTT_CONNECT_FAILED && reason != MQTT_CONNECTION_TIMEOUT))
     {
-        power.reached();
+        power.clearStreak();
         return;
     }
     const uint8_t from = power.step();

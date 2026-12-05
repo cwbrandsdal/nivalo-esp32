@@ -58,14 +58,38 @@ void connectsStepAndGoRound()
     Policy power;
     power.begin(2U);
     require(!power.failed(ConnectFailuresPerStep), "one connect failure lowered the power");
-    power.reached();
+    power.clearStreak();
     require(!power.failed(ConnectFailuresPerStep), "failures that weren't in a row lowered the power");
     require(power.failed(ConnectFailuresPerStep) && power.step() == 3U, "failures in a row didn't lower it");
     require(!power.failed(ConnectFailuresPerStep) && power.failed(ConnectFailuresPerStep) && power.step() == 0U,
             "the lowest step wasn't followed by full power");
     require(power.stored() == 2U, "a running device's step changed the board's");
     power.startStored();
-    require(power.step() == 2U, "a join the access point never heard didn't put the board's step back");
+    require(power.step() == 2U, "a join didn't start at the board's step");
+}
+
+// A join the access point never heard: range comes first. A claim that stepped down after one lost handshake
+// goes back to full power; a board whose saved step is lower tries full power every other join, and its saved
+// step stays.
+void unheardJoinsGoBackUp()
+{
+    using namespace NivaloWifiPower;
+    // A board claimed again, its saved step lower: the claim's base is full power all the same.
+    Policy claim;
+    claim.begin(1U);
+    claim.startClaim();
+    require(claim.failed(1U) && claim.step() == 1U, "a lost handshake didn't lower the claim's power");
+    require(claim.unheard() && claim.step() == 0U, "an unheard attempt at a lowered step stayed there");
+    require(!claim.unheard() && claim.step() == 0U, "an unheard attempt at full power moved it");
+
+    Policy board;
+    board.begin(1U);
+    board.startStored();
+    require(board.unheard() && board.step() == 0U, "a board saved at a lower step never tried full power");
+    require(board.unheard() && board.step() == 1U, "full power for one try didn't go back to the saved step");
+    require(board.stored() == 1U, "an unheard join changed the saved step");
+    require(board.failed(1U) && board.step() == 2U && board.unheard() && board.step() == 1U,
+            "an unheard join below the saved step didn't go back to it");
 }
 
 // A stored value no step has is full power.
@@ -96,6 +120,7 @@ int main()
     joinsThatPointAtPower();
     claimFindsAndKeepsTheStep();
     connectsStepAndGoRound();
+    unheardJoinsGoBackUp();
     storedValueIsBounded();
     attemptRemembersItsAssociation();
     std::cout << "Wi-Fi power: a join the network heard and lost, or a connection that failed in it, lowers the power a "

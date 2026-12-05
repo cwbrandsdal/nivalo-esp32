@@ -11,8 +11,10 @@ const char Key[] = "txStep";
 
 NivaloWifiPower::Policy policy;
 bool loaded = false;
-// A step below full power was set this boot, so full power must be set again explicitly.
+// The radio is below its maximum because of a step set this boot.
 bool lowered = false;
+// The radio's maximum when the SDK first lowered it (esp_wifi_set_max_tx_power() units).
+int8_t ceiling = NivaloWifiPower::StepQuarterDbm[0];
 } // namespace
 
 NivaloWifiPower::Policy &nivaloWifiPower() { return policy; }
@@ -35,9 +37,21 @@ void nivaloWifiPowerLoad()
 void nivaloWifiPowerApply()
 {
     const uint8_t step = policy.step();
-    if (step == 0U && !lowered) return;
+    if (!lowered)
+    {
+        if (step == 0U) return;
+        int8_t current = 0;
+        ceiling = esp_wifi_get_max_tx_power(&current) == ESP_OK && current > 0 ? current
+                                                                                : NivaloWifiPower::StepQuarterDbm[0];
+    }
+    const int8_t wanted = NivaloWifiPower::StepQuarterDbm[step] < ceiling ? NivaloWifiPower::StepQuarterDbm[step] : ceiling;
     // Refused only while the radio isn't started; the next begin() applies it then.
-    if (esp_wifi_set_max_tx_power(NivaloWifiPower::StepQuarterDbm[step]) == ESP_OK) lowered = step != 0U;
+    if (esp_wifi_set_max_tx_power(step == 0U ? ceiling : wanted) == ESP_OK) lowered = step != 0U;
+}
+
+void nivaloWifiPowerFull()
+{
+    if (lowered && esp_wifi_set_max_tx_power(ceiling) == ESP_OK) lowered = false;
 }
 
 bool nivaloWifiPowerSave()

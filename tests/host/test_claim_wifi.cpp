@@ -37,7 +37,7 @@ void classifies()
 }
 
 // The regression: one handshake timeout with the right password is followed by another attempt, and
-// two more failures of other kinds don't add up to a refusal.
+// failures of other kinds don't add up to a refusal.
 void oneFailureDoesNotDecide()
 {
     using namespace NivaloClaimWifi;
@@ -56,9 +56,10 @@ void agreeingReasonsEndEarly()
     using namespace NivaloClaimWifi;
     Attempts attempts;
     attempts.reset();
-    require(attempts.ended(REFUSED, false) == NULL && attempts.ended(REFUSED, false) == NULL,
-            "two refusals in a row decided the claim");
-    require(same(attempts.ended(REFUSED, false), NivaloClaimFailureWifiRefused), "three refusals in a row didn't");
+    // One at each transmit power step (NivaloWifiPower.h) before the password is called wrong.
+    for (uint8_t refusal = 1U; refusal < NivaloWifiPower::Steps; ++refusal)
+        require(attempts.ended(REFUSED, false) == NULL, "refusals before every power step was tried decided the claim");
+    require(same(attempts.ended(REFUSED, false), NivaloClaimFailureWifiRefused), "a refusal at every step didn't");
 
     attempts.reset();
     require(attempts.ended(NOT_FOUND, false) == NULL, "one missing network decided the claim");

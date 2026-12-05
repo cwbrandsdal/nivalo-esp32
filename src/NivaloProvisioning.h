@@ -306,6 +306,7 @@ private:
     // The station's transmit power (NivaloWifiPower.h): a step lower after a failure that points at it, the
     // board's own step after a join the access point never heard, and a claim's step kept once it succeeded.
     void lowerWifiPower(const char *why);
+    void powerAfterJoin(bool associated, uint8_t reason);
     void wifiJoinFailed();
     void keepWifiPower();
     void noteWifiAttemptEnd();
@@ -360,6 +361,8 @@ private:
     const char *_claimFailure = NULL;
     // Why the last claim exchange or broker probe failed (exchangeClaim(), verifyExistingIdentity()).
     const char *_attemptFailure = NULL;
+    // That failure had no answer at all (no HTTP status, no CONNACK, no TLS error): NivaloWifiPower.h.
+    bool _attemptNoAnswer = false;
     // The claim's Wi-Fi attempts (NivaloClaimWifi.h): the current one, and the station's disconnects and
     // associations already seen.
     NivaloClaimWifi::Attempts _wifiAttempts;
