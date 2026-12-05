@@ -20,7 +20,11 @@
 // - A held mutation's reply goes to the stream and request ID that started it.
 // - A stream that takes no changes (refuseChanges(): the S2's USB when its receive queue can't hold a
 //   whole request, NivaloSerialPorts.h) answers reads as ever and every mutation {"ok":false} with
-//   its reason, before its handler runs.
+//   its reason, before its handler runs: as soon as the request's first two members, its schema and
+//   request ID (both clients write them first), have arrived, however far into the frame, and the
+//   rest of its frame is discarded up to its line end or deadline. A claim longer than that stream's
+//   queue loses bytes, its line end among them, and would otherwise get no answer at all. A change
+//   that doesn't start with them is refused at its line end, as before.
 // - Replies are NivaloCliReplyWriter frames. On the SDK's own streams a frame is queued and written
 //   in pieces the stream has room for, a little on every poll(). Each frame has its own absolute
 //   deadline, WriteDeadlineMs after it was queued: nothing of it is written after that, and a frame
@@ -28,8 +32,14 @@
 //   gets the deadline with each write (add()'s deadlineHint). Nothing here ever waits for a host,
 //   so a stalled USB host never holds up UART0, Wi-Fi or the sketch. A stream the sketch passes in
 //   (NivaloProvisioningConfig::cliSerial) that is none of the SDK's is written as before, in one write.
-// - A request longer than the frame limit is refused {"ok":false} when its schema and request ID are
-//   among its first bytes, and counted (takeOversizedRequests()), never handed to a handler.
+// - A request longer than the frame limit is refused {"ok":false,"reason":"too-large"} on its first
+//   byte past the limit, when its schema and request ID are among the object's members in the bytes
+//   kept (in any order; a nested object's don't count), and counted (takeOversizedRequests()), never
+//   handed to a handler. The rest of its frame is discarded up to its
+//   line end or deadline: a burst longer than the stream's receive queue loses bytes, its line end
+//   among them, so the refusal can't wait for it.
+// - NivaloProvisioning::begin() registers its streams once (start()): a second start changes nothing,
+//   whatever it holds, queues or has half read.
 // - A frame with anything after its JSON object but whitespace (a request cut off before its line
 //   end, completed by the next request's, #111) runs neither: it is refused {"ok":false,"reason":
 //   "invalid"} with the first object's schema and request ID, never handed to a handler.
@@ -79,6 +89,44 @@ inline const char *nivaloCliReplySchema(const char *schema)
     return NULL;
 }
 
+// Frame buffers for the stock streams (NivaloCliSession::start()): streams[0] the chip's USB and
+// streams[1] UART0 when there are two, else streams[0] alone. UART0's buffer is allocated first, so
+// setup over UART0 never depends on the USB port's: when the USB port's can't be had it is left out,
+// and UART0 moves to streams[0] with its buffer. buffers keeps each stream's buffer for it (a NULL
+// one is allocated); allocate() returns a buffer or NULL. Returns how many streams have a buffer, in
+// order; 0 when UART0 (or the only stream) has none.
+template <typename Port, typename Allocate>
+size_t nivaloCliStockBuffers(Port *(&streams)[2], char *(&buffers)[2], size_t count, Allocate allocate)
+{
+    if (count > 2U) return 0U;
+    for (size_t index = count; index-- > 0U;)
+        if (buffers[index] == NULL) buffers[index] = allocate();
+    if (count == 0U) return 0U;
+    if (buffers[count - 1U] == NULL) return 0U;
+    if (count == 2U && buffers[0] == NULL)
+    {
+        streams[0] = streams[1];
+        streams[1] = NULL;
+        buffers[0] = buffers[1];
+        buffers[1] = NULL;
+        return 1U;
+    }
+    return count;
+}
+
+// How NivaloCliSession::start() went.
+enum NivaloCliStart
+{
+    // Every stream is served (none when there were none to serve).
+    NIVALO_CLI_START_STARTED,
+    // Of two streams the first (the chip's USB) had no frame buffer: the other (UART0) is served alone.
+    NIVALO_CLI_START_USB_LEFT_OUT,
+    // No stream could be served, and none is.
+    NIVALO_CLI_START_NO_STREAM,
+    // The session was started before: nothing was changed.
+    NIVALO_CLI_START_REPEATED
+};
+
 template <typename Port, typename Clock>
 class NivaloCliSession
 {
@@ -108,10 +156,44 @@ public:
     NivaloCliSession(const NivaloCliSession &) = delete;
     NivaloCliSession &operator=(const NivaloCliSession &) = delete;
 
+    // The setup protocol's streams, as NivaloProvisioning::begin() serves them: once per session. A
+    // second start() changes nothing (no stream, buffer, hold, queued reply or partial frame) and
+    // returns NIVALO_CLI_START_REPEATED; NivaloProvisioning refuses a second begin() before it gets
+    // here. streams holds count of them (at most Capacity: the chip's USB, then UART0), buffers each
+    // one's frame buffer (NULL: allocated with allocate(), UART0's first, nivaloCliStockBuffers()).
+    // ports says of each stream:
+    //   bool stock(Port *)                  one of the SDK's own: replies queued and written as it
+    //                                       takes them (add()'s bounded), with deadlineHint()
+    //   const char *changesRefused(Port *)  why a stock stream takes no changes (refuseChanges()), or
+    //                                       NULL
+    //   DeadlineHint deadlineHint()
+    // On NIVALO_CLI_START_NO_STREAM no stream is served.
+    template <typename Allocate, typename Ports>
+    NivaloCliStart start(Port *(&streams)[Capacity], char *(&buffers)[Capacity], size_t count, Allocate allocate,
+                         const Ports &ports)
+    {
+        if (_started) return NIVALO_CLI_START_REPEATED;
+        _started = true;
+        const size_t served = nivaloCliStockBuffers(streams, buffers, count, allocate);
+        if (count > 0U && served == 0U) return NIVALO_CLI_START_NO_STREAM;
+        for (size_t index = 0U; index < served; ++index)
+        {
+            const bool stock = ports.stock(streams[index]);
+            if (!add(streams[index], buffers[index], stock, stock ? ports.deadlineHint() : NULL))
+            {
+                reset();
+                return NIVALO_CLI_START_NO_STREAM;
+            }
+            // A stock port whose receive queue can't hold a whole request answers reads only.
+            const char *refused = stock ? ports.changesRefused(streams[index]) : NULL;
+            if (refused != NULL) (void)refuseChanges(index, refused);
+        }
+        return served < count ? NIVALO_CLI_START_USB_LEFT_OUT : NIVALO_CLI_START_STARTED;
+    }
     // A stream and its frame buffer (the maximum length and a NUL). bounded: one of the SDK's own
     // streams, whose replies are queued and written as it takes them; false for a stream of the
     // sketch's, written in one write. False when there is no room, an argument is NULL, or the
-    // stream or the buffer is already added.
+    // stream or the buffer is already added. start() adds the streams NivaloProvisioning serves.
     bool add(Port *port, char *buffer, bool bounded, DeadlineHint deadlineHint = NULL)
     {
         if (port == NULL || buffer == NULL || _count == Capacity) return false;
@@ -126,21 +208,6 @@ public:
         _frames[_count].reset(buffer);
         ++_count;
         return true;
-    }
-    // Back to no streams, nothing held and nothing queued, every partial frame and queued reply
-    // wiped: before a configuration is applied again.
-    void reset()
-    {
-        for (size_t index = 0U; index < _count; ++index)
-        {
-            _frames[index].reset(_streams[index].buffer);
-            dropTx(_streams[index]);
-            _streams[index] = Stream_();
-        }
-        _count = 0U;
-        _next = 0U;
-        release();
-        _closed = false;
     }
     size_t count() const { return _count; }
     Port *port(size_t stream) const { return stream < _count ? _streams[stream].port : NULL; }
@@ -325,7 +392,25 @@ private:
         size_t head = 0U;
         size_t queued = 0U;
         bool replied = false;
+        // The current frame's leading members were looked at for the last time (refuseChangeEarly()).
+        bool leadSettled = false;
     };
+
+    // Back to no streams, nothing held and nothing queued, every partial frame and queued reply
+    // wiped: a start() that could serve no stream. The session stays started.
+    void reset()
+    {
+        for (size_t index = 0U; index < _count; ++index)
+        {
+            _frames[index].reset(_streams[index].buffer);
+            dropTx(_streams[index]);
+            _streams[index] = Stream_();
+        }
+        _count = 0U;
+        _next = 0U;
+        release();
+        _closed = false;
+    }
 
     // The oldest queued frame goes, wiped; counted as cut unless all of it was sent.
     void dropHead(Stream_ &stream)
@@ -377,7 +462,7 @@ private:
         Stream_ &source = _streams[stream];
         NivaloCliFrame &frame = _frames[stream];
         // A partial frame past its deadline is wiped.
-        frame.expire(_clock.nowMs(), source.buffer);
+        if (frame.expire(_clock.nowMs(), source.buffer) == NIVALO_CLI_FRAME_DROPPED) source.leadSettled = false;
         for (size_t taken = 0U; taken < BytesPerPass && source.port->available() > 0; ++taken)
         {
             const int next = source.port->read();
@@ -390,45 +475,205 @@ private:
                 source.buffer[length] = '\0';
                 dispatch(stream, source.buffer, length, handler);
                 frame.reset(source.buffer);
+                source.leadSettled = false;
             }
             else if (result == NIVALO_CLI_FRAME_DROPPED)
             {
-                if (frame.overflowed()) refuseOversized(stream, source.buffer, frame.length());
                 frame.reset(source.buffer);
+                source.leadSettled = false;
+            }
+            else if (result == NIVALO_CLI_FRAME_OVERFLOWED)
+            {
+                refuseOversized(stream, source.buffer, frame.length());
+                frame.discard(source.buffer);
+                source.leadSettled = true;
+            }
+            else if (next == '"' && source.changesRefused != NULL && !source.leadSettled && !frame.discarding())
+            {
+                refuseChangeEarly(stream, frame);
             }
         }
     }
 
-    // A request over the frame limit: refused on its stream when its schema and request ID are among
-    // the bytes kept (as both clients write them first), never handed to a handler.
+    // A request over the frame limit, on its first byte past it: refused on its stream when its schema
+    // and request ID are among the bytes kept (topLevelMembers()), never handed to a handler.
     void refuseOversized(size_t stream, const char *kept, size_t length)
     {
         ++_oversized;
         char schema[40] = {0};
         char requestId[33] = {0};
-        if (!member(kept, length, "\"schema\":\"", schema, sizeof(schema)) ||
-            !member(kept, length, "\"requestId\":\"", requestId, sizeof(requestId)) ||
+        if (!topLevelMembers(kept, length, schema, requestId) ||
             !NivaloCliProvisioningPolicy::isRequestId(requestId, strlen(requestId)))
             return;
         const char *reply = nivaloCliReplySchema(schema);
-        if (reply != NULL) (void)replyRefusal(stream, reply, requestId, NivaloClaimFailureInvalid);
+        if (reply != NULL) (void)replyRefusal(stream, reply, requestId, NivaloCliReasonTooLarge);
     }
-    // The plain string value after key in text: 1 to capacity - 1 characters up to the closing quote,
-    // without escapes. The value is measured first and copied once, with its checked length.
-    static bool member(const char *text, size_t length, const char *key, char *value, size_t capacity)
+    // On a stream that takes no changes: a mutation is refused, with the stream's reason, once its
+    // schema and request ID are in (each quote looks again, until they are or can't be: at most the
+    // eight quotes of the two members), and the rest of its frame discarded. A read goes on as ever.
+    void refuseChangeEarly(size_t stream, NivaloCliFrame &frame)
     {
-        const size_t keyLength = strlen(key);
-        for (size_t at = 0U; at + keyLength <= length; ++at)
+        Stream_ &source = _streams[stream];
+        char schema[40] = {0};
+        char requestId[33] = {0};
+        const Leading_ leading = leadingMembers(source.buffer, frame.length(), schema, requestId);
+        if (leading == LEADING_INCOMPLETE) return;
+        source.leadSettled = true;
+        if (leading != LEADING_FOUND || nivaloCliRequestKind(schema) != NIVALO_CLI_REQUEST_MUTATION ||
+            !NivaloCliProvisioningPolicy::isRequestId(requestId, strlen(requestId)))
+            return;
+        (void)replyRefusal(stream, nivaloCliReplySchema(schema), requestId, source.changesRefused);
+        frame.discard(source.buffer);
+    }
+
+    // What leadingMembers() found so far.
+    enum Leading_
+    {
+        LEADING_INCOMPLETE,
+        LEADING_FOUND,
+        // The text doesn't start that way, whatever follows.
+        LEADING_NONE
+    };
+    // A frame whose first two members are "schema" and "requestId" (either order), each a plain
+    // string of 1 to capacity - 1 characters without escapes: '{', the members and JSON whitespace
+    // between the tokens. Only a boundary for a refusal: dispatch()'s parse still decides whether a
+    // whole frame is a request.
+    static Leading_ leadingMembers(const char *text, size_t length, char (&schema)[40], char (&requestId)[33])
+    {
+        size_t at = 0U;
+        bool haveSchema = false;
+        Leading_ step = expect(text, length, at, '{');
+        for (int member = 0; step == LEADING_FOUND && member < 2; ++member)
         {
-            if (memcmp(text + at, key, keyLength) != 0) continue;
-            const char *start = text + at + keyLength;
-            const char *end = static_cast<const char *>(memchr(start, '"', length - at - keyLength));
-            if (end == NULL) return false;
-            const size_t size = (size_t)(end - start);
-            if (size == 0U || size >= capacity || memchr(start, '\\', size) != NULL) return false;
-            memcpy(value, start, size);
-            value[size] = '\0';
-            return true;
+            if (member == 1) step = expect(text, length, at, ',');
+            if (step == LEADING_FOUND) step = expect(text, length, at, '"');
+            char key[12] = {0};
+            if (step == LEADING_FOUND) step = plainString(text, length, at, key, sizeof(key));
+            if (step != LEADING_FOUND) break;
+            const bool isSchema = strcmp(key, "schema") == 0;
+            // Each once: the second member is the one the first wasn't.
+            if ((!isSchema && strcmp(key, "requestId") != 0) || (member == 1 && isSchema == haveSchema))
+                return LEADING_NONE;
+            haveSchema = haveSchema || isSchema;
+            step = expect(text, length, at, ':');
+            if (step == LEADING_FOUND) step = expect(text, length, at, '"');
+            if (step == LEADING_FOUND)
+                step = isSchema ? plainString(text, length, at, schema, sizeof(schema))
+                                : plainString(text, length, at, requestId, sizeof(requestId));
+        }
+        return step;
+    }
+    // After JSON whitespace, expected (stepped past).
+    static Leading_ expect(const char *text, size_t length, size_t &at, char expected)
+    {
+        while (at < length && (text[at] == ' ' || text[at] == '\t' || text[at] == '\n' || text[at] == '\r')) ++at;
+        if (at == length) return LEADING_INCOMPLETE;
+        if (text[at] != expected) return LEADING_NONE;
+        ++at;
+        return LEADING_FOUND;
+    }
+    // A string's characters from at, after its opening quote, up to and past its closing one: copied
+    // to value once they are known to fit.
+    static Leading_ plainString(const char *text, size_t length, size_t &at, char *value, size_t capacity)
+    {
+        const size_t start = at;
+        for (; at < length && text[at] != '"'; ++at)
+            if (text[at] == '\\' || at - start + 1U >= capacity) return LEADING_NONE;
+        if (at == length) return LEADING_INCOMPLETE;
+        const size_t size = at - start;
+        if (size == 0U) return LEADING_NONE;
+        memcpy(value, text + start, size);
+        value[size] = '\0';
+        ++at;
+        return LEADING_FOUND;
+    }
+    // The object's "schema" and "requestId" members, each a plain string (plainString()), anywhere among
+    // its members in text (a frame's first bytes): the first of each, the values of other members
+    // (objects, arrays, strings with escapes) skipped whole. False when text isn't the start of an
+    // object, or ends before both are in.
+    static bool topLevelMembers(const char *text, size_t length, char (&schema)[40], char (&requestId)[33])
+    {
+        size_t at = 0U;
+        bool haveSchema = false;
+        bool haveRequestId = false;
+        if (expect(text, length, at, '{') != LEADING_FOUND) return false;
+        for (bool first = true; !(haveSchema && haveRequestId); first = false)
+        {
+            if (!first && expect(text, length, at, ',') != LEADING_FOUND) return false;
+            if (expect(text, length, at, '"') != LEADING_FOUND) return false;
+            const size_t key = at;
+            if (!skipString(text, length, at)) return false;
+            const size_t keyLength = at - key - 1U;
+            if (expect(text, length, at, ':') != LEADING_FOUND) return false;
+            const bool isSchema = !haveSchema && keyLength == 6U && memcmp(text + key, "schema", 6U) == 0;
+            const bool isRequestId = !haveRequestId && keyLength == 9U && memcmp(text + key, "requestId", 9U) == 0;
+            if (isSchema || isRequestId)
+            {
+                if (expect(text, length, at, '"') != LEADING_FOUND) return false;
+                const Leading_ value = isSchema ? plainString(text, length, at, schema, sizeof(schema))
+                                                : plainString(text, length, at, requestId, sizeof(requestId));
+                if (value != LEADING_FOUND) return false;
+                haveSchema = haveSchema || isSchema;
+                haveRequestId = haveRequestId || isRequestId;
+            }
+            else if (!skipValue(text, length, at))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+    // Past a string whose opening quote is before at, escapes included: false when text ends first.
+    static bool skipString(const char *text, size_t length, size_t &at)
+    {
+        for (; at < length; ++at)
+        {
+            if (text[at] == '\\')
+                ++at;
+            else if (text[at] == '"')
+            {
+                ++at;
+                return true;
+            }
+        }
+        return false;
+    }
+    // Past one value after JSON whitespace (a string, an object or array with what it nests, or a
+    // literal or number up to the next delimiter): false when text ends first.
+    static bool skipValue(const char *text, size_t length, size_t &at)
+    {
+        while (at < length && (text[at] == ' ' || text[at] == '\t' || text[at] == '\n' || text[at] == '\r')) ++at;
+        if (at == length) return false;
+        if (text[at] == '"')
+        {
+            ++at;
+            return skipString(text, length, at);
+        }
+        if (text[at] != '{' && text[at] != '[')
+        {
+            while (at < length && text[at] != ',' && text[at] != '}' && text[at] != ']' && text[at] != ' ' &&
+                   text[at] != '\t' && text[at] != '\n' && text[at] != '\r')
+                ++at;
+            return at < length;
+        }
+        size_t depth = 0U;
+        for (; at < length; ++at)
+        {
+            if (text[at] == '"')
+            {
+                ++at;
+                if (!skipString(text, length, at)) return false;
+                --at;
+            }
+            else if (text[at] == '{' || text[at] == '[')
+            {
+                ++depth;
+            }
+            else if ((text[at] == '}' || text[at] == ']') && --depth == 0U)
+            {
+                ++at;
+                return true;
+            }
         }
         return false;
     }
@@ -519,6 +764,8 @@ private:
     NivaloCliFrame _frames[Capacity];
     size_t _count = 0U;
     size_t _next = 0U;
+    // start() ran.
+    bool _started = false;
     bool _held = false;
     bool _closed = false;
     size_t _holder = NoStream;
@@ -528,29 +775,4 @@ private:
     // 32 hex digits (isRequestId()) and a NUL.
     char _heldRequestId[33] = {0};
 };
-
-// Frame buffers for the stock streams (NivaloProvisioning::begin()): streams[0] the chip's USB and
-// streams[1] UART0 when there are two, else streams[0] alone. UART0's buffer is allocated first, so
-// setup over UART0 never depends on the USB port's: when the USB port's can't be had it is left out,
-// and UART0 moves to streams[0] with its buffer. buffers keeps each stream's buffer for it (a NULL
-// one is allocated); allocate() returns a buffer or NULL. Returns how many streams have a buffer, in
-// order; 0 when UART0 (or the only stream) has none.
-template <typename Port, typename Allocate>
-size_t nivaloCliStockBuffers(Port *(&streams)[2], char *(&buffers)[2], size_t count, Allocate allocate)
-{
-    if (count > 2U) return 0U;
-    for (size_t index = count; index-- > 0U;)
-        if (buffers[index] == NULL) buffers[index] = allocate();
-    if (count == 0U) return 0U;
-    if (buffers[count - 1U] == NULL) return 0U;
-    if (count == 2U && buffers[0] == NULL)
-    {
-        streams[0] = streams[1];
-        streams[1] = NULL;
-        buffers[0] = buffers[1];
-        buffers[1] = NULL;
-        return 1U;
-    }
-    return count;
-}
 #endif

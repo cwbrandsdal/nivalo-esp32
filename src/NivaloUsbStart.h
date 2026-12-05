@@ -5,8 +5,8 @@
 // The core started no CDC and no USB before setup() (CDC, MSC and DFU on boot off: NivaloSerialFlags.h),
 // so nothing is enumerated and no host can send until this runs, in this order (Arduino-ESP32 2.0.17):
 // 1. the CDC is made: USBCDC's constructor registers the CDC interface, which can be added only
-//    before USB starts. It is made once per boot: the core keeps pointing at it (and has its unplug
-//    callback) even when USB then fails to start, so a later attempt uses the same object;
+//    before USB starts. It is never freed: the core keeps pointing at it (and has its unplug
+//    callback) even when USB then fails to start;
 // 2. its receive queue is made for a whole request, before its begin() (which keeps a queue set
 //    before it, and otherwise makes the core's 256-byte one) and before USB starts: no byte can
 //    arrive meanwhile, and no queue is ever replaced while the USB task may be sending into it;
@@ -17,7 +17,9 @@
 //    enumerates and the resets into download mode never run, so the task is looked for after it.
 // When USB runs already (the sketch called begin() on the core's USB or another ESPUSB, whichever
 // started TinyUSB), none of this runs: an interface can't be added to a running USB, and the port is
-// the sketch's. Without Arduino, so the host tests run it.
+// the sketch's. It runs once per boot (nivaloBeginStockSerial()): the core's descriptor builder keeps
+// the length a failed start added, so a failed start waits for the next boot. Without Arduino, so the
+// host tests run it.
 //
 // Usb: typedef Cdc; bool started() (the core's USB object started); bool controllerRunning() (TinyUSB
 // runs, whoever started it); Cdc *makeCdc() (NULL without memory); bool begin(); bool taskRunning()
@@ -45,13 +47,12 @@ enum NivaloUsbStart
     NIVALO_USB_START_FAILED
 };
 
-// cdc: the CDC an earlier attempt made this boot, or NULL; it is kept for the next attempt whatever
-// this one returns (NULL only when none could be made).
+// cdc: set to the CDC it made, kept whatever this returns (NULL only when none could be made).
 template <typename Usb>
 NivaloUsbStart nivaloStartUsbCdc(Usb &usb, typename Usb::Cdc *&cdc, size_t receiveBytes)
 {
     if (usb.started() || usb.controllerRunning()) return NIVALO_USB_START_SKETCH_OWNED;
-    if (cdc == NULL) cdc = usb.makeCdc();
+    cdc = usb.makeCdc();
     if (cdc == NULL) return NIVALO_USB_START_FAILED;
     const bool sized = cdc->setRxBufferSize(receiveBytes) == receiveBytes;
     cdc->begin();
@@ -86,11 +87,14 @@ inline NivaloUsbSetup nivaloUsbSetupFor(NivaloUsbStart start)
 
 // The S2's USB when the core started it before setup() (CDC on boot: Serial is its CDC). Its queue is
 // the core's 256 bytes, which the SDK leaves alone (a host may be sending into it), so it takes no
-// changes; and the core ignores whether it created its USB task, without which nothing enumerates.
-// Usb: bool taskRunning().
+// changes; and the core ignores whether it created its USB task, without which nothing enumerates,
+// and whether it got that queue (memory ran short), without which nothing is received. Asked after
+// the SDK's own Serial.begin(), which makes the queue when the core's couldn't.
+// Usb: bool taskRunning(); bool coreCdcQueued() (the CDC has a receive queue).
 template <typename Usb>
 NivaloUsbStart nivaloCoreStartedUsb(Usb &usb)
 {
-    return usb.taskRunning() ? NIVALO_USB_START_SMALL_QUEUE : NIVALO_USB_START_NO_TASK;
+    if (!usb.taskRunning()) return NIVALO_USB_START_NO_TASK;
+    return usb.coreCdcQueued() ? NIVALO_USB_START_SMALL_QUEUE : NIVALO_USB_START_NO_QUEUE;
 }
 #endif

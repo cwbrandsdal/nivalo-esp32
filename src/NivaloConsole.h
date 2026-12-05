@@ -11,7 +11,7 @@
 //   availableForWrite() can take all of it; until then it waits in the queue. So nothing waits
 //   for the port or a USB host, and no line is ever half written. Where the SDK serves the chip's
 //   USB and UART0 (USB CDC on boot, or the S2 with NIVALO_SDK_USB_CDC), UART0 gets the same lines
-//   through a queue of its own while the SDK owns it (nivaloConsoleMirrorUart0(),
+//   through a queue of its own while the SDK serves setup there (nivaloConsoleSetupOnUart0(),
 //   NivaloSerialPorts.h). A full queue drops its oldest
 //   line; once the queue drains the number dropped is printed, with the banner and the current
 //   phases again;
@@ -36,8 +36,10 @@ struct NivaloLogConfig
 {
     // NIVALO_LOG_OFF silences the library; a lower level keeps only the more severe lines.
     NivaloLogLevel level = NIVALO_LOG_INFO;
-    // Where lines are written; NULL is Serial, which is never waited on. Another Print is written
-    // whole lines at a time from service(), like a sink. Unused when sink is set.
+    // Where lines are written; NULL is Serial, which is never waited on. The SDK's own ports (Serial,
+    // and UART0 where the chip's USB is beside it) are written like it, a whole line once they take
+    // all of it, also from pump(). Another Print is written whole lines at a time from service(),
+    // like a sink. Unused when sink is set.
     Print *output = NULL;
     // Routes every line to the application instead of a stream.
     NivaloLogSink sink = NULL;
@@ -92,9 +94,12 @@ private:
 // A provisioning CLI request started on port: nothing more of the console's is written there
 // until reboot (NivaloLineQueue::cliStarted()), from any queue.
 void nivaloConsoleCliStarted(Print *port);
-// Where UART0 is served besides the chip's USB: whether lines for the USB port also go to UART0,
-// which only the stream's owner decides (NivaloProvisioning serves UART0 by default). Off until it
-// is set.
-void nivaloConsoleMirrorUart0(bool mirror);
+// Whether the SDK serves setup on UART0 (NivaloProvisioning with its stock streams), which only the
+// stream's owner decides. Off until it is set. Where UART0 is there beside the chip's USB
+// (nivaloConsoleUart0()), the lines for the default output go to UART0 as well only while it does, so a
+// sketch that keeps UART0 for another device gets no console line there. With CDC on boot on the S2 that
+// holds also when setup isn't served on the USB (no receive queue, no USB task): the default output, and
+// Serial named as the output, stay the USB, written through the SDK's writer (nivaloConsolePrimary()).
+void nivaloConsoleSetupOnUart0(bool served);
 
 #endif

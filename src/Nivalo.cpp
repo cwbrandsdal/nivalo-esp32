@@ -247,13 +247,10 @@ void Service::run()
     // Nivalo.offerWifiScan(): off for a sketch that scans Wi-Fi itself.
     config.offerWifiScan = wifiScanOffered;
     _provisioning.setIdentityGate(&Service::identityMayChange, this);
-    // A refusal (credentials need encrypted NVS, an unreadable record) is on the console. The loop
-    // still answers the CLI over USB, so the board can be identified.
+    // A refusal (credentials need encrypted NVS, an unreadable record) is on the console, and so is
+    // what isn't as it should be of the serial ports it serves. The loop still answers the CLI over
+    // USB, so the board can be identified.
     (void)_provisioning.begin(config);
-    // After provisioning.begin(), which decides whether the console writes to UART0 as well and which
-    // ports it serves (nivaloStockSerialProblem() then says it of those).
-    const char *serialProblem = nivaloStockSerialProblem();
-    if (serialProblem != NULL) _log.line(NIVALO_LOG_WARNING, "serial: %s", serialProblem);
 #if CONFIG_IDF_TARGET_ESP32S2
     // An ESP32-S2 has too little internal RAM for TLS once Wi-Fi runs (28 KB free, largest block
     // 14 KB, where Arduino-ESP32 2.0.17's mbedTLS takes two 16 KiB record buffers; #112). Its PSRAM

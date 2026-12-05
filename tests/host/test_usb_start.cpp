@@ -5,7 +5,7 @@
 // packets, each byte sent into the receive queue with a ten-tick wait, the rest of the packet dropped
 // when the wait runs out. The same burst into the core's default 256-byte queue loses bytes, and that
 // start is reported as such (the SDK then takes no changes there). USB started by the sketch, through
-// the core's object or another one, is left alone, and a failed start keeps its one CDC for the next.
+// the core's object or another one, is left alone, and a failed start keeps its CDC.
 
 #include "NivaloCliSession.h"
 #include "NivaloUsbStart.h"
@@ -133,6 +133,9 @@ struct FakeUsb
         return true;
     }
     bool taskRunning() { return running && taskCreated; }
+    // The core's CDC (Serial with CDC on boot), when the core started USB.
+    FakeCdc *coreCdc = NULL;
+    bool coreCdcQueued() { return coreCdc != NULL && coreCdc->available() >= 0; }
 };
 
 // The setup stream on the CDC, as the SDK's TinyUSB stream reads it. Writes go to wire.
@@ -306,29 +309,37 @@ void missingUsbTaskIsReported()
     }
 }
 
-// The core started USB before setup() (CDC on boot) and its CDC has a working 256-byte receive
-// queue: with the core's USB task the port is served read-only; without it nothing enumerates, so it
-// isn't served at all and info says USB setup is unavailable. Nothing of the core's USB is touched.
-void coreStartedUsbNeedsItsTask()
+// The core started USB before setup() (CDC on boot): with the core's USB task and its 256-byte
+// receive queue the port is served read-only; without the task nothing enumerates, and without the
+// queue nothing is received, so it isn't served at all and info says USB setup is unavailable.
+// Nothing of the core's USB is touched.
+void coreStartedUsbNeedsItsTaskAndQueue()
 {
     for (int task = 0; task < 2; ++task)
-    {
-        FakeUsb usb;
-        usb.running = true;
-        usb.taskCreated = task == 1;
-        std::vector<std::string> coreCalls;
-        FakeCdc core(coreCalls, usb.running);
-        core.begin();
-        require(core.available() == 0 && core.capacity == 256U, "test setup: the core's CDC has no working queue");
-        const NivaloUsbSetup setup = nivaloUsbSetupFor(nivaloCoreStartedUsb(usb));
-        if (task == 1)
-            require(setup.served && !setup.takesChanges && std::strcmp(setup.status, "read-only") == 0,
-                    "the core's USB with its task isn't served read-only");
-        else
-            require(!setup.served && !setup.takesChanges && std::strcmp(setup.status, "unavailable") == 0,
-                    "the core's USB without its task was served, or not reported unavailable");
-        require(usb.made == 0U && usb.calls.empty(), "the core's running USB was touched");
-    }
+        for (int queue = 0; queue < 2; ++queue)
+        {
+            FakeUsb usb;
+            usb.running = true;
+            usb.taskCreated = task == 1;
+            std::vector<std::string> coreCalls;
+            FakeCdc core(coreCalls, usb.running);
+            core.defaultAllocationFails = queue == 0;
+            core.begin();
+            usb.coreCdc = &core;
+            require((core.available() == 0) == (queue == 1), "test setup: the core's CDC queue");
+            const NivaloUsbStart start = nivaloCoreStartedUsb(usb);
+            const NivaloUsbSetup setup = nivaloUsbSetupFor(start);
+            const std::string context = " (task " + std::to_string(task) + ", queue " + std::to_string(queue) + ")";
+            if (task == 1 && queue == 1)
+                require(start == NIVALO_USB_START_SMALL_QUEUE && setup.served && !setup.takesChanges &&
+                            std::strcmp(setup.status, "read-only") == 0,
+                        "the core's USB with its task and queue isn't served read-only" + context);
+            else
+                require(start == (task == 0 ? NIVALO_USB_START_NO_TASK : NIVALO_USB_START_NO_QUEUE) && !setup.served &&
+                            !setup.takesChanges && std::strcmp(setup.status, "unavailable") == 0,
+                        "the core's USB without its task or queue was served, or not reported unavailable" + context);
+            require(usb.made == 0U && usb.calls.empty(), "the core's running USB was touched");
+        }
     // The SDK's own start maps the same way: only a sized queue takes changes, and no task means none.
     const NivaloUsbSetup sized = nivaloUsbSetupFor(NIVALO_USB_START_SIZED);
     require(sized.served && sized.takesChanges && sized.status == NULL && !nivaloUsbSetupFor(NIVALO_USB_START_NO_TASK).served,
@@ -351,6 +362,8 @@ void usbStartedBySketchIsLeftAlone()
     }
 }
 
+// A failed USB.begin() keeps the CDC the core points at; nivaloBeginStockSerial() makes no second
+// attempt this boot (test_serial_ports.cpp).
 void failedStartKeepsItsCdc()
 {
     FakeUsb usb;
@@ -358,11 +371,7 @@ void failedStartKeepsItsCdc()
     FakeCdc *cdc = NULL;
     require(nivaloStartUsbCdc(usb, cdc, NivaloCliProvisioningPolicy::ReceiveBufferBytes) == NIVALO_USB_START_FAILED,
             "a failed USB.begin() wasn't reported");
-    FakeCdc *const first = cdc;
-    require(first != NULL, "the CDC the core points at was dropped after a failed start");
-    require(nivaloStartUsbCdc(usb, cdc, NivaloCliProvisioningPolicy::ReceiveBufferBytes) == NIVALO_USB_START_SIZED,
-            "the next attempt didn't start");
-    require(cdc == first && usb.made == 1U, "the next attempt made another CDC");
+    require(cdc != NULL && usb.made == 1U, "the CDC the core points at was dropped after a failed start");
 }
 } // namespace
 
@@ -371,7 +380,7 @@ int main()
     burstAfterEnumerationIsReceivedWhole();
     noQueueIsReportedAsNone();
     missingUsbTaskIsReported();
-    coreStartedUsbNeedsItsTask();
+    coreStartedUsbNeedsItsTaskAndQueue();
     usbStartedBySketchIsLeftAlone();
     failedStartKeepsItsCdc();
     std::cout << "usb start: the S2's CDC is sized before USB enumerates, and a whole request sent at once arrives\n";

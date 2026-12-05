@@ -42,6 +42,9 @@ static const char NivaloCliPortReadOnly[] = "read-only";
 // Another change holds the board (a claim, a provision, the setup page's Wi-Fi change), or it is about
 // to restart: a mutation, or a Wi-Fi scan, is refused with this reason.
 static const char NivaloCliReasonBusy[] = "busy";
+// A request longer than the frame limit (NivaloCliProvisioningPolicy::MaximumLineLength), refused on its
+// first byte past it (NivaloCliSession.h).
+static const char NivaloCliReasonTooLarge[] = "too-large";
 
 // Why a claim was refused or didn't finish (#113): the claim reply's reason, and info's state part's
 // claimFailure until the next claim starts. One word a client maps to its own message; the board's

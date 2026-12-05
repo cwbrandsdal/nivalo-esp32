@@ -259,6 +259,33 @@ NivaloProvisioning::~NivaloProvisioning()
     for (size_t index = 0U; index < sizeof(_cliLines) / sizeof(_cliLines[0]); ++index) delete[] _cliLines[index];
 }
 
+namespace
+{
+// The SDK's stock streams, as NivaloCliSession::start() asks about them (NivaloSerialPorts.h).
+struct StockCliPorts
+{
+    typedef void (*DeadlineHint)(Stream *stream, uint32_t deadlineMs);
+    // Written as the SDK writes its own (queued, bounded in time; on TinyUSB also with DTR low), also
+    // when the caller names it; a stream of the sketch's as before.
+    bool stock(Stream *stream) const { return nivaloStockStreamFor(stream) != NULL; }
+    // A stock port whose receive queue can't hold a whole request answers reads only.
+    const char *changesRefused(Stream *stream) const
+    {
+        return nivaloStockStreamTakesChanges(stream) ? NULL : NivaloCliReasonReadOnlyPort;
+    }
+    DeadlineHint deadlineHint() const { return nivaloSerialWriteDeadline; }
+};
+
+// What isn't as it should be of the stock ports, when this provisioning serves them (owned), on its own
+// console: once begin() has told the console where setup is served (UART0 when that is the only port).
+// A sketch that serves them otherwise says it itself (nivaloStockSerialProblem()).
+void reportStockSerialProblem(NivaloConsole &log, bool owned)
+{
+    const char *problem = owned ? nivaloStockSerialProblem() : NULL;
+    if (problem != NULL) log.line(NIVALO_LOG_WARNING, "serial: %s", problem);
+}
+} // namespace
+
 // The CLI session's requests, handed to the provisioning that owns it (NivaloCliSession.h).
 struct NivaloProvisioningCli
 {
@@ -338,35 +365,21 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
         _cliOwnsStockStreams = true;
     }
     // UART0's frame buffer first: when there is none left for the USB port's, setup goes on over
-    // UART0 alone (nivaloCliStockBuffers()).
-    const size_t wanted = streamCount;
-    streamCount = nivaloCliStockBuffers(streams, _cliLines, streamCount, []() -> char * {
-        return new (std::nothrow) char[NivaloCliProvisioningPolicy::MaximumLineLength + 1U];
-    });
-    // Said where the ports' problems are (nivaloStockSerialProblem(), info's usb), for the warning the
-    // caller writes once this returns, the console then writing to UART0 as well.
-    if (_cliOwnsStockStreams && wanted == 2U && streamCount == 1U) nivaloStockSerialUsbLeftOut();
-    if (wanted > 0U && streamCount == 0U)
+    // UART0 alone (NivaloCliSession::start()).
+    const NivaloCliStart cliStart = _cli.start(
+        streams, _cliLines, streamCount,
+        []() -> char * { return new (std::nothrow) char[NivaloCliProvisioningPolicy::MaximumLineLength + 1U]; },
+        StockCliPorts());
+    // Said where the ports' problems are (nivaloStockSerialProblem(), info's usb).
+    if (_cliOwnsStockStreams && cliStart == NIVALO_CLI_START_USB_LEFT_OUT) nivaloStockSerialUsbLeftOut();
+    // The console writes to UART0 (as well) only while the SDK serves setup there.
+    nivaloConsoleSetupOnUart0(_cliOwnsStockStreams && _cli.count() > 0U);
+    if (cliStart == NIVALO_CLI_START_NO_STREAM)
     {
-        _cli.reset();
+        reportStockSerialProblem(_log, _cliOwnsStockStreams);
         setError("CLI serial buffer allocation failed; restart the board");
         return false;
     }
-    for (size_t index = 0U; index < streamCount; ++index)
-    {
-        const bool stock = nivaloStockStreamFor(streams[index]) != NULL;
-        if (!_cli.add(streams[index], _cliLines[index], stock, stock ? nivaloSerialWriteDeadline : NULL))
-        {
-            _cli.reset();
-            setError("CLI serial buffer allocation failed; restart the board");
-            return false;
-        }
-        // A stock port whose receive queue can't hold a whole request answers identify and info only.
-        if (stock && !nivaloStockStreamTakesChanges(streams[index]))
-            (void)_cli.refuseChanges(index, NivaloCliReasonReadOnlyPort);
-    }
-    // The console mirrors its lines to UART0 only while the SDK serves it.
-    nivaloConsoleMirrorUart0(_cliOwnsStockStreams && nivaloSerialUart0() != NULL && streamCount > 0U);
     bool storeAvailable = _store.begin(_config.allowPlaintextNvs);
     // The board's transmit power step (NivaloWifiPower.h), before any join.
     nivaloWifiPowerLoad();
@@ -381,6 +394,7 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
                      : _config.allowPlaintextNvs           ? "in plain NVS (readable with physical access)"
                                                            : "not stored: NVS is not encrypted";
     _log.banner(banner);
+    reportStockSerialProblem(_log, _cliOwnsStockStreams);
     if (!NivaloSessionEnvironment::developerFixtureAllowed(buildEnvironment(), _config.localDeveloperFixture != NULL))
     {
         setError("A local developer fixture is a developer-build feature; this staging or production build refuses it");
@@ -518,7 +532,7 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
         break;
     }
     // Storage decided what this board is: info.state can say it.
-    _stateKnown = true;
+    _claimState.storageRead();
     return true;
 }
 NivaloProvisioningBoot::Start NivaloProvisioning::admitStoredSession(NivaloProvisioningBoot::Start start)
@@ -1120,8 +1134,7 @@ void NivaloProvisioning::loop()
                 _log.line(NIVALO_LOG_INFO, "claim: claimed as device %s", _credentials.deviceId.c_str());
                 keepWifiPower();
                 // A verified commit and cleanup: info.state knows the board's state again.
-                _claimStateUncertain = false;
-                _stateKnown = true;
+                _claimState.confirmed();
                 reportReady();
                 finishCliMutation(true);
             }
@@ -1887,17 +1900,13 @@ void NivaloProvisioning::sendCliInfo(size_t stream, const char *requestId, JsonO
             nivaloWipe(code, sizeof(code));
         }
         // What storage and the running provisioning confirm: unknown while a storage fault holds the board,
-        // before storage was read, or after a pending claim may have been written in part.
+        // before storage was read, or after a pending claim may have been written in part (NivaloClaimState.h).
         const bool claiming = cliClaimPending() || _state == NIVALO_PROVISIONING_CLAIMING ||
                               (_pendingClaimCode.length() > 0U && (_state == NIVALO_PROVISIONING_CONNECTING_WIFI ||
                                                                    _state == NIVALO_PROVISIONING_SYNCING_TIME));
-        info.claim = !_stateKnown || _claimGuard.engaged() || _claimStateUncertain ? "unknown"
-                     : _credentials.valid()                                         ? "claimed"
-                     : claiming                                                     ? "claiming"
-                                                                                    : "none";
+        info.claim = _claimState.claim(_claimGuard.engaged(), _credentials.valid(), claiming);
         // claim: why the last claim since boot failed, while none is held or running.
-        if (_stateKnown && !_claimGuard.engaged() && !_claimStateUncertain && !_credentials.valid() && !claiming)
-            info.claimFailure = _claimFailure;
+        info.claimFailure = _claimState.failure(_claimGuard.engaged(), _credentials.valid(), claiming, _claimFailure);
         if (_cli.changesRefused(stream) != NULL) info.port = NivaloCliPortReadOnly;
         info.usb = nivaloUsbSetupStatus();
         nivaloCliInfoMembers(response.as<JsonObject>(), part, info);
@@ -1991,7 +2000,7 @@ void NivaloProvisioning::forgetUnsavedClaim(bool storeMayDiffer)
     _pendingClaimCode = "";
     _pending = NivaloRuntimeCredentials();
     _claimAttempt = NivaloPendingClaimAttempt();
-    if (storeMayDiffer) _claimStateUncertain = true;
+    if (storeMayDiffer) _claimState.saveFailed();
 }
 
 // Before a restart: queued replies leave within their deadline, then what the stock streams hold gets
@@ -2171,8 +2180,7 @@ bool NivaloProvisioning::factoryReset()
     }
     _log.line(NIVALO_LOG_INFO, "setup: credentials erased");
     // A verified erase: info.state knows the board's state again.
-    _claimStateUncertain = false;
-    _stateKnown = true;
+    _claimState.confirmed();
     // A session begin() set aside is gone with them, so USB identification no longer reports it.
     _storedSession = NivaloSessionEnvironment::USE;
     _claimGuard.erased(true);

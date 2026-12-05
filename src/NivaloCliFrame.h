@@ -8,7 +8,10 @@ enum NivaloCliFrameResult
 {
     NIVALO_CLI_FRAME_NONE,
     NIVALO_CLI_FRAME_READY,
-    NIVALO_CLI_FRAME_DROPPED
+    NIVALO_CLI_FRAME_DROPPED,
+    // The first byte past the maximum length (once per frame): the buffer holds the frame's first
+    // maximumLength bytes, and the rest of it is discarded up to its line end or its deadline.
+    NIVALO_CLI_FRAME_OVERFLOWED
 };
 
 class NivaloCliFrame
@@ -18,10 +21,11 @@ public:
     NivaloCliFrameResult push(char character, uint32_t now, char *buffer);
     NivaloCliFrameResult expire(uint32_t now, char *buffer);
     void reset(char *buffer);
+    // The rest of this frame is discarded up to its line end (DROPPED) or its deadline; what the
+    // buffer holds of it is wiped now.
+    void discard(char *buffer);
     size_t length() const { return _length; }
-    // The frame being dropped was longer than the maximum: the buffer holds its first maximumLength
-    // bytes. Until reset().
-    bool overflowed() const { return _overflowed; }
+    bool discarding() const { return _discarding; }
 
 private:
     size_t _maximumLength;
@@ -31,7 +35,6 @@ private:
     bool _active = false;
     bool _discarding = false;
     bool _sawCarriageReturn = false;
-    bool _overflowed = false;
 };
 
 #endif

@@ -25,7 +25,8 @@
 // - The S2's USB with a queue smaller than a whole request (the core's 256 bytes: with CDC on boot,
 //   or when memory for the larger one ran short) takes no setup changes: it answers identify and
 //   info, and refuses claim, provision and setup code with a reason (nivaloStockStreamTakesChanges()).
-//   Without any queue it isn't served; USB still runs, for the core's resets into download mode.
+//   Without any queue, or without the core's USB task, it isn't served (with CDC on boot either, then
+//   UART0 alone is); USB still runs, for the core's resets into download mode.
 // - TinyUSB CDC writes nothing while the host holds DTR low (USBCDC::write() and availableForWrite()
 //   return 0), and the CLI and the console's installer keep DTR low: on boards with an auto-reset
 //   circuit, and on the chip's own USB, DTR and RTS reset the chip or select download mode. So the
@@ -41,8 +42,18 @@
 static const unsigned long NivaloSerialBaud = 115200UL;
 
 // The stream the SDK reads and writes first: the chip's USB when it serves it (Serial with CDC on
-// boot, or on TinyUSB the SDK's writer for it), else Serial.
+// boot, or on TinyUSB the SDK's writer for it), else Serial (Serial0, UART0, with CDC on boot).
 Stream *nivaloSerialPrimary();
+// Where the console writes the lines meant for the primary port: nivaloSerialPrimary(), but with CDC
+// on boot on the S2 always the SDK's writer for the chip's USB, also while setup isn't served there (no
+// receive queue, no USB task): it writes DTR or not, drops what it is given while no host has the port
+// configured, and never waits, so a terminal opened later still gets the lines after it.
+Stream *nivaloConsolePrimary();
+// UART0 on a build that has the chip's USB beside it, all boot (also before the USB is started, and
+// while it isn't served); NULL on a build without it. The console writes every line for UART0 through
+// one queue of its own: the default output's while the SDK serves setup there
+// (nivaloConsoleSetupOnUart0()) or UART0 is the primary port, and the sketch's when it names UART0.
+Stream *nivaloConsoleUart0();
 // The port behind nivaloSerialPrimary(), written directly, never queued: for a last line written
 // from another task before a restart.
 Print *nivaloSerialPrimaryPort();
@@ -56,10 +67,14 @@ Stream *nivaloStockStreamFor(Stream *stream);
 // Starts every stock stream, each with a receive buffer for a whole request; never waits for a USB
 // host. The starter API calls it; a sketch that uses NivaloProvisioning directly calls it instead of
 // Serial.begin(). With NIVALO_SDK_USB_CDC it starts the S2's USB too, unless the sketch started USB
-// first. False when a port isn't served as it should be; nivaloStockSerialProblem() says why.
+// first. Once per boot: a later call touches no port and returns what the first found (a failed USB
+// start waits for the next boot). False when a port isn't served as it should be;
+// nivaloStockSerialProblem() says why.
 bool nivaloBeginStockSerial();
 // Why the ports aren't served as they should be, as one console line (the USB port's reason first):
-// since the last nivaloBeginStockSerial(), and nivaloStockSerialUsbLeftOut(). NULL when they are.
+// since nivaloBeginStockSerial(), and nivaloStockSerialUsbLeftOut(). NULL when they are.
+// NivaloProvisioning::begin() writes it to its console when it serves the stock streams; a sketch
+// that serves them otherwise says it itself.
 const char *nivaloStockSerialProblem();
 // NivaloProvisioning had no frame buffer for the chip's USB beside UART0, so setup is served on UART0
 // alone: nivaloStockSerialProblem() and nivaloUsbSetupStatus() say so from now on.
