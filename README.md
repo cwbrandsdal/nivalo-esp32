@@ -1461,10 +1461,12 @@ The requests:
   something else after its object, runs nothing: it is answered
   `{"ok":false,"reason":"invalid"}` with the first object's schema and request
   ID (when its schema is known and its ID valid), the request the board would
-  have run. The request after it gets no answer, so its client sees a timeout;
-  sent again on its own line, it runs. Whether a client sends it again is the
-  client's choice. The console's frame reset (`\0\n` at the start of every
-  link) discards a partial line before it can join anything;
+  have run. The request after it gets no answer: a client waiting for its ID
+  times out, and sent again on its own line, it runs; whether to send it
+  again is the client's choice. A line the framer drops anyway (a `\r` that
+  isn't right before the line end, as when a `\r\n` sender's `\n` is lost)
+  gets no answer at all. The console's frame reset (`\0\n` at the start of
+  every link) discards a partial line before it can join anything;
 - each response is a frame: `\n`, its JSON,
   `*` and a check, and `\n`, so the line reads `{"schema":...}*xxxx`. The
   check is the JSON's CRC-16/CCITT-FALSE (polynomial `0x1021`, initial value
