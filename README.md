@@ -2144,12 +2144,7 @@ URL is not covered by the signature. Otherwise the job is refused before any
 download (`ota_rejected`, and the console names the environment's host).
 
 The image then streams over certificate-validating HTTPS without redirects
-straight into the inactive slot, and only while the bootloader starts the
-running image first, so nothing written there starts at a reset before it's
-selected. After a fallback boot (a selected image or an earlier slot that
-didn't load) ESP-IDF 4.4 leaves otadata as it was, so the device first selects
-the running image again; when otadata can't be read or set, the job is refused
-before any download. Exactly `sizeBytes` bytes (an exact
+straight into the inactive slot; exactly `sizeBytes` bytes (an exact
 Content-Length is required), the SHA-256 and the embedded product ID and
 security version must match, and `esp_ota_end()` validates it. An image whose
 header names another chip is refused after its first 16 bytes. On a measured
@@ -2160,8 +2155,11 @@ selected, when it names another chip target, when the board's flash is octal
 (the recipes drive flash in DIO; on an ESP32-S2 or S3 the eFuse flash type says
 octal, or the running image was built for octal flash), or outside a measured
 `min4m-v1` layout (`docs/board-packs.md`). These checks are the installed
-firmware's: a board on an SDK from before one of them doesn't make it. The
-image must
+firmware's: a board on an SDK from before one of them doesn't make it. A
+download that ends refused has its slot's first sector (the image header)
+erased, so no bootloader fallback can start it: after a selected image stops
+loading, ESP-IDF 4.4 leaves otadata selecting it, and the slots it tries before
+the running image depend on the partition table. The image must
 contain the descriptor magic exactly once at any byte offset, overlapping
 occurrences included. The download starts only while the clock is valid and the
 deadline allows it, and stops as soon as a fresh reading shows the job can no

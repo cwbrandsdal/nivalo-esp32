@@ -13,6 +13,8 @@
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <esp_ota_ops.h>
+#include <esp_partition.h>
+#include <esp_spi_flash.h>
 #include <esp_task_wdt.h>
 #include <mbedtls/sha256.h>
 #include <new>
@@ -164,29 +166,6 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         _log.line(NIVALO_LOG_WARNING, "OTA: the update slot is not the other slot of this board's layout");
         return NIVALO_DOWNLOAD_REJECTED;
     }
-    // The bootloader must start the running image first, so that nothing written to the update slot (a
-    // refused image, or one not yet activated) starts at a reset before it is selected (NivaloUpdateCheck.h).
-    const esp_partition_t *runningPartition = esp_ota_get_running_partition();
-    const NivaloAppPartition running = nivaloAppPartition(runningPartition);
-    NivaloBootSelection boot = nivaloBootSelection(nivaloAppPartition(esp_ota_get_boot_partition()), running);
-    if (boot == NIVALO_BOOT_SELECTS_OTHER)
-    {
-        // Validates the running image, then writes otadata; the running image stays what starts.
-        feedWatchdog();
-        const esp_err_t selected = esp_ota_set_boot_partition(runningPartition);
-        feedWatchdog();
-        boot = selected == ESP_OK ? nivaloBootSelection(nivaloAppPartition(esp_ota_get_boot_partition()), running)
-                                  : NIVALO_BOOT_UNKNOWN;
-        if (boot == NIVALO_BOOT_SELECTS_RUNNING)
-            _log.line(NIVALO_LOG_INFO, "OTA: this board started its running image after an earlier one didn't load; "
-                                       "selected the running image again");
-    }
-    if (boot != NIVALO_BOOT_SELECTS_RUNNING)
-    {
-        _log.line(NIVALO_LOG_WARNING, "OTA: the board's boot selection (otadata) can't be read or set to the running "
-                                      "image; the update is refused");
-        return NIVALO_DOWNLOAD_REJECTED;
-    }
 
     // The claim and its ACK may have taken a while: TLS starts only under the shared clock's
     // validity and while the image could still be activated.
@@ -242,6 +221,14 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         _log.line(NIVALO_LOG_WARNING, "OTA: the update slot could not be prepared");
         return NIVALO_DOWNLOAD_REJECTED;
     }
+    // A download that ends refused leaves no image the bootloader could start: the slot's first sector,
+    // with the image header, is erased. Otherwise a bootloader fallback could start it at a reset,
+    // without its checks: after a selected image stops loading, ESP-IDF 4.4.7 leaves otadata selecting
+    // it, and which slots the bootloader tries before the running image depends on the table.
+    auto discardDownload = [&]() {
+        if (esp_partition_erase_range(target, 0, SPI_FLASH_SEC_SIZE) != ESP_OK)
+            _log.line(NIVALO_LOG_WARNING, "OTA: the refused image's header could not be erased");
+    };
 
     mbedtls_sha256_context sha;
     mbedtls_sha256_init(&sha);
@@ -342,6 +329,7 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     if (!ok)
     {
         esp_ota_abort(handle);
+        discardDownload();
         if (aborted)
         {
             _log.line(NIVALO_LOG_WARNING, "OTA: download stopped (the update expired or the clock became invalid)");
@@ -357,21 +345,23 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
                       "OTA: image rejected: its size, SHA-256 or embedded identity does not match the signed update");
         return NIVALO_DOWNLOAD_REJECTED;
     }
-    // Validates the image in the slot; does not select it.
-    if (esp_ota_end(handle) != ESP_OK)
-    {
-        _log.line(NIVALO_LOG_WARNING, "OTA: image validation failed");
-        return NIVALO_DOWNLOAD_REJECTED;
-    }
     // Its descriptor extension decides the rest (NivaloUpdateCheck.h): an invalid one refuses it, a
     // chip-target recipe's image installs only on this chip, not on octal flash, and on the layout it
-    // was built for, measured at boot, and any other image is a legacy (board-pack) update.
+    // was built for, measured at boot, and any other image is a legacy (board-pack) update. Decided on
+    // the streamed bytes before ESP-IDF validates the whole slot, so a refused image loses its header
+    // right after its last byte is written.
     char profile[33] = {0};
     bool portable = false;
     const char *chip = nivaloRunningChipTarget();
-    switch (nivaloCheckUpdate(scanner, chip, nivaloRunningOnOctalFlash(), _layout,
-                              nivaloAppPartition(esp_ota_get_running_partition()), nivaloAppPartition(target), profile,
-                              portable))
+    const NivaloUpdateCheck decision = nivaloCheckUpdate(scanner, chip, nivaloRunningOnOctalFlash(), _layout,
+                                                         nivaloAppPartition(esp_ota_get_running_partition()),
+                                                         nivaloAppPartition(target), profile, portable);
+    if (decision != NIVALO_UPDATE_ALLOWED)
+    {
+        esp_ota_abort(handle);
+        discardDownload();
+    }
+    switch (decision)
     {
     case NIVALO_UPDATE_ALLOWED:
         break;
@@ -396,6 +386,13 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         else
             _log.line(NIVALO_LOG_WARNING, "OTA: image rejected: the update slot is not the other slot of this board's "
                                           "layout");
+        return NIVALO_DOWNLOAD_REJECTED;
+    }
+    // Validates the image in the slot; does not select it.
+    if (esp_ota_end(handle) != ESP_OK)
+    {
+        discardDownload();
+        _log.line(NIVALO_LOG_WARNING, "OTA: image validation failed");
         return NIVALO_DOWNLOAD_REJECTED;
     }
     _otaTarget = target;

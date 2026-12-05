@@ -82,22 +82,6 @@ int main()
     const NivaloLayout *measured = nivaloPortableLayout();
     bool portable = false;
 
-    // Nothing is downloaded until the bootloader starts the running image first: otherwise a refused
-    // image, or one not yet activated, could start at the next reset (#110). Running App0: selected, it
-    // is ready; after a fallback boot (App1 selected but not loading; a factory app or another slot
-    // first), the running image is selected again; otadata that can't be read refuses the update.
-    const NivaloAppPartition none = {false, 0U, 0U, 0U};
-    const NivaloAppPartition factory = {true, 0x00U, 0x10000U, 0x100000U};
-    const NivaloAppPartition app2 = {true, (uint8_t)(NivaloOtaSubtype0 + 2U), 0x3D0000U, 0x1E0000U};
-    check(nivaloBootSelection(App0, App0) == NIVALO_BOOT_SELECTS_RUNNING, "the running slot selected");
-    check(nivaloBootSelection(App1, App0) == NIVALO_BOOT_SELECTS_OTHER, "the other slot selected after a fallback");
-    check(nivaloBootSelection(factory, App0) == NIVALO_BOOT_SELECTS_OTHER, "an empty factory app tried first");
-    check(nivaloBootSelection(app2, App0) == NIVALO_BOOT_SELECTS_OTHER, "a third slot tried first");
-    check(nivaloBootSelection(App0, factory) == NIVALO_BOOT_SELECTS_OTHER, "an empty OTA slot before a factory app");
-    check(nivaloBootSelection(factory, factory) == NIVALO_BOOT_SELECTS_RUNNING, "the factory app selected");
-    check(nivaloBootSelection(none, App0) == NIVALO_BOOT_UNKNOWN, "otadata that can't be read");
-    check(nivaloBootSelection(App0, none) == NIVALO_BOOT_UNKNOWN, "no running partition");
-
     // A chip-target recipe's image: its chip, the measured layout's other slot only.
     const NivaloImageDescriptorScanner own = scanned(descriptorFor("esp32s3"), false);
     check(decide(own, measured, App1, &portable) == NIVALO_UPDATE_ALLOWED && portable, "chip-target image on its layout");
