@@ -65,8 +65,9 @@ public:
     virtual int peek() = 0;
 };
 
-// A UART (HardwareSerial): its receive buffer can be sized only before it starts, and it takes
-// whatever is written once it runs.
+// A UART (HardwareSerial): its receive buffer can be sized only before it starts, and once it runs it
+// has room for room bytes in its TX FIFO; its write() takes whatever it is given (the core's waits for
+// room).
 class HardwareSerial : public Stream
 {
 public:
@@ -85,16 +86,19 @@ public:
     int available() override { return 0; }
     int read() override { return -1; }
     int peek() override { return -1; }
-    int availableForWrite() override { return running ? 4096 : 0; }
+    int availableForWrite() override { return running ? room : 0; }
     using Print::write;
     size_t write(const uint8_t *data, size_t size) override
     {
+        ++writeCalls;
         if (!running) return 0U;
         wire.append(reinterpret_cast<const char *>(data), size);
         return size;
     }
 
     bool running = false;
+    int room = 4096;
+    unsigned writeCalls = 0U;
     unsigned begins = 0U;
     unsigned sizings = 0U;
     size_t capacity = 0U;

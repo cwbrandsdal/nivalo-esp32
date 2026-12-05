@@ -217,7 +217,8 @@ void coreNoQueue()
 
 // No USB task: UART0 alone. A sketch that keeps UART0 (provisioning not serving setup there) gets no
 // console line on it, whether it names Serial as the output or uses the default; once setup is served
-// on UART0, the default output is UART0.
+// on UART0, the default output goes there as well. A sketch that names UART0 as the output gets its
+// lines there, each written only once UART0 has room for all of it, never into a full FIFO.
 void coreNoTask()
 {
     coreStarted(false, true);
@@ -237,6 +238,20 @@ void coreNoTask()
     consoleLine(byDefault, "default before setup");
     require(Serial0.wire.empty(), "console lines reached UART0 that the SDK doesn't serve: " + Serial0.wire);
     require(Serial.writes == 0U && board.usbWire.empty(), "a console line went through the core's CDC, or out of an unenumerated USB");
+
+    NivaloConsole toUart;
+    NivaloLogConfig uartConfig;
+    uartConfig.output = &Serial0;
+    toUart.configure(uartConfig);
+    Serial0.room = 0;
+    const unsigned calls = Serial0.writeCalls;
+    consoleLine(toUart, "named uart0");
+    require(Serial0.writeCalls == calls && Serial0.wire.empty(), "a line for UART0 was written while it had no room");
+    Serial0.room = 4096;
+    toUart.service();
+    require(Serial0.wire.find("named uart0") != std::string::npos && Serial0.writeCalls == calls + 1U,
+            "a line for UART0 didn't go out whole, once, when it had room: " + Serial0.wire);
+    Serial0.wire.clear();
 
     nivaloConsoleSetupOnUart0(true);
     consoleLine(byDefault, "default with setup");

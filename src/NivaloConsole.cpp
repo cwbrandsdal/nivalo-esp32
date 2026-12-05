@@ -237,10 +237,19 @@ void NivaloConsole::enqueue(NivaloLogLevel level, const char *text, bool repeat)
     // The primary port by default, and Serial when it is that port (on the S2 the TinyUSB writer for
     // it), so its lines are written, drained and muted as the CLI's replies are.
     Print *output = _config.output == NULL ? serialPort() : stockPrintFor(_config.output);
+#if NIVALO_SERIAL_TWO_PORTS
+    Print *uart0 = nivaloConsoleUart0();
+    // UART0 named as the output: through its own queue, written only once it takes a whole line, as the
+    // primary port is (a UART's write() waits for room in its FIFO).
+    if (_config.sink == NULL && uart0 != NULL && output == uart0)
+    {
+        uartQueue.push(uart0, NULL, NULL, level, text);
+        return;
+    }
+#endif
     queue.push(_config.sink != NULL ? NULL : output, _config.sink, _config.sinkContext, level, text);
 #if NIVALO_SERIAL_TWO_PORTS
     // A line for the primary port goes to UART0 too, while the SDK serves setup there.
-    Print *uart0 = nivaloConsoleUart0();
     if (setupOnUart0 && uart0 != NULL && _config.sink == NULL && _config.output == NULL)
         uartQueue.push(uart0, NULL, NULL, level, text);
 #endif
