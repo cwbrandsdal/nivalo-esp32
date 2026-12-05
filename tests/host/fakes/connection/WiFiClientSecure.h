@@ -9,6 +9,7 @@ class WiFiClientSecure : public WiFiClient
 public:
     void setCACert(const char *) {}
     void setHandshakeTimeout(unsigned long) {}
+    int lastError(char *, const size_t) { return 0; }
 };
 
 #endif

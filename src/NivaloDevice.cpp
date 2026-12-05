@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include "NivaloDevice.h"
+#include "NivaloWifiPower.h"
 
 #include <ArduinoJson.h>
 #include <WiFi.h>
@@ -127,11 +128,40 @@ void NivaloDevice::serviceConnection()
         return;
     }
     _connection.service(millis());
+    notePowerOutcome();
     if (_connection.takeJustConnected())
     {
+        // The search is over (NivaloWifiPower.h).
+        nivaloWifiPower().connected();
         onConnected();
     }
     reportConnection();
+}
+
+void NivaloDevice::notePowerOutcome()
+{
+    const uint32_t failures = _connection.failures();
+    if (failures == _powerFailuresSeen) return;
+    _powerFailuresSeen = failures;
+    // Only when provisioning owns the station's joins and nothing else set the power.
+    if (!nivaloWifiPowerManaged()) return;
+    NivaloWifiPower::Policy &power = nivaloWifiPower();
+    const int reason = _connection.lastFailure();
+    // Only failures with no answer at all, with the station connected, in a row: one with the station down, a
+    // broker's answer (a refusal), a TLS error (an mbedTLS code: the certificate, say) or a failure on the
+    // device's side ends the streak.
+    if (WiFi.status() != WL_CONNECTED || (reason != MQTT_CONNECT_FAILED && reason != MQTT_CONNECTION_TIMEOUT) ||
+        _connection.lastTlsError() < -1)
+    {
+        power.clearStreak();
+        return;
+    }
+    const uint8_t from = power.step();
+    if (!power.failed(NivaloWifiPower::ConnectFailuresPerStep)) return;
+    nivaloWifiPowerApply();
+    _log.line(NIVALO_LOG_WARNING, "MQTT: %u connects in a row failed in the network; transmit power %s dBm next (was %s)",
+              (unsigned)NivaloWifiPower::ConnectFailuresPerStep, NivaloWifiPower::describe(power.step()),
+              NivaloWifiPower::describe(from));
 }
 
 void NivaloDevice::reportConnection()

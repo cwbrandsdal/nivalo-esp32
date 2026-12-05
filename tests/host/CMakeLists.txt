@@ -127,6 +127,13 @@ target_compile_features(nivalo_claim_wifi_tests PRIVATE cxx_std_11)
 nivalo_warnings(nivalo_claim_wifi_tests)
 add_test(NAME nivalo_claim_wifi_tests COMMAND nivalo_claim_wifi_tests)
 
+# The station's transmit power (NivaloWifiPower.h, #120): a step lower after failures that point at it.
+add_executable(nivalo_wifi_power_tests test_wifi_power.cpp)
+target_include_directories(nivalo_wifi_power_tests PRIVATE ../../src "${NIVALO_HOST_INCLUDE}")
+target_compile_features(nivalo_wifi_power_tests PRIVATE cxx_std_11)
+nivalo_warnings(nivalo_wifi_power_tests)
+add_test(NAME nivalo_wifi_power_tests COMMAND nivalo_wifi_power_tests)
+
 # The networks a Wi-Fi scan lists (NivaloWifiScan.h, #115): printable UTF-8 names only, one per SSID.
 add_executable(nivalo_wifi_scan_tests test_wifi_scan.cpp)
 target_include_directories(nivalo_wifi_scan_tests PRIVATE ../../src)

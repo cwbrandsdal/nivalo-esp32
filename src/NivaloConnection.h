@@ -85,6 +85,8 @@ public:
     // a PubSubClient state, or one of the NivaloConnection* codes below.
     uint32_t failures() const { return _failures; }
     int lastFailure() const { return _lastFailure; }
+    // The last failed connect's TLS error: an mbedTLS code (below -1) when TLS itself failed, else -1 or 0.
+    int lastTlsError() const { return _lastTlsError; }
     // Plain words for a PubSubClient state or a NivaloConnection* code, for the serial console.
     static const char *describeState(int state);
     enum LocalFailure
@@ -114,6 +116,7 @@ private:
     bool _endpointRefused = false;
     uint32_t _failures = 0U;
     int _lastFailure = 0;
+    int _lastTlsError = 0;
 };
 
 #endif

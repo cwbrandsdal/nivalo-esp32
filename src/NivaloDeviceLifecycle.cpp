@@ -493,6 +493,7 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     _shutDown = false;
     _mqttOnline = false;
     _mqttFailuresSeen = _connection.failures();
+    _powerFailuresSeen = _connection.failures();
     _mqttReportedFailure = 0;
     _mqttReportedAtMaximum = false;
     // Fully started: SNTP samples from now on also tighten the active operation's deadline as they

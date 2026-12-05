@@ -303,6 +303,14 @@ private:
     void reportOutage();
     void reportWifiFailure();
     void reportClaimWifiFailure(const char *failure);
+    // The station's transmit power (NivaloWifiPower.h): a step lower after a failure that points at it, the
+    // board's own step after a join the access point never heard, and a claim's step kept once it succeeded.
+    void lowerWifiPower(const char *why);
+    void raiseWifiPower(const char *why);
+    void powerAfterJoin(bool associated, uint8_t reason);
+    void wifiJoinFailed();
+    void keepWifiPower();
+    void noteWifiAttemptEnd();
 
     NivaloProvisioningConfig _config;
     // _config.claimUrl's storage: the configured URL, scheme and host lower-cased.
@@ -354,6 +362,8 @@ private:
     const char *_claimFailure = NULL;
     // Why the last claim exchange or broker probe failed (exchangeClaim(), verifyExistingIdentity()).
     const char *_attemptFailure = NULL;
+    // That failure had no answer at all (no HTTP status, no CONNACK, no TLS error): NivaloWifiPower.h.
+    bool _attemptNoAnswer = false;
     // The claim's Wi-Fi attempts (NivaloClaimWifi.h): the current one, and the station's disconnects and
     // associations already seen.
     NivaloClaimWifi::Attempts _wifiAttempts;
@@ -362,6 +372,8 @@ private:
     uint32_t _wifiSeenAssociations = 0U;
     // The station associated since this join began (startWifi()): a connection without that is an earlier one.
     bool _wifiAssociatedSinceJoin = false;
+    // How the claim's attempts ended, for the line that gives up: "15, no address, 39".
+    char _wifiAttemptEnds[64] = {0};
     // When the USB claim held now arrived (its exchanges' budget).
     uint32_t _usbClaimAt = 0U;
     // The last Wi-Fi scan's networks, and the scan running now: when it started, the stream and request

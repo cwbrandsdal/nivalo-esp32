@@ -181,6 +181,9 @@ void NivaloConnection::fail(uint32_t now, int reason)
 {
     _retryPolicy.onFailure(now, esp_random());
     _lastFailure = reason;
+    // WiFiClientSecure keeps its last connect's result: start_ssl_client()'s, -1 for DNS, TCP or a handshake timeout.
+    char tlsText[2];
+    _lastTlsError = _plaintext ? 0 : _secureClient.lastError(tlsText, sizeof(tlsText));
     _failures++;
 }
 

@@ -37,7 +37,7 @@ void classifies()
 }
 
 // The regression: one handshake timeout with the right password is followed by another attempt, and
-// two more failures of other kinds don't add up to a refusal.
+// failures of other kinds don't add up to a refusal.
 void oneFailureDoesNotDecide()
 {
     using namespace NivaloClaimWifi;
@@ -59,6 +59,44 @@ void agreeingReasonsEndEarly()
     require(attempts.ended(REFUSED, false) == NULL && attempts.ended(REFUSED, false) == NULL,
             "two refusals in a row decided the claim");
     require(same(attempts.ended(REFUSED, false), NivaloClaimFailureWifiRefused), "three refusals in a row didn't");
+
+    // A handshake timeout with a lower transmit power left to try (NivaloWifiPower.h) gets that try; the refusal
+    // stands once none is left, or when the window ends first.
+    attempts.reset();
+    require(attempts.ended(REFUSED, false) == NULL && attempts.ended(REFUSED, false) == NULL &&
+                attempts.ended(REFUSED, false, true) == NULL,
+            "a third handshake timeout with a lower power left decided the claim");
+    require(same(attempts.ended(REFUSED, false, false), NivaloClaimFailureWifiRefused),
+            "a fourth with no lower power left didn't");
+    attempts.reset();
+    require(attempts.ended(REFUSED, false) == NULL && attempts.ended(REFUSED, false) == NULL &&
+                attempts.ended(REFUSED, false, true) == NULL,
+            "a third handshake timeout with a lower power left decided the claim");
+    require(same(attempts.ended(FAILED, true), NivaloClaimFailureWifiRefused),
+            "the window cut the lower power's try short and lost the refusal");
+
+    // One extra try per join: the next handshake timeout is the refusal, lower power left or not.
+    attempts.reset();
+    require(attempts.ended(REFUSED, false) == NULL && attempts.ended(REFUSED, false) == NULL &&
+                attempts.ended(REFUSED, false, true) == NULL,
+            "a third handshake timeout with a lower power left decided the claim");
+    require(same(attempts.ended(REFUSED, false, true), NivaloClaimFailureWifiRefused), "a second extra try was given");
+
+    // The extra try ends the claim as a refusal whatever else ended it (reasons 15, 15, 15, then 39): no fifth.
+    attempts.reset();
+    require(attempts.ended(REFUSED, false) == NULL && attempts.ended(REFUSED, false) == NULL &&
+                attempts.ended(REFUSED, false, true) == NULL,
+            "a third handshake timeout with a lower power left decided the claim");
+    require(same(attempts.ended(FAILED, false), NivaloClaimFailureWifiRefused), "the extra try was followed by another");
+
+    // An association in the extra try answers the refusal: the password was taken.
+    attempts.reset();
+    require(attempts.ended(REFUSED, false) == NULL && attempts.ended(REFUSED, false) == NULL &&
+                attempts.ended(REFUSED, false, true) == NULL,
+            "a third handshake timeout with a lower power left decided the claim");
+    require(attempts.ended(FAILED, false, false, true) == NULL, "an association without an address decided the claim");
+    require(same(attempts.ended(FAILED, true), NivaloClaimFailureWifiFailed),
+            "a refusal an association answered still called the password wrong");
 
     attempts.reset();
     require(attempts.ended(NOT_FOUND, false) == NULL, "one missing network decided the claim");
