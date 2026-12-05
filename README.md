@@ -929,7 +929,9 @@ address, or reason 15, 204 or 39), a claim exchange or broker probe that got
 no answer at all while the station was connected, or two such MQTT connects in
 a row (an HTTP status, a CONNACK or a TLS error is an answer, and moves
 nothing). A join the access point never heard moves to the nearest higher step
-not yet tried, else full power. Every step is tried before any twice, and a
+not yet tried, else back to where the join started (full power for a claim,
+the board's own step otherwise); less power never helps a join that wasn't
+heard. Each direction tries its steps once before starting over, and a
 connection that works ends the search. A claim starts at full power, and the
 step it succeeded at is kept in NVS (namespace `nivalo-radio`): the board
 starts there on every boot, and its own failures move it for that boot only.

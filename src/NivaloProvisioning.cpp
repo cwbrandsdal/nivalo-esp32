@@ -689,7 +689,7 @@ void NivaloProvisioning::serviceClaimWifi()
     // A handshake timeout with a lower transmit power left to try isn't yet a wrong password (NivaloClaimWifi.h).
     const bool powerLeft = !rejectedConnection && NivaloWifiPower::lostAfterAssociation(reason) &&
                            nivaloWifiPowerManaged() && nivaloWifiPower().lowerUntried();
-    const char *failure = _wifiAttempts.ended(_wifiAttempt.outcome(), windowPassed, powerLeft);
+    const char *failure = _wifiAttempts.ended(_wifiAttempt.outcome(), windowPassed, powerLeft, _wifiAttempt.associatedOnce);
     if (failure != NULL)
     {
         reportClaimWifiFailure(failure);
@@ -1059,9 +1059,6 @@ void NivaloProvisioning::loop()
         // the next exchange at a lower transmit power (NivaloWifiPower.h).
         if (!claimed && _attemptNoAnswer && WiFi.status() == WL_CONNECTED)
             lowerWifiPower("claim: no answer from Nivalo over Wi-Fi");
-        // The station lost the network: a higher one, so the core's reconnect isn't stuck below range.
-        else if (!claimed && WiFi.status() != WL_CONNECTED)
-            raiseWifiPower("claim: the board lost the network");
         if (claimed)
         {
             claimed = _store.commit(_pending, false);
@@ -1127,6 +1124,9 @@ void NivaloProvisioning::loop()
             _claimRetryAt=millis()+min(60000UL,5000UL*(1UL<<(_claimFailures-1U)));
             _log.line(NIVALO_LOG_WARNING, "claim: attempt %u failed (%s); retrying in %lu s", (unsigned)_claimFailures,
                       _lastError.c_str(), min(60000UL, 5000UL * (1UL << (_claimFailures - 1U))) / 1000UL);
+            // The station lost the network (the core reconnects only for some reasons, once): the claim joins its
+            // own network again, at full transmit power (NivaloWifiPower.h), and the next exchange waits for it.
+            if (WiFi.status() != WL_CONNECTED) startWifi(_pending.wifiSsid, _pending.wifiPassword);
         }
     }
     else if (_state == NIVALO_PROVISIONING_READY)

@@ -14,10 +14,10 @@
 //   while the station had an address (the claim's HTTPS, its broker probe, or ConnectFailuresPerStep of
 //   the device's MQTT connects in a row);
 // - a join the access point never heard (out of range, or down) moves to the nearest higher step not yet
-//   tried, else full power: range comes first.
-// Every step is tried before any is tried twice; once all have been, the search starts over from where
-// it is. So no run of failures keeps the board from a step that works for long, whichever way they point.
-// A connection that works ends the search.
+//   tried, else back to the join's base (full power for a claim, the board's own step otherwise): range comes
+//   first, and less power never helps a join that wasn't heard.
+// No step is tried twice in a direction before the others there; once none is left, the search starts over
+// from where it is. A connection that works ends the search.
 //
 // A claim starts at full power, and the step its exchange and broker probe succeeded at becomes the
 // board's (kept in NVS). A claimed board starts every boot there; its own failures move it for that boot
@@ -69,6 +69,7 @@ public:
         _stored = stored < Steps ? stored : 0U;
         start(_stored);
     }
+    uint8_t base() const { return _base; }
     uint8_t step() const { return _step; }
     uint8_t stored() const { return _stored; }
     // A claim's join: full power. A lower step is the claim's to find, for this board on this network.
@@ -83,8 +84,8 @@ public:
         _failures = 0U;
         return moveTo(next(true));
     }
-    // A join the access point never heard: the nearest higher step not yet tried, else full power. Returns
-    // whether the step moved.
+    // A join the access point never heard: the nearest higher step not yet tried, else back to the join's base.
+    // Returns whether the step moved.
     bool unheard()
     {
         _failures = 0U;
@@ -103,13 +104,14 @@ public:
     bool lowerUntried() const
     {
         for (uint8_t step = (uint8_t)(_step + 1U); step < Steps; ++step)
-            if ((_tried & stepMask(step)) == 0U) return true;
+            if (untried(step)) return true;
         return false;
     }
     // A claim succeeded at this step: it becomes the board's. Returns whether the stored step changed.
     bool keep()
     {
         connected();
+        _base = _step;
         if (_step == _stored) return false;
         _stored = _step;
         return true;
@@ -119,26 +121,36 @@ private:
     static uint8_t stepMask(uint8_t step) { return (uint8_t)(1U << step); }
     void start(uint8_t step)
     {
+        _base = step;
         _step = step;
         _failures = 0U;
         _tried = stepMask(step);
     }
+    bool untried(uint8_t step) const { return (_tried & stepMask(step)) == 0U; }
+    // Lower: the next lower step not yet tried, wrapping to full power. Higher: the nearest higher step not yet
+    // tried, else the join's base (it may have failed only while the access point was down); never below it,
+    // since less power doesn't help a join that wasn't heard. Nothing left: a new search from here.
     uint8_t next(bool lower)
     {
-        // Every step tried: a new search from here.
-        if (_tried == (uint8_t)((1U << Steps) - 1U)) _tried = stepMask(_step);
-        if (lower)
+        for (uint8_t round = 0U; round < 2U; ++round)
         {
-            for (uint8_t offset = 1U; offset < Steps; ++offset)
+            if (lower)
             {
-                const uint8_t step = (uint8_t)((_step + offset) % Steps);
-                if ((_tried & stepMask(step)) == 0U) return step;
+                for (uint8_t offset = 1U; offset < Steps; ++offset)
+                {
+                    const uint8_t step = (uint8_t)((_step + offset) % Steps);
+                    if (untried(step)) return step;
+                }
             }
-            return _step;
+            else
+            {
+                for (uint8_t step = _step; step-- > 0U;)
+                    if (untried(step)) return step;
+                if (_base != _step) return _base;
+            }
+            _tried = stepMask(_step);
         }
-        for (uint8_t step = _step; step-- > 0U;)
-            if ((_tried & stepMask(step)) == 0U) return step;
-        return 0U;
+        return _step;
     }
     bool moveTo(uint8_t step)
     {
@@ -149,6 +161,8 @@ private:
     }
 
     uint8_t _stored = 0U;
+    // The current join's base: full power for a claim, the board's step otherwise.
+    uint8_t _base = 0U;
     uint8_t _step = 0U;
     uint8_t _failures = 0U;
     // The steps this search has tried (bit n: step n).

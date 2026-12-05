@@ -80,14 +80,38 @@ void everyStepIsTried()
     require(power.failed(1U) && power.step() == 1U, "a new search didn't go down a step");
     require(power.stored() == 1U, "the search changed the saved step");
 
-    // An unheard join at full power has nowhere higher to go; a connection ends the search.
+    // A board at full power whose access point is down stays there (less power never helps a join that wasn't
+    // heard); a connection ends the search.
     Policy full;
     full.begin(0U);
-    require(!full.unheard() && full.step() == 0U, "unheard at full power moved it");
+    for (int retry = 0; retry < 6; ++retry) require(!full.unheard() && full.step() == 0U, "an unheard join drifted below full power");
     full.startStored();
     require(full.failed(1U) && full.step() == 1U && full.failed(1U) && full.step() == 2U, "lowering didn't go down");
     full.connected();
     require(full.unheard() && full.step() == 1U, "a connection didn't start a new search");
+}
+
+// Unheard joins: a board saved at 15 dBm whose access point was down while it tried 15 and then 20 goes back
+// to 15 (not 20 for ever), and keeps alternating while the access point stays down; one moved out of range
+// gets 20; a claim that stepped down and then wasn't heard goes back to full power.
+void unheardJoinsComeBack()
+{
+    using namespace NivaloWifiPower;
+    Policy saved;
+    saved.begin(1U);
+    saved.startStored();
+    require(saved.unheard() && saved.step() == 0U, "unheard at the saved 15 dBm didn't try 20");
+    require(saved.unheard() && saved.step() == 1U, "unheard at 20 never went back to the saved 15");
+    require(saved.unheard() && saved.step() == 0U && saved.unheard() && saved.step() == 1U,
+            "an access point that stays down stopped the alternation");
+    require(saved.stored() == 1U && saved.base() == 1U, "unheard joins changed the saved step");
+
+    Policy claim;
+    claim.begin(2U);
+    claim.startClaim();
+    require(claim.base() == 0U, "a claim's base wasn't full power");
+    require(claim.failed(1U) && claim.step() == 1U, "a lost handshake didn't lower the claim's power");
+    require(claim.unheard() && claim.step() == 0U, "an unheard attempt at a lowered step stayed there");
 }
 
 // A claim's handshake timeout is a wrong password only once no lower power is left in the search.
@@ -132,6 +156,7 @@ int main()
     claimFindsAndKeepsTheStep();
     connectsNeedAStreak();
     everyStepIsTried();
+    unheardJoinsComeBack();
     lowerUntried();
     storedValueIsBounded();
     attemptRemembersItsAssociation();

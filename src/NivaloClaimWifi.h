@@ -96,23 +96,28 @@ public:
         _inARow = 0U;
         _ended = 0U;
         _refused = false;
+        _extended = false;
     }
     // An attempt ended with outcome. Returns the claim failure to give up with (a NivaloClaimFailure
     // reason), or NULL to start the next attempt. windowPassed: the claim's Wi-Fi window is over.
     // powerLeft: it ended with a handshake timeout, and a lower transmit power is still to try.
-    const char *ended(Outcome outcome, bool windowPassed, bool powerLeft = false)
+    // associated: it associated (the network took the password).
+    const char *ended(Outcome outcome, bool windowPassed, bool powerLeft = false, bool associated = false)
     {
         _inARow = _ended > 0U && outcome == _last ? (uint8_t)(_inARow < 255U ? _inARow + 1U : 255U) : 1U;
         _last = outcome;
         if (_ended < 255U) ++_ended;
+        if (associated) _refused = false;
         if (outcome == NOT_FOUND && _inARow >= NotFoundInARow) return NivaloClaimFailureWifiNotFound;
         if (outcome == REFUSED && _inARow >= RefusedInARow)
         {
+            // One extra try at a lower power per join: a second streak, or none left, is the refusal.
+            if (_extended || !powerLeft) return NivaloClaimFailureWifiRefused;
             _refused = true;
-            if (!powerLeft) return NivaloClaimFailureWifiRefused;
+            _extended = true;
         }
         if (!windowPassed) return NULL;
-        // A refusal streak that a lower power was still trying to explain stands when the window ends first.
+        // A refusal whose extra try the window cut short stands.
         return _refused ? NivaloClaimFailureWifiRefused : failureFor(outcome);
     }
     uint8_t endedCount() const { return _ended; }
@@ -121,7 +126,9 @@ private:
     Outcome _last = FAILED;
     uint8_t _inARow = 0U;
     uint8_t _ended = 0U;
+    // A refusal streak got its extra try (_extended), and stands unless an association answers it (_refused).
     bool _refused = false;
+    bool _extended = false;
 };
 
 // What one attempt has seen since it began (all times millis()).

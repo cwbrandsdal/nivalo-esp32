@@ -75,6 +75,22 @@ void agreeingReasonsEndEarly()
     require(same(attempts.ended(FAILED, true), NivaloClaimFailureWifiRefused),
             "the window cut the lower power's try short and lost the refusal");
 
+    // One extra try per join: the next handshake timeout is the refusal, lower power left or not.
+    attempts.reset();
+    require(attempts.ended(REFUSED, false) == NULL && attempts.ended(REFUSED, false) == NULL &&
+                attempts.ended(REFUSED, false, true) == NULL,
+            "a third handshake timeout with a lower power left decided the claim");
+    require(same(attempts.ended(REFUSED, false, true), NivaloClaimFailureWifiRefused), "a second extra try was given");
+
+    // An association after the extra try answers the refusal: the password was taken.
+    attempts.reset();
+    require(attempts.ended(REFUSED, false) == NULL && attempts.ended(REFUSED, false) == NULL &&
+                attempts.ended(REFUSED, false, true) == NULL,
+            "a third handshake timeout with a lower power left decided the claim");
+    require(attempts.ended(FAILED, false, false, true) == NULL, "an association without an address decided the claim");
+    require(same(attempts.ended(FAILED, true), NivaloClaimFailureWifiFailed),
+            "a refusal an association answered still called the password wrong");
+
     attempts.reset();
     require(attempts.ended(NOT_FOUND, false) == NULL, "one missing network decided the claim");
     require(same(attempts.ended(NOT_FOUND, false), NivaloClaimFailureWifiNotFound), "two missing networks in a row didn't");
