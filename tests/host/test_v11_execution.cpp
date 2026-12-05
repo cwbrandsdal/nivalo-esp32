@@ -397,6 +397,10 @@ public:
         {
             return NIVALO_DOWNLOAD_REJECTED;
         }
+        if (name == "downloadUncertain")
+        {
+            return NIVALO_DOWNLOAD_UNCERTAIN;
+        }
         stage = STAGE_DOWNLOADED;
         return NIVALO_DOWNLOAD_VERIFIED;
     }
@@ -1404,6 +1408,7 @@ int otaPhaseCases(JsonObjectConst root)
         {"installed", "starting restarting", true},
         {"activationUncertain", "starting restarting", true},
         {"imageRejected", "starting failed", false},
+        {"downloadUncertain", "starting restarting", true},
         {"activationRejected", "starting failed", false},
     };
     for (const Path &path : paths)
@@ -1426,6 +1431,29 @@ int otaPhaseCases(JsonObjectConst root)
         }
         V11_CHECK(restarted == path.restarts && phasesText(focus.device().otaPhases) == path.phases,
                   phasesText(focus.device().otaPhases));
+        checked++;
+    }
+
+    context() = "OTA: a download that may have left a startable image keeps its claim and restarts (#110)";
+    {
+        Focus focus(root);
+        focus.step((std::string("{\"handler\":\"downloadUncertain\",") + Now + "}").c_str());
+        bool restarted = false;
+        try
+        {
+            focus.executor().deliver(parsed("ota", id, payload));
+        }
+        catch (const PowerCut &)
+        {
+            restarted = true;
+        }
+        V11_CHECK(restarted && focus.device().journal.phase == NIVALO_PHASE_CLAIMED && !focus.device().pendingStored &&
+                      focus.device().activations == 0 && focus.acks() == "{43 accepted}",
+                  "not kept for reconciliation: " << focus.acks());
+        focus.harness->boot(NULL, false);
+        V11_CHECK(focus.device().journal.phase == NIVALO_PHASE_DONE &&
+                      resultText(focus.device().journal.result) == "indeterminate/execution_unknown",
+                  "boot reconciled to " << resultText(focus.device().journal.result));
         checked++;
     }
 

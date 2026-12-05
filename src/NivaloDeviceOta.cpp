@@ -1,7 +1,7 @@
 // OTA install of specs/cloud-mqtt-v1.1.md section 11.4 on Arduino-ESP32 2.0.17 (ESP-IDF 4.4).
 //
 // The image streams over certificate-validating HTTPS, without redirects, straight into the
-// inactive application slot while its SHA-256 and embedded identity are computed; its first 16 bytes
+// inactive application slot while its SHA-256 and embedded identity are computed; its first 32 bytes
 // are written last, once every check accepted it (NivaloStagedImage.h). esp_ota_end() then
 // validates the image; the boot partition is only selected later, by the executor's single
 // activation call, after the pending record is durable and a fresh clock reading allows it.
@@ -15,6 +15,8 @@
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <esp_ota_ops.h>
+#include <esp_partition.h>
+#include <esp_spi_flash.h>
 #include <esp_task_wdt.h>
 #include <mbedtls/sha256.h>
 #include <new>
@@ -27,6 +29,8 @@ static constexpr unsigned long ServiceIntervalMs = 250UL;
 // HTTP connect and response-header bounds (the TLS handshake bound is NivaloTlsHandshakeTimeoutS).
 static constexpr int32_t HttpConnectTimeoutMs = 5000;
 static constexpr uint16_t HttpReadTimeoutMs = 8000U;
+// An application image header's first byte (ESP_IMAGE_HEADER_MAGIC).
+static constexpr uint8_t ImageMagic = 0xE9U;
 
 // NivaloStagedImageWriter's write: esp_ota_begin() erased the image's sectors, so blocks go in at their
 // offsets (the first one last).
@@ -387,17 +391,28 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         return NIVALO_DOWNLOAD_REJECTED;
     }
     // Accepted: its first block makes the slot an image, which ESP-IDF validates; nothing is selected.
-    // An image that fails validation fails the bootloader's own verification of it too.
+    // From here a failure may leave an image the bootloader could start (a header write that timed out
+    // after programming; a validation that failed only because the running app couldn't map the image).
+    // It is a definite refusal only once the slot's first sector is erased and reads back without the
+    // image magic; otherwise the outcome is uncertain, and the executor restarts with the claim kept.
+    auto clearReleased = [&](const char *why) -> NivaloDownloadOutcome {
+        _log.line(NIVALO_LOG_WARNING, "OTA: %s", why);
+        uint8_t magic = ImageMagic;
+        if (esp_partition_erase_range(target, 0, SPI_FLASH_SEC_SIZE) == ESP_OK &&
+            esp_partition_read_raw(target, 0, &magic, sizeof(magic)) == ESP_OK && magic != ImageMagic)
+            return NIVALO_DOWNLOAD_REJECTED;
+        _log.line(NIVALO_LOG_WARNING, "OTA: the update slot could not be cleared; restarting to find out which image runs");
+        _log.pump();
+        return NIVALO_DOWNLOAD_UNCERTAIN;
+    };
     if (!staged.release())
     {
         esp_ota_abort(handle);
-        _log.line(NIVALO_LOG_WARNING, "OTA: the image's first bytes could not be written");
-        return NIVALO_DOWNLOAD_REJECTED;
+        return clearReleased("the image's first bytes could not be written");
     }
     if (esp_ota_end(handle) != ESP_OK)
     {
-        _log.line(NIVALO_LOG_WARNING, "OTA: image validation failed");
-        return NIVALO_DOWNLOAD_REJECTED;
+        return clearReleased("image validation failed");
     }
     _otaTarget = target;
     _otaTargetPortable = portable;

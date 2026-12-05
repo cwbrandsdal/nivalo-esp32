@@ -2,15 +2,16 @@
 #define NIVALO_STAGED_IMAGE_H
 
 // Writes a downloaded application image into its update slot (NivaloDeviceOta.cpp) so that the slot
-// holds no image the bootloader could start until every check accepted it. The first 16 bytes, with the
-// image header's magic byte, are held back and written last, by release(); until then the slot's first
+// holds no image the bootloader could start until every check accepted it. The first block, with the
+// image header's magic byte, is held back and written last, by release(); until then the slot's first
 // bytes stay as esp_ota_begin() erased them. A refused, cut-off or stopped download therefore never
 // starts through a bootloader fallback, whichever slots the bootloader tries (after a selected image
 // stops loading, ESP-IDF 4.4.7 leaves otadata selecting it, and the order depends on the table). As
 // Arduino's Update library does, but with every check before the release.
-// Writes are whole 16-byte blocks at 16-byte offsets, as flash encryption needs; a last partial block is
-// padded with 0xFF, as esp_ota_end() pads one. Arduino-free: the write is a callback, so the host tests
-// run it on a fake slot.
+// Writes are whole 32-byte blocks at 32-byte offsets: flash encryption writes 16-byte blocks, and the
+// original ESP32 encrypts 32-byte rows, which a half-row write would read back and rewrite. A last
+// partial block is padded with 0xFF; the padding lies past the image's signed size, so its value is
+// the writer's choice. Arduino-free: the write is a callback, so the host tests run it on a fake slot.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -19,7 +20,7 @@
 class NivaloStagedImageWriter
 {
 public:
-    // Writes size bytes (a multiple of 16) at offset (a multiple of 16) in the slot; false on failure.
+    // Writes size bytes (a multiple of 32) at offset (a multiple of 32) in the slot; false on failure.
     typedef bool (*Write)(void *context, uint32_t offset, const uint8_t *data, size_t size);
 
     NivaloStagedImageWriter(Write write, void *context) : _write(write), _context(context) {}
@@ -84,8 +85,8 @@ private:
 
     Write _write;
     void *_context;
-    uint8_t _first[16] = {};
-    uint8_t _pending[16] = {};
+    uint8_t _first[32] = {};
+    uint8_t _pending[32] = {};
     size_t _pendingBytes = 0U;
     uint32_t _written = 0U;
     bool _held = false;

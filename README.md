@@ -1990,7 +1990,8 @@ ACK message:
   downloaded; with `NIVALO_OTA_PHASE_FAILED` when the job ends without a
   restart (download refused or aborted, image or activation rejected, storage
   error); and with `NIVALO_OTA_PHASE_RESTARTING` right before the restart that
-  activates the new image. A job refused before its claim reports nothing.
+  activates the new image, or that finds out which image runs after an
+  uncertain failure. A job refused before its claim reports nothing.
   - The hook runs synchronously inside `loop()` while the job is claimed and
     its deadline runs. It must only latch outputs and return within
     milliseconds: no blocking, publishing or network waits, and no call to
@@ -2155,15 +2156,22 @@ selected, when it names another chip target, when the board's flash is octal
 (the recipes drive flash in DIO; on an ESP32-S2 or S3 the eFuse flash type says
 octal, or the running image was built for octal flash), or outside a measured
 `min4m-v1` layout (`docs/board-packs.md`). These checks are the installed
-firmware's: a board on an SDK from before one of them doesn't make it. Once a
-download starts writing, `esp_ota_begin()` has erased the image's sectors in
-the slot, and the image's first 16 bytes (with the header's magic byte) are
-written last, only after every check above accepted it. So a download that
-ends refused, cut off or stopped leaves nothing in the slot a bootloader
-fallback could start (after a selected image stops loading, ESP-IDF 4.4 leaves
+firmware's: a board on an SDK from before one of them doesn't make it.
+
+What a refused download leaves in the slot matters because a bootloader
+fallback can start it: after a selected image stops loading, ESP-IDF 4.4 leaves
 otadata selecting it, and the slots it tries before the running image depend on
-the partition table). A job refused before the download starts leaves the slot
-as it was. The image must
+the partition table. A job refused before `esp_ota_begin()` (a wrong slot size,
+an HTTP error, a Content-Length that isn't `sizeBytes`) leaves the slot as it
+was. `esp_ota_begin()` erases the image's sectors first, and may fail after
+that. From then on the image's first 32 bytes (with the header's magic byte)
+are held back and written only after the size, digest, identity and descriptor
+checks above accepted it, so a download refused, cut off or stopped before then
+leaves nothing a bootloader fallback could start. Once they are written, ESP-IDF
+still validates the image; if that fails, or writing them fails, the slot's
+first sector is erased and read back. The job is a definite refusal only when
+the magic byte is gone; otherwise it is uncertain, keeps its claim and
+restarts, and boot reconciliation reports it `indeterminate`. The image must
 contain the descriptor magic exactly once at any byte offset, overlapping
 occurrences included. The download starts only while the clock is valid and the
 deadline allows it, and stops as soon as a fresh reading shows the job can no

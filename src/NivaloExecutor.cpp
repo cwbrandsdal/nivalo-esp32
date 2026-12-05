@@ -597,6 +597,15 @@ void NivaloExecutor::afterDownload(NivaloDownloadOutcome outcome)
         _platform.otaPhase(NIVALO_OTA_PHASE_FAILED);
         return;
     }
+    if (outcome == NIVALO_DOWNLOAD_UNCERTAIN)
+    {
+        // The update slot may hold an image the bootloader could start, so this can't be a zero-effect
+        // refusal: keep the claim and restart. With no pending record, boot reconciliation reports the
+        // job indeterminate, whatever runs.
+        _platform.otaPhase(NIVALO_OTA_PHASE_RESTARTING);
+        _platform.restart();
+        return;
+    }
     if (outcome != NIVALO_DOWNLOAD_VERIFIED)
     {
         (void)finish(nivaloResult(NIVALO_ACK_FAILED, NIVALO_CODE_OTA_REJECTED));

@@ -1,7 +1,8 @@
 // How an OTA download is written into its slot (NivaloStagedImage.h): until release(), the slot's first
-// 16 bytes, with the image header's magic byte, stay erased, so a refused or cut-off download leaves
-// nothing the bootloader could start (#110). Every write is whole 16-byte blocks at 16-byte offsets,
-// each written once, and after release() the slot holds the image exactly.
+// 32 bytes, with the image header's magic byte, stay erased, so a refused or cut-off download leaves
+// nothing the bootloader could start (#110). Every write is whole 32-byte blocks at 32-byte offsets
+// (an encrypted original ESP32 row), each written once, and after release() the slot holds the image
+// exactly.
 #include <algorithm>
 #include <cstdio>
 #include <string>
@@ -34,7 +35,7 @@ bool writeSlot(void *context, uint32_t offset, const uint8_t *data, size_t size)
 {
     Slot &slot = *static_cast<Slot *>(context);
     if (slot.writes++ == slot.failAt) return false;
-    if (offset % 16U != 0U || size % 16U != 0U || size == 0U) slot.misaligned = true;
+    if (offset % 32U != 0U || size % 32U != 0U || size == 0U) slot.misaligned = true;
     if (offset + size > slot.bytes.size()) return false;
     for (size_t index = 0U; index < size; index++)
     {
@@ -74,21 +75,21 @@ void stage(size_t length, const std::vector<size_t> &pieces, const std::string &
         at += size;
     }
     check(writer.finish(), name + ": finish");
-    const size_t padded = (length + 15U) / 16U * 16U;
-    check(erased(slot, 0U, 16U), name + ": the first block stays erased until release");
+    const size_t padded = (length + 31U) / 32U * 32U;
+    check(erased(slot, 0U, 32U), name + ": the first block stays erased until release");
     bool rest = true;
-    for (size_t index = 16U; index < length; index++) rest = rest && slot.bytes[index] == image[index];
+    for (size_t index = 32U; index < length; index++) rest = rest && slot.bytes[index] == image[index];
     check(rest, name + ": the rest is written");
     bool padding = true;
-    for (size_t index = std::max(length, (size_t)16U); index < padded; index++)
+    for (size_t index = std::max(length, (size_t)32U); index < padded; index++)
         padding = padding && slot.written[index] && slot.bytes[index] == 0xFFU;
     check(padding, name + ": a last partial block is padded with 0xFF");
-    check(erased(slot, std::max(padded, (size_t)16U), slot.bytes.size()), name + ": nothing past the image");
+    check(erased(slot, std::max(padded, (size_t)32U), slot.bytes.size()), name + ": nothing past the image");
     check(writer.release(), name + ": release");
     bool whole = true;
     for (size_t index = 0U; index < length; index++) whole = whole && slot.bytes[index] == image[index];
     check(whole, name + ": after release the slot holds the image");
-    check(!slot.misaligned, name + ": whole 16-byte blocks at 16-byte offsets");
+    check(!slot.misaligned, name + ": whole 32-byte blocks at 32-byte offsets");
     check(!slot.rewritten, name + ": every byte written once");
 }
 } // namespace
@@ -97,10 +98,11 @@ int main()
 {
     stage(1000U, {1U, 3U, 15U, 16U, 17U, 37U, 200U}, "uneven pieces");
     stage(1024U, {512U}, "whole blocks");
-    stage(1024U, {16U}, "one block at a time");
-    stage(40U, {40U}, "one piece");
+    stage(1024U, {32U}, "one block at a time");
+    stage(1024U, {16U}, "half blocks");
+    stage(72U, {72U}, "one piece");
     stage(8U, {3U}, "an image shorter than a block");
-    stage(16U, {16U}, "an image of one block");
+    stage(32U, {32U}, "an image of one block");
 
     // Nothing held: nothing to release.
     Slot empty;
@@ -114,7 +116,7 @@ int main()
     const std::vector<uint8_t> image = imageOf(256U);
     check(writer.append(image.data(), 64U), "the first write succeeds");
     check(!writer.append(image.data() + 64U, 64U), "the second write fails");
-    check(erased(failing, 0U, 16U), "a failed download leaves the first block erased");
+    check(erased(failing, 0U, 32U), "a failed download leaves the first block erased");
 
     return failures == 0 ? 0 : 1;
 }
