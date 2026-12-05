@@ -396,7 +396,7 @@ foreach(mode PORTABLE UNPROFILED)
     add_test(NAME ${target} COMMAND ${target})
 endforeach()
 # The OTA decision on a downloaded image (NivaloUpdateCheck.h): an invalid descriptor extension is refused,
-# a missing one is a legacy update, a chip-target image needs its chip and its measured layout.
+# a missing one is a legacy update, a chip-target image needs its chip, flash that isn't octal and its measured layout.
 add_executable(nivalo_update_check_tests test_update_check.cpp ../../src/NivaloImageIdentity.cpp ../../src/NivaloOtaPolicy.cpp
     ../../src/NivaloLayout.cpp ../../src/NivaloWire.cpp ../../src/NivaloJsonStrict.cpp ../../src/NivaloDownlink.cpp
     ../../src/NivaloUrlHost.cpp)

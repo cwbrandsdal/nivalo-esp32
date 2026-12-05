@@ -3,8 +3,8 @@
 // define, a board profile the SDK doesn't know), of another version or cut off is refused on every
 // layout, also one the device couldn't measure, while an image without an extension (an SDK's before
 // it) or one that names a known kit or nothing stays a legacy update. A chip-target recipe's image
-// installs only on its chip and its measured layout's other slot. Built for an ESP32-S3 chip-target image
-// (CMakeLists.txt), whose own descriptor is the template.
+// installs only on its chip, not on octal flash, and into its measured layout's other slot. Built for an
+// ESP32-S3 chip-target image (CMakeLists.txt), whose own descriptor is the template.
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -64,12 +64,14 @@ NivaloImageDescriptorScanner scanned(const std::vector<uint8_t> &bytes, bool end
 const NivaloAppPartition App0 = {true, NivaloOtaSubtype0, 0x10000U, 0x1E0000U};
 const NivaloAppPartition App1 = {true, NivaloOtaSubtype1, 0x1F0000U, 0x1E0000U};
 
+// On an ESP32-S3 running from App0, with quad flash unless octalFlash.
 NivaloUpdateCheck decide(const NivaloImageDescriptorScanner &scanner, const NivaloLayout *measured,
-                         const NivaloAppPartition &target, bool *portable = NULL)
+                         const NivaloAppPartition &target, bool *portable = NULL, bool octalFlash = false)
 {
     char profile[33];
     bool isPortable = false;
-    const NivaloUpdateCheck result = nivaloCheckUpdate(scanner, "esp32s3", measured, App0, target, profile, isPortable);
+    const NivaloUpdateCheck result =
+        nivaloCheckUpdate(scanner, "esp32s3", octalFlash, measured, App0, target, profile, isPortable);
     if (portable != NULL) *portable = isPortable;
     return result;
 }
@@ -87,6 +89,15 @@ int main()
     check(decide(own, measured, App0) == NIVALO_UPDATE_OUTSIDE_LAYOUT, "chip-target image into the running slot");
     check(decide(scanned(descriptorFor("esp32c3"), false), measured, App1) == NIVALO_UPDATE_OTHER_CHIP,
           "another chip target's image");
+
+    // Octal flash: a chip-target image (DIO) is refused, also where the layout and slot would take it,
+    // and another chip's image is still refused as another chip's (#110).
+    check(decide(own, measured, App1, &portable, true) == NIVALO_UPDATE_OCTAL_FLASH && portable,
+          "chip-target image on octal flash");
+    check(decide(own, NULL, App1, NULL, true) == NIVALO_UPDATE_OCTAL_FLASH,
+          "chip-target image on octal flash without a measured layout");
+    check(decide(scanned(descriptorFor("esp32c3"), false), measured, App1, NULL, true) == NIVALO_UPDATE_OTHER_CHIP,
+          "another chip target's image on octal flash");
 
     // An extension that is there but not valid is refused wherever it lands, also where the layout
     // is unknown and a legacy image would be taken.
@@ -117,6 +128,8 @@ int main()
               std::string("an extension with ") + names[index] + ", layout unknown");
         check(decide(scanner, measured, App1) == NIVALO_UPDATE_INVALID_EXTENSION,
               std::string("an extension with ") + names[index] + ", layout measured");
+        check(decide(scanner, measured, App1, NULL, true) == NIVALO_UPDATE_INVALID_EXTENSION,
+              std::string("an extension with ") + names[index] + ", on octal flash");
     }
     // Cut off by the end of the image: inside the extension, and inside its magic.
     const std::vector<uint8_t> whole = descriptorFor("esp32s3");
@@ -153,6 +166,15 @@ int main()
           "a staging browser evaluation image, which v1 defines");
     check(decide(scanned(descriptorFor(""), false), NULL, App1, &portable) == NIVALO_UPDATE_ALLOWED && !portable,
           "an unprofiled image on an unknown layout");
+    // Octal flash refuses only a chip-target image: any other one carries its own build's flash settings.
+    check(decide(scanned(base, false), measured, App1, &portable, true) == NIVALO_UPDATE_ALLOWED && !portable,
+          "a legacy image on octal flash");
+    check(decide(scanned(descriptorFor("esp32-s3-devkitc-1"), false), NULL, App1, &portable, true) ==
+                  NIVALO_UPDATE_ALLOWED &&
+              !portable,
+          "a kit image on octal flash");
+    check(decide(scanned(descriptorFor(""), false), NULL, App1, &portable, true) == NIVALO_UPDATE_ALLOWED && !portable,
+          "an unprofiled image on octal flash");
 
     // Two descriptors: no identity, so nothing to judge it by.
     std::vector<uint8_t> twice = whole;

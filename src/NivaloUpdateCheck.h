@@ -7,10 +7,12 @@
 //   image. Signing checks only the 64-byte descriptor before it, so it is never taken for an image
 //   of an SDK before the extension;
 // - a chip-target recipe's image (a valid extension naming a chip target) must name this chip's
-//   target, and installs only on the layout it was built for, measured at boot, into its other slot
-//   (nivaloLayoutAllowsUpdate());
+//   target, is refused on a board with octal flash, and installs only on the layout it was built for,
+//   measured at boot, into its other slot (nivaloLayoutAllowsUpdate()). The recipes drive flash in
+//   DIO, and nothing in the image or the board's birth says the flash is octal; with no app rollback,
+//   an image that doesn't start there would take a USB reflash;
 // - any other image (no extension: an older SDK's; or a board profile, or none) is a legacy update.
-// Arduino-free, so the host tests run it on scanned images.
+// Arduino-free, so the host tests run it on scanned images, for any running chip and flash.
 
 #include <string.h>
 
@@ -23,21 +25,25 @@ enum NivaloUpdateCheck
     NIVALO_UPDATE_ALLOWED,
     NIVALO_UPDATE_INVALID_EXTENSION,
     NIVALO_UPDATE_OTHER_CHIP,
+    NIVALO_UPDATE_OCTAL_FLASH,
     NIVALO_UPDATE_OUTSIDE_LAYOUT
 };
 
 // runningChip: the chip target this firmware was built for (nivaloRunningChipTarget()), or NULL.
+// octalFlash: whether this board's flash is octal (nivaloRunningOnOctalFlash()).
 // profile: the extension's board profile field when valid, else empty. portable: whether the image is
 // a chip-target recipe's, for the check activation repeats.
 inline NivaloUpdateCheck nivaloCheckUpdate(const NivaloImageDescriptorScanner &scanner, const char *runningChip,
-                                           const NivaloLayout *measured, const NivaloAppPartition &running,
-                                           const NivaloAppPartition &target, char (&profile)[33], bool &portable)
+                                           bool octalFlash, const NivaloLayout *measured,
+                                           const NivaloAppPartition &running, const NivaloAppPartition &target,
+                                           char (&profile)[33], bool &portable)
 {
     portable = false;
     const NivaloDescriptorExtension extension = scanner.extension(profile);
     if (extension == NIVALO_EXTENSION_INVALID) return NIVALO_UPDATE_INVALID_EXTENSION;
     portable = extension == NIVALO_EXTENSION_VALID && nivaloIsChipTarget(profile);
     if (portable && (runningChip == NULL || strcmp(profile, runningChip) != 0)) return NIVALO_UPDATE_OTHER_CHIP;
+    if (portable && octalFlash) return NIVALO_UPDATE_OCTAL_FLASH;
     if (!nivaloLayoutAllowsUpdate(measured, portable, running, target)) return NIVALO_UPDATE_OUTSIDE_LAYOUT;
     return NIVALO_UPDATE_ALLOWED;
 }

@@ -153,8 +153,8 @@ for a build of the four chip-target recipes (`NIVALO_PORTABLE_TARGET=1`) its
 chip target; any other build without a board profile leaves it empty. A
 factory board pack composes only an application whose environment and board
 profile are its own, and the device's OTA takes a chip-target image only on
-its chip and measured layout, and refuses an extension that isn't valid
-(`docs/board-packs.md`).
+its chip, on flash that isn't octal and on its measured layout, and refuses an
+extension that isn't valid (`docs/board-packs.md`).
 
 These checks catch **misconfiguration**: the wrong environment, test keys in a
 release, mismatched or partial values, a template copied with stale settings.
@@ -313,7 +313,10 @@ address space, DIO at 80 MHz, the core's `min_spiffs.csv` (layout `min4m-v1`:
 two 1,920 KiB OTA slots), the `dio_qspi` libraries and no PSRAM, except on the
 ESP32-S2. 80 MHz is the
 clock flash runs at: the core's prebuilt SDK is configured for it, so a board
-whose flash can't take DIO at 80 MHz isn't one these targets serve. Each pins
+whose flash can't take DIO at 80 MHz isn't one these targets serve. Nor is a
+board with octal flash (some ESP32-S3 modules): the browser's Add device
+refuses one, and a device on octal flash refuses a chip-target image over the
+air (Firmware updates). Each pins
 the core package itself (`platform_packages`,
 `framework-arduinoespressif32 @ 3.20017.241212+sha.dcc1105b`), not only the
 platform. A board with more flash or PSRAM runs the same bytes.
@@ -336,7 +339,8 @@ single-core part (ESP32-S0WD, SOLO) can't run its image.
 Only these four environments set `NIVALO_PORTABLE_TARGET=1`, which marks an
 image as a chip-target recipe's: its image descriptor names its chip target, so
 it alone composes into a chip pack, and a device takes it over OTA only into
-the other slot of a measured `min4m-v1` layout. Any other build without a board
+the other slot of a measured `min4m-v1` layout, and never on octal flash. Any
+other build without a board
 profile (an older project, the advanced example's Feather build) names none
 and keeps the earlier OTA rule. The flag compiles only without a board profile.
 
@@ -2143,7 +2147,12 @@ Content-Length is required), the SHA-256 and the embedded product ID and
 security version must match, and `esp_ota_end()` validates it. An image whose
 header names another chip is refused after its first 16 bytes. On a measured
 layout the update is written only to the layout's other OTA slot, and that is
-checked again just before the slot is selected. The image must
+checked again just before the slot is selected. A chip-target recipe's image
+(its descriptor names a chip target) is refused after the download, before it's
+selected, when it names another chip target, when the board's flash is octal
+(the recipes drive flash in DIO; on an ESP32-S2 or S3 the eFuse flash type says
+octal, or the running image was built for octal flash), or outside a measured
+`min4m-v1` layout (`docs/board-packs.md`). The image must
 contain the descriptor magic exactly once at any byte offset, overlapping
 occurrences included. The download starts only while the clock is valid and the
 deadline allows it, and stops as soon as a fresh reading shows the job can no

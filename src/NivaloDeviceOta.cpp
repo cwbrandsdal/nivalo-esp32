@@ -341,13 +341,14 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         return NIVALO_DOWNLOAD_REJECTED;
     }
     // Its descriptor extension decides the rest (NivaloUpdateCheck.h): an invalid one refuses it, a
-    // chip-target recipe's image installs only on this chip and on the layout it was built for, measured
-    // at boot, and any other image is a legacy (board-pack) update.
+    // chip-target recipe's image installs only on this chip, not on octal flash, and on the layout it
+    // was built for, measured at boot, and any other image is a legacy (board-pack) update.
     char profile[33] = {0};
     bool portable = false;
     const char *chip = nivaloRunningChipTarget();
-    switch (nivaloCheckUpdate(scanner, chip, _layout, nivaloAppPartition(esp_ota_get_running_partition()),
-                              nivaloAppPartition(target), profile, portable))
+    switch (nivaloCheckUpdate(scanner, chip, nivaloRunningOnOctalFlash(), _layout,
+                              nivaloAppPartition(esp_ota_get_running_partition()), nivaloAppPartition(target), profile,
+                              portable))
     {
     case NIVALO_UPDATE_ALLOWED:
         break;
@@ -358,6 +359,11 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     case NIVALO_UPDATE_OTHER_CHIP:
         _log.line(NIVALO_LOG_WARNING, "OTA: image rejected: it was built for %s, not this %s", profile,
                   chip != NULL ? chip : "chip");
+        return NIVALO_DOWNLOAD_REJECTED;
+    case NIVALO_UPDATE_OCTAL_FLASH:
+        _log.line(NIVALO_LOG_WARNING, "OTA: image rejected: it is the %s chip target's image, which drives flash in "
+                                      "DIO, and this board's flash is octal",
+                  profile);
         return NIVALO_DOWNLOAD_REJECTED;
     case NIVALO_UPDATE_OUTSIDE_LAYOUT:
         if (portable)
