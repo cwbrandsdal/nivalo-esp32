@@ -382,7 +382,9 @@ target_sources(nivalo_build_identity_source_tests PRIVATE build_identity_source.
 
 # Only a chip-target recipe's build (NIVALO_PORTABLE_TARGET=1) names its chip target in the descriptor
 # extension; any other build without a board profile leaves the field empty, so a chip pack refuses it.
-foreach(mode PORTABLE UNPROFILED)
+# A kit's preset leaves it the chip target's, also where the identity is compiled with the preset (the
+# starter template's src/nivalo_build_identity.cpp gets the sketch's build_src_flags).
+foreach(mode PORTABLE UNPROFILED PRESET)
     string(TOLOWER "nivalo_portable_identity_${mode}_tests" target)
     add_executable(${target} test_portable_identity.cpp ../../src/NivaloImageIdentity.cpp ../../src/NivaloOtaPolicy.cpp
         ../../src/NivaloWire.cpp ../../src/NivaloJsonStrict.cpp ../../src/NivaloDownlink.cpp ../../src/NivaloUrlHost.cpp)
@@ -395,6 +397,32 @@ foreach(mode PORTABLE UNPROFILED)
     nivalo_warnings(${target})
     add_test(NAME ${target} COMMAND ${target})
 endforeach()
+# A kit's preset in a chip-target build gives a sketch written for the kits' board profiles its kit's
+# pins (README, "Board presets"); without a preset the build defines no profile flag. Each case:
+# name|the chip's defines|the preset (- for none).
+set(NIVALO_PRESET_PIN_CASES
+    "FEATHER|CONFIG_IDF_TARGET=\"esp32\",CONFIG_IDF_TARGET_ESP32=1,ARDUINO_ESP32_DEV=1|NIVALO_PRESET_FEATHERESP32=1"
+    "S3|CONFIG_IDF_TARGET=\"esp32s3\",CONFIG_IDF_TARGET_ESP32S3=1,ARDUINO_ESP32S3_DEV=1|NIVALO_PRESET_ESP32_S3_DEVKITC_1=1"
+    "C3|CONFIG_IDF_TARGET=\"esp32c3\",CONFIG_IDF_TARGET_ESP32C3=1,ARDUINO_ESP32C3_DEV=1|NIVALO_PRESET_ESP32_C3_DEVKITM_1=1"
+    "BARE|CONFIG_IDF_TARGET=\"esp32\",CONFIG_IDF_TARGET_ESP32=1,ARDUINO_ESP32_DEV=1|-")
+foreach(case IN LISTS NIVALO_PRESET_PIN_CASES)
+    string(REPLACE "|" ";" fields "${case}")
+    list(GET fields 0 name)
+    list(GET fields 1 chip)
+    list(GET fields 2 preset)
+    string(REPLACE "," ";" defines "${chip}")
+    if(NOT preset STREQUAL "-")
+        list(APPEND defines "${preset}")
+    endif()
+    string(TOLOWER "nivalo_preset_pins_${name}_tests" target)
+    add_executable(${target} test_preset_pins.cpp)
+    target_include_directories(${target} PRIVATE ../../src)
+    target_compile_definitions(${target} PRIVATE NIVALO_PORTABLE_TARGET=1 ${defines})
+    set_target_properties(${target} PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON)
+    nivalo_warnings(${target})
+    add_test(NAME ${target} COMMAND ${target})
+endforeach()
+
 # The OTA decision on a downloaded image (NivaloUpdateCheck.h): an invalid descriptor extension is refused,
 # a missing one is a legacy update, a chip-target image needs its chip, flash that isn't octal and its measured layout.
 add_executable(nivalo_update_check_tests test_update_check.cpp ../../src/NivaloImageIdentity.cpp ../../src/NivaloOtaPolicy.cpp
@@ -417,6 +445,8 @@ nivalo_warnings(nivalo_staged_image_tests)
 add_test(NAME nivalo_staged_image_tests COMMAND nivalo_staged_image_tests)
 target_compile_definitions(nivalo_portable_identity_portable_tests PRIVATE NIVALO_PORTABLE_TARGET=1 EXPECT_BOARD_PROFILE="esp32s3")
 target_compile_definitions(nivalo_portable_identity_unprofiled_tests PRIVATE EXPECT_BOARD_PROFILE="")
+target_compile_definitions(nivalo_portable_identity_preset_tests PRIVATE NIVALO_PORTABLE_TARGET=1
+    NIVALO_PRESET_ESP32_S3_DEVKITC_1=1 EXPECT_BOARD_PROFILE="esp32s3")
 target_compile_definitions(nivalo_build_identity_source_tests PRIVATE NIVALO_IDENTITY_SOURCE=1)
 
 # With NIVALO_IDENTITY_SOURCE=1 the identity's environment is bound to the SDK's at link time
@@ -502,7 +532,8 @@ add_test(NAME nivalo_firmware_trust_tests COMMAND nivalo_firmware_trust_tests)
 
 # Build profile probes (build_config_probe.cpp), compiled as C++11 like Arduino-ESP32 2.0.17: each
 # valid profile resolves its environment, trust, identity and board as documented...
-foreach(probe DEFAULTS DEVELOPER_OWN_KEYS GENERIC_AFTER_PIXEL_DEFAULTS STAGING_FEATHER_USB_ONLY PRODUCTION_S3_BOUND STAGING_C3_BOUND)
+foreach(probe DEFAULTS DEVELOPER_OWN_KEYS GENERIC_AFTER_PIXEL_DEFAULTS STAGING_FEATHER_USB_ONLY PRODUCTION_S3_BOUND STAGING_C3_BOUND
+        PORTABLE_PRESET_FEATHER PORTABLE_PRESET_S3 PORTABLE_PRESET_C3 PORTABLE_BARE KIT_WITH_OWN_PRESET)
     string(TOLOWER "nivalo_build_config_accepts_${probe}" target)
     # The probe compiles NivaloFirmwareTrust.cpp into itself, with its own flags.
     add_executable(${target} build_config_probe.cpp ../../src/NivaloUrlHost.cpp)
@@ -544,6 +575,11 @@ if(NOT MSVC)
         "BOARD_ZERO=NIVALO_BOARD_C3_DEVKITM_1 selects the ESP32-C3-DevKitM-1 board profile: set it to 1"
         "BOARD_ON_OTHER_CHIP=NIVALO_BOARD_FEATHER_ESP32 is for the original ESP32 Feather"
         "BOARD_ON_OTHER_BOARD=NIVALO_BOARD_FEATHER_ESP32 is for the Adafruit ESP32 Feather"
+        "PRESET_FEATHER_ON_OTHER_CHIP=NIVALO_PRESET_FEATHERESP32 is the Feather ESP32's wiring, but this build is for another chip"
+        "PRESET_S3_ON_OTHER_CHIP=NIVALO_PRESET_ESP32_S3_DEVKITC_1 is the ESP32-S3-DevKitC-1's wiring, but this build is for another chip"
+        "PRESET_C3_ON_OTHER_CHIP=NIVALO_PRESET_ESP32_C3_DEVKITM_1 is the ESP32-C3-DevKitM-1's wiring, but this build is for another chip"
+        "TWO_PRESETS=Select one board preset"
+        "PRESET_OF_OTHER_KIT=The board preset is another kit's than this build's board profile"
         "IDENTITY_SOURCE_TWO=NIVALO_IDENTITY_SOURCE=1 takes this build's identity from src/nivalo_build_identity.cpp: set it to 1"
         "IDENTITY_SOURCE_WITH_PRODUCT_FLAG=this build's identity comes from src/nivalo_build_identity.cpp only"
         "IDENTITY_SOURCE_WITH_VERSION_FLAG=this build's identity comes from src/nivalo_build_identity.cpp only"
