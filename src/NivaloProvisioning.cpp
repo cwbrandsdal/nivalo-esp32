@@ -1134,6 +1134,9 @@ void NivaloProvisioning::loop()
             _claimRetryAt=millis()+min(60000UL,5000UL*(1UL<<(_claimFailures-1U)));
             _log.line(NIVALO_LOG_WARNING, "claim: attempt %u failed (%s); retrying in %lu s", (unsigned)_claimFailures,
                       _lastError.c_str(), min(60000UL, 5000UL * (1UL << (_claimFailures - 1U))) / 1000UL);
+            // The station is already down: the claim joins its network again during the wait (_claimRetryAt still
+            // holds the next exchange back). A later drop is caught before the exchange, above.
+            if (WiFi.status() != WL_CONNECTED) startWifi(_pending.wifiSsid, _pending.wifiPassword);
         }
     }
     else if (_state == NIVALO_PROVISIONING_READY)
