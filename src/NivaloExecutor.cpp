@@ -599,11 +599,11 @@ void NivaloExecutor::afterDownload(NivaloDownloadOutcome outcome)
     }
     if (outcome == NIVALO_DOWNLOAD_UNCERTAIN)
     {
-        // The update slot may hold an image the bootloader could start, so this can't be a zero-effect
-        // refusal: keep the claim and restart. With no pending record, boot reconciliation reports the
-        // job indeterminate, whatever runs.
-        _platform.otaPhase(NIVALO_OTA_PHASE_RESTARTING);
-        _platform.restart();
+        // The update slot may hold an image a bootloader fallback could start, so this isn't a
+        // zero-effect refusal. No restart: that could start it before the pending record and the
+        // activation reading exist. The running image stays.
+        (void)finish(nivaloResult(NIVALO_ACK_INDETERMINATE, NIVALO_CODE_EXECUTION_UNKNOWN));
+        _platform.otaPhase(NIVALO_OTA_PHASE_FAILED);
         return;
     }
     if (outcome != NIVALO_DOWNLOAD_VERIFIED)

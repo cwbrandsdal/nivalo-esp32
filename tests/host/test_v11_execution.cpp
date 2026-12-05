@@ -1408,7 +1408,7 @@ int otaPhaseCases(JsonObjectConst root)
         {"installed", "starting restarting", true},
         {"activationUncertain", "starting restarting", true},
         {"imageRejected", "starting failed", false},
-        {"downloadUncertain", "starting restarting", true},
+        {"downloadUncertain", "starting failed", false},
         {"activationRejected", "starting failed", false},
     };
     for (const Path &path : paths)
@@ -1434,7 +1434,7 @@ int otaPhaseCases(JsonObjectConst root)
         checked++;
     }
 
-    context() = "OTA: a download that may have left a startable image keeps its claim and restarts (#110)";
+    context() = "OTA: a download that may have left a startable image ends indeterminate, without a restart (#110)";
     {
         Focus focus(root);
         focus.step((std::string("{\"handler\":\"downloadUncertain\",") + Now + "}").c_str());
@@ -1447,13 +1447,14 @@ int otaPhaseCases(JsonObjectConst root)
         {
             restarted = true;
         }
-        V11_CHECK(restarted && focus.device().journal.phase == NIVALO_PHASE_CLAIMED && !focus.device().pendingStored &&
-                      focus.device().activations == 0 && focus.acks() == "{43 accepted}",
-                  "not kept for reconciliation: " << focus.acks());
+        V11_CHECK(!restarted && focus.device().journal.phase == NIVALO_PHASE_DONE && !focus.device().pendingStored &&
+                      focus.device().activations == 0 &&
+                      resultText(focus.device().journal.result) == "indeterminate/execution_unknown" &&
+                      focus.acks() == "{43 accepted}{43 indeterminate execution_unknown}" && !focus.executor().busy(),
+                  "uncertain download: " << focus.acks() << (restarted ? ", restarted" : ""));
         focus.harness->boot(NULL, false);
-        V11_CHECK(focus.device().journal.phase == NIVALO_PHASE_DONE &&
-                      resultText(focus.device().journal.result) == "indeterminate/execution_unknown",
-                  "boot reconciled to " << resultText(focus.device().journal.result));
+        V11_CHECK(resultText(focus.device().journal.result) == "indeterminate/execution_unknown",
+                  "boot changed the result to " << resultText(focus.device().journal.result));
         checked++;
     }
 

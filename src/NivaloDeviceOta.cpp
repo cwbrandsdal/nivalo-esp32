@@ -31,6 +31,25 @@ static constexpr int32_t HttpConnectTimeoutMs = 5000;
 static constexpr uint16_t HttpReadTimeoutMs = 8000U;
 // An application image header's first byte (ESP_IMAGE_HEADER_MAGIC).
 static constexpr uint8_t ImageMagic = 0xE9U;
+// Whether the bytes NivaloStagedImageWriter holds back (the image header's start) read back erased: all
+// 0xFF as stored, encrypted or not.
+bool slotHeaderErased(const esp_partition_t *slot)
+{
+    uint8_t stored[NivaloStagedImageWriter::BlockBytes];
+    if (esp_partition_read_raw(slot, 0, stored, sizeof(stored)) != ESP_OK) return false;
+    for (size_t index = 0U; index < sizeof(stored); index++)
+        if (stored[index] != 0xFFU) return false;
+    return true;
+}
+
+// Whether the bootloader would find no image in the slot: its first sector erased, or its first byte, as
+// the bootloader reads it (decrypted where flash is encrypted), not the image magic.
+bool slotHoldsNoImage(const esp_partition_t *slot)
+{
+    if (slotHeaderErased(slot)) return true;
+    uint8_t magic = ImageMagic;
+    return esp_partition_read(slot, 0, &magic, sizeof(magic)) == ESP_OK && magic != ImageMagic;
+}
 
 // NivaloStagedImageWriter's write: esp_ota_begin() erased the image's sectors, so blocks go in at their
 // offsets (the first one last).
@@ -232,8 +251,17 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         _log.line(NIVALO_LOG_WARNING, "OTA: the update slot could not be prepared");
         return NIVALO_DOWNLOAD_REJECTED;
     }
-    // The image's first 16 bytes are written last, once every check below accepted it (NivaloStagedImage.h):
-    // until then the slot holds nothing the bootloader could start.
+    // The image's first 32 bytes are written last, once every check below accepted it (NivaloStagedImage.h):
+    // until then the slot holds nothing the bootloader could start. That rests on esp_ota_begin()'s erase,
+    // so it is read back first: a flash driver can report an erase it didn't do, and an old image's header
+    // left there would make the slot startable again once the body is written.
+    if (!slotHeaderErased(target))
+    {
+        esp_ota_abort(handle);
+        delete[] chunk;
+        _log.line(NIVALO_LOG_WARNING, "OTA: the update slot could not be prepared (its first bytes aren't erased)");
+        return NIVALO_DOWNLOAD_REJECTED;
+    }
     NivaloStagedImageWriter staged(writeOtaSlot, &handle);
 
     mbedtls_sha256_context sha;
@@ -393,16 +421,13 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     // Accepted: its first block makes the slot an image, which ESP-IDF validates; nothing is selected.
     // From here a failure may leave an image the bootloader could start (a header write that timed out
     // after programming; a validation that failed only because the running app couldn't map the image).
-    // It is a definite refusal only once the slot's first sector is erased and reads back without the
-    // image magic; otherwise the outcome is uncertain, and the executor restarts with the claim kept.
+    // It is a definite refusal only once the slot's first sector is erased and reads back as no image;
+    // otherwise the outcome is uncertain (NivaloExecutor.h).
     auto clearReleased = [&](const char *why) -> NivaloDownloadOutcome {
         _log.line(NIVALO_LOG_WARNING, "OTA: %s", why);
-        uint8_t magic = ImageMagic;
-        if (esp_partition_erase_range(target, 0, SPI_FLASH_SEC_SIZE) == ESP_OK &&
-            esp_partition_read_raw(target, 0, &magic, sizeof(magic)) == ESP_OK && magic != ImageMagic)
+        if (esp_partition_erase_range(target, 0, SPI_FLASH_SEC_SIZE) == ESP_OK && slotHoldsNoImage(target))
             return NIVALO_DOWNLOAD_REJECTED;
-        _log.line(NIVALO_LOG_WARNING, "OTA: the update slot could not be cleared; restarting to find out which image runs");
-        _log.pump();
+        _log.line(NIVALO_LOG_WARNING, "OTA: the update slot could not be cleared; it may hold the image");
         return NIVALO_DOWNLOAD_UNCERTAIN;
     };
     if (!staged.release())

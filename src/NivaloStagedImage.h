@@ -20,6 +20,9 @@
 class NivaloStagedImageWriter
 {
 public:
+    // The block size, and how many bytes from the slot's start are held back until release().
+    static const size_t BlockBytes = 32U;
+
     // Writes size bytes (a multiple of 32) at offset (a multiple of 32) in the slot; false on failure.
     typedef bool (*Write)(void *context, uint32_t offset, const uint8_t *data, size_t size);
 
@@ -85,8 +88,8 @@ private:
 
     Write _write;
     void *_context;
-    uint8_t _first[32] = {};
-    uint8_t _pending[32] = {};
+    uint8_t _first[BlockBytes] = {};
+    uint8_t _pending[BlockBytes] = {};
     size_t _pendingBytes = 0U;
     uint32_t _written = 0U;
     bool _held = false;

@@ -673,7 +673,7 @@ void loop() { Nivalo.loop(); }
   duplicates and rechecks the job's deadline. A job that can no longer be
   activated before the sketch runs the callback is never downloaded, and fails.
 - `NIVALO_OTA_PHASE_FAILED`: the update ended without a restart (refused,
-  rejected, expired). Keep the outputs safe: a failed update alone never rearms
+  rejected, expired, or indeterminate). Keep the outputs safe: a failed update alone never rearms
   anything.
 - `NIVALO_OTA_PHASE_RESTARTING`: the board restarts next. The restart waits up
   to 2 s for the callback, feeding only the watchdog meanwhile; `setup()` brings
@@ -1988,10 +1988,9 @@ ACK message:
 - `device.onOta(hook, context)`: called with `NIVALO_OTA_PHASE_STARTING` after
   an OTA job passed its prechecks and was claimed, before anything is
   downloaded; with `NIVALO_OTA_PHASE_FAILED` when the job ends without a
-  restart (download refused or aborted, image or activation rejected, storage
-  error); and with `NIVALO_OTA_PHASE_RESTARTING` right before the restart that
-  activates the new image, or that finds out which image runs after an
-  uncertain failure. A job refused before its claim reports nothing.
+  restart (download refused, aborted or indeterminate, image or activation
+  rejected, storage error); and with `NIVALO_OTA_PHASE_RESTARTING` right before the restart that
+  activates the new image. A job refused before its claim reports nothing.
   - The hook runs synchronously inside `loop()` while the job is claimed and
     its deadline runs. It must only latch outputs and return within
     milliseconds: no blocking, publishing or network waits, and no call to
@@ -2167,11 +2166,15 @@ was. `esp_ota_begin()` erases the image's sectors first, and may fail after
 that. From then on the image's first 32 bytes (with the header's magic byte)
 are held back and written only after the size, digest, identity and descriptor
 checks above accepted it, so a download refused, cut off or stopped before then
-leaves nothing a bootloader fallback could start. Once they are written, ESP-IDF
+leaves nothing a bootloader fallback could start. (Right after
+`esp_ota_begin()` those bytes are read back, and a slot whose first bytes
+aren't erased is refused before any write.) Once they are written, ESP-IDF
 still validates the image; if that fails, or writing them fails, the slot's
 first sector is erased and read back. The job is a definite refusal only when
-the magic byte is gone; otherwise it is uncertain, keeps its claim and
-restarts, and boot reconciliation reports it `indeterminate`. The image must
+the slot then holds no image (erased, or a first byte that isn't the magic as
+the bootloader reads it); otherwise it ends `indeterminate` /
+`execution_unknown`, without a restart (that could start the candidate before
+the pending record and the activation reading exist). The image must
 contain the descriptor magic exactly once at any byte offset, overlapping
 occurrences included. The download starts only while the clock is valid and the
 deadline allows it, and stops as soon as a fresh reading shows the job can no
@@ -2179,7 +2182,7 @@ longer be activated (`expired` or `clock_unsynced`). A pending record
 (sequence, product, version, size, digest) is written and read back, the clock
 and deadline are re-checked on a reading taken after that write, and only then
 is `esp_ota_set_boot_partition()` called, exactly once. A definite refusal is a
-zero-effect `ota_rejected`; an uncertain failure keeps the claim and reboots.
+zero-effect `ota_rejected`; an uncertain activation keeps the claim and reboots.
 At boot, before connecting, a claimed OTA record with a matching pending record
 is reconciled by hashing exactly `sizeBytes` bytes of the running slot: on a
 match the floor is raised to at least the installed version (a higher floor is
