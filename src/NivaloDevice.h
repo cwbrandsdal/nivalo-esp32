@@ -293,6 +293,8 @@ private:
     void serviceCatalogRetry();
     void mqttCallback(char *topic, byte *message, unsigned int length);
     void serviceConnection();
+    // A connect's outcome for the station's transmit power (NivaloWifiPower.h).
+    void notePowerOutcome();
     void onConnected();
     void serviceHeartbeat();
     void serviceWhileBusy();
@@ -447,6 +449,8 @@ private:
     NivaloStartResult _startResult = NIVALO_START_OK;
     bool _mqttOnline = false;
     uint32_t _mqttFailuresSeen = 0U;
+    // The connect failures notePowerOutcome() has seen.
+    uint32_t _powerFailuresSeen = 0U;
     int _mqttReportedFailure = 0;
     bool _mqttReportedAtMaximum = false;
     uint32_t _otaAcceptedSeq = 0U;

@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include "NivaloDevice.h"
+#include "NivaloWifiPower.h"
 
 #include <ArduinoJson.h>
 #include <WiFi.h>
@@ -127,11 +128,35 @@ void NivaloDevice::serviceConnection()
         return;
     }
     _connection.service(millis());
+    notePowerOutcome();
     if (_connection.takeJustConnected())
     {
+        nivaloWifiPower().reached();
         onConnected();
     }
     reportConnection();
+}
+
+void NivaloDevice::notePowerOutcome()
+{
+    const uint32_t failures = _connection.failures();
+    if (failures == _powerFailuresSeen) return;
+    _powerFailuresSeen = failures;
+    if (WiFi.status() != WL_CONNECTED) return;
+    NivaloWifiPower::Policy &power = nivaloWifiPower();
+    const int reason = _connection.lastFailure();
+    // A broker's answer (a refusal), or a failure on the device's side, got through the network.
+    if (reason != MQTT_CONNECT_FAILED && reason != MQTT_CONNECTION_TIMEOUT)
+    {
+        power.reached();
+        return;
+    }
+    const uint8_t from = power.step();
+    if (!power.failed(NivaloWifiPower::ConnectFailuresPerStep)) return;
+    nivaloWifiPowerApply();
+    _log.line(NIVALO_LOG_WARNING, "MQTT: %u connects in a row failed in the network; transmit power %s dBm next (was %s)",
+              (unsigned)NivaloWifiPower::ConnectFailuresPerStep, NivaloWifiPower::describe(power.step()),
+              NivaloWifiPower::describe(from));
 }
 
 void NivaloDevice::reportConnection()

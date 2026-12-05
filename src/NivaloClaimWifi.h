@@ -20,6 +20,8 @@
 //   handshake timeout, or an authentication failure). A single refusal never decides: a transient
 //   handshake timeout happens with the right password too.
 // - Once the window has passed, the last attempt's outcome is the reason.
+// - An attempt the access point heard and then lost (it associated, or a handshake timed out) is followed
+//   by one at a lower transmit power (NivaloWifiPower.h).
 
 #include <stdint.h>
 
@@ -122,6 +124,8 @@ struct Attempt
     // An association after the last disconnect (the station waits for an address).
     bool associated = false;
     uint32_t associatedAtMs = 0U;
+    // Any association in this attempt, whatever followed (NivaloWifiPower.h: the access point heard the board).
+    bool associatedOnce = false;
 
     void begin(uint32_t nowMs)
     {
@@ -139,6 +143,7 @@ struct Attempt
     void associate(uint32_t nowMs)
     {
         associated = true;
+        associatedOnce = true;
         associatedAtMs = nowMs;
     }
     // Whether the attempt has ended at nowMs (the station isn't connected with an address).
