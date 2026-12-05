@@ -100,7 +100,22 @@ void consoleLine(NivaloConsole &console, const char *text)
 // output is the USB port, and UART0 as well while setup is served there.
 void sdkSized()
 {
+    // A line for UART0 (Serial here) queued before the ports start, and one after: they go out in order,
+    // the first one not overtaken by the second when the console pumps before its next service.
+    NivaloConsole toUart;
+    NivaloLogConfig uartConfig;
+    uartConfig.output = &Serial;
+    toUart.configure(uartConfig);
+    toUart.line(NIVALO_LOG_INFO, "%s", "uart line before start");
     const Started first = begin();
+    toUart.line(NIVALO_LOG_INFO, "%s", "uart line after start");
+    toUart.pump();
+    toUart.service();
+    const size_t before = Serial.wire.find("uart line before start"), after = Serial.wire.find("uart line after start");
+    require(before != std::string::npos && after != std::string::npos && before < after,
+            "UART0's lines went out of order across the start: " + Serial.wire);
+    Serial.wire.clear();
+
     require(first.ok && first.problem == "(none)" && first.status == "(none)", "a whole start reported: " + first.problem);
     require(first.count == 2U && first.streams[1] == &Serial && nivaloStockStreamTakesChanges(first.streams[0]),
             "the SDK's USB isn't served beside UART0, or takes no changes");
@@ -146,6 +161,14 @@ void sdkFailedStart()
     require(first.count == 1U && first.streams[0] == &Serial, "UART0 isn't served alone after a failed USB start");
     board.usbBeginFails = false;
     startsOnce(first);
+    // UART0 is the primary port: a default line goes there once, also while setup is served there.
+    NivaloConsole console;
+    console.configure(NivaloLogConfig());
+    nivaloConsoleSetupOnUart0(true);
+    consoleLine(console, "only port");
+    const size_t at = Serial.wire.find("only port");
+    require(at != std::string::npos && Serial.wire.find("only port", at + 1U) == std::string::npos && board.usbWire.empty(),
+            "a default line on UART0 as the only port wasn't written once: " + Serial.wire);
 }
 #endif
 

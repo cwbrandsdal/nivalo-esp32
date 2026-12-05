@@ -49,8 +49,10 @@ Stream *nivaloSerialPrimary();
 // receive queue, no USB task): it writes DTR or not, drops what it is given while no host has the port
 // configured, and never waits, so a terminal opened later still gets the lines after it.
 Stream *nivaloConsolePrimary();
-// UART0 beside nivaloConsolePrimary(), else NULL. The console writes there only while the SDK serves
-// setup on it (nivaloConsoleSetupOnUart0()), or when the sketch names it as the output.
+// UART0 on a build that has the chip's USB beside it, all boot (also before the USB is started, and
+// while it isn't served); NULL on a build without it. The console writes every line for UART0 through
+// one queue of its own: the default output's while the SDK serves setup there
+// (nivaloConsoleSetupOnUart0()) or UART0 is the primary port, and the sketch's when it names UART0.
 Stream *nivaloConsoleUart0();
 // The port behind nivaloSerialPrimary(), written directly, never queued: for a last line written
 // from another task before a restart.

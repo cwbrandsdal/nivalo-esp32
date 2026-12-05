@@ -20,9 +20,10 @@ NivaloLineQueue<Print> queue;
 SerialPort serialPortWriter;
 
 #if NIVALO_SERIAL_TWO_PORTS
-// Where UART0 is there beside the chip's USB (nivaloConsoleUart0()) and the SDK serves setup on it
-// (nivaloConsoleSetupOnUart0()), UART0 gets every line meant for the primary port as well, through a
-// queue of its own: a USB host that doesn't read never holds up UART0's lines, nor the other way round.
+// Where UART0 is there beside the chip's USB (nivaloConsoleUart0()), every line for UART0 goes through
+// a queue of its own, in order, all boot: while the SDK serves setup on it (nivaloConsoleSetupOnUart0())
+// the lines meant for the primary port as well. A USB host that doesn't read never holds up UART0's
+// lines, nor the other way round.
 struct UartPort
 {
     int availableForWrite() { return nivaloConsoleUart0()->availableForWrite(); }
@@ -239,8 +240,9 @@ void NivaloConsole::enqueue(NivaloLogLevel level, const char *text, bool repeat)
     Print *output = _config.output == NULL ? serialPort() : stockPrintFor(_config.output);
 #if NIVALO_SERIAL_TWO_PORTS
     Print *uart0 = nivaloConsoleUart0();
-    // UART0 named as the output: through its own queue, written only once it takes a whole line, as the
-    // primary port is (a UART's write() waits for room in its FIFO).
+    // UART0 as the output (named, or the primary port while the chip's USB isn't served): through its
+    // own queue, written only once it takes a whole line, as the primary port is (a UART's write()
+    // waits for room in its FIFO), and in order whether or not the USB was served when it was queued.
     if (_config.sink == NULL && uart0 != NULL && output == uart0)
     {
         uartQueue.push(uart0, NULL, NULL, level, text);
@@ -249,7 +251,7 @@ void NivaloConsole::enqueue(NivaloLogLevel level, const char *text, bool repeat)
 #endif
     queue.push(_config.sink != NULL ? NULL : output, _config.sink, _config.sinkContext, level, text);
 #if NIVALO_SERIAL_TWO_PORTS
-    // A line for the primary port goes to UART0 too, while the SDK serves setup there.
+    // A line for the primary port (the chip's USB) goes to UART0 too, while the SDK serves setup there.
     if (setupOnUart0 && uart0 != NULL && _config.sink == NULL && _config.output == NULL)
         uartQueue.push(uart0, NULL, NULL, level, text);
 #endif

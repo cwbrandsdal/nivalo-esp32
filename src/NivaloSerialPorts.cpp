@@ -169,10 +169,14 @@ Stream *nivaloConsolePrimary()
 
 Stream *nivaloConsoleUart0()
 {
-#if NIVALO_SERIAL_CORE_TINYUSB
+    // The same port all boot, whether or not the chip's USB is served (yet), so its lines keep their
+    // order (one queue).
+#if NIVALO_SERIAL_NATIVE_USB
     return &Serial0;
+#elif NIVALO_SERIAL_SDK_USB
+    return &Serial;
 #else
-    return nivaloSerialUart0();
+    return NULL;
 #endif
 }
 

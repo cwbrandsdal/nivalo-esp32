@@ -1729,7 +1729,9 @@ environments). Messages are shown only for what actually happened.
   anything up, and no line is ever half written. A full queue drops its oldest
   line; once it drains, the board says how many were dropped and prints the
   banner and the current phase again. A `sink` or another `output` is called
-  only from `loop()`, never inside an operation, and gets each line whole.
+  only from `loop()`, never inside an operation, and gets each line whole; the
+  SDK's own ports (`Serial`, and UART0 beside the chip's USB) are written like
+  `Serial`, also when named as the `output`.
 - **The CLI has its port to itself.** Once a provisioning CLI request starts
   on a port (its first `{` is read), nothing more of the console's is written
   to that port until the board restarts. Restart the board to see its status

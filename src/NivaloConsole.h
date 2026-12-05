@@ -36,8 +36,10 @@ struct NivaloLogConfig
 {
     // NIVALO_LOG_OFF silences the library; a lower level keeps only the more severe lines.
     NivaloLogLevel level = NIVALO_LOG_INFO;
-    // Where lines are written; NULL is Serial, which is never waited on. Another Print is written
-    // whole lines at a time from service(), like a sink. Unused when sink is set.
+    // Where lines are written; NULL is Serial, which is never waited on. The SDK's own ports (Serial,
+    // and UART0 where the chip's USB is beside it) are written like it, a whole line once they take
+    // all of it, also from pump(). Another Print is written whole lines at a time from service(),
+    // like a sink. Unused when sink is set.
     Print *output = NULL;
     // Routes every line to the application instead of a stream.
     NivaloLogSink sink = NULL;
