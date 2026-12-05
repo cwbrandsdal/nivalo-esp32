@@ -30,6 +30,9 @@
 //   (NivaloProvisioningConfig::cliSerial) that is none of the SDK's is written as before, in one write.
 // - A request longer than the frame limit is refused {"ok":false} when its schema and request ID are
 //   among its first bytes, and counted (takeOversizedRequests()), never handed to a handler.
+// - A frame with anything after its JSON object but whitespace (a request cut off before its line
+//   end, completed by the next request's, #111) runs neither: it is refused {"ok":false,"reason":
+//   "invalid"} with the first object's schema and request ID, never handed to a handler.
 //
 // Port: int available(), int read(), int availableForWrite(), size_t write(const uint8_t *, size_t).
 // Clock: uint32_t nowMs() and void wait() (lets other tasks run for a tick; only drain() calls it).
@@ -148,8 +151,9 @@ public:
     //   void cliRequestStarted(size_t stream)        a '{' arrived: the console stops writing there
     //   void cliRead(size_t stream, const char *schema, const char *requestId, JsonObject request)
     //   void cliMutate(size_t stream, const char *schema, const char *requestId, JsonObject request)
-    // A request that isn't a JSON object with a known schema and a valid requestId is dropped. A
-    // mutation while busy() is refused here, and its handler is not called. Never waits.
+    // A request that isn't a JSON object with a known schema and a valid requestId is dropped; one with
+    // anything after its object but whitespace is refused (dispatch()). A mutation while busy() is
+    // refused here, and its handler is not called. Never waits.
     template <typename Handler>
     void poll(Handler &handler)
     {
@@ -429,9 +433,54 @@ private:
         return false;
     }
 
+    // A frame's bytes for ArduinoJson, counted as it reads them (objectEnd()).
+    struct CountingReader_
+    {
+        const char *at;
+        const char *end;
+        int read() { return at < end ? (int)(unsigned char)*at++ : -1; }
+        size_t readBytes(char *buffer, size_t length)
+        {
+            size_t taken = 0U;
+            while (taken < length && at < end) buffer[taken++] = *at++;
+            return taken;
+        }
+    };
+    // Where the value line starts with ends, as ArduinoJson skips it: after an object's closing brace,
+    // the last byte ArduinoJson reads of it. A filter that keeps nothing skips the whole value, so
+    // nothing of it (a code, a password) is copied anywhere. Only a boundary, not a validation: the
+    // skip is more lenient than the parse (a member without a value passes it), so dispatch()'s parse
+    // still decides whether line is a request. For an object that parse accepts, both stop at the
+    // same brace. False when ArduinoJson can't skip a value from line's start.
+    static bool objectEnd(const char *line, size_t length, size_t &end)
+    {
+        CountingReader_ reader = {line, line + length};
+        StaticJsonDocument<16> nothing;
+        if (deserializeJson(nothing, reader, DeserializationOption::Filter(JsonVariantConst())) != DeserializationError::Ok)
+            return false;
+        end = (size_t)(reader.at - line);
+        return true;
+    }
+    // Only JSON whitespace: space, tab, line feed and carriage return.
+    static bool blank(const char *text, size_t length)
+    {
+        for (size_t index = 0U; index < length; ++index)
+            if (text[index] != ' ' && text[index] != '\t' && text[index] != '\n' && text[index] != '\r') return false;
+        return true;
+    }
+
+    // A frame is one request: one JSON object, and nothing after it but whitespace. A frame with more
+    // (a request cut off before its line end, completed by the next request's) runs nothing: it is
+    // refused invalid with the first object's schema and request ID, the request it would have run.
+    // The request after it gets no answer; sent again on its own, it runs. ArduinoJson parses
+    // the request in place (its strings stay in the frame buffer, which is wiped after), so where the
+    // object ends is read first, before the parse changes the buffer.
     template <typename Handler>
     void dispatch(size_t stream, char *line, size_t length, Handler &handler)
     {
+        size_t end = 0U;
+        if (!objectEnd(line, length, end)) return;
+        const bool extra = !blank(line + end, length - end);
         DynamicJsonDocument request(RequestDocumentBytes);
         if (deserializeJson(request, line, length) != DeserializationError::Ok || !request.is<JsonObject>()) return;
         JsonObject root = request.as<JsonObject>();
@@ -440,6 +489,12 @@ private:
         if (schema == NULL || requestId == NULL ||
             !NivaloCliProvisioningPolicy::isRequestId(requestId, strlen(requestId)))
             return;
+        if (extra)
+        {
+            const char *replySchema = nivaloCliReplySchema(schema);
+            if (replySchema != NULL) (void)replyRefusal(stream, replySchema, requestId, NivaloClaimFailureInvalid);
+            return;
+        }
         switch (nivaloCliRequestKind(schema))
         {
         case NIVALO_CLI_REQUEST_READ:
