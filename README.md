@@ -2144,11 +2144,12 @@ URL is not covered by the signature. Otherwise the job is refused before any
 download (`ota_rejected`, and the console names the environment's host).
 
 The image then streams over certificate-validating HTTPS without redirects
-straight into the inactive slot, never into the slot the bootloader starts
-next: after a selected image failed to load and the board fell back to the
-running one, ESP-IDF 4.4 leaves otadata selecting the failed slot, so the job is
-refused before any download (as it is when otadata can't be read) and the board
-needs a USB reinstall. Exactly `sizeBytes` bytes (an exact
+straight into the inactive slot, and only while the bootloader starts the
+running image first, so nothing written there starts at a reset before it's
+selected. After a fallback boot (a selected image or an earlier slot that
+didn't load) ESP-IDF 4.4 leaves otadata as it was, so the device first selects
+the running image again; when otadata can't be read or set, the job is refused
+before any download. Exactly `sizeBytes` bytes (an exact
 Content-Length is required), the SHA-256 and the embedded product ID and
 security version must match, and `esp_ota_end()` validates it. An image whose
 header names another chip is refused after its first 16 bytes. On a measured

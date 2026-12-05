@@ -13,8 +13,9 @@
 //   rollback only catches an image that resets before Arduino marks it valid, early in its start, so
 //   an image that fails there later may take a USB reflash;
 // - any other image (no extension: an older SDK's; or a board profile, or none) is a legacy update.
-// Before anything is downloaded, nivaloUpdateSlotIsFree() keeps the download out of the slot the
-// bootloader starts next. Arduino-free, so the host tests run both on any chip, flash and slots.
+// Before anything is downloaded, nivaloBootSelection() makes sure the bootloader starts the running
+// image first, so nothing written to the update slot starts before it is selected. Arduino-free, so
+// the host tests run both on any chip, flash and slots.
 
 #include <string.h>
 
@@ -31,15 +32,30 @@ enum NivaloUpdateCheck
     NIVALO_UPDATE_OUTSIDE_LAYOUT
 };
 
-// Whether a download may be written to target at all: boot is the partition the bootloader starts
-// first at the next reset (esp_ota_get_boot_partition(), which follows the bootloader's choice), and
-// present false when otadata can't be read. Normally that is the running slot. It is target when the
-// selected image failed to load and the bootloader fell back to the running one: ESP-IDF 4.4.7 leaves
-// otadata selecting the failed slot, so whatever is written there, a refused image or one not yet
-// activated, would start at the next reset without its checks.
-inline bool nivaloUpdateSlotIsFree(const NivaloAppPartition &boot, const NivaloAppPartition &target)
+// The bootloader's first choice at the next reset, before a download is written to the update slot.
+// boot is esp_ota_get_boot_partition(), which follows that choice (the active otadata entry, else the
+// factory app, else ota_0) and is present false when otadata can't be read; running is the running
+// image's partition.
+// When boot isn't the running image, the bootloader reached the running one only after its earlier
+// choices failed to load (a selected image that no longer loads, an empty factory app or OTA slot),
+// and ESP-IDF 4.4.7 leaves otadata as it was (it rewrites it only from its initial contents). An image
+// written to one of those slots, a refused one or one not yet activated, would then start at the next
+// reset ahead of the running one, without its checks. Where they lie depends on the table, so the
+// device selects the running image again first (esp_ota_set_boot_partition(); for a factory app that
+// erases otadata). The bootloader then tries it first, whatever the table, and a new image starts only
+// once it is selected.
+enum NivaloBootSelection
 {
-    return boot.present && target.present && !(boot.subtype == target.subtype && boot.offset == target.offset);
+    NIVALO_BOOT_SELECTS_RUNNING,
+    NIVALO_BOOT_SELECTS_OTHER,
+    NIVALO_BOOT_UNKNOWN
+};
+
+inline NivaloBootSelection nivaloBootSelection(const NivaloAppPartition &boot, const NivaloAppPartition &running)
+{
+    if (!boot.present || !running.present) return NIVALO_BOOT_UNKNOWN;
+    return boot.subtype == running.subtype && boot.offset == running.offset ? NIVALO_BOOT_SELECTS_RUNNING
+                                                                           : NIVALO_BOOT_SELECTS_OTHER;
 }
 
 // runningChip: the chip target this firmware was built for (nivaloRunningChipTarget()), or NULL.

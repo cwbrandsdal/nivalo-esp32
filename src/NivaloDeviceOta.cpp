@@ -164,12 +164,27 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         _log.line(NIVALO_LOG_WARNING, "OTA: the update slot is not the other slot of this board's layout");
         return NIVALO_DOWNLOAD_REJECTED;
     }
-    // Never into the slot the bootloader starts next (NivaloUpdateCheck.h): a refused image left there
-    // would start at the next reset.
-    if (!nivaloUpdateSlotIsFree(nivaloAppPartition(esp_ota_get_boot_partition()), nivaloAppPartition(target)))
+    // The bootloader must start the running image first, so that nothing written to the update slot (a
+    // refused image, or one not yet activated) starts at a reset before it is selected (NivaloUpdateCheck.h).
+    const esp_partition_t *runningPartition = esp_ota_get_running_partition();
+    const NivaloAppPartition running = nivaloAppPartition(runningPartition);
+    NivaloBootSelection boot = nivaloBootSelection(nivaloAppPartition(esp_ota_get_boot_partition()), running);
+    if (boot == NIVALO_BOOT_SELECTS_OTHER)
     {
-        _log.line(NIVALO_LOG_WARNING, "OTA: the update slot is the one this board starts next (its selected image "
-                                      "didn't load, or otadata can't be read); reinstall over USB");
+        // Validates the running image, then writes otadata; the running image stays what starts.
+        feedWatchdog();
+        const esp_err_t selected = esp_ota_set_boot_partition(runningPartition);
+        feedWatchdog();
+        boot = selected == ESP_OK ? nivaloBootSelection(nivaloAppPartition(esp_ota_get_boot_partition()), running)
+                                  : NIVALO_BOOT_UNKNOWN;
+        if (boot == NIVALO_BOOT_SELECTS_RUNNING)
+            _log.line(NIVALO_LOG_INFO, "OTA: this board started its running image after an earlier one didn't load; "
+                                       "selected the running image again");
+    }
+    if (boot != NIVALO_BOOT_SELECTS_RUNNING)
+    {
+        _log.line(NIVALO_LOG_WARNING, "OTA: the board's boot selection (otadata) can't be read or set to the running "
+                                      "image; the update is refused");
         return NIVALO_DOWNLOAD_REJECTED;
     }
 
