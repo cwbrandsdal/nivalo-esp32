@@ -1570,26 +1570,28 @@ int unselectedImageCases(JsonObjectConst root)
         // The step: the claim at 12:00:30, then the activation reading ("start"), when there is one.
         const char *step;
         bool failPendingWrite;
+        // activateImage() calls: none when the job ends before the activation.
+        int activations;
         // The terminal ACK once the image is discarded, and when it can't be.
         const char *discarded;
         const char *kept;
     };
     const Path paths[] = {
         {"the pending record can't be written",
-         "{\"handler\":\"installed\",\"clock\":{\"valid\":true,\"now\":\"2026-11-24T12:00:30Z\"}}", true,
+         "{\"handler\":\"installed\",\"clock\":{\"valid\":true,\"now\":\"2026-11-24T12:00:30Z\"}}", true, 0,
          "{43 failed storage_error}", "{43 indeterminate execution_unknown}"},
         {"the activation reading is past expiresAt",
          "{\"handler\":\"installed\",\"clock\":{\"valid\":true,\"now\":\"2026-11-24T12:00:30Z\","
          "\"start\":{\"valid\":true,\"now\":\"2026-11-24T14:00:01Z\",\"elapsed\":7171}}}",
-         false, "{43 failed expired}", "{43 indeterminate execution_unknown}"},
+         false, 0, "{43 failed expired}", "{43 indeterminate execution_unknown}"},
         {"the clock is not valid at the activation reading",
          "{\"handler\":\"installed\",\"clock\":{\"valid\":true,\"now\":\"2026-11-24T12:00:30Z\","
          "\"start\":{\"valid\":false,\"elapsed\":60}}}",
-         false, "{43 failed clock_unsynced deferred}", "{43 indeterminate execution_unknown deferred}"},
+         false, 0, "{43 failed clock_unsynced deferred}", "{43 indeterminate execution_unknown deferred}"},
         {"the activation is rejected",
          "{\"handler\":\"activationRejected\",\"clock\":{\"valid\":true,\"now\":\"2026-11-24T12:00:30Z\","
          "\"start\":{\"valid\":true,\"now\":\"2026-11-24T12:10:00Z\",\"elapsed\":570}}}",
-         false, "{43 failed ota_rejected}", "{43 indeterminate execution_unknown}"},
+         false, 1, "{43 failed ota_rejected}", "{43 indeterminate execution_unknown}"},
     };
     for (const Path &path : paths)
     {
@@ -1611,7 +1613,8 @@ int unselectedImageCases(JsonObjectConst root)
             }
             const std::vector<std::string> &calls = focus.device().calls;
             const std::string expected = std::string("{43 accepted}") + (clears ? path.discarded : path.kept);
-            V11_CHECK(!restarted && focus.device().discards == 1 && focus.acks() == expected &&
+            V11_CHECK(!restarted && focus.device().discards == 1 && focus.device().activations == path.activations &&
+                          focus.acks() == expected &&
                           focus.device().slotHoldsImage == !clears && !focus.executor().busy() &&
                           focus.device().journal.phase == NIVALO_PHASE_DONE && !focus.device().pendingStored &&
                           phasesText(focus.device().otaPhases) == "starting failed",
@@ -1622,7 +1625,7 @@ int unselectedImageCases(JsonObjectConst root)
                           indexOf(calls, "done") < indexOf(calls, "clearPending"),
                       "discard, result and clear out of order");
             // ...and after the single activation call, when there is one.
-            if (focus.device().activations == 1)
+            if (path.activations == 1)
             {
                 V11_CHECK(indexOf(calls, "activate") < indexOf(calls, "discard"), "discarded before the activation");
             }
@@ -1634,8 +1637,13 @@ int unselectedImageCases(JsonObjectConst root)
         }
     }
 
-    context() = "#119: a reset during the discard leaves the claim to boot reconciliation";
+    // A reset during the discard leaves the claim and the pending record to boot reconciliation, whichever
+    // image the bootloader then starts: the old one (indeterminate), or the candidate, when otadata selects
+    // its slot and the erase hadn't reached it (succeeded, with the floor raised: that image does run).
+    for (int candidateBoots = 0; candidateBoots <= 1; candidateBoots++)
     {
+        context() = std::string("#119: a reset during the discard, then the ") +
+                    (candidateBoots ? "candidate" : "old image") + " boots";
         Focus focus(root);
         focus.step(paths[1].step);
         focus.device().powerCutOnDiscard = true;
@@ -1651,10 +1659,16 @@ int unselectedImageCases(JsonObjectConst root)
                       focus.acks() == "{43 accepted}",
                   "a result was stored before the discard finished: " << focus.acks());
         focus.device().powerCutOnDiscard = false;
-        focus.harness->boot(NULL, false);
-        V11_CHECK(resultText(focus.device().journal.result) == "indeterminate/execution_unknown" &&
-                      !focus.device().pendingStored,
-                  "result " << resultText(focus.device().journal.result));
+        NivaloImageIdentity candidate;
+        if (candidateBoots)
+        {
+            candidate = imageFrom(activatedImage(root), focus.device());
+        }
+        focus.harness->boot(candidateBoots ? &candidate : NULL, false);
+        const std::string expected = candidateBoots ? "succeeded" : "indeterminate/execution_unknown";
+        V11_CHECK(resultText(focus.device().journal.result) == expected && !focus.device().pendingStored &&
+                      focus.device().floor == (candidateBoots ? 7U : 6U),
+                  "result " << resultText(focus.device().journal.result) << ", floor " << focus.device().floor);
         checked++;
     }
 
@@ -1681,6 +1695,13 @@ int unselectedImageCases(JsonObjectConst root)
         V11_CHECK(focus.device().downloads == 0 && focus.device().discards == 0 &&
                       focus.acks() == "{43 accepted}{43 failed ota_rejected}",
                   focus.acks());
+        checked++;
+    }
+
+    context() = "#119: a platform without its own discard confirms nothing, so no definite failure follows";
+    {
+        Focus focus(root);
+        V11_CHECK(!focus.device().NivaloExecutorPlatform::discardImage(), "the default discard claims an empty slot");
         checked++;
     }
     return checked;

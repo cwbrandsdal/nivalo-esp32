@@ -145,7 +145,9 @@ public:
     // result is stored: a bootloader fallback could otherwise start it later, past its deadline and
     // with no pending record. True when the slot then holds no image the bootloader could start; false
     // ends the job indeterminate/execution_unknown, still without a restart. Never the running slot.
-    virtual bool discardImage() { return true; }
+    // The default confirms nothing, so a platform that verifies images must implement it to report a
+    // definite failure on those paths.
+    virtual bool discardImage() { return false; }
     // SHA-256 (lowercase hex) of the first sizeBytes bytes of the running image's slot.
     virtual bool hashRunningSlot(uint32_t sizeBytes, char sha256Hex[65]) = 0;
     // Restarts the device; does not return on hardware.
