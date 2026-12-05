@@ -33,6 +33,12 @@ struct UartPort
 NivaloLineQueue<Print> uartQueue;
 UartPort uartPortWriter;
 bool setupOnUart0 = false;
+// One list of silenced ports for both queues: the console keeps track of four, and when a fifth must be
+// silenced all of its output stops, UART0's too (README, "What the serial console shows").
+struct ShareSilencedPorts
+{
+    ShareSilencedPorts() { uartQueue.shareSilenced(queue); }
+} shareSilencedPorts;
 #endif
 
 // FNV-1a of the last queued line: the same line straight after it is not queued again, so a step

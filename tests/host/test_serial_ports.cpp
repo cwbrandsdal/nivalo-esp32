@@ -169,6 +169,27 @@ void sdkFailedStart()
     const size_t at = Serial.wire.find("only port");
     require(at != std::string::npos && Serial.wire.find("only port", at + 1U) == std::string::npos && board.usbWire.empty(),
             "a default line on UART0 as the only port wasn't written once: " + Serial.wire);
+    // Five outputs that take nothing of a line: the console keeps track of four, and on the fifth all of
+    // its output stops until reboot, UART0's own queue included.
+    struct Refusing : Print
+    {
+        using Print::write;
+        size_t write(const uint8_t *, size_t) override { return 0U; }
+        int availableForWrite() override { return 128; }
+    };
+    Refusing refusing[5];
+    for (size_t index = 0U; index < 5U; ++index)
+    {
+        NivaloConsole toRefusing;
+        NivaloLogConfig refusingConfig;
+        refusingConfig.output = &refusing[index];
+        toRefusing.configure(refusingConfig);
+        const std::string text = "refused " + std::to_string(index);
+        consoleLine(toRefusing, text.c_str());
+    }
+    consoleLine(console, "after the fifth");
+    require(Serial.wire.find("after the fifth") == std::string::npos,
+            "UART0 got a console line after a fifth port had to be silenced: " + Serial.wire);
 }
 #endif
 

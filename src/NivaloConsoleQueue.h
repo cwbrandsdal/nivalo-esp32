@@ -18,7 +18,8 @@
 //   output) breaks that contract: the console stops writing to it until reboot, with the rest
 //   counted as dropped. Its cut line can then reach at most one CLI reply.
 // - Fail closed: when a port must be silenced and the list of silenced ports is full, all
-//   console output stops until reboot (every port, and sinks, which may write to one).
+//   console output stops until reboot (every port, and sinks, which may write to one). Queues that
+//   share one list (shareSilenced()) stop together.
 
 #include <stdarg.h>
 #include <stddef.h>
@@ -78,7 +79,7 @@ public:
     // port.
     void push(Output *output, NivaloLogSink sink, void *sinkContext, NivaloLogLevel level, const char *text)
     {
-        if (_allSilenced || (sink == NULL && silenced(output))) return;
+        if (ports().all || (sink == NULL && silenced(output))) return;
         static const char Continued[] = "Nivalo   ";
         const size_t room = MaxLineBytes - 2U;
         size_t length = strlen(text);
@@ -125,7 +126,7 @@ public:
     {
         while (_count > 0U)
         {
-            if (_allSilenced)
+            if (ports().all)
             {
                 // Everything queued goes, and nothing is counted: there is nowhere to say so.
                 _count = 0U;
@@ -171,7 +172,7 @@ public:
             pop();
             if (taken < length) cutShort(serialOutput);
         }
-        if (_dropped > 0U && !_allSilenced)
+        if (_dropped > 0U && !ports().all)
         {
             char notice[LineCapacity];
             formatNotice(notice, sizeof(notice), "console: %lu line%s dropped while the port was busy; current status follows",
@@ -185,6 +186,11 @@ public:
     // A provisioning CLI request started on port: from now until reboot nothing of the console's is
     // written there.
     void cliStarted(Output *port) { silence(port); }
+
+    // From now on this queue uses owner's list of silenced ports (owner keeps its own): a port either
+    // silences is silenced in both, they count against one capacity, and when that is full both stop.
+    // Before anything is queued.
+    void shareSilenced(NivaloLineQueue &owner) { _sharedPorts = &owner.ports(); }
 
     // Advanced whenever the dropped-lines notice is queued: every console then queues its banner
     // and phase again.
@@ -240,18 +246,20 @@ private:
 
     bool silenced(const Output *output) const
     {
-        if (_allSilenced) return true;
-        for (size_t index = 0U; index < _silencedCount; ++index)
-            if (_silenced[index] == output) return true;
+        const SilencedPorts &list = ports();
+        if (list.all) return true;
+        for (size_t index = 0U; index < list.count; ++index)
+            if (list.ports[index] == output) return true;
         return false;
     }
     void silence(Output *output)
     {
         if (output == NULL || silenced(output)) return;
-        if (_silencedCount < SilencedCapacity)
-            _silenced[_silencedCount++] = output;
+        SilencedPorts &list = ports();
+        if (list.count < SilencedCapacity)
+            list.ports[list.count++] = output;
         else
-            _allSilenced = true;
+            list.all = true;
     }
     // output took less of a line than it had room for: silenced until reboot, the line counted.
     void cutShort(Output *output)
@@ -275,10 +283,18 @@ private:
     // Ports the console no longer writes to: the provisioning CLI's, and any that cut a line short.
     // Serial, the CLI's port and another output are all there can be.
     static const size_t SilencedCapacity = 4U;
-    Output *_silenced[SilencedCapacity] = {NULL, NULL, NULL, NULL};
-    size_t _silencedCount = 0U;
-    // A port had to be silenced with the list full: no console output at all until reboot.
-    bool _allSilenced = false;
+    struct SilencedPorts
+    {
+        Output *ports[SilencedCapacity] = {NULL, NULL, NULL, NULL};
+        size_t count = 0U;
+        // A port had to be silenced with the list full: no console output at all until reboot.
+        bool all = false;
+    };
+    SilencedPorts &ports() { return _sharedPorts != NULL ? *_sharedPorts : _ownPorts; }
+    const SilencedPorts &ports() const { return _sharedPorts != NULL ? *_sharedPorts : _ownPorts; }
+    SilencedPorts _ownPorts;
+    // Another queue's list (shareSilenced()), else NULL.
+    SilencedPorts *_sharedPorts = NULL;
 };
 
 #endif
