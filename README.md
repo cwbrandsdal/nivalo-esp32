@@ -1990,13 +1990,15 @@ ACK message:
   downloaded; with `NIVALO_OTA_PHASE_FAILED` when the job ends without a
   restart (download refused, aborted or indeterminate, image or activation
   rejected, storage error); and with `NIVALO_OTA_PHASE_RESTARTING` right before the restart that
-  activates the new image. A job refused before its claim reports nothing.
-  - The hook runs synchronously inside `loop()` while the job is claimed and
-    its deadline runs. It must only latch outputs and return within
-    milliseconds: no blocking, publishing or network waits, and no call to
-    `loop()`.
-  - Its time delays the download, uses up the job's lifetime and counts
-    against the task watchdog of that loop pass.
+  follows selecting the new image (or a selection that may have happened; the
+  old image may then start again). A job refused before its claim reports
+  nothing.
+  - The hook runs synchronously inside `loop()`. It must only latch outputs
+    and return within milliseconds: no blocking, publishing or network waits,
+    and no call to `loop()`.
+  - At STARTING the job is claimed and its deadline runs: the hook's time
+    delays the download, uses up the job's lifetime and counts against the
+    task watchdog of that loop pass.
   - It returns nothing and cannot change any OTA decision. The download
     itself then blocks `loop()` until it ends.
   - The starter API's `Nivalo.onOta()` runs on the sketch's task instead

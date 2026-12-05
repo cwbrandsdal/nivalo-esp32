@@ -425,8 +425,10 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     // otherwise the outcome is uncertain (NivaloExecutor.h).
     auto clearReleased = [&](const char *why) -> NivaloDownloadOutcome {
         _log.line(NIVALO_LOG_WARNING, "OTA: %s", why);
-        if (esp_partition_erase_range(target, 0, SPI_FLASH_SEC_SIZE) == ESP_OK && slotHoldsNoImage(target))
-            return NIVALO_DOWNLOAD_REJECTED;
+        // The read-back decides, also after an erase that reported an error: one that timed out may
+        // still have finished.
+        (void)esp_partition_erase_range(target, 0, SPI_FLASH_SEC_SIZE);
+        if (slotHoldsNoImage(target)) return NIVALO_DOWNLOAD_REJECTED;
         _log.line(NIVALO_LOG_WARNING, "OTA: the update slot could not be cleared; it may hold the image");
         return NIVALO_DOWNLOAD_UNCERTAIN;
     };
