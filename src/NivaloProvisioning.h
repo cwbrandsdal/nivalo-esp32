@@ -306,6 +306,7 @@ private:
     // The station's transmit power (NivaloWifiPower.h): a step lower after a failure that points at it, the
     // board's own step after a join the access point never heard, and a claim's step kept once it succeeded.
     void lowerWifiPower(const char *why);
+    void raiseWifiPower(const char *why);
     void powerAfterJoin(bool associated, uint8_t reason);
     void wifiJoinFailed();
     void keepWifiPower();

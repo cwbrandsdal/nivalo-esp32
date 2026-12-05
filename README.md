@@ -896,10 +896,10 @@ retry per boot runs beside them. An attempt ends 3 s after a disconnect the
 station didn't cause (unless it associated again meanwhile), 10 s after an
 association that got no address, after 15 s without either, or when the
 window passes; the next one joins the claim's own network and password again.
-Two attempts in a row that don't find the network, or four that the network
+Two attempts in a row that don't find the network, or three that the network
 refuses (a 4-way or handshake timeout, an authentication failure: mostly a
-wrong password; one at each transmit power step, below), end the claim early
-with that reason; otherwise the last
+wrong password), end the claim early with that reason; a third handshake
+timeout with a lower transmit power still to try (below) gets that try first; otherwise the last
 attempt's reason ends it once the window has passed. A single failed
 association no longer decides a claim. A connection counts only when the
 station associated since the join began and its configuration is exactly the
@@ -922,19 +922,20 @@ passwords, response bodies, and signatures are never printed.
 
 Some boards can't send reliably at the radio's full transmit power: they
 associate, then lose their handshakes, DHCP or TLS (`src/NivaloWifiPower.h`).
-So the SDK lowers the power a step (20, 15, 11, 8.5 dBm, then 20 again) after
-a failure that points at it: a join the access point heard and then lost (an
-association without an address, or reason 15, 204 or 39), a claim exchange or
-broker probe that got no answer while the station was connected, or two MQTT
-connects in a row that failed in the network (an HTTP status, a CONNACK or a
-TLS error is an answer, and lowers nothing). A join the access point never
-heard doesn't lower it: the next goes back to full power for a claim, or to
-the board's own step, and from a lowered step to full power for one try. A
-claim starts at full power, and the step it succeeded at is kept in NVS
-(namespace `nivalo-radio`): the board starts there on every boot, and its own
-failures move it for that boot only. No step exceeds the radio's maximum before
-the SDK first lowered it (a sketch's own `WiFi.setTxPower()` stays a ceiling),
-and the setup access point runs at that maximum. The console says each change.
+So the SDK searches the steps (20, 15, 11 and 8.5 dBm) when connections fail.
+A failure that points at too much power moves to the next lower step not yet
+tried: a join the access point heard and then lost (an association without an
+address, or reason 15, 204 or 39), a claim exchange or broker probe that got
+no answer at all while the station was connected, or two such MQTT connects in
+a row (an HTTP status, a CONNACK or a TLS error is an answer, and moves
+nothing). A join the access point never heard moves to the nearest higher step
+not yet tried, else full power. Every step is tried before any twice, and a
+connection that works ends the search. A claim starts at full power, and the
+step it succeeded at is kept in NVS (namespace `nivalo-radio`): the board
+starts there on every boot, and its own failures move it for that boot only.
+The setup access point runs at full power. The SDK leaves the power alone when
+the sketch sets it (`WiFi.setTxPower()`), and when the sketch runs the station
+itself without `NivaloProvisioning`. The console says each change.
 
 The response contains only a non-secret device/MQTT identity; the MQTT password
 never leaves the device. The body is read into a fixed 3072-byte buffer and

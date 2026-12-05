@@ -18,15 +18,15 @@ void require(bool condition, const std::string &message)
     std::exit(1);
 }
 
-// Only a join the access point heard and then lost points at the power.
+// Only a join the access point heard and then lost points at too much power.
 void joinsThatPointAtPower()
 {
     using namespace NivaloWifiPower;
-    require(joinPointsAtPower(true, 0U), "an association without an address didn't lower the power");
+    require(joinPointsAtPower(true, 0U), "an association without an address didn't point at the power");
     for (uint8_t reason : {15U, 204U, 39U})
         require(joinPointsAtPower(false, reason), "a handshake lost after the association didn't: " + std::to_string(reason));
     for (uint8_t reason : {0U, 2U, 8U, 201U, 202U, 205U})
-        require(!joinPointsAtPower(false, reason), "a join the access point never heard lowered it: " + std::to_string(reason));
+        require(!joinPointsAtPower(false, reason), "a join the access point never heard did: " + std::to_string(reason));
 }
 
 // The ProS3's claim: its join at full power is heard and lost, the next attempt runs a step lower, and the
@@ -50,46 +50,57 @@ void claimFindsAndKeepsTheStep()
     require(next.step() == 0U && next.keep() && next.stored() == 0U, "a claim at full power didn't replace the step");
 }
 
-// A running device's connects lower it after perStep failures in a row; one that reaches the network starts
-// the count again, and the steps go round.
-void connectsStepAndGoRound()
+// A running device's connects lower it after perStep failures in a row; a failure that says nothing about the
+// power starts the count again.
+void connectsNeedAStreak()
 {
     using namespace NivaloWifiPower;
     Policy power;
-    power.begin(2U);
+    power.begin(1U);
     require(!power.failed(ConnectFailuresPerStep), "one connect failure lowered the power");
     power.clearStreak();
     require(!power.failed(ConnectFailuresPerStep), "failures that weren't in a row lowered the power");
-    require(power.failed(ConnectFailuresPerStep) && power.step() == 3U, "failures in a row didn't lower it");
-    require(!power.failed(ConnectFailuresPerStep) && power.failed(ConnectFailuresPerStep) && power.step() == 0U,
-            "the lowest step wasn't followed by full power");
-    require(power.stored() == 2U, "a running device's step changed the board's");
-    power.startStored();
-    require(power.step() == 2U, "a join didn't start at the board's step");
+    require(power.failed(ConnectFailuresPerStep) && power.step() == 2U, "failures in a row didn't lower it");
+    require(power.stored() == 1U, "a running device's step changed the board's");
 }
 
-// A join the access point never heard: range comes first. A claim that stepped down after one lost handshake
-// goes back to full power; a board whose saved step is lower tries full power every other join, and its saved
-// step stays.
-void unheardJoinsGoBackUp()
+// Every step is tried before any twice, whichever way the failures point: a board saved at 15 dBm that loses
+// its handshake there and isn't heard at 11 tries full power next (not 15 and 11 for ever), and lowering wraps
+// to full power once nothing lower is left.
+void everyStepIsTried()
 {
     using namespace NivaloWifiPower;
-    // A board claimed again, its saved step lower: the claim's base is full power all the same.
-    Policy claim;
-    claim.begin(1U);
-    claim.startClaim();
-    require(claim.failed(1U) && claim.step() == 1U, "a lost handshake didn't lower the claim's power");
-    require(claim.unheard() && claim.step() == 0U, "an unheard attempt at a lowered step stayed there");
-    require(!claim.unheard() && claim.step() == 0U, "an unheard attempt at full power moved it");
+    Policy power;
+    power.begin(1U);
+    require(power.failed(1U) && power.step() == 2U, "a lost handshake at 15 dBm didn't try 11");
+    require(power.unheard() && power.step() == 0U, "unheard at 11 dBm went back to the tried 15, not full power");
+    require(power.failed(1U) && power.step() == 3U, "lost at full power didn't try the untried 8.5");
+    // All tried: a new search from here.
+    require(power.failed(1U) && power.step() == 0U, "the lowest step lost didn't wrap to full power");
+    require(power.failed(1U) && power.step() == 1U, "a new search didn't go down a step");
+    require(power.stored() == 1U, "the search changed the saved step");
 
-    Policy board;
-    board.begin(1U);
-    board.startStored();
-    require(board.unheard() && board.step() == 0U, "a board saved at a lower step never tried full power");
-    require(board.unheard() && board.step() == 1U, "full power for one try didn't go back to the saved step");
-    require(board.stored() == 1U, "an unheard join changed the saved step");
-    require(board.failed(1U) && board.step() == 2U && board.unheard() && board.step() == 1U,
-            "an unheard join below the saved step didn't go back to it");
+    // An unheard join at full power has nowhere higher to go; a connection ends the search.
+    Policy full;
+    full.begin(0U);
+    require(!full.unheard() && full.step() == 0U, "unheard at full power moved it");
+    full.startStored();
+    require(full.failed(1U) && full.step() == 1U && full.failed(1U) && full.step() == 2U, "lowering didn't go down");
+    full.connected();
+    require(full.unheard() && full.step() == 1U, "a connection didn't start a new search");
+}
+
+// A claim's handshake timeout is a wrong password only once no lower power is left in the search.
+void lowerUntried()
+{
+    using namespace NivaloWifiPower;
+    Policy power;
+    power.begin(0U);
+    power.startClaim();
+    require(power.lowerUntried(), "full power had no lower step to try");
+    require(power.failed(1U) && power.failed(1U) && power.failed(1U) && power.step() == Steps - 1U,
+            "three lost handshakes didn't reach the lowest step");
+    require(!power.lowerUntried(), "the lowest step still had a lower one");
 }
 
 // A stored value no step has is full power.
@@ -119,11 +130,12 @@ int main()
 {
     joinsThatPointAtPower();
     claimFindsAndKeepsTheStep();
-    connectsStepAndGoRound();
-    unheardJoinsGoBackUp();
+    connectsNeedAStreak();
+    everyStepIsTried();
+    lowerUntried();
     storedValueIsBounded();
     attemptRemembersItsAssociation();
-    std::cout << "Wi-Fi power: a join the network heard and lost, or a connection that failed in it, lowers the power a "
-                 "step; a claim keeps the step it succeeded at\n";
+    std::cout << "Wi-Fi power: failures that point at it move the power through every step; a claim keeps the step it "
+                 "succeeded at\n";
     return 0;
 }

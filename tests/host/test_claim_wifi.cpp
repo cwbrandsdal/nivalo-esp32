@@ -56,10 +56,24 @@ void agreeingReasonsEndEarly()
     using namespace NivaloClaimWifi;
     Attempts attempts;
     attempts.reset();
-    // One at each transmit power step (NivaloWifiPower.h) before the password is called wrong.
-    for (uint8_t refusal = 1U; refusal < NivaloWifiPower::Steps; ++refusal)
-        require(attempts.ended(REFUSED, false) == NULL, "refusals before every power step was tried decided the claim");
-    require(same(attempts.ended(REFUSED, false), NivaloClaimFailureWifiRefused), "a refusal at every step didn't");
+    require(attempts.ended(REFUSED, false) == NULL && attempts.ended(REFUSED, false) == NULL,
+            "two refusals in a row decided the claim");
+    require(same(attempts.ended(REFUSED, false), NivaloClaimFailureWifiRefused), "three refusals in a row didn't");
+
+    // A handshake timeout with a lower transmit power left to try (NivaloWifiPower.h) gets that try; the refusal
+    // stands once none is left, or when the window ends first.
+    attempts.reset();
+    require(attempts.ended(REFUSED, false) == NULL && attempts.ended(REFUSED, false) == NULL &&
+                attempts.ended(REFUSED, false, true) == NULL,
+            "a third handshake timeout with a lower power left decided the claim");
+    require(same(attempts.ended(REFUSED, false, false), NivaloClaimFailureWifiRefused),
+            "a fourth with no lower power left didn't");
+    attempts.reset();
+    require(attempts.ended(REFUSED, false) == NULL && attempts.ended(REFUSED, false) == NULL &&
+                attempts.ended(REFUSED, false, true) == NULL,
+            "a third handshake timeout with a lower power left decided the claim");
+    require(same(attempts.ended(FAILED, true), NivaloClaimFailureWifiRefused),
+            "the window cut the lower power's try short and lost the refusal");
 
     attempts.reset();
     require(attempts.ended(NOT_FOUND, false) == NULL, "one missing network decided the claim");

@@ -686,7 +686,10 @@ void NivaloProvisioning::serviceClaimWifi()
         _log.line(NIVALO_LOG_WARNING, "Wi-Fi: connected, but not with the claim's network and password; joining again");
     const uint8_t reason = _wifiAttempt.disconnected && !_wifiAttempt.associated ? _wifiAttempt.reason : 0U;
     noteWifiAttemptEnd();
-    const char *failure = _wifiAttempts.ended(_wifiAttempt.outcome(), windowPassed);
+    // A handshake timeout with a lower transmit power left to try isn't yet a wrong password (NivaloClaimWifi.h).
+    const bool powerLeft = !rejectedConnection && NivaloWifiPower::lostAfterAssociation(reason) &&
+                           nivaloWifiPowerManaged() && nivaloWifiPower().lowerUntried();
+    const char *failure = _wifiAttempts.ended(_wifiAttempt.outcome(), windowPassed, powerLeft);
     if (failure != NULL)
     {
         reportClaimWifiFailure(failure);
@@ -704,7 +707,7 @@ void NivaloProvisioning::serviceClaimWifi()
     else
         _log.line(NIVALO_LOG_INFO, "Wi-Fi: no connection to \"%s\" yet; trying again", _joiningSsid.c_str());
     // An attempt the access point heard and then lost: the next one at a lower transmit power; one it never
-    // heard: back to full power (NivaloWifiPower.h).
+    // heard: a higher one (NivaloWifiPower.h).
     if (!rejectedConnection) powerAfterJoin(_wifiAttempt.associatedOnce, _wifiAttempt.disconnected ? _wifiAttempt.reason : 0U);
     // The claim's own network and password again (never the station's configuration, which a failed
     // begin() may have left as it was).
@@ -716,6 +719,7 @@ void NivaloProvisioning::serviceClaimWifi()
 
 void NivaloProvisioning::lowerWifiPower(const char *why)
 {
+    if (!nivaloWifiPowerManaged()) return;
     NivaloWifiPower::Policy &power = nivaloWifiPower();
     const uint8_t from = power.step();
     if (!power.failed(1U)) return;
@@ -724,22 +728,26 @@ void NivaloProvisioning::lowerWifiPower(const char *why)
               NivaloWifiPower::describe(from));
 }
 
-// A join that ended without a connection: one the access point heard and then lost lowers the transmit power
-// a step; one it never heard goes back to the join's base, or from a lowered base to full power for one try
-// (NivaloWifiPower.h).
-void NivaloProvisioning::powerAfterJoin(bool associated, uint8_t reason)
+// A join the access point never heard: a higher transmit power next (NivaloWifiPower.h).
+void NivaloProvisioning::raiseWifiPower(const char *why)
 {
-    if (NivaloWifiPower::joinPointsAtPower(associated, reason))
-    {
-        lowerWifiPower("Wi-Fi: the network heard the board, then lost it");
-        return;
-    }
+    if (!nivaloWifiPowerManaged()) return;
     NivaloWifiPower::Policy &power = nivaloWifiPower();
     const uint8_t from = power.step();
     if (!power.unheard()) return;
     nivaloWifiPowerApply();
-    _log.line(NIVALO_LOG_INFO, "Wi-Fi: the network didn't hear the board; transmit power %s dBm next (was %s)",
-              NivaloWifiPower::describe(power.step()), NivaloWifiPower::describe(from));
+    _log.line(NIVALO_LOG_INFO, "%s; transmit power %s dBm next (was %s)", why, NivaloWifiPower::describe(power.step()),
+              NivaloWifiPower::describe(from));
+}
+
+// A join that ended without a connection: one the access point heard and then lost lowers the transmit power;
+// one it never heard raises it (NivaloWifiPower.h).
+void NivaloProvisioning::powerAfterJoin(bool associated, uint8_t reason)
+{
+    if (NivaloWifiPower::joinPointsAtPower(associated, reason))
+        lowerWifiPower("Wi-Fi: the network heard the board, then lost it");
+    else
+        raiseWifiPower("Wi-Fi: the network didn't hear the board");
 }
 
 // A join that ended without a connection, but a claim's (serviceClaimWifi() has its own attempts), from the
@@ -755,7 +763,7 @@ void NivaloProvisioning::wifiJoinFailed()
 void NivaloProvisioning::keepWifiPower()
 {
     NivaloWifiPower::Policy &power = nivaloWifiPower();
-    if (!power.keep()) return;
+    if (!nivaloWifiPowerManaged() || !power.keep()) return;
     if (!nivaloWifiPowerSave())
         _log.line(NIVALO_LOG_WARNING, "Wi-Fi: the transmit power that worked (%s dBm) could not be saved",
                   NivaloWifiPower::describe(power.stored()));
@@ -911,8 +919,11 @@ void NivaloProvisioning::reportClaimWifiFailure(const char *failure)
     _log.line(NIVALO_LOG_WARNING, "Wi-Fi: could not join \"%s\" in %u attempt%s: %s", _joiningSsid.c_str(),
               (unsigned)_wifiAttempts.endedCount(), _wifiAttempts.endedCount() == 1U ? "" : "s", why);
     // How each ended (ESP-IDF disconnect reasons), at the level that shows this line.
-    _log.line(NIVALO_LOG_WARNING, "Wi-Fi: the attempts ended with: %s; last transmit power %s dBm", _wifiAttemptEnds,
-              NivaloWifiPower::describe(nivaloWifiPower().step()));
+    if (nivaloWifiPowerManaged())
+        _log.line(NIVALO_LOG_WARNING, "Wi-Fi: the attempts ended with: %s; last transmit power %s dBm", _wifiAttemptEnds,
+                  NivaloWifiPower::describe(nivaloWifiPower().step()));
+    else
+        _log.line(NIVALO_LOG_WARNING, "Wi-Fi: the attempts ended with: %s", _wifiAttemptEnds);
 }
 
 void NivaloProvisioning::reportOutage()
@@ -1048,6 +1059,9 @@ void NivaloProvisioning::loop()
         // the next exchange at a lower transmit power (NivaloWifiPower.h).
         if (!claimed && _attemptNoAnswer && WiFi.status() == WL_CONNECTED)
             lowerWifiPower("claim: no answer from Nivalo over Wi-Fi");
+        // The station lost the network: a higher one, so the core's reconnect isn't stuck below range.
+        else if (!claimed && WiFi.status() != WL_CONNECTED)
+            raiseWifiPower("claim: the board lost the network");
         if (claimed)
         {
             claimed = _store.commit(_pending, false);
@@ -1177,6 +1191,8 @@ void NivaloProvisioning::serviceOutagePortal()
         WiFi.mode(WIFI_STA);
         WiFi.setAutoReconnect(true);
         _autoReconnectOverridden = false;
+        // The station's step again, if the access point's full power was on when it connected (NivaloWifiPower.h).
+        nivaloWifiPowerApply();
         startTimeSync(true);
         return;
     }
@@ -1187,10 +1203,10 @@ void NivaloProvisioning::serviceOutagePortal()
     if (_wifiAttempting)
     {
         // The attempt window passed without a connection: wait, longer each time. The next attempt's step is
-        // decided now; the setup access point waits at full power.
+        // decided now; a running setup access point waits at full power.
         _wifiAttempting = false;
         wifiJoinFailed();
-        nivaloWifiPowerFull();
+        if (_portalRunning) nivaloWifiPowerFull();
         _wifiRetryDelayMs = _wifiRetryDelayMs >= _config.wifiRetryMaximumMs / 2U ? _config.wifiRetryMaximumMs
                                                                                   : _wifiRetryDelayMs * 2U;
         _wifiRetryAt = now + _wifiRetryDelayMs;
@@ -2480,7 +2496,7 @@ bool NivaloProvisioning::exchangeClaim()
                               ? NivaloClaimFailureRefused
                               : NivaloClaimFailureUnreachable;
         // No answer at all (DNS, TCP or the handshake, or one cut short by the time limit), not an HTTP status.
-        _attemptNoAnswer = tls.expired() || (status < 0 && _attemptFailure == NivaloClaimFailureUnreachable);
+        _attemptNoAnswer = status < 0 && (tls.expired() || _attemptFailure == NivaloClaimFailureUnreachable);
         // The service gives one generic refusal for every claim it does not accept; the body is
         // never read or shown.
         _lastError = tls.expired() ? String(TooSlow)
@@ -2515,7 +2531,8 @@ bool NivaloProvisioning::exchangeClaim()
         _attemptFailure = incomplete && WiFi.status() != WL_CONNECTED ? NivaloClaimFailureWifiLost
                           : tls.expired()                             ? NivaloClaimFailureTooSlow
                                                                       : NivaloClaimFailureFailed;
-        _attemptNoAnswer = _attemptFailure == NivaloClaimFailureTooSlow;
+        // A status arrived: the service answered, however the body ended.
+        _attemptNoAnswer = false;
         return false;
     }
     _pending.deviceId=claim.deviceId(); _pending.mqttHost=claim.mqttHost(); _pending.mqttPort=claim.mqttPort();

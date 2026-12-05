@@ -21,12 +21,11 @@
 //   handshake timeout happens with the right password too.
 // - Once the window has passed, the last attempt's outcome is the reason.
 // - An attempt the access point heard and then lost (it associated, or a handshake timed out) is followed
-//   by one at a lower transmit power (NivaloWifiPower.h).
+//   by one at a lower transmit power, and one it never heard by a higher one (NivaloWifiPower.h).
 
 #include <stdint.h>
 
 #include "NivaloCliReply.h"
-#include "NivaloWifiPower.h"
 
 namespace NivaloClaimWifi
 {
@@ -35,9 +34,9 @@ static const uint32_t AttemptMs = 15000UL;
 static const uint32_t SettleMs = 3000UL;
 static const uint32_t DhcpMs = 10000UL;
 static const uint8_t NotFoundInARow = 2U;
-// One at each transmit power step: a handshake timeout lowers it, so a board that loses its handshakes at full
-// power tries every step before its password is called wrong.
-static const uint8_t RefusedInARow = NivaloWifiPower::Steps;
+// A handshake timeout with a lower transmit power still to try (NivaloWifiPower.h) doesn't end the claim yet:
+// the board may be losing its own frames. The refusal stands if the window ends meanwhile.
+static const uint8_t RefusedInARow = 3U;
 
 enum Outcome
 {
@@ -96,17 +95,25 @@ public:
         _last = FAILED;
         _inARow = 0U;
         _ended = 0U;
+        _refused = false;
     }
     // An attempt ended with outcome. Returns the claim failure to give up with (a NivaloClaimFailure
     // reason), or NULL to start the next attempt. windowPassed: the claim's Wi-Fi window is over.
-    const char *ended(Outcome outcome, bool windowPassed)
+    // powerLeft: it ended with a handshake timeout, and a lower transmit power is still to try.
+    const char *ended(Outcome outcome, bool windowPassed, bool powerLeft = false)
     {
         _inARow = _ended > 0U && outcome == _last ? (uint8_t)(_inARow < 255U ? _inARow + 1U : 255U) : 1U;
         _last = outcome;
         if (_ended < 255U) ++_ended;
         if (outcome == NOT_FOUND && _inARow >= NotFoundInARow) return NivaloClaimFailureWifiNotFound;
-        if (outcome == REFUSED && _inARow >= RefusedInARow) return NivaloClaimFailureWifiRefused;
-        return windowPassed ? failureFor(outcome) : NULL;
+        if (outcome == REFUSED && _inARow >= RefusedInARow)
+        {
+            _refused = true;
+            if (!powerLeft) return NivaloClaimFailureWifiRefused;
+        }
+        if (!windowPassed) return NULL;
+        // A refusal streak that a lower power was still trying to explain stands when the window ends first.
+        return _refused ? NivaloClaimFailureWifiRefused : failureFor(outcome);
     }
     uint8_t endedCount() const { return _ended; }
 
@@ -114,6 +121,7 @@ private:
     Outcome _last = FAILED;
     uint8_t _inARow = 0U;
     uint8_t _ended = 0U;
+    bool _refused = false;
 };
 
 // What one attempt has seen since it began (all times millis()).
