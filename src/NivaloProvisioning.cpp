@@ -848,7 +848,13 @@ void NivaloProvisioning::continueAfterTimeSync()
         _state = NIVALO_PROVISIONING_CLAIMING;
         char host[96];
         nivaloUrlHost(_config.claimUrl, host, sizeof(host));
-        _log.state(NIVALO_LOG_INFO, "claim: network time OK; exchanging the claim code with %s", host);
+        // After a rejoin during a retry wait, the next exchange waits for its time.
+        const int32_t waitMs = (int32_t)(_claimRetryAt - millis());
+        if (waitMs > 0)
+            _log.state(NIVALO_LOG_INFO, "claim: network time OK; exchanging the claim code with %s in %lu s", host,
+                       ((unsigned long)waitMs + 999UL) / 1000UL);
+        else
+            _log.state(NIVALO_LOG_INFO, "claim: network time OK; exchanging the claim code with %s", host);
     }
     else
     {
