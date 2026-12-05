@@ -134,7 +134,8 @@
 // profile above is resolved and checked, and nothing reads the profile flags after that, so the profile
 // stays unselected: the hardware name, the image descriptor's board profile, the setup button and the
 // status pixel stay the chip target's, and the flash layout stays the recipe's (platformio.ini). A
-// sketch sees the alias from its first #include of an SDK header (Nivalo.h, NivaloDevice.h) on.
+// source file sees the alias only once it has included this header, which Nivalo.h and NivaloDevice.h
+// do and some other SDK headers (NivaloClock.h, say) don't: a pin choice must come after one of them.
 //
 //   Preset                             Its kit's profile flag (the alias)   Chip
 //   NIVALO_PRESET_FEATHERESP32         NIVALO_BOARD_FEATHER_ESP32           ESP32

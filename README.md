@@ -224,8 +224,10 @@ a pin alias:
   layout stays the recipe's. Only the sketch's `#if
   defined(NIVALO_BOARD_...)` pin choices change: an old lesson gets the same
   pins as in its kit's own build.
-- The sketch sees it from its first `#include` of an SDK header (`Nivalo.h`,
-  `NivaloDevice.h`) on. A pin choice above that include doesn't see it.
+- A source file sees it only after it has included `Nivalo.h`, `NivaloDevice.h`
+  or `NivaloBoard.h`. Other SDK headers, such as `NivaloClock.h`, don't define
+  it. Each file that picks pins with a profile flag must include one of the
+  three first, above its pin choice, or it takes its `#else` pins.
 - The build fails for a preset on another chip than its kit's, for two
   presets, and for a kit's own build (its profile flag) with another kit's
   preset.
