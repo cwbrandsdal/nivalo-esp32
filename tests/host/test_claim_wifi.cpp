@@ -82,7 +82,14 @@ void agreeingReasonsEndEarly()
             "a third handshake timeout with a lower power left decided the claim");
     require(same(attempts.ended(REFUSED, false, true), NivaloClaimFailureWifiRefused), "a second extra try was given");
 
-    // An association after the extra try answers the refusal: the password was taken.
+    // The extra try ends the claim as a refusal whatever else ended it (reasons 15, 15, 15, then 39): no fifth.
+    attempts.reset();
+    require(attempts.ended(REFUSED, false) == NULL && attempts.ended(REFUSED, false) == NULL &&
+                attempts.ended(REFUSED, false, true) == NULL,
+            "a third handshake timeout with a lower power left decided the claim");
+    require(same(attempts.ended(FAILED, false), NivaloClaimFailureWifiRefused), "the extra try was followed by another");
+
+    // An association in the extra try answers the refusal: the password was taken.
     attempts.reset();
     require(attempts.ended(REFUSED, false) == NULL && attempts.ended(REFUSED, false) == NULL &&
                 attempts.ended(REFUSED, false, true) == NULL,

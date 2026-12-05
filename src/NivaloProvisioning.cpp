@@ -1044,6 +1044,16 @@ void NivaloProvisioning::loop()
             }
             return;
         }
+        // The station lost the network since the last exchange (the core reconnects only for some reasons, once):
+        // the claim joins its own network again, at full transmit power (NivaloWifiPower.h), before an exchange
+        // that couldn't reach anything uses an attempt. It comes back here once connected, with the time synced.
+        if (WiFi.status() != WL_CONNECTED)
+        {
+            _log.line(NIVALO_LOG_WARNING, "claim: not connected to \"%s\"; joining it again before the next exchange",
+                      _pending.wifiSsid.c_str());
+            startWifi(_pending.wifiSsid, _pending.wifiPassword);
+            return;
+        }
         // A running device's invocation is withdrawn or finishes before its identity can change;
         // nothing is offered while the exchange and the commit below run on this task.
         if (!identityChangeAllowed()) return;
@@ -1124,9 +1134,6 @@ void NivaloProvisioning::loop()
             _claimRetryAt=millis()+min(60000UL,5000UL*(1UL<<(_claimFailures-1U)));
             _log.line(NIVALO_LOG_WARNING, "claim: attempt %u failed (%s); retrying in %lu s", (unsigned)_claimFailures,
                       _lastError.c_str(), min(60000UL, 5000UL * (1UL << (_claimFailures - 1U))) / 1000UL);
-            // The station lost the network (the core reconnects only for some reasons, once): the claim joins its
-            // own network again, at full transmit power (NivaloWifiPower.h), and the next exchange waits for it.
-            if (WiFi.status() != WL_CONNECTED) startWifi(_pending.wifiSsid, _pending.wifiPassword);
         }
     }
     else if (_state == NIVALO_PROVISIONING_READY)

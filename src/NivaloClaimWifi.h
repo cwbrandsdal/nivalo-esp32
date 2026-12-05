@@ -34,8 +34,9 @@ static const uint32_t AttemptMs = 15000UL;
 static const uint32_t SettleMs = 3000UL;
 static const uint32_t DhcpMs = 10000UL;
 static const uint8_t NotFoundInARow = 2U;
-// A handshake timeout with a lower transmit power still to try (NivaloWifiPower.h) doesn't end the claim yet:
-// the board may be losing its own frames. The refusal stands if the window ends meanwhile.
+// A third handshake timeout with a lower transmit power still to try (NivaloWifiPower.h) gets one more attempt
+// there first, once per join: the board may be losing its own frames. The refusal stands unless that attempt
+// associates.
 static const uint8_t RefusedInARow = 3U;
 
 enum Outcome
@@ -95,7 +96,7 @@ public:
         _last = FAILED;
         _inARow = 0U;
         _ended = 0U;
-        _refused = false;
+        _extraTry = false;
         _extended = false;
     }
     // An attempt ended with outcome. Returns the claim failure to give up with (a NivaloClaimFailure
@@ -107,18 +108,22 @@ public:
         _inARow = _ended > 0U && outcome == _last ? (uint8_t)(_inARow < 255U ? _inARow + 1U : 255U) : 1U;
         _last = outcome;
         if (_ended < 255U) ++_ended;
-        if (associated) _refused = false;
+        // The extra try at a lower power just ended: the refusal stands unless the network took the password
+        // this time (however it ended otherwise, the window cutting it short included).
+        if (_extraTry)
+        {
+            _extraTry = false;
+            if (!associated) return NivaloClaimFailureWifiRefused;
+        }
         if (outcome == NOT_FOUND && _inARow >= NotFoundInARow) return NivaloClaimFailureWifiNotFound;
         if (outcome == REFUSED && _inARow >= RefusedInARow)
         {
             // One extra try at a lower power per join: a second streak, or none left, is the refusal.
-            if (_extended || !powerLeft) return NivaloClaimFailureWifiRefused;
-            _refused = true;
+            if (_extended || !powerLeft || windowPassed) return NivaloClaimFailureWifiRefused;
             _extended = true;
+            _extraTry = true;
         }
-        if (!windowPassed) return NULL;
-        // A refusal whose extra try the window cut short stands.
-        return _refused ? NivaloClaimFailureWifiRefused : failureFor(outcome);
+        return windowPassed ? failureFor(outcome) : NULL;
     }
     uint8_t endedCount() const { return _ended; }
 
@@ -126,8 +131,8 @@ private:
     Outcome _last = FAILED;
     uint8_t _inARow = 0U;
     uint8_t _ended = 0U;
-    // A refusal streak got its extra try (_extended), and stands unless an association answers it (_refused).
-    bool _refused = false;
+    // This join's refusal streak got its extra try (_extended); the next attempt to end is that try (_extraTry).
+    bool _extraTry = false;
     bool _extended = false;
 };
 
