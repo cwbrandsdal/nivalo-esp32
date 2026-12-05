@@ -597,6 +597,15 @@ void NivaloExecutor::afterDownload(NivaloDownloadOutcome outcome)
         _platform.otaPhase(NIVALO_OTA_PHASE_FAILED);
         return;
     }
+    if (outcome == NIVALO_DOWNLOAD_UNCERTAIN)
+    {
+        // The update slot may hold an image a bootloader fallback could start, so this isn't a
+        // zero-effect refusal. No restart: that could start it before the pending record and the
+        // activation reading exist. The running image stays.
+        (void)finish(nivaloResult(NIVALO_ACK_INDETERMINATE, NIVALO_CODE_EXECUTION_UNKNOWN));
+        _platform.otaPhase(NIVALO_OTA_PHASE_FAILED);
+        return;
+    }
     if (outcome != NIVALO_DOWNLOAD_VERIFIED)
     {
         (void)finish(nivaloResult(NIVALO_ACK_FAILED, NIVALO_CODE_OTA_REJECTED));

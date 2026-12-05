@@ -153,8 +153,8 @@ for a build of the four chip-target recipes (`NIVALO_PORTABLE_TARGET=1`) its
 chip target; any other build without a board profile leaves it empty. A
 factory board pack composes only an application whose environment and board
 profile are its own, and the device's OTA takes a chip-target image only on
-its chip and measured layout, and refuses an extension that isn't valid
-(`docs/board-packs.md`).
+its chip, on flash that isn't octal and on its measured layout, and refuses an
+extension that isn't valid (`docs/board-packs.md`).
 
 These checks catch **misconfiguration**: the wrong environment, test keys in a
 release, mismatched or partial values, a template copied with stale settings.
@@ -313,7 +313,12 @@ address space, DIO at 80 MHz, the core's `min_spiffs.csv` (layout `min4m-v1`:
 two 1,920 KiB OTA slots), the `dio_qspi` libraries and no PSRAM, except on the
 ESP32-S2. 80 MHz is the
 clock flash runs at: the core's prebuilt SDK is configured for it, so a board
-whose flash can't take DIO at 80 MHz isn't one these targets serve. Each pins
+whose flash can't take DIO at 80 MHz isn't one these targets serve. Nor is a
+board with octal flash (some ESP32-S3 modules): the browser's Add device
+refuses one, and a device on octal flash refuses a chip-target image over the
+air (Firmware updates). That refusal is the installed firmware's, so a board
+set up with an earlier SDK doesn't make it: update it over USB with a build
+for its octal flash before it takes updates over the air. Each pins
 the core package itself (`platform_packages`,
 `framework-arduinoespressif32 @ 3.20017.241212+sha.dcc1105b`), not only the
 platform. A board with more flash or PSRAM runs the same bytes.
@@ -336,7 +341,8 @@ single-core part (ESP32-S0WD, SOLO) can't run its image.
 Only these four environments set `NIVALO_PORTABLE_TARGET=1`, which marks an
 image as a chip-target recipe's: its image descriptor names its chip target, so
 it alone composes into a chip pack, and a device takes it over OTA only into
-the other slot of a measured `min4m-v1` layout. Any other build without a board
+the other slot of a measured `min4m-v1` layout, and never on octal flash. Any
+other build without a board
 profile (an older project, the advanced example's Feather build) names none
 and keeps the earlier OTA rule. The flag compiles only without a board profile.
 
@@ -667,7 +673,7 @@ void loop() { Nivalo.loop(); }
   duplicates and rechecks the job's deadline. A job that can no longer be
   activated before the sketch runs the callback is never downloaded, and fails.
 - `NIVALO_OTA_PHASE_FAILED`: the update ended without a restart (refused,
-  rejected, expired). Keep the outputs safe: a failed update alone never rearms
+  rejected, expired, or indeterminate). Keep the outputs safe: a failed update alone never rearms
   anything.
 - `NIVALO_OTA_PHASE_RESTARTING`: the board restarts next. The restart waits up
   to 2 s for the callback, feeding only the watchdog meanwhile; `setup()` brings
@@ -1997,15 +2003,17 @@ ACK message:
 - `device.onOta(hook, context)`: called with `NIVALO_OTA_PHASE_STARTING` after
   an OTA job passed its prechecks and was claimed, before anything is
   downloaded; with `NIVALO_OTA_PHASE_FAILED` when the job ends without a
-  restart (download refused or aborted, image or activation rejected, storage
-  error); and with `NIVALO_OTA_PHASE_RESTARTING` right before the restart that
-  activates the new image. A job refused before its claim reports nothing.
-  - The hook runs synchronously inside `loop()` while the job is claimed and
-    its deadline runs. It must only latch outputs and return within
-    milliseconds: no blocking, publishing or network waits, and no call to
-    `loop()`.
-  - Its time delays the download, uses up the job's lifetime and counts
-    against the task watchdog of that loop pass.
+  restart (download refused, aborted or indeterminate, image or activation
+  rejected, storage error); and with `NIVALO_OTA_PHASE_RESTARTING` right before the restart that
+  follows selecting the new image (or a selection that may have happened; the
+  old image may then start again). A job refused before its claim reports
+  nothing.
+  - The hook runs synchronously inside `loop()`. It must only latch outputs
+    and return within milliseconds: no blocking, publishing or network waits,
+    and no call to `loop()`.
+  - At STARTING the job is claimed and its deadline runs: the hook's time
+    delays the download, uses up the job's lifetime and counts against the
+    task watchdog of that loop pass.
   - It returns nothing and cannot change any OTA decision. The download
     itself then blocks `loop()` until it ends.
   - The starter API's `Nivalo.onOta()` runs on the sketch's task instead
@@ -2158,7 +2166,32 @@ Content-Length is required), the SHA-256 and the embedded product ID and
 security version must match, and `esp_ota_end()` validates it. An image whose
 header names another chip is refused after its first 16 bytes. On a measured
 layout the update is written only to the layout's other OTA slot, and that is
-checked again just before the slot is selected. The image must
+checked again just before the slot is selected. A chip-target recipe's image
+(its descriptor names a chip target) is refused after the download, before it's
+selected, when it names another chip target, when the board's flash is octal
+(the recipes drive flash in DIO; on an ESP32-S2 or S3 the eFuse flash type says
+octal, or the running image was built for octal flash), or outside a measured
+`min4m-v1` layout (`docs/board-packs.md`). These checks are the installed
+firmware's: a board on an SDK from before one of them doesn't make it.
+
+What a refused download leaves in the slot matters because a bootloader
+fallback can start it: after a selected image stops loading, ESP-IDF 4.4 leaves
+otadata selecting it, and the slots it tries before the running image depend on
+the partition table. A job refused before `esp_ota_begin()` (a wrong slot size,
+an HTTP error, a Content-Length that isn't `sizeBytes`) leaves the slot as it
+was. `esp_ota_begin()` erases the image's sectors first, and may fail after
+that. From then on the image's first 32 bytes (with the header's magic byte)
+are held back and written only after the size, digest, identity and descriptor
+checks above accepted it, so a download refused, cut off or stopped before then
+leaves nothing a bootloader fallback could start. (Right after
+`esp_ota_begin()` those bytes are read back, and a slot whose first bytes
+aren't erased is refused before any write.) Once they are written, ESP-IDF
+still validates the image; if that fails, or writing them fails, the slot's
+first sector is erased and read back. The job is a definite refusal only when
+the slot then holds no image (erased, or a first byte that isn't the magic as
+the bootloader reads it); otherwise it ends `indeterminate` /
+`execution_unknown`, without a restart (that could start the candidate before
+the pending record and the activation reading exist). The image must
 contain the descriptor magic exactly once at any byte offset, overlapping
 occurrences included. The download starts only while the clock is valid and the
 deadline allows it, and stops as soon as a fresh reading shows the job can no
@@ -2166,7 +2199,7 @@ longer be activated (`expired` or `clock_unsynced`). A pending record
 (sequence, product, version, size, digest) is written and read back, the clock
 and deadline are re-checked on a reading taken after that write, and only then
 is `esp_ota_set_boot_partition()` called, exactly once. A definite refusal is a
-zero-effect `ota_rejected`; an uncertain failure keeps the claim and reboots.
+zero-effect `ota_rejected`; an uncertain activation keeps the claim and reboots.
 At boot, before connecting, a claimed OTA record with a matching pending record
 is reconciled by hashing exactly `sizeBytes` bytes of the running slot: on a
 match the floor is raised to at least the installed version (a higher floor is

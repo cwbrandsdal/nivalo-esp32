@@ -5,6 +5,10 @@
 #include <mbedtls/sha256.h>
 #include <new>
 #include <sdkconfig.h>
+#if defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3)
+#include <esp_efuse.h>
+#include <esp_efuse_table.h>
+#endif
 
 #include "NivaloBoard.h"
 
@@ -46,6 +50,20 @@ const char *nivaloRunningChipTarget()
     return NIVALO_CHIP_TARGET;
 #else
     return NULL;
+#endif
+}
+
+// IDF 4.4.7 has no public octal-mode query (bootloader_flash_is_octal_mode_enabled() came with IDF 5,
+// efuse_ll_get_flash_type() is the S3's alone), so this reads the eFuse field through the public eFuse
+// API, which both chips have. Nothing is cached: an eFuse read is a register read.
+bool nivaloRunningOnOctalFlash()
+{
+#if defined(CONFIG_ESPTOOLPY_OCT_FLASH)
+    return true;
+#elif defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3)
+    return esp_efuse_read_field_bit(ESP_EFUSE_FLASH_TYPE);
+#else
+    return false;
 #endif
 }
 

@@ -40,11 +40,17 @@ enum NivaloDownloadOutcome
     // Exactly sizeBytes bytes with the signed SHA-256 and the manifest's embedded identity, and
     // the image passed validation.
     NIVALO_DOWNLOAD_VERIFIED = 0,
+    // Definitely refused: the job left no candidate image in the update slot that the bootloader could
+    // start (a refusal before the download leaves the slot, and any older image in it, as it was).
     NIVALO_DOWNLOAD_REJECTED = 1,
     NIVALO_DOWNLOAD_PENDING = 2,
     // Stopped because NivaloExecutor::deadlinePermits() failed: the image could no longer be
     // activated. The executor records expired or clock_unsynced from a fresh reading.
-    NIVALO_DOWNLOAD_ABORTED = 3
+    NIVALO_DOWNLOAD_ABORTED = 3,
+    // Failed in a way that may have left the candidate in the update slot where a bootloader fallback
+    // could start it (its header was written, then it couldn't be validated or cleared). The job ends
+    // indeterminate/execution_unknown without a restart; the running image stays.
+    NIVALO_DOWNLOAD_UNCERTAIN = 4
 };
 
 enum NivaloActivationOutcome
@@ -62,8 +68,8 @@ enum NivaloOtaPhase
 {
     // The job passed every precheck and was claimed; the download starts next.
     NIVALO_OTA_PHASE_STARTING = 0,
-    // The job ended without a restart (download refused or aborted, image rejected, activation
-    // refused, storage error); the running image stays.
+    // The job ended without a restart (download refused, aborted or indeterminate, image rejected,
+    // activation refused, storage error); the running image stays.
     NIVALO_OTA_PHASE_FAILED = 1,
     // The new image is (or may be) selected; the restart follows.
     NIVALO_OTA_PHASE_RESTARTING = 2

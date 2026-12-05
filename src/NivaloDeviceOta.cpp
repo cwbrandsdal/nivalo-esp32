@@ -1,18 +1,22 @@
 // OTA install of specs/cloud-mqtt-v1.1.md section 11.4 on Arduino-ESP32 2.0.17 (ESP-IDF 4.4).
 //
 // The image streams over certificate-validating HTTPS, without redirects, straight into the
-// inactive application slot while its SHA-256 and embedded identity are computed. esp_ota_end()
+// inactive application slot while its SHA-256 and embedded identity are computed; its first 32 bytes
+// are written last, once every check accepted it (NivaloStagedImage.h). esp_ota_end() then
 // validates the image; the boot partition is only selected later, by the executor's single
 // activation call, after the pending record is durable and a fresh clock reading allows it.
 // (Update.end() would do both at once, which leaves no room for that ordering.)
 
 #include "NivaloDevice.h"
 #include "NivaloChip.h"
+#include "NivaloStagedImage.h"
 #include "NivaloUpdateCheck.h"
 
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <esp_ota_ops.h>
+#include <esp_partition.h>
+#include <esp_spi_flash.h>
 #include <esp_task_wdt.h>
 #include <mbedtls/sha256.h>
 #include <new>
@@ -25,6 +29,34 @@ static constexpr unsigned long ServiceIntervalMs = 250UL;
 // HTTP connect and response-header bounds (the TLS handshake bound is NivaloTlsHandshakeTimeoutS).
 static constexpr int32_t HttpConnectTimeoutMs = 5000;
 static constexpr uint16_t HttpReadTimeoutMs = 8000U;
+// An application image header's first byte (ESP_IMAGE_HEADER_MAGIC).
+static constexpr uint8_t ImageMagic = 0xE9U;
+// Whether the bytes NivaloStagedImageWriter holds back (the image header's start) read back erased: all
+// 0xFF as stored, encrypted or not.
+bool slotHeaderErased(const esp_partition_t *slot)
+{
+    uint8_t stored[NivaloStagedImageWriter::BlockBytes];
+    if (esp_partition_read_raw(slot, 0, stored, sizeof(stored)) != ESP_OK) return false;
+    for (size_t index = 0U; index < sizeof(stored); index++)
+        if (stored[index] != 0xFFU) return false;
+    return true;
+}
+
+// Whether the bootloader would find no image in the slot: its first sector erased, or its first byte, as
+// the bootloader reads it (decrypted where flash is encrypted), not the image magic.
+bool slotHoldsNoImage(const esp_partition_t *slot)
+{
+    if (slotHeaderErased(slot)) return true;
+    uint8_t magic = ImageMagic;
+    return esp_partition_read(slot, 0, &magic, sizeof(magic)) == ESP_OK && magic != ImageMagic;
+}
+
+// NivaloStagedImageWriter's write: esp_ota_begin() erased the image's sectors, so blocks go in at their
+// offsets (the first one last).
+bool writeOtaSlot(void *context, uint32_t offset, const uint8_t *data, size_t size)
+{
+    return esp_ota_write_with_offset(*static_cast<esp_ota_handle_t *>(context), data, size, offset) == ESP_OK;
+}
 } // namespace
 
 // Serial console lines only: nothing below changes what the device decides or does, and with
@@ -219,6 +251,18 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         _log.line(NIVALO_LOG_WARNING, "OTA: the update slot could not be prepared");
         return NIVALO_DOWNLOAD_REJECTED;
     }
+    // The image's first 32 bytes are written last, once every check below accepted it (NivaloStagedImage.h):
+    // until then the slot holds nothing the bootloader could start. That rests on esp_ota_begin()'s erase,
+    // so it is read back first: a flash driver can report an erase it didn't do, and an old image's header
+    // left there would make the slot startable again once the body is written.
+    if (!slotHeaderErased(target))
+    {
+        esp_ota_abort(handle);
+        delete[] chunk;
+        _log.line(NIVALO_LOG_WARNING, "OTA: the update slot could not be prepared (its first bytes aren't erased)");
+        return NIVALO_DOWNLOAD_REJECTED;
+    }
+    NivaloStagedImageWriter staged(writeOtaSlot, &handle);
 
     mbedtls_sha256_context sha;
     mbedtls_sha256_init(&sha);
@@ -282,8 +326,7 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
                 break;
             }
         }
-        ok = mbedtls_sha256_update_ret(&sha, chunk, (size_t)read) == 0 &&
-             esp_ota_write(handle, chunk, (size_t)read) == ESP_OK;
+        ok = mbedtls_sha256_update_ret(&sha, chunk, (size_t)read) == 0 && staged.append(chunk, (size_t)read);
         scanner.update(chunk, (size_t)read);
         received += (uint32_t)read;
         lastData = millis();
@@ -303,7 +346,7 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         ok = false;
     }
     uint8_t digest[32];
-    ok = ok && received == manifest.sizeBytes && mbedtls_sha256_finish_ret(&sha, digest) == 0;
+    ok = ok && received == manifest.sizeBytes && staged.finish() && mbedtls_sha256_finish_ret(&sha, digest) == 0;
     mbedtls_sha256_free(&sha);
     delete[] chunk;
     session.closeDownload();
@@ -334,20 +377,21 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
                       "OTA: image rejected: its size, SHA-256 or embedded identity does not match the signed update");
         return NIVALO_DOWNLOAD_REJECTED;
     }
-    // Validates the image in the slot; does not select it.
-    if (esp_ota_end(handle) != ESP_OK)
-    {
-        _log.line(NIVALO_LOG_WARNING, "OTA: image validation failed");
-        return NIVALO_DOWNLOAD_REJECTED;
-    }
     // Its descriptor extension decides the rest (NivaloUpdateCheck.h): an invalid one refuses it, a
-    // chip-target recipe's image installs only on this chip and on the layout it was built for, measured
-    // at boot, and any other image is a legacy (board-pack) update.
+    // chip-target recipe's image installs only on this chip, not on octal flash, and on the layout it
+    // was built for, measured at boot, and any other image is a legacy (board-pack) update. Decided on
+    // the streamed bytes, while the slot's first bytes are still held back.
     char profile[33] = {0};
     bool portable = false;
     const char *chip = nivaloRunningChipTarget();
-    switch (nivaloCheckUpdate(scanner, chip, _layout, nivaloAppPartition(esp_ota_get_running_partition()),
-                              nivaloAppPartition(target), profile, portable))
+    const NivaloUpdateCheck decision = nivaloCheckUpdate(scanner, chip, nivaloRunningOnOctalFlash(), _layout,
+                                                         nivaloAppPartition(esp_ota_get_running_partition()),
+                                                         nivaloAppPartition(target), profile, portable);
+    if (decision != NIVALO_UPDATE_ALLOWED)
+    {
+        esp_ota_abort(handle);
+    }
+    switch (decision)
     {
     case NIVALO_UPDATE_ALLOWED:
         break;
@@ -359,6 +403,11 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         _log.line(NIVALO_LOG_WARNING, "OTA: image rejected: it was built for %s, not this %s", profile,
                   chip != NULL ? chip : "chip");
         return NIVALO_DOWNLOAD_REJECTED;
+    case NIVALO_UPDATE_OCTAL_FLASH:
+        _log.line(NIVALO_LOG_WARNING, "OTA: image rejected: it is the %s chip target's image, which drives flash in "
+                                      "DIO, and this board's flash is octal",
+                  profile);
+        return NIVALO_DOWNLOAD_REJECTED;
     case NIVALO_UPDATE_OUTSIDE_LAYOUT:
         if (portable)
             _log.line(NIVALO_LOG_WARNING, "OTA: image rejected: it is built for the %s layout, which this board's flash "
@@ -368,6 +417,29 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
             _log.line(NIVALO_LOG_WARNING, "OTA: image rejected: the update slot is not the other slot of this board's "
                                           "layout");
         return NIVALO_DOWNLOAD_REJECTED;
+    }
+    // Accepted: its first block makes the slot an image, which ESP-IDF validates; nothing is selected.
+    // From here a failure may leave an image the bootloader could start (a header write that timed out
+    // after programming; a validation that failed only because the running app couldn't map the image).
+    // It is a definite refusal only once the slot's first sector is erased and reads back as no image;
+    // otherwise the outcome is uncertain (NivaloExecutor.h).
+    auto clearReleased = [&](const char *why) -> NivaloDownloadOutcome {
+        _log.line(NIVALO_LOG_WARNING, "OTA: %s", why);
+        // The read-back decides, also after an erase that reported an error: one that timed out may
+        // still have finished.
+        (void)esp_partition_erase_range(target, 0, SPI_FLASH_SEC_SIZE);
+        if (slotHoldsNoImage(target)) return NIVALO_DOWNLOAD_REJECTED;
+        _log.line(NIVALO_LOG_WARNING, "OTA: the update slot could not be cleared; it may hold the image");
+        return NIVALO_DOWNLOAD_UNCERTAIN;
+    };
+    if (!staged.release())
+    {
+        esp_ota_abort(handle);
+        return clearReleased("the image's first bytes could not be written");
+    }
+    if (esp_ota_end(handle) != ESP_OK)
+    {
+        return clearReleased("image validation failed");
     }
     _otaTarget = target;
     _otaTargetPortable = portable;

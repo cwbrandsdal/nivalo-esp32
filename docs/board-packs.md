@@ -187,13 +187,27 @@ and selects an update only in the layout's other slot.
 
 An update whose descriptor names a chip target (a chip-target recipe's build)
 fails closed: the device selects it only when it names the device's own chip
-target and the device measured `min4m-v1` and updates from one of its slots
-into the other. On a device whose layout is unknown it's refused after the
-download, before it's selected. An update that names no chip target (a kit's,
+target, the device's flash isn't octal, and the device measured `min4m-v1` and
+updates from one of its slots into the other. On a device whose layout is
+unknown it's refused after the download, before it's selected. Octal flash
+isn't in the birth, so the platform can't tell such a board from one with quad
+flash; the device itself refuses the image, because the recipes drive flash in
+DIO. The bootloader's app rollback only catches an image that resets before
+Arduino marks it valid, early in its start, so a later failure may take a USB
+reflash. The check is the installed firmware's: a board on firmware from
+before it takes such an image. It counts as octal when the
+eFuse flash type says so (`FLASH_TYPE`, on the ESP32-S2 and S3; the ESP32 and
+C3 have no octal flash) or when the running image was built for octal flash
+(`CONFIG_ESPTOOLPY_OCT_FLASH`). An update that names no chip target (a kit's,
 or any other build's, or one without the extension) keeps the earlier rule: on
 a device without a measured layout, the running table's OTA logic picks the
 slot. An update whose extension is there but isn't valid ("Environment and
-board: the image descriptor") is refused on every board.
+board: the image descriptor") is refused on every board. Once a download
+starts writing, its first 32 bytes, with the image header's magic byte, are
+written only after its size, digest, identity and descriptor checks accepted it,
+so a download those checks refuse leaves nothing in the slot a bootloader
+fallback could start. ESP-IDF validates the image after that; what a failure
+there leaves is in the README ("Firmware updates (OTA)").
 
 The device also refuses an update whose header names another chip, after its
 first 16 bytes. That compares with the chip target the device was built for,
