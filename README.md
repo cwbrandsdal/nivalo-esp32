@@ -1277,9 +1277,10 @@ The CDC enumerates whether or not anything is written to it, and the core's
 - When memory for the whole-request queue runs short, the CDC gets the core's
   256-byte one and the port is **read-only**: it answers identify and info, and
   refuses claim, provision and setup code `{"ok":false,"reason":"read-only-port"}`
-  as soon as the request's schema and request ID have arrived (both clients
-  write them first). So a claim longer than the queue, which loses its tail and
-  its line end, is still answered; the rest of it is discarded up to its line
+  as soon as the request's schema and request ID, its first two members (both
+  clients write them first), have arrived. So a claim longer than the queue,
+  which loses its tail and its line end, is still answered (one whose schema
+  and request ID come later is refused at its line end); the rest of it is discarded up to its line
   end, or for the rest of its five-second frame lifetime when that is lost.
   info's `state` part says `"port":"read-only"` there, and identify names no
   `device`. Without any queue the port isn't served at all (USB still runs, for
@@ -1308,9 +1309,11 @@ A sketch that runs its own USB configuration, or uses UART0
 for its application, passes its stream as `NivaloProvisioningConfig::cliSerial`
 (that stream only) or sets `enableCliSerial` to `false`; the console then
 writes nothing to UART0 either. That holds where the S2's USB is the core's
-(CDC on boot) and isn't served too: the console's lines then go to `Serial`,
-the USB, which nothing reads, and a `log.output` of `Serial` stays the USB;
-only while setup is served on UART0 do they go there. The starter API starts
+(CDC on boot) and isn't served for setup too (no receive queue, or no USB
+task): the console's lines, and a `log.output` of `Serial`, still go to the USB
+through the SDK's writer (DTR or not, dropped while no host has the port, never
+waited on), so a terminal opened later gets the lines after it, and to UART0
+only while setup is served there. The starter API starts
 the streams; a sketch that uses `NivaloProvisioning` directly starts the ones
 it wants (`nivaloBeginStockSerial()` starts both with their receive buffers
 sized). Each runs once per boot: a second `nivaloBeginStockSerial()` touches no
@@ -1516,8 +1519,9 @@ The requests:
   with every field at its limit and the Wi-Fi fields escaped as the platform CLI
   escapes them is 1,844 bytes. A longer request (up to 5,684 bytes with every
   field escaped six-fold) is answered `{"ok":false,"reason":"too-large"}` on its
-  first byte past the 4 KiB, when its schema and request ID come first, as both
-  clients write them, and the console says why. Sent at once, it is longer than
+  first byte past the 4 KiB, when its schema and request ID are among the
+  object's members in those 4 KiB (both clients write them first; a nested
+  object's don't count), and the console says why. Sent at once, it is longer than
   the port's receive buffer, so its tail and line end are lost: the rest of it
   is discarded up to its line end, or for the rest of its five seconds when
   that never comes, and the request after that is answered;

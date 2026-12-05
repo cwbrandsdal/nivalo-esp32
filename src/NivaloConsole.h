@@ -93,13 +93,11 @@ private:
 // until reboot (NivaloLineQueue::cliStarted()), from any queue.
 void nivaloConsoleCliStarted(Print *port);
 // Whether the SDK serves setup on UART0 (NivaloProvisioning with its stock streams), which only the
-// stream's owner decides. Off until it is set. While it does:
-// - where the chip's USB is served beside UART0, the lines for the default output go to UART0 as
-//   well;
-// - with CDC on boot and the core's USB not served (no USB task, no receive queue), the default
-//   output is UART0. Otherwise it is Serial, the unserved USB, so a sketch that keeps UART0 for
-//   another device never gets console lines there; Serial named as the output is never UART0
-//   either.
+// stream's owner decides. Off until it is set. Where UART0 is there beside the chip's USB
+// (nivaloConsoleUart0()), the lines for the default output go to UART0 as well only while it does, so a
+// sketch that keeps UART0 for another device gets no console line there. With CDC on boot on the S2 that
+// holds also when setup isn't served on the USB (no receive queue, no USB task): the default output, and
+// Serial named as the output, stay the USB, written through the SDK's writer (nivaloConsolePrimary()).
 void nivaloConsoleSetupOnUart0(bool served);
 
 #endif

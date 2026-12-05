@@ -455,6 +455,22 @@ void readOnlyPortRefusesChangesEarly()
     for (size_t index = 0U; index < 120U; ++index)
         require(early.usbBuffer[index] == '\0', "a refused claim was left in its frame buffer");
 
+    // JSON whitespace between the members, however much (the request ID ends past byte 140 here): the
+    // refusal still goes once they are in, also when the line end is lost.
+    Bench spaced;
+    require(spaced.session.refuseChanges(0U, NivaloCliReasonReadOnlyPort), "test setup");
+    spaced.usb.receiveCapacity = 256U;
+    const std::string padding(64U, ' ');
+    const std::string spacedClaim = std::string("{ \"schema\" :") + padding + "\"" + NivaloCliClaimSchema + "\" ,\t\"requestId\": \"" +
+                                    requestId('6') + "\"" + claim.substr(claim.find(",\"expectedHardwareId\""));
+    require(spacedClaim.find(requestId('6')) + 33U > 140U && spacedClaim.size() > 256U, "test setup: the spaced claim");
+    spaced.usb.send(spacedClaim);
+    spaced.poll(3U);
+    require(spaced.handler.mutations.empty() &&
+                exactly(replies(spaced.usb.wire, "spaced"), {expect(NivaloCliClaimSchema, '6', false)}) &&
+                refusals(spaced.usb.wire, NivaloCliReasonReadOnlyPort) == 1U,
+            "a claim with whitespace between its members wasn't refused on a read-only port: " + spaced.usb.wire);
+
     // Its schema and request ID not first: refused at its line end, as before; a read is answered.
     Bench late;
     require(late.session.refuseChanges(0U, NivaloCliReasonReadOnlyPort), "test setup");
@@ -663,7 +679,7 @@ void stalledStreamNeverHoldsUpTheOther()
 // six-byte \uXXXX escapes), every field at the SDK's limit. escapeAll: every character of every field
 // is one the CLI escapes; otherwise only the user's Wi-Fi fields are, and the MQTT values are what
 // the backend issues (plain ASCII identifiers and a base64url password).
-std::string cliProvision(bool escapeAll)
+std::string cliProvision(bool escapeAll, bool wifiFirst = false)
 {
     const auto escaped = [](size_t bytes) {
         std::string text;
@@ -674,9 +690,11 @@ std::string cliProvision(bool escapeAll)
     std::string host;
     while (host.size() + 64U <= 253U) host += std::string(63U, 'h') + ".";
     host += std::string(253U - host.size(), 'h');
-    return std::string("{\"schema\":\"") + NivaloCliProvisionSchema + "\",\"requestId\":\"" + requestId('f') +
-           "\",\"wifi\":{\"ssid\":\"" + escaped(32U) + "\",\"password\":\"" + escaped(63U) +
-           "\"},\"mqtt\":{\"deviceId\":\"ffffffff-ffff-4fff-bfff-ffffffffffff\",\"host\":\"" + host +
+    const std::string correlation =
+        std::string("\"schema\":\"") + NivaloCliProvisionSchema + "\",\"requestId\":\"" + requestId('f') + "\"";
+    const std::string wifi = "\"wifi\":{\"ssid\":\"" + escaped(32U) + "\",\"password\":\"" + escaped(63U) + "\"}";
+    return "{" + (wifiFirst ? wifi + "," + correlation : correlation + "," + wifi) +
+           ",\"mqtt\":{\"deviceId\":\"ffffffff-ffff-4fff-bfff-ffffffffffff\",\"host\":\"" + host +
            "\",\"port\":8884,\"useTls\":true,\"clientId\":\"" + field(128U, escapeAll) + "\",\"username\":\"" +
            field(128U, escapeAll) + "\",\"password\":\"" + field(512U, escapeAll) + "\"}}\n";
 }
@@ -749,12 +767,31 @@ void requestsAndTheFrameLimit()
                 whole.session.takeOversizedRequests() == 1U && whole.handler.mutations.empty(),
             "an oversized request with its line end: " + whole.usb.wire);
 
-    // One that doesn't start with its schema and request ID can't be answered: counted, nothing sent.
+    // Its schema and request ID after another member (the Wi-Fi object first): found among the object's
+    // members, and answered the same way. Those of a nested object don't count.
+    Bench reordered;
+    reordered.usb.receiveCapacity = NivaloCliProvisioningPolicy::ReceiveBufferBytes;
+    reordered.usb.send(cliProvision(true, true));
+    for (int pass = 0; pass < 40; ++pass) reordered.poll();
+    require(exactly(replies(reordered.usb.wire, "reordered"), {expect(NivaloCliProvisionSchema, 'f', false)}) &&
+                refusals(reordered.usb.wire, NivaloCliReasonTooLarge) == 1U && reordered.handler.mutations.empty(),
+            "an oversized request with its schema and request ID after the Wi-Fi object: " + reordered.usb.wire);
+    Bench nested;
+    nested.usb.send(std::string("{\"note\":{\"schema\":\"") + NivaloCliIdentifySchema + "\",\"requestId\":\"" +
+                    requestId('e') + "\",\"list\":[\"}\",{\"a\":\"\\\"]\"}]},\"n\":-1.5e3,\"t\":true,\"schema\":\"" +
+                    NivaloCliProvisionSchema + "\",\"requestId\":\"" + requestId('f') + "\",\"pad\":\"" +
+                    std::string(MaximumLength, 'x') + "\"}\n");
+    for (int pass = 0; pass < 20; ++pass) nested.poll();
+    require(exactly(replies(nested.usb.wire, "nested"), {expect(NivaloCliProvisionSchema, 'f', false)}),
+            "an oversized request was answered with a nested object's schema or request ID: " + nested.usb.wire);
+
+    // One without its schema and request ID in its first 4 KiB can't be answered: counted, nothing sent.
     Bench anonymous;
-    anonymous.usb.send("{\"note\":\"" + std::string(MaximumLength, 'x') + "\"}\n");
+    anonymous.usb.send("{\"note\":\"" + std::string(MaximumLength, 'x') + "\",\"schema\":\"" + NivaloCliProvisionSchema +
+                       "\",\"requestId\":\"" + requestId('f') + "\"}\n");
     for (int pass = 0; pass < 20; ++pass) anonymous.poll();
     require(anonymous.usb.wire.empty() && anonymous.session.takeOversizedRequests() == 1U,
-            "an oversized request without its schema and request ID first was answered, or not counted");
+            "an oversized request without its schema and request ID in its first bytes was answered, or not counted");
 }
 
 // Each queued reply keeps its own deadline: a reply the stalled host never took isn't written after its

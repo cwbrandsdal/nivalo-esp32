@@ -42,9 +42,16 @@
 static const unsigned long NivaloSerialBaud = 115200UL;
 
 // The stream the SDK reads and writes first: the chip's USB when it serves it (Serial with CDC on
-// boot, or on TinyUSB the SDK's writer for it), else Serial; with CDC on boot Serial0 (UART0), where
-// the console writes only while the SDK serves setup on it (nivaloConsoleSetupOnUart0()).
+// boot, or on TinyUSB the SDK's writer for it), else Serial (Serial0, UART0, with CDC on boot).
 Stream *nivaloSerialPrimary();
+// Where the console writes the lines meant for the primary port: nivaloSerialPrimary(), but with CDC
+// on boot on the S2 always the SDK's writer for the chip's USB, also while setup isn't served there (no
+// receive queue, no USB task): it writes DTR or not, drops what it is given while no host has the port
+// configured, and never waits, so a terminal opened later still gets the lines after it.
+Stream *nivaloConsolePrimary();
+// UART0 beside nivaloConsolePrimary(), else NULL. The console writes there only while the SDK serves
+// setup on it (nivaloConsoleSetupOnUart0()), or when the sketch names it as the output.
+Stream *nivaloConsoleUart0();
 // The port behind nivaloSerialPrimary(), written directly, never queued: for a last line written
 // from another task before a restart.
 Print *nivaloSerialPrimaryPort();

@@ -24,6 +24,8 @@ struct FakeBoard
     bool usbBeginFails = false;
     // TinyUSB runs (some USB object began).
     bool tinyUsbRunning = false;
+    // A host has the port configured (a terminal is open, or the CLI's link).
+    bool hostAttached = true;
     unsigned usbBegins = 0U;
     unsigned cdcsMade = 0U;
     // What TinyUSB CDC interface 0 sent to the host.

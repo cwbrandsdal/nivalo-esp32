@@ -21,9 +21,10 @@
 // - A stream that takes no changes (refuseChanges(): the S2's USB when its receive queue can't hold a
 //   whole request, NivaloSerialPorts.h) answers reads as ever and every mutation {"ok":false} with
 //   its reason, before its handler runs: as soon as the request's first two members, its schema and
-//   request ID (both clients write them first), have arrived, and the rest of its frame is discarded
-//   up to its line end or deadline. A claim longer than that stream's queue loses bytes, its line
-//   end among them, and would otherwise get no answer at all.
+//   request ID (both clients write them first), have arrived, however far into the frame, and the
+//   rest of its frame is discarded up to its line end or deadline. A claim longer than that stream's
+//   queue loses bytes, its line end among them, and would otherwise get no answer at all. A change
+//   that doesn't start with them is refused at its line end, as before.
 // - Replies are NivaloCliReplyWriter frames. On the SDK's own streams a frame is queued and written
 //   in pieces the stream has room for, a little on every poll(). Each frame has its own absolute
 //   deadline, WriteDeadlineMs after it was queued: nothing of it is written after that, and a frame
@@ -32,8 +33,9 @@
 //   so a stalled USB host never holds up UART0, Wi-Fi or the sketch. A stream the sketch passes in
 //   (NivaloProvisioningConfig::cliSerial) that is none of the SDK's is written as before, in one write.
 // - A request longer than the frame limit is refused {"ok":false,"reason":"too-large"} on its first
-//   byte past the limit, when it starts with its schema and request ID, and counted
-//   (takeOversizedRequests()), never handed to a handler. The rest of its frame is discarded up to its
+//   byte past the limit, when its schema and request ID are among the object's members in the bytes
+//   kept (in any order; a nested object's don't count), and counted (takeOversizedRequests()), never
+//   handed to a handler. The rest of its frame is discarded up to its
 //   line end or deadline: a burst longer than the stream's receive queue loses bytes, its line end
 //   among them, so the refusal can't wait for it.
 // - NivaloProvisioning::begin() registers its streams once (start()): a second start changes nothing,
@@ -143,9 +145,6 @@ public:
     typedef void (*DeadlineHint)(Port *port, uint32_t deadlineMs);
     // The request a handler is given is parsed into a document of this size.
     static const size_t RequestDocumentBytes = 4096U;
-    // On a stream that takes no changes, how far into a frame its schema and request ID are looked for
-    // (refuseChangeEarly()): both, written first, take at most 98 bytes without whitespace.
-    static const size_t LeadingBytes = 128U;
     // hold()'s stream for a change that no stream started (the setup page, a claim resumed at boot).
     static const size_t NoStream = (size_t)-1;
 
@@ -393,6 +392,8 @@ private:
         size_t head = 0U;
         size_t queued = 0U;
         bool replied = false;
+        // The current frame's leading members were looked at for the last time (refuseChangeEarly()).
+        bool leadSettled = false;
     };
 
     // Back to no streams, nothing held and nothing queued, every partial frame and queued reply
@@ -461,7 +462,7 @@ private:
         Stream_ &source = _streams[stream];
         NivaloCliFrame &frame = _frames[stream];
         // A partial frame past its deadline is wiped.
-        frame.expire(_clock.nowMs(), source.buffer);
+        if (frame.expire(_clock.nowMs(), source.buffer) == NIVALO_CLI_FRAME_DROPPED) source.leadSettled = false;
         for (size_t taken = 0U; taken < BytesPerPass && source.port->available() > 0; ++taken)
         {
             const int next = source.port->read();
@@ -474,47 +475,51 @@ private:
                 source.buffer[length] = '\0';
                 dispatch(stream, source.buffer, length, handler);
                 frame.reset(source.buffer);
+                source.leadSettled = false;
             }
             else if (result == NIVALO_CLI_FRAME_DROPPED)
             {
                 frame.reset(source.buffer);
+                source.leadSettled = false;
             }
             else if (result == NIVALO_CLI_FRAME_OVERFLOWED)
             {
                 refuseOversized(stream, source.buffer, frame.length());
                 frame.discard(source.buffer);
+                source.leadSettled = true;
             }
-            else if (next == '"' && source.changesRefused != NULL && !frame.discarding() &&
-                     frame.length() <= LeadingBytes)
+            else if (next == '"' && source.changesRefused != NULL && !source.leadSettled && !frame.discarding())
             {
                 refuseChangeEarly(stream, frame);
             }
         }
     }
 
-    // A request over the frame limit, on its first byte past it: refused on its stream when it starts
-    // with its schema and request ID (as both clients write it), never handed to a handler.
+    // A request over the frame limit, on its first byte past it: refused on its stream when its schema
+    // and request ID are among the bytes kept (topLevelMembers()), never handed to a handler.
     void refuseOversized(size_t stream, const char *kept, size_t length)
     {
         ++_oversized;
         char schema[40] = {0};
         char requestId[33] = {0};
-        if (leadingMembers(kept, length, schema, requestId) != LEADING_FOUND ||
+        if (!topLevelMembers(kept, length, schema, requestId) ||
             !NivaloCliProvisioningPolicy::isRequestId(requestId, strlen(requestId)))
             return;
         const char *reply = nivaloCliReplySchema(schema);
         if (reply != NULL) (void)replyRefusal(stream, reply, requestId, NivaloCliReasonTooLarge);
     }
     // On a stream that takes no changes: a mutation is refused, with the stream's reason, once its
-    // schema and request ID are in (each closing quote looks), and the rest of its frame discarded.
-    // A read goes on as ever.
+    // schema and request ID are in (each quote looks again, until they are or can't be: at most the
+    // eight quotes of the two members), and the rest of its frame discarded. A read goes on as ever.
     void refuseChangeEarly(size_t stream, NivaloCliFrame &frame)
     {
         Stream_ &source = _streams[stream];
         char schema[40] = {0};
         char requestId[33] = {0};
-        if (leadingMembers(source.buffer, frame.length(), schema, requestId) != LEADING_FOUND ||
-            nivaloCliRequestKind(schema) != NIVALO_CLI_REQUEST_MUTATION ||
+        const Leading_ leading = leadingMembers(source.buffer, frame.length(), schema, requestId);
+        if (leading == LEADING_INCOMPLETE) return;
+        source.leadSettled = true;
+        if (leading != LEADING_FOUND || nivaloCliRequestKind(schema) != NIVALO_CLI_REQUEST_MUTATION ||
             !NivaloCliProvisioningPolicy::isRequestId(requestId, strlen(requestId)))
             return;
         (void)replyRefusal(stream, nivaloCliReplySchema(schema), requestId, source.changesRefused);
@@ -581,6 +586,96 @@ private:
         value[size] = '\0';
         ++at;
         return LEADING_FOUND;
+    }
+    // The object's "schema" and "requestId" members, each a plain string (plainString()), anywhere among
+    // its members in text (a frame's first bytes): the first of each, the values of other members
+    // (objects, arrays, strings with escapes) skipped whole. False when text isn't the start of an
+    // object, or ends before both are in.
+    static bool topLevelMembers(const char *text, size_t length, char (&schema)[40], char (&requestId)[33])
+    {
+        size_t at = 0U;
+        bool haveSchema = false;
+        bool haveRequestId = false;
+        if (expect(text, length, at, '{') != LEADING_FOUND) return false;
+        for (bool first = true; !(haveSchema && haveRequestId); first = false)
+        {
+            if (!first && expect(text, length, at, ',') != LEADING_FOUND) return false;
+            if (expect(text, length, at, '"') != LEADING_FOUND) return false;
+            const size_t key = at;
+            if (!skipString(text, length, at)) return false;
+            const size_t keyLength = at - key - 1U;
+            if (expect(text, length, at, ':') != LEADING_FOUND) return false;
+            const bool isSchema = !haveSchema && keyLength == 6U && memcmp(text + key, "schema", 6U) == 0;
+            const bool isRequestId = !haveRequestId && keyLength == 9U && memcmp(text + key, "requestId", 9U) == 0;
+            if (isSchema || isRequestId)
+            {
+                if (expect(text, length, at, '"') != LEADING_FOUND) return false;
+                const Leading_ value = isSchema ? plainString(text, length, at, schema, sizeof(schema))
+                                                : plainString(text, length, at, requestId, sizeof(requestId));
+                if (value != LEADING_FOUND) return false;
+                haveSchema = haveSchema || isSchema;
+                haveRequestId = haveRequestId || isRequestId;
+            }
+            else if (!skipValue(text, length, at))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+    // Past a string whose opening quote is before at, escapes included: false when text ends first.
+    static bool skipString(const char *text, size_t length, size_t &at)
+    {
+        for (; at < length; ++at)
+        {
+            if (text[at] == '\\')
+                ++at;
+            else if (text[at] == '"')
+            {
+                ++at;
+                return true;
+            }
+        }
+        return false;
+    }
+    // Past one value after JSON whitespace (a string, an object or array with what it nests, or a
+    // literal or number up to the next delimiter): false when text ends first.
+    static bool skipValue(const char *text, size_t length, size_t &at)
+    {
+        while (at < length && (text[at] == ' ' || text[at] == '\t' || text[at] == '\n' || text[at] == '\r')) ++at;
+        if (at == length) return false;
+        if (text[at] == '"')
+        {
+            ++at;
+            return skipString(text, length, at);
+        }
+        if (text[at] != '{' && text[at] != '[')
+        {
+            while (at < length && text[at] != ',' && text[at] != '}' && text[at] != ']' && text[at] != ' ' &&
+                   text[at] != '\t' && text[at] != '\n' && text[at] != '\r')
+                ++at;
+            return at < length;
+        }
+        size_t depth = 0U;
+        for (; at < length; ++at)
+        {
+            if (text[at] == '"')
+            {
+                ++at;
+                if (!skipString(text, length, at)) return false;
+                --at;
+            }
+            else if (text[at] == '{' || text[at] == '[')
+            {
+                ++depth;
+            }
+            else if ((text[at] == '}' || text[at] == ']') && --depth == 0U)
+            {
+                ++at;
+                return true;
+            }
+        }
+        return false;
     }
 
     // A frame's bytes for ArduinoJson, counted as it reads them (objectEnd()).

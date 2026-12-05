@@ -7,8 +7,10 @@
 //   what the first found (a degraded USB's warning, a failed start never tried again).
 // - With CDC on boot, the core's USB is served only with its task and a receive queue; without
 //   either, UART0 alone is.
-// - The console never moves a line meant for Serial (the chip's USB) to UART0, and its default
-//   output is UART0 only while the SDK serves setup there.
+// - The console writes a line meant for Serial (the chip's USB) through the SDK's writer, also while
+//   setup isn't served there, never through the core's CDC (which writes nothing with DTR low, and
+//   waits on a host that doesn't read) and never to UART0; UART0 gets the default output only while
+//   the SDK serves setup there.
 
 #include "NivaloConsole.h"
 #include "NivaloOtaPolicy.h"
@@ -103,6 +105,12 @@ void sdkSized()
     require(first.count == 2U && first.streams[1] == &Serial && nivaloStockStreamTakesChanges(first.streams[0]),
             "the SDK's USB isn't served beside UART0, or takes no changes");
     startsOnce(first);
+    // Provisioning had no frame buffer for the USB port: said from then on, and a later start still
+    // returns what the first did.
+    nivaloStockSerialUsbLeftOut();
+    require(nivaloBeginStockSerial() && says(nivaloStockSerialProblem(), "no frame buffer") &&
+                shown(nivaloUsbSetupStatus()) == "unavailable",
+            "a start after the USB port was left out changed its result, or the problem wasn't said");
     NivaloConsole console;
     console.configure(NivaloLogConfig());
     consoleLine(console, "usb only");
@@ -174,7 +182,9 @@ void coreServed()
 }
 
 // The core's CDC got no receive queue (memory ran short, also when the SDK's begin() asked again):
-// nothing is received there, so UART0 alone is served, and info says USB setup is unavailable.
+// nothing is received there, so UART0 alone is served, and info says USB setup is unavailable. USB
+// still enumerates: the console's lines for Serial reach a terminal opened after boot, through the
+// SDK's writer, and nothing reaches UART0, which the SDK doesn't serve setup on here.
 void coreNoQueue()
 {
     coreStarted(true, false);
@@ -187,6 +197,22 @@ void coreNoQueue()
             "UART0 isn't served alone beside a CDC without a queue");
     require(nivaloStockStreamFor(&Serial) == NULL, "Serial is served without a receive queue");
     startsOnce(first);
+    board.hostAttached = false;
+    NivaloConsole console;
+    NivaloLogConfig config;
+    config.output = &Serial;
+    console.configure(config);
+    consoleLine(console, "before the terminal");
+    board.hostAttached = true;
+    consoleLine(console, "after the terminal");
+    NivaloConsole byDefault;
+    byDefault.configure(NivaloLogConfig());
+    consoleLine(byDefault, "default line");
+    require(board.usbWire.find("after the terminal") != std::string::npos &&
+                board.usbWire.find("default line") != std::string::npos &&
+                board.usbWire.find("before the terminal") == std::string::npos,
+            "the USB console lines didn't reach a terminal opened later: " + board.usbWire);
+    require(Serial.writes == 0U && Serial0.wire.empty(), "a console line went through the core's CDC, or to UART0");
 }
 
 // No USB task: UART0 alone. A sketch that keeps UART0 (provisioning not serving setup there) gets no
@@ -210,7 +236,7 @@ void coreNoTask()
     byDefault.configure(NivaloLogConfig());
     consoleLine(byDefault, "default before setup");
     require(Serial0.wire.empty(), "console lines reached UART0 that the SDK doesn't serve: " + Serial0.wire);
-    require(Serial.writes > 0U && board.usbWire.empty(), "test setup: the lines weren't written to Serial");
+    require(Serial.writes == 0U && board.usbWire.empty(), "a console line went through the core's CDC, or out of an unenumerated USB");
 
     nivaloConsoleSetupOnUart0(true);
     consoleLine(byDefault, "default with setup");

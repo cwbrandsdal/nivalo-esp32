@@ -156,6 +156,26 @@ Stream *nivaloSerialUart0()
 #endif
 }
 
+Stream *nivaloConsolePrimary()
+{
+#if NIVALO_SERIAL_CORE_TINYUSB
+    // The SDK's writer, also while setup isn't served on the USB: it writes DTR or not, drops what it is
+    // given while no host has the port configured, and never waits.
+    return &tinyUsbSerial;
+#else
+    return nivaloSerialPrimary();
+#endif
+}
+
+Stream *nivaloConsoleUart0()
+{
+#if NIVALO_SERIAL_CORE_TINYUSB
+    return &Serial0;
+#else
+    return nivaloSerialUart0();
+#endif
+}
+
 size_t nivaloStockSerialStreams(Stream *streams[2])
 {
     streams[0] = nivaloSerialPrimary();
@@ -189,9 +209,11 @@ bool nivaloBeginStockSerial()
     // Once per boot: a second call touches no port and keeps what the first found. Sizing a port
     // that runs fails, so it would report a problem the port doesn't have; the core can't start the
     // S2's USB again (its descriptor builder keeps the length a failed attempt added), and USB the
-    // first call started would read as the sketch's.
+    // first call started would read as the sketch's. It returns what the first call returned, also
+    // after nivaloStockSerialUsbLeftOut() (nivaloStockSerialProblem() says that).
     static bool begun = false;
-    if (begun) return usbProblem == NULL && portProblem == NULL;
+    static bool started = false;
+    if (begun) return started;
     begun = true;
 #if NIVALO_SERIAL_SDK_USB
     // Serial is UART0. A UART's receive buffer can be sized only before it starts.
@@ -263,7 +285,8 @@ bool nivaloBeginStockSerial()
                      : UsbNoTask;
 #endif
 #endif
-    return usbProblem == NULL && portProblem == NULL;
+    started = usbProblem == NULL && portProblem == NULL;
+    return started;
 }
 
 void nivaloStockSerialUsbLeftOut()
@@ -298,7 +321,8 @@ bool nivaloStockStreamTakesChanges(Stream *stream)
 void nivaloServiceStockSerial()
 {
 #if NIVALO_SERIAL_CORE_TINYUSB
-    if (coreUsbServed) tinyUsbSerial.pump();
+    // Also while setup isn't served there: the console writes to the USB through it (nivaloConsolePrimary()).
+    tinyUsbSerial.pump();
 #elif NIVALO_SERIAL_SDK_USB
     // Only the SDK's own CDC: with the sketch's USB, interface 0 is the sketch's to flush.
     if (sdkUsbServed()) tinyUsbSerial.pump();
