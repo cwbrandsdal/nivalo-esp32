@@ -3,8 +3,12 @@
 // stream and request ID that started it, one change at a time across both streams and the setup page
 // (another is refused before its handler runs, so nothing reaches NVS), a stalled or vanished stream
 // never holds up the other one, and a whole request sent in one burst fits the receive buffer the SDK
-// gives its streams.
+// gives its streams. NivaloProvisioning::begin() registers its streams once (start()): a second begin()
+// changes nothing. A request over the frame limit, or a change on a port that takes none, is refused
+// at once, also when its line end is lost. What info says of the claim after a failed save
+// (NivaloClaimState).
 
+#include "NivaloClaimState.h"
 #include "NivaloCliSession.h"
 
 #include <cstdint>
@@ -137,6 +141,7 @@ struct Reply
 {
     std::string schema, requestId;
     bool ok = false;
+    std::string reason;
 };
 
 std::vector<Reply> replies(const std::string &wire, const std::string &context)
@@ -161,6 +166,7 @@ std::vector<Reply> replies(const std::string &wire, const std::string &context)
         reply.schema = document["schema"].as<std::string>();
         reply.requestId = document["requestId"].as<std::string>();
         reply.ok = document["ok"].as<bool>();
+        if (!document["reason"].isNull()) reply.reason = document["reason"].as<std::string>();
         found.push_back(reply);
     }
     return found;
@@ -184,6 +190,31 @@ Reply expect(const char *schema, char digit, bool ok)
     reply.ok = ok;
     return reply;
 }
+
+// The SDK's stock streams as start() asks about them (NivaloProvisioning's StockCliPorts): every port
+// here is one, and readOnly (when set) takes no changes.
+struct StockPorts
+{
+    FakePort *readOnly = NULL;
+    bool stock(FakePort *) const { return true; }
+    const char *changesRefused(FakePort *port) const { return port == readOnly ? NivaloCliReasonReadOnlyPort : NULL; }
+    Session::DeadlineHint deadlineHint() const { return NULL; }
+};
+
+// Frame buffers as NivaloProvisioning allocates them, the first left buffers ones succeeding.
+struct Buffers
+{
+    std::vector<std::unique_ptr<char[]>> pool;
+    int left = 2;
+    unsigned calls = 0U;
+    char *allocate()
+    {
+        ++calls;
+        if (left-- <= 0) return NULL;
+        pool.emplace_back(new char[MaximumLength + 1U]);
+        return pool.back().get();
+    }
+};
 
 struct Bench
 {
@@ -344,38 +375,126 @@ void readOnlyStreamRefusesChanges()
     bench.uart.send(request(NivaloCliClaimSchema, '6'));
     bench.poll();
     require(bench.handler.mutations.size() == 1U && bench.session.holder() == 1U, "UART's claim didn't get through");
-    // reset() forgets it with the streams.
-    bench.session.reset();
-    require(bench.session.add(&bench.usb, bench.usbBuffer.data(), true) && bench.session.changesRefused(0U) == NULL,
-            "a reset session kept a stream's refusal");
 }
 
-// The stock streams' frame buffers, as NivaloProvisioning::begin() gets them: UART0's first, so when
-// memory runs out after it the USB port is left out and UART0 is served alone, changes included;
-// without UART0's there is no setup stream at all.
+// How many replies on wire refuse with reason.
+size_t refusals(const std::string &wire, const std::string &reason)
+{
+    size_t found = 0U;
+    for (const Reply &reply : replies(wire, "refusals"))
+        if (!reply.ok && reply.reason == reason) ++found;
+    return found;
+}
+
+// A claim as Add device sends it, its Wi-Fi name and password escaped by the CLI (System.Text.Json):
+// 753 bytes and its line end, longer than the core's 256-byte USB receive queue.
+std::string longClaim(char digit)
+{
+    std::string ssid, password;
+    for (int index = 0; index < 32; ++index) ssid += "\\u003C";
+    for (int index = 0; index < 63; ++index) password += "\\u003E";
+    std::string claim = std::string("{\"schema\":\"") + NivaloCliClaimSchema + "\",\"requestId\":\"" + requestId(digit) +
+                        "\",\"expectedHardwareId\":\"esp32-0123456789ab\",\"wifi\":{\"ssid\":\"" + ssid +
+                        "\",\"password\":\"" + password + "\"},\"claim\":{\"code\":\"ABCD2345\"}}";
+    claim += std::string(753U - claim.size(), ' ');
+    return claim + "\n";
+}
+
+// A change on a port that takes none (the S2's USB with the core's 256-byte queue) is refused as soon
+// as its schema and request ID are in, so a claim longer than the queue, whose line end is lost with
+// its tail, is still answered: once, with its request ID and the port's reason, never by a handler.
+// The rest of its frame is discarded: up to its line end when that arrives (the next request is then
+// answered at once), else until the frame's deadline. A read is answered as ever, and a change whose
+// schema and request ID don't come first is refused at its line end.
+void readOnlyPortRefusesChangesEarly()
+{
+    const std::string claim = longClaim('1');
+    require(claim.size() == 754U, "test setup: the claim is " + std::to_string(claim.size()) + " bytes");
+    Bench lossy;
+    require(lossy.session.refuseChanges(0U, NivaloCliReasonReadOnlyPort), "test setup");
+    lossy.usb.receiveCapacity = 256U;
+    lossy.usb.send(claim);
+    require(lossy.usb.lost == claim.size() - 256U, "test setup: the queue didn't lose the claim's tail");
+    lossy.poll(3U);
+    require(lossy.handler.mutations.empty() &&
+                exactly(replies(lossy.usb.wire, "lossy"), {expect(NivaloCliClaimSchema, '1', false)}) &&
+                refusals(lossy.usb.wire, NivaloCliReasonReadOnlyPort) == 1U,
+            "a long claim on a read-only port wasn't refused once with its reason: " + lossy.usb.wire);
+    // Its line end never comes: the frame ends at its deadline, and the next request is answered.
+    lossy.usb.wire.clear();
+    lossy.usb.hostReads();
+    lossy.session.clock().now += NivaloCliProvisioningPolicy::FrameTimeoutMs;
+    lossy.poll();
+    lossy.usb.send(request(NivaloCliIdentifySchema, '2'));
+    lossy.poll();
+    require(exactly(replies(lossy.usb.wire, "after the deadline"), {expect(NivaloCliIdentifySchema, '2', true)}),
+            "the request after a refused claim's deadline wasn't answered: " + lossy.usb.wire);
+
+    // The whole claim arrives (a host that sends slowly enough): one refusal, nothing at its line end,
+    // and the request after it answered at once.
+    Bench whole;
+    require(whole.session.refuseChanges(0U, NivaloCliReasonReadOnlyPort), "test setup");
+    whole.usb.send(claim + request(NivaloCliIdentifySchema, '3'));
+    for (int pass = 0; pass < 6; ++pass)
+    {
+        whole.poll();
+        whole.usb.hostReads();
+    }
+    require(whole.handler.mutations.empty() &&
+                exactly(replies(whole.usb.wire, "whole"),
+                        {expect(NivaloCliClaimSchema, '1', false), expect(NivaloCliIdentifySchema, '3', true)}),
+            "a claim on a read-only port wasn't refused once, or the next request wasn't answered: " + whole.usb.wire);
+
+    // The refusal goes before the claim's tail is read: the host gets it while it still sends.
+    Bench early;
+    require(early.session.refuseChanges(0U, NivaloCliReasonReadOnlyPort), "test setup");
+    early.usb.send(claim.substr(0U, 120U));
+    early.poll();
+    require(exactly(replies(early.usb.wire, "early"), {expect(NivaloCliClaimSchema, '1', false)}),
+            "a claim on a read-only port wasn't refused from its first 120 bytes: " + early.usb.wire);
+    for (size_t index = 0U; index < 120U; ++index)
+        require(early.usbBuffer[index] == '\0', "a refused claim was left in its frame buffer");
+
+    // Its schema and request ID not first: refused at its line end, as before; a read is answered.
+    Bench late;
+    require(late.session.refuseChanges(0U, NivaloCliReasonReadOnlyPort), "test setup");
+    late.usb.send(std::string("{\"part\":\"x\",\"schema\":\"") + NivaloCliClaimSchema + "\",\"requestId\":\"" +
+                  requestId('4') + "\"}\n" + request(NivaloCliIdentifySchema, '5'));
+    late.poll();
+    require(late.handler.mutations.empty() && late.handler.reads.size() == 1U &&
+                exactly(replies(late.usb.wire, "late"),
+                        {expect(NivaloCliClaimSchema, '4', false), expect(NivaloCliIdentifySchema, '5', true)}) &&
+                refusals(late.usb.wire, NivaloCliReasonReadOnlyPort) == 1U,
+            "a change with its schema later, or a read, on a read-only port: " + late.usb.wire);
+}
+
+// The stock streams as NivaloProvisioning::begin() starts them (start()): UART0's frame buffer first,
+// so when memory runs out after it the USB port is left out and UART0 is served alone, changes
+// included; without UART0's there is no setup stream at all, and none is served. The session is
+// started either way: a second start is refused.
 void uart0NeverWaitsOnUsbsBuffer()
 {
+    const NivaloCliStart outcomes[] = {NIVALO_CLI_START_NO_STREAM, NIVALO_CLI_START_USB_LEFT_OUT, NIVALO_CLI_START_STARTED};
     for (int allowed = 0; allowed <= 2; ++allowed)
     {
         FakePort usb, uart;
-        std::vector<std::unique_ptr<char[]>> pool;
-        int left = allowed;
-        const auto allocate = [&]() -> char * {
-            if (left-- <= 0) return NULL;
-            pool.emplace_back(new char[MaximumLength + 1U]);
-            return pool.back().get();
-        };
+        Buffers memory;
+        memory.left = allowed;
         FakePort *streams[2] = {&usb, &uart};
         char *buffers[2] = {NULL, NULL};
-        const size_t count = nivaloCliStockBuffers(streams, buffers, 2U, allocate);
-        require(count == (size_t)allowed, "stock streams with " + std::to_string(allowed) + " buffers: " + std::to_string(count));
-        if (allowed == 0) continue;
-        require(streams[allowed - 1] == &uart && buffers[allowed - 1] != NULL, "UART0 didn't keep its buffer");
-        if (allowed == 1) require(streams[0] == &uart && streams[1] == NULL && buffers[1] == NULL, "USB wasn't left out");
-        // Registered as provisioning does: UART0 answers and takes a claim.
         Session session;
-        for (size_t index = 0U; index < count; ++index)
-            require(session.add(streams[index], buffers[index], true), "test setup");
+        StockPorts ports;
+        const NivaloCliStart started = session.start(streams, buffers, 2U, [&]() { return memory.allocate(); }, ports);
+        require(started == outcomes[allowed], "stock streams with " + std::to_string(allowed) + " buffers: " + std::to_string(started));
+        const size_t count = session.count();
+        require(count == (size_t)allowed, "stock streams with " + std::to_string(allowed) + " buffers served " + std::to_string(count));
+        require(session.start(streams, buffers, 2U, [&]() { return memory.allocate(); }, ports) == NIVALO_CLI_START_REPEATED &&
+                    session.count() == count && memory.calls == 2U,
+                "a second start wasn't refused, or allocated");
+        if (allowed == 0) continue;
+        require(session.port(count - 1U) == &uart && buffers[allowed - 1] != NULL, "UART0 didn't keep its buffer");
+        if (allowed == 1) require(streams[0] == &uart && streams[1] == NULL && buffers[1] == NULL, "USB wasn't left out");
+        // UART0 answers and takes a claim.
         Handler handler(session);
         uart.send(request(NivaloCliIdentifySchema, '1'));
         session.poll(handler);
@@ -389,8 +508,27 @@ void uart0NeverWaitsOnUsbsBuffer()
     FakePort only;
     FakePort *streams[2] = {&only, NULL};
     char *buffers[2] = {NULL, NULL};
-    require(nivaloCliStockBuffers(streams, buffers, 1U, []() -> char * { return NULL; }) == 0U,
-            "a stream without its buffer was counted");
+    Session alone;
+    require(alone.start(streams, buffers, 1U, []() -> char * { return NULL; }, StockPorts()) == NIVALO_CLI_START_NO_STREAM &&
+                alone.count() == 0U,
+            "a stream without its buffer was served");
+    // A stream that can't be added (twice the same port): none is served, nothing is left of the first.
+    FakePort same;
+    FakePort *twice[2] = {&same, &same};
+    char *twiceBuffers[2] = {NULL, NULL};
+    Buffers memory;
+    Session refused;
+    require(refused.start(twice, twiceBuffers, 2U, [&]() { return memory.allocate(); }, StockPorts()) ==
+                    NIVALO_CLI_START_NO_STREAM &&
+                refused.count() == 0U,
+            "a session with a stream it couldn't add served the other");
+    // No stream asked for (enableCliSerial off): started, none served.
+    FakePort *nothing[2] = {NULL, NULL};
+    char *noBuffers[2] = {NULL, NULL};
+    Session off;
+    require(off.start(nothing, noBuffers, 0U, []() -> char * { return NULL; }, StockPorts()) == NIVALO_CLI_START_STARTED &&
+                off.count() == 0U,
+            "a session with no stream didn't start");
 }
 
 // The setup page's claim or Wi-Fi change holds the same gate as a USB one, in both orders: a page
@@ -567,14 +705,56 @@ void requestsAndTheFrameLimit()
                 "a whole request in one burst into a " + std::to_string(capacity) + "-byte receive buffer: " +
                     (whole ? "arrived" : "was lost"));
     }
-    Bench bench;
-    bench.usb.receiveCapacity = SIZE_MAX;
-    bench.usb.send(over);
-    for (int pass = 0; pass < 40; ++pass) bench.poll();
-    require(bench.handler.mutations.empty() && bench.session.takeOversizedRequests() == 1U,
+    // Over the limit, into the receive buffer the SDK gives its ports: the burst loses its tail and its
+    // line end. It is refused on its first byte past the limit, once, too-large, with its request ID,
+    // counted once and never handed to a handler; the frame ends at its deadline, and the next request
+    // is answered.
+    Bench finite;
+    finite.usb.receiveCapacity = NivaloCliProvisioningPolicy::ReceiveBufferBytes;
+    finite.usb.send(over);
+    require(finite.usb.lost == over.size() - NivaloCliProvisioningPolicy::ReceiveBufferBytes, "test setup: nothing was lost");
+    for (int pass = 0; pass < 40; ++pass) finite.poll();
+    require(finite.handler.mutations.empty() && finite.session.takeOversizedRequests() == 1U,
             "a request over the frame limit reached its handler or wasn't counted");
-    require(exactly(replies(bench.usb.wire, "oversized"), {expect(NivaloCliProvisionSchema, 'f', false)}),
-            "a request over the frame limit wasn't refused on its stream: " + bench.usb.wire);
+    require(exactly(replies(finite.usb.wire, "oversized"), {expect(NivaloCliProvisionSchema, 'f', false)}) &&
+                refusals(finite.usb.wire, NivaloCliReasonTooLarge) == 1U,
+            "a request over the frame limit wasn't refused too-large on its stream: " + finite.usb.wire);
+    finite.usb.wire.clear();
+    finite.usb.hostReads();
+    finite.session.clock().now += NivaloCliProvisioningPolicy::FrameTimeoutMs;
+    finite.usb.send(request(NivaloCliIdentifySchema, '1'));
+    finite.poll(2U);
+    require(exactly(replies(finite.usb.wire, "after oversized"), {expect(NivaloCliIdentifySchema, '1', true)}) &&
+                finite.session.takeOversizedRequests() == 0U,
+            "the request after an oversized one's deadline wasn't answered: " + finite.usb.wire);
+
+    // The refusal goes on the first byte past the limit, before the rest is read.
+    Bench first;
+    first.usb.send(over.substr(0U, MaximumLength + 1U));
+    for (int pass = 0; pass < 20; ++pass) first.poll();
+    require(exactly(replies(first.usb.wire, "first byte"), {expect(NivaloCliProvisionSchema, 'f', false)}),
+            "a request over the limit wasn't refused on its first byte past it: " + first.usb.wire);
+    for (size_t index = 0U; index < MaximumLength; ++index)
+        require(first.usbBuffer[index] == '\0', "a refused oversized request was left in its frame buffer");
+
+    // All of it arrives, its line end too: still one refusal, and the request after it is answered.
+    Bench whole;
+    whole.usb.send(over + request(NivaloCliIdentifySchema, '2'));
+    for (int pass = 0; pass < 40; ++pass)
+    {
+        whole.poll();
+        whole.usb.hostReads();
+    }
+    require(exactly(replies(whole.usb.wire, "whole"), {expect(NivaloCliProvisionSchema, 'f', false), expect(NivaloCliIdentifySchema, '2', true)}) &&
+                whole.session.takeOversizedRequests() == 1U && whole.handler.mutations.empty(),
+            "an oversized request with its line end: " + whole.usb.wire);
+
+    // One that doesn't start with its schema and request ID can't be answered: counted, nothing sent.
+    Bench anonymous;
+    anonymous.usb.send("{\"note\":\"" + std::string(MaximumLength, 'x') + "\"}\n");
+    for (int pass = 0; pass < 20; ++pass) anonymous.poll();
+    require(anonymous.usb.wire.empty() && anonymous.session.takeOversizedRequests() == 1U,
+            "an oversized request without its schema and request ID first was answered, or not counted");
 }
 
 // Each queued reply keeps its own deadline: a reply the stalled host never took isn't written after its
@@ -642,33 +822,107 @@ void identifyHintFollowsTheGate()
     wifi.session.release();
     require(identify(wifi.session) == idleReply, "the idle reply changed once the gate was released");
 }
-// A second begin() starts from nothing: no old stream, hold, queued reply or partial frame is kept.
-void resetForgetsEverything()
+// A second begin() changes nothing (NivaloProvisioning refuses it before anything else; the session's
+// start() refuses it too): the streams, the read-only port, a claim held on UART0 with its request ID,
+// a reply queued for a USB host that isn't reading, and a request half read on UART0 all stay, and
+// each goes on as if nothing had happened.
+void secondStartChangesNothing()
 {
-    Bench bench;
-    bench.usb.room = 0U;
-    bench.usb.send(request(NivaloCliClaimSchema, '1') + request(NivaloCliIdentifySchema, '2'));
-    bench.uart.send(request(NivaloCliIdentifySchema, '3').substr(0U, 30U));
-    bench.poll();
-    require(bench.session.busy() && !bench.session.idle(), "test setup");
-    bench.session.reset();
-    require(bench.session.count() == 0U && !bench.session.busy() && bench.session.idle() &&
-                bench.session.heldRequestId() == NULL,
-            "reset() kept a stream, a hold or a queued reply");
-    for (size_t index = 0U; index < 30U; ++index)
-        require(bench.uartBuffer[index] == '\0', "reset() left a partial frame in its buffer");
-    FakePort other;
-    require(bench.session.add(&other, bench.usbBuffer.data(), true) && !bench.session.add(&bench.uart, bench.usbBuffer.data(), true),
-            "after reset() a buffer could be shared by two streams");
+    FakePort usb, uart;
+    FakePort *streams[2] = {&usb, &uart};
+    char *buffers[2] = {NULL, NULL};
+    Buffers memory;
+    StockPorts ports;
+    ports.readOnly = &usb;
+    Session session;
+    require(session.start(streams, buffers, 2U, [&]() { return memory.allocate(); }, ports) == NIVALO_CLI_START_STARTED,
+            "test setup: the first start");
+    Handler handler(session);
+    uart.send(request(NivaloCliClaimSchema, '1'));
+    usb.room = 0U;
+    usb.send(request(NivaloCliIdentifySchema, '2'));
+    session.poll(handler);
+    const std::string half = request(NivaloCliIdentifySchema, '3');
+    uart.send(half.substr(0U, 30U));
+    session.poll(handler);
+    require(session.holder() == 1U && !session.idle() && usb.wire.empty(), "test setup");
+
+    // begin() again, with other streams, buffers and ports.
+    FakePort otherUsb, otherUart;
+    FakePort *otherStreams[2] = {&otherUsb, &otherUart};
+    char *otherBuffers[2] = {NULL, NULL};
+    require(session.start(otherStreams, otherBuffers, 2U, [&]() { return memory.allocate(); }, StockPorts()) ==
+                NIVALO_CLI_START_REPEATED,
+            "a second start wasn't refused");
+    require(memory.calls == 2U && otherBuffers[0] == NULL && otherBuffers[1] == NULL && otherStreams[0] == &otherUsb,
+            "a second start allocated, or changed what it was given");
+    require(session.count() == 2U && session.port(0U) == &usb && session.port(1U) == &uart && session.held() &&
+                session.holder() == 1U && session.heldKind() == HELD_CLAIM && session.heldRequestId() != NULL &&
+                session.heldRequestId() == requestId('1') && session.changesRefused(0U) == NivaloCliReasonReadOnlyPort &&
+                session.changesRefused(1U) == NULL,
+            "a second start changed the session");
+
+    // The queued reply goes out once the host reads, the half-read request completes, the read-only
+    // port still refuses a change, and the claim's answer goes to UART0 with its request ID.
+    usb.hostReads();
+    uart.send(half.substr(30U));
+    usb.send(request(NivaloCliSetupCodeSchema, '4'));
+    session.poll(handler);
+    usb.hostReads();
+    session.poll(handler);
+    require(exactly(replies(usb.wire, "usb"), {expect(NivaloCliIdentifySchema, '2', true), expect(NivaloCliSetupCodeSchema, '4', false)}) &&
+                refusals(usb.wire, NivaloCliReasonReadOnlyPort) == 1U,
+            "USB after a second start: " + usb.wire);
+    require(exactly(replies(uart.wire, "uart"), {expect(NivaloCliIdentifySchema, '3', true)}),
+            "UART0's half-read request after a second start: " + uart.wire);
+    uart.hostReads();
+    uart.wire.clear();
+    StaticJsonDocument<192> done;
+    nivaloCliReplyHead(done.to<JsonObject>(), NivaloCliClaimSchema, session.heldRequestId(), true);
+    require(session.replyToHolder(done), "the held claim's reply wasn't queued");
+    session.release();
+    require(exactly(replies(uart.wire, "claim"), {expect(NivaloCliClaimSchema, '1', true)}) && otherUsb.wire.empty() &&
+                otherUart.wire.empty(),
+            "the claim held before a second start didn't answer on its stream: " + uart.wire);
 }
 
-// How many replies on wire refuse with reason invalid.
-size_t invalidRefusals(const std::string &wire)
+// What info says of the claim (NivaloClaimState, as NivaloProvisioning keeps it). A USB claim whose
+// pending record fails to save may have written part of it: the claim is unknown, and its failure
+// unsaid, through the next attempt, until a claim is committed and its pending record cleared
+// (claimed) or the board is erased (none, the failure said again), each verified. An erase that
+// isn't verified engages the claim guard, which keeps it unknown.
+void claimStateAfterAFailedSave()
 {
-    size_t found = 0U;
-    for (size_t at = wire.find("\"reason\":\"invalid\""); at != std::string::npos; at = wire.find("\"reason\":\"invalid\"", at + 1U))
-        ++found;
-    return found;
+    NivaloClaimState state;
+    require(std::string(state.claim(false, false, false)) == "unknown", "the claim was known before storage was read");
+    state.storageRead();
+    require(std::string(state.claim(false, false, false)) == "none" &&
+                state.failure(false, false, false, NivaloClaimFailureTls) == NivaloClaimFailureTls,
+            "an unclaimed board with a failed claim isn't none with its failure");
+    state.saveFailed();
+    for (bool claiming : {false, true})
+        require(std::string(state.claim(false, false, claiming)) == "unknown" &&
+                    state.failure(false, false, claiming, NivaloClaimFailureStorage) == NULL,
+                "a claim whose save failed isn't unknown");
+    NivaloClaimState erase = state;
+
+    // Through a claim: committed and its pending record cleared.
+    state.confirmed();
+    require(std::string(state.claim(false, true, false)) == "claimed" &&
+                state.failure(false, true, false, NivaloClaimFailureStorage) == NULL,
+            "a verified claim after a failed save isn't claimed");
+
+    // Through an erase: one that isn't verified holds the board, a verified one says none.
+    require(std::string(erase.claim(true, false, false)) == "unknown" &&
+                erase.failure(true, false, false, NivaloClaimFailureStorage) == NULL,
+            "an unverified erase made the claim known");
+    erase.confirmed();
+    require(std::string(erase.claim(false, false, false)) == "none" &&
+                erase.failure(false, false, false, NivaloClaimFailureStorage) == NivaloClaimFailureStorage,
+            "a verified erase after a failed save isn't none with its failure");
+    require(std::string(erase.claim(false, false, true)) == "claiming" &&
+                erase.failure(false, false, true, NivaloClaimFailureStorage) == NULL,
+            "a claim after the erase isn't claiming");
 }
 
 // A request cut off before its line end stays as a partial frame, and the next request's line end
@@ -695,7 +949,7 @@ void joinedFramesRunNothing()
     require(bench.handler.mutations.empty() && bench.handler.reads.empty() && !bench.session.busy(),
             "a cut-off claim joined with the next request ran a request");
     require(exactly(replies(bench.usb.wire, "joined"), {expect(NivaloCliClaimSchema, '1', false)}) &&
-                invalidRefusals(bench.usb.wire) == 1U,
+                refusals(bench.usb.wire, NivaloClaimFailureInvalid) == 1U,
             "a joined frame wasn't refused invalid with the first request's ID: " + bench.usb.wire);
     require(bench.session.takeOversizedRequests() == 0U, "a joined frame was counted as oversized");
     bench.usb.wire.clear();
@@ -730,7 +984,7 @@ void joinedFramesRunNothing()
         Bench spaced;
         spaced.usb.send(std::string(" \t") + identify + tail + "\n");
         spaced.poll();
-        require(spaced.handler.reads.size() == 1U && invalidRefusals(spaced.usb.wire) == 0U &&
+        require(spaced.handler.reads.size() == 1U && refusals(spaced.usb.wire, NivaloClaimFailureInvalid) == 0U &&
                     exactly(replies(spaced.usb.wire, "spaced"), {expect(NivaloCliIdentifySchema, '5', true)}),
                 "a request with whitespace around it wasn't answered: " + spaced.usb.wire);
     }
@@ -773,6 +1027,7 @@ int main()
     interleavedPartialFrames();
     crossStreamRoutingAndRefusals();
     readOnlyStreamRefusesChanges();
+    readOnlyPortRefusesChangesEarly();
     uart0NeverWaitsOnUsbsBuffer();
     setupPageAndUsbShareTheGate();
     heldProvisionAndUnplug();
@@ -780,8 +1035,9 @@ int main()
     requestsAndTheFrameLimit();
     eachReplyKeepsItsDeadline();
     identifyHintFollowsTheGate();
-    resetForgetsEverything();
+    secondStartChangesNothing();
     joinedFramesRunNothing();
+    claimStateAfterAFailedSave();
     std::cout << "CLI session: two streams, one change at a time with the setup page, every reply on the stream and "
                  "with the request ID that started it, nothing waits for a host\n";
     return 0;

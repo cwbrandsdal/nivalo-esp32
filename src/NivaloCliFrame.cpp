@@ -23,9 +23,9 @@ NivaloCliFrameResult NivaloCliFrame::push(char character, uint32_t now, char *bu
     }
     if (_sawCarriageReturn || character == '\0' || _discarding || _length >= _maximumLength)
     {
-        if (!_discarding && !_sawCarriageReturn && character != '\0' && _length >= _maximumLength) _overflowed = true;
+        const bool overflowed = !_discarding && !_sawCarriageReturn && character != '\0';
         _discarding = true;
-        return NIVALO_CLI_FRAME_NONE;
+        return overflowed ? NIVALO_CLI_FRAME_OVERFLOWED : NIVALO_CLI_FRAME_NONE;
     }
     buffer[_length++] = character;
     return NIVALO_CLI_FRAME_NONE;
@@ -36,6 +36,19 @@ NivaloCliFrameResult NivaloCliFrame::expire(uint32_t now, char *buffer)
     if (!_active || now - _startedAt < _timeoutMs) return NIVALO_CLI_FRAME_NONE;
     reset(buffer);
     return NIVALO_CLI_FRAME_DROPPED;
+}
+
+void NivaloCliFrame::discard(char *buffer)
+{
+    if (buffer != NULL)
+    {
+        volatile char *wipe = buffer;
+        for (size_t index = 0U; index < _length; ++index) wipe[index] = '\0';
+    }
+    _length = 0U;
+    // Its deadline stays the frame's own: a frame whose line end was lost ends there.
+    if (!_active) return;
+    _discarding = true;
 }
 
 void NivaloCliFrame::reset(char *buffer)
@@ -50,5 +63,4 @@ void NivaloCliFrame::reset(char *buffer)
     _active = false;
     _discarding = false;
     _sawCarriageReturn = false;
-    _overflowed = false;
 }

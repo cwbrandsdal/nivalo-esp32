@@ -1232,7 +1232,11 @@ The CDC enumerates whether or not anything is written to it, and the core's
   the SDK's CDC.
 - When memory for the whole-request queue runs short, the CDC gets the core's
   256-byte one and the port is **read-only**: it answers identify and info, and
-  refuses claim, provision and setup code `{"ok":false,"reason":"read-only-port"}`;
+  refuses claim, provision and setup code `{"ok":false,"reason":"read-only-port"}`
+  as soon as the request's schema and request ID have arrived (both clients
+  write them first). So a claim longer than the queue, which loses its tail and
+  its line end, is still answered; the rest of it is discarded up to its line
+  end, or for the rest of its five-second frame lifetime when that is lost.
   info's `state` part says `"port":"read-only"` there, and identify names no
   `device`. Without any queue the port isn't served at all (USB still runs, for
   the resets into download mode). Nor is it when the core couldn't create its
@@ -1248,20 +1252,27 @@ The CDC enumerates whether or not anything is written to it, and the core's
 An S2 build with CDC on boot gets the core's CDC as `Serial`, started before
 `setup()` with a 256-byte receive queue that a host may already be sending
 into, so the SDK leaves the queue alone and the port is read-only, as above: a
-claim longer than the queue that arrives while the service is busy would lose
-bytes. As with the SDK's own start, the port isn't served without the core's
-USB task, and info's `usb` then says `unavailable`. A native-USB-only board such as the LOLIN S2 Mini is set up over its
+claim longer than the queue that arrives while the service is busy loses
+bytes, and is refused `read-only-port`. As with the SDK's own start, the port
+isn't served without the core's USB task, nor without any receive queue (the
+core's `begin()` couldn't make even the 256-byte one, nor could the SDK's after
+it); UART0 alone is served then, and info's `usb` says `unavailable`. A native-USB-only board such as the LOLIN S2 Mini is set up over its
 USB with the `esp32s2` chip target, or another build with
 `NIVALO_SDK_USB_CDC=1` and CDC, MSC and DFU on boot off.
 
 A sketch that runs its own USB configuration, or uses UART0
 for its application, passes its stream as `NivaloProvisioningConfig::cliSerial`
 (that stream only) or sets `enableCliSerial` to `false`; the console then
-writes nothing to UART0 either. The starter API starts the streams; a sketch
-that uses `NivaloProvisioning` directly starts the ones it wants
-(`nivaloBeginStockSerial()` starts both with their receive buffers sized).
-`NivaloProvisioning::begin()` runs once: a second call changes nothing and
-returns false.
+writes nothing to UART0 either. That holds where the S2's USB is the core's
+(CDC on boot) and isn't served too: the console's lines then go to `Serial`,
+the USB, which nothing reads, and a `log.output` of `Serial` stays the USB;
+only while setup is served on UART0 do they go there. The starter API starts
+the streams; a sketch that uses `NivaloProvisioning` directly starts the ones
+it wants (`nivaloBeginStockSerial()` starts both with their receive buffers
+sized). Each runs once per boot: a second `nivaloBeginStockSerial()` touches no
+port and returns what the first found (a USB start that failed waits for the
+next boot: the core's descriptor builder keeps what a failed start added), and
+a second `NivaloProvisioning::begin()` changes nothing and returns false.
 
 - **Receive buffers.** USB Serial/JTAG (S3, C3) drops whatever doesn't fit its
   receive queue, 256 bytes by default, and TinyUSB CDC (S2) the rest of a USB
@@ -1272,8 +1283,10 @@ returns false.
   stock port for a whole request (4,097 bytes) before it starts it; on the S2
   with `NIVALO_SDK_USB_CDC`, before USB starts. A port started earlier keeps
   its size (also the S2's CDC when the core starts it); the function returns
-  false, `nivaloStockSerialProblem()` says why, and the starter API puts that
-  on the console.
+  false, `nivaloStockSerialProblem()` says why, and `NivaloProvisioning::begin()`
+  puts that on its console when it serves the stock streams (the starter API's
+  does), once it knows where setup is served: on UART0 too when that is the
+  only setup port. A sketch that serves them otherwise says it itself.
 - **TinyUSB and DTR.** TinyUSB CDC (S2) writes nothing while the host holds
   DTR low (`USBCDC::write()` returns 0), and the CLI and the console keep DTR
   low, since DTR and RTS reset the chip or select download mode on boards with
@@ -1431,6 +1444,7 @@ The requests:
   | `busy` | another change holds the board, or a Wi-Fi scan runs (never a `failure`) |
   | `claimed` | the board is claimed already, with another code or other Wi-Fi details (never a `failure`) |
   | `read-only-port` | the port the request came on takes no changes (above; never a `failure`) |
+  | `too-large` | the request is longer than the 4 KiB a line may be (below; never a `failure`) |
   | `failed` | anything else |
 
   A failed exchange is tried again with backoff, up to three times for a USB
@@ -1442,8 +1456,8 @@ The requests:
   answers `storage`); an exchange already running finishes first. An exchange and its broker probe take at most about 95 s, so a USB
   claim's answer comes within about four minutes; Add device waits five (a
   client that waits less may miss it). Any refused claim request gets a
-  reason; an oversized one, or one with more after it on its line (below),
-  `invalid`;
+  reason; an oversized one `too-large`, and one with more after it on its
+  line `invalid` (both below);
 - `nivalo.cli.provision.v1` accepts one exact Wi-Fi object and seven-field MQTT
   TLS identity matching `tests/cli_provision_request_v1.json`, writes a
   durable recovery stage, commits to the inactive Preferences slot, verifies
@@ -1457,8 +1471,12 @@ The requests:
   credentials (plain ASCII), whatever the Wi-Fi name and password: a provision
   with every field at its limit and the Wi-Fi fields escaped as the platform CLI
   escapes them is 1,844 bytes. A longer request (up to 5,684 bytes with every
-  field escaped six-fold) is answered `"ok":false` when its schema and request
-  ID come first, as both clients write them, and the console says why;
+  field escaped six-fold) is answered `{"ok":false,"reason":"too-large"}` on its
+  first byte past the 4 KiB, when its schema and request ID come first, as both
+  clients write them, and the console says why. Sent at once, it is longer than
+  the port's receive buffer, so its tail and line end are lost: the rest of it
+  is discarded up to its line end, or for the rest of its five seconds when
+  that never comes, and the request after that is answered;
 - a line is one request: one JSON object, and nothing after it but whitespace
   (spaces and tabs; a `\r\n` line end is fine). A request line carries no
   check; the `*xxxx` is the responses' alone. A request cut off before its

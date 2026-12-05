@@ -16,8 +16,6 @@ namespace
 {
 NivaloDevice device;
 NivaloProvisioning provisioning;
-// A problem at start is said on the SDK's console, written from provisioning.loop().
-NivaloConsole console;
 bool deviceStartAttempted = false;
 bool deviceStarted = false;
 
@@ -83,10 +81,8 @@ void setup()
     config.localDeveloperFixture = &localFixture;
 #endif
 
+    // Its console also says what isn't as it should be of the serial ports it serves.
     provisioning.begin(config);
-    // Of the ports provisioning serves (it may leave the USB port out).
-    const char *serialProblem = nivaloStockSerialProblem();
-    if (serialProblem != NULL) console.line(NIVALO_LOG_WARNING, "serial: %s", serialProblem);
 }
 
 void loop()

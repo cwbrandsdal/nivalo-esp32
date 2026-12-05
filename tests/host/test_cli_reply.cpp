@@ -813,8 +813,23 @@ void worstCaseFrames()
                 require(document["part"] == selected && document["hardwareId"] == hardwareId.c_str(),
                         std::string("an info part without its part or hardware ID: ") + part);
                 if (strcmp(part, "state") == 0)
+                {
                     require(document["usb"] == "unavailable" && !document.containsKey("failure"),
                             "the state part doesn't say the USB setup is unavailable, or names a claim failure");
+                    // The port the request came on: read-only when it takes no changes, nothing when it does.
+                    require(document["port"] == NivaloCliPortReadOnly, "the state part doesn't say the port is read-only");
+                    StaticJsonDocument<384> writable;
+                    nivaloCliReplyHead(writable.to<JsonObject>(), NivaloCliInfoSchema, requestId.c_str(), true);
+                    NivaloCliInfo onWritablePort = values;
+                    onWritablePort.port = NULL;
+                    nivaloCliInfoMembers(writable.as<JsonObject>(), selected, onWritablePort);
+                    require(!writable.containsKey("port") && writable["usb"] == "unavailable",
+                            "the state part names a port on one that takes changes");
+                }
+                else
+                {
+                    require(!document.containsKey("port"), std::string("a part other than state names the port: ") + part);
+                }
                 if (strcmp(part, "claim") == 0)
                     require(document["failure"] == longestReason && !document.containsKey("claim"),
                             "the claim part doesn't say why the claim failed, or says more");

@@ -337,6 +337,28 @@ target_compile_features(nivalo_usb_start_tests PRIVATE cxx_std_11)
 nivalo_warnings(nivalo_usb_start_tests)
 add_test(NAME nivalo_usb_start_tests COMMAND nivalo_usb_start_tests)
 
+# The SDK's serial adapter and its console as the S2 builds them, with the SDK's own USB (the esp32s2 chip
+# target) and the core's (CDC on boot), on stand-ins for the core's ports (fakes/serial): the ports start
+# once per boot, the core's USB is served only with its task and a receive queue, and no console line
+# reaches UART0 unless setup is served there. One boot per run, so each scenario is its own test.
+foreach(variant sdk core)
+    set(target nivalo_serial_ports_${variant}_tests)
+    add_executable(${target} test_serial_ports.cpp ../../src/NivaloSerialPorts.cpp ../../src/NivaloConsole.cpp
+        ../../src/NivaloUrlHost.cpp)
+    target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/fakes/serial" ../../src "${NIVALO_HOST_INCLUDE}")
+    target_compile_features(${target} PRIVATE cxx_std_11)
+    target_compile_definitions(${target} PRIVATE CONFIG_IDF_TARGET_ESP32S2=1 ARDUINO_USB_MODE=0)
+    nivalo_warnings(${target})
+endforeach()
+target_compile_definitions(nivalo_serial_ports_sdk_tests PRIVATE NIVALO_SDK_USB_CDC=1)
+target_compile_definitions(nivalo_serial_ports_core_tests PRIVATE ARDUINO_USB_CDC_ON_BOOT=1)
+foreach(scenario sized small-queue failed-start)
+    add_test(NAME nivalo_serial_ports_sdk_${scenario} COMMAND nivalo_serial_ports_sdk_tests ${scenario})
+endforeach()
+foreach(scenario served no-queue no-task)
+    add_test(NAME nivalo_serial_ports_core_${scenario} COMMAND nivalo_serial_ports_core_tests ${scenario})
+endforeach()
+
 # The S2's TinyUSB CDC as the SDK writes it: ready bus, suspend and resume, deadlines, a new host.
 add_executable(nivalo_usb_tx_queue_tests test_usb_tx_queue.cpp)
 target_include_directories(nivalo_usb_tx_queue_tests PRIVATE ../../src)

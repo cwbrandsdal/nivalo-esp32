@@ -1,0 +1,258 @@
+// The SDK's serial adapter (NivaloSerialPorts.cpp) and its console (NivaloConsole.cpp) as an ESP32-S2
+// builds them, on stand-ins for the core's ports (fakes/serial): with the SDK's own USB (the esp32s2
+// chip target, NIVALO_SDK_USB_CDC) or the core's (CDC on boot). One boot per run; the scenario is the
+// argument.
+//
+// - The stock ports start once per boot: a second nivaloBeginStockSerial() touches no port and keeps
+//   what the first found (a degraded USB's warning, a failed start never tried again).
+// - With CDC on boot, the core's USB is served only with its task and a receive queue; without
+//   either, UART0 alone is.
+// - The console never moves a line meant for Serial (the chip's USB) to UART0, and its default
+//   output is UART0 only while the SDK serves setup there.
+
+#include "NivaloConsole.h"
+#include "NivaloOtaPolicy.h"
+#include "NivaloSerialPorts.h"
+#include "USB.h"
+
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <string>
+
+FakeBoard board;
+ESPUSB USB;
+EspClass ESP;
+#if NIVALO_SERIAL_CORE_TINYUSB
+USBCDC Serial(0);
+HardwareSerial Serial0;
+#else
+HardwareSerial Serial;
+#endif
+
+namespace
+{
+unsigned long now = 1000UL;
+
+void require(bool condition, const std::string &message)
+{
+    if (condition) return;
+    std::cerr << message << '\n';
+    std::exit(1);
+}
+
+bool says(const char *text, const char *part) { return text != NULL && std::strstr(text, part) != NULL; }
+std::string shown(const char *text) { return text != NULL ? text : "(none)"; }
+
+// What a start leaves: its result, the stock streams, and what info and the console are told.
+struct Started
+{
+    bool ok = false;
+    size_t count = 0U;
+    Stream *streams[2] = {NULL, NULL};
+    std::string problem, status;
+};
+
+Started begin()
+{
+    Started started;
+    started.ok = nivaloBeginStockSerial();
+    started.count = nivaloStockSerialStreams(started.streams);
+    started.problem = shown(nivaloStockSerialProblem());
+    started.status = shown(nivaloUsbSetupStatus());
+    return started;
+}
+
+// A second start changes nothing, and starts nothing again.
+void startsOnce(const Started &first)
+{
+    const unsigned usbBegins = board.usbBegins, cdcsMade = board.cdcsMade;
+#if NIVALO_SERIAL_CORE_TINYUSB
+    const unsigned sizings = Serial0.sizings, begins = Serial0.begins;
+#else
+    const unsigned sizings = Serial.sizings, begins = Serial.begins;
+#endif
+    const Started second = begin();
+    require(second.ok == first.ok && second.problem == first.problem && second.status == first.status &&
+                second.count == first.count && second.streams[0] == first.streams[0] &&
+                second.streams[1] == first.streams[1],
+            "a second start changed what the first found: " + first.problem + " / " + second.problem);
+    require(board.usbBegins == usbBegins && board.cdcsMade == cdcsMade, "a second start started USB again");
+#if NIVALO_SERIAL_CORE_TINYUSB
+    require(Serial0.sizings == sizings && Serial0.begins == begins, "a second start touched UART0 again");
+#else
+    require(Serial.sizings == sizings && Serial.begins == begins, "a second start touched UART0 again");
+#endif
+}
+
+// One console line, written out: through the console's queue, then what the SDK queued for USB.
+void consoleLine(NivaloConsole &console, const char *text)
+{
+    console.line(NIVALO_LOG_INFO, "%s", text);
+    console.service();
+    nivaloServiceStockSerial();
+}
+
+#if NIVALO_SERIAL_SDK_USB
+// The SDK's own USB: its queue holds a whole request, and both ports take changes. The console's default
+// output is the USB port, and UART0 as well while setup is served there.
+void sdkSized()
+{
+    const Started first = begin();
+    require(first.ok && first.problem == "(none)" && first.status == "(none)", "a whole start reported: " + first.problem);
+    require(first.count == 2U && first.streams[1] == &Serial && nivaloStockStreamTakesChanges(first.streams[0]),
+            "the SDK's USB isn't served beside UART0, or takes no changes");
+    startsOnce(first);
+    NivaloConsole console;
+    console.configure(NivaloLogConfig());
+    consoleLine(console, "usb only");
+    nivaloConsoleSetupOnUart0(true);
+    consoleLine(console, "both ports");
+    require(board.usbWire.find("usb only") != std::string::npos && board.usbWire.find("both ports") != std::string::npos &&
+                Serial.wire.find("usb only") == std::string::npos && Serial.wire.find("both ports") != std::string::npos,
+            "the default output isn't the USB port, mirrored to UART0 only while setup is served there: " + Serial.wire);
+}
+
+// Memory for a whole request's queue ran short: the core's 256 bytes, answering reads only. A second
+// start keeps saying so; it never reads as the sketch's USB.
+void sdkSmallQueue()
+{
+    board.cdcQueueFails = true;
+    const Started first = begin();
+    require(!first.ok && says(first.problem.c_str(), "256-byte receive queue") && first.status == "read-only",
+            "a small queue wasn't reported: " + first.problem);
+    require(first.count == 2U && !nivaloStockStreamTakesChanges(first.streams[0]), "a small queue took changes");
+    startsOnce(first);
+    require(!says(nivaloStockSerialProblem(), "the sketch's") && !says(nivaloStockSerialProblem(), "default receive buffer"),
+            "a second start reported a problem the ports don't have: " + shown(nivaloStockSerialProblem()));
+}
+
+// USB failed to start: UART0 alone, and no second attempt this boot (the core's descriptor builder
+// keeps the length the failed one added), even when it would succeed now.
+void sdkFailedStart()
+{
+    board.usbBeginFails = true;
+    const Started first = begin();
+    require(!first.ok && says(first.problem.c_str(), "could not start") && first.status == "unavailable",
+            "a failed USB start wasn't reported: " + first.problem);
+    require(first.count == 1U && first.streams[0] == &Serial, "UART0 isn't served alone after a failed USB start");
+    board.usbBeginFails = false;
+    startsOnce(first);
+}
+#endif
+
+#if NIVALO_SERIAL_CORE_TINYUSB
+// The core's start before setup(): USB began (with or without its task) and Serial began with the
+// queue it could get.
+void coreStarted(bool task, bool queue)
+{
+    board.usbTask = task;
+    board.cdcDefaultQueueFails = !queue;
+    require(USB.begin(), "test setup");
+    Serial.begin();
+}
+
+// The core's USB with its task and 256-byte queue: served read-only beside UART0, and a line the
+// console is told to write to Serial goes there, through the SDK's writer, never to UART0.
+void coreServed()
+{
+    coreStarted(true, true);
+    const Started first = begin();
+    require(!first.ok && says(first.problem.c_str(), "256-byte receive queue") && first.status == "read-only",
+            "the core's USB wasn't served read-only: " + first.problem);
+    require(first.count == 2U && first.streams[1] == &Serial0 && !nivaloStockStreamTakesChanges(first.streams[0]) &&
+                nivaloStockStreamTakesChanges(&Serial0),
+            "the core's USB and UART0 aren't served as they should be");
+    startsOnce(first);
+    NivaloConsole console;
+    NivaloLogConfig config;
+    config.output = &Serial;
+    console.configure(config);
+    consoleLine(console, "line for serial");
+    require(board.usbWire.find("line for serial") != std::string::npos && Serial0.wire.empty(),
+            "a line for Serial didn't reach the USB host, or reached UART0");
+}
+
+// The core's CDC got no receive queue (memory ran short, also when the SDK's begin() asked again):
+// nothing is received there, so UART0 alone is served, and info says USB setup is unavailable.
+void coreNoQueue()
+{
+    coreStarted(true, false);
+    const Started first = begin();
+    require(Serial.available() < 0, "test setup: the core's CDC has a queue");
+    require(!first.ok && says(first.problem.c_str(), "no receive queue") && says(first.problem.c_str(), "only on UART0") &&
+                first.status == "unavailable",
+            "a CDC without a receive queue wasn't reported: " + first.problem);
+    require(first.count == 1U && first.streams[0] == &Serial0 && nivaloStockStreamTakesChanges(&Serial0),
+            "UART0 isn't served alone beside a CDC without a queue");
+    require(nivaloStockStreamFor(&Serial) == NULL, "Serial is served without a receive queue");
+    startsOnce(first);
+}
+
+// No USB task: UART0 alone. A sketch that keeps UART0 (provisioning not serving setup there) gets no
+// console line on it, whether it names Serial as the output or uses the default; once setup is served
+// on UART0, the default output is UART0.
+void coreNoTask()
+{
+    coreStarted(false, true);
+    const Started first = begin();
+    require(!first.ok && says(first.problem.c_str(), "no task") && first.status == "unavailable",
+            "a USB without its task wasn't reported: " + first.problem);
+    require(first.count == 1U && first.streams[0] == &Serial0, "UART0 isn't served alone without the USB task");
+    startsOnce(first);
+
+    NivaloConsole toSerial;
+    NivaloLogConfig serialConfig;
+    serialConfig.output = &Serial;
+    toSerial.configure(serialConfig);
+    consoleLine(toSerial, "named serial");
+    NivaloConsole byDefault;
+    byDefault.configure(NivaloLogConfig());
+    consoleLine(byDefault, "default before setup");
+    require(Serial0.wire.empty(), "console lines reached UART0 that the SDK doesn't serve: " + Serial0.wire);
+    require(Serial.writes > 0U && board.usbWire.empty(), "test setup: the lines weren't written to Serial");
+
+    nivaloConsoleSetupOnUart0(true);
+    consoleLine(byDefault, "default with setup");
+    consoleLine(toSerial, "named serial again");
+    require(Serial0.wire.find("default with setup") != std::string::npos &&
+                Serial0.wire.find("named serial") == std::string::npos,
+            "with setup on UART0 the default output isn't UART0, or a line for Serial went there: " + Serial0.wire);
+}
+#endif
+} // namespace
+
+unsigned long millis() { return now; }
+void delay(unsigned long ms) { now += ms; }
+const NivaloImageIdentity &nivaloRunningImageIdentity()
+{
+    static const NivaloImageIdentity none;
+    return none;
+}
+
+int main(int argc, char **argv)
+{
+    const std::string scenario = argc == 2 ? argv[1] : "";
+#if NIVALO_SERIAL_SDK_USB
+    if (scenario == "sized")
+        sdkSized();
+    else if (scenario == "small-queue")
+        sdkSmallQueue();
+    else if (scenario == "failed-start")
+        sdkFailedStart();
+#elif NIVALO_SERIAL_CORE_TINYUSB
+    if (scenario == "served")
+        coreServed();
+    else if (scenario == "no-queue")
+        coreNoQueue();
+    else if (scenario == "no-task")
+        coreNoTask();
+#endif
+    else
+    {
+        std::cerr << "unknown scenario: " << scenario << '\n';
+        return 2;
+    }
+    std::cout << "serial ports (" << scenario << "): started once per boot, served as found, the console where setup is\n";
+    return 0;
+}

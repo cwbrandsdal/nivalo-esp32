@@ -30,10 +30,32 @@ int main()
     require(frame.expire(UINT32_C(2), buffer) == NIVALO_CLI_FRAME_NONE, "frame expired before rollover timeout");
     require(frame.expire(UINT32_C(3), buffer) == NIVALO_CLI_FRAME_DROPPED, "frame survived rollover timeout");
 
+    // The first byte past the limit is reported once, with the frame's first bytes kept; the rest of
+    // the frame is discarded up to its line end.
     for (int index = 0; index < 8; ++index)
         require(frame.push('a', static_cast<unsigned long>(index), buffer) == NIVALO_CLI_FRAME_NONE, "bounded byte rejected");
-    require(frame.push('b', 8U, buffer) == NIVALO_CLI_FRAME_NONE, "oversize transition failed");
+    require(frame.push('b', 8U, buffer) == NIVALO_CLI_FRAME_OVERFLOWED, "oversize transition failed");
+    require(frame.length() == 8U && std::memcmp(buffer, "aaaaaaaa", 8U) == 0, "an oversized frame's first bytes weren't kept");
+    require(frame.push('c', 8U, buffer) == NIVALO_CLI_FRAME_NONE, "an oversized frame was reported twice");
     require(frame.push('\n', 9U, buffer) == NIVALO_CLI_FRAME_DROPPED, "oversized line accepted");
+    frame.reset(buffer);
+
+    // discard(): what was kept is wiped, the rest goes up to the line end, or until the frame's own
+    // deadline when the line end was lost.
+    for (const char byte : {'{', '"', 's'}) require(frame.push(byte, 60U, buffer) == NIVALO_CLI_FRAME_NONE, "test setup");
+    frame.discard(buffer);
+    require(frame.length() == 0U && buffer[0] == '\0' && buffer[2] == '\0' && frame.discarding(), "discard() kept the frame");
+    require(frame.push('}', 61U, buffer) == NIVALO_CLI_FRAME_NONE && frame.push('\n', 62U, buffer) == NIVALO_CLI_FRAME_DROPPED,
+            "a discarded frame was completed");
+    frame.reset(buffer);
+    require(frame.push('{', 70U, buffer) == NIVALO_CLI_FRAME_NONE, "test setup");
+    frame.discard(buffer);
+    require(frame.push('x', 74U, buffer) == NIVALO_CLI_FRAME_NONE && frame.expire(74U, buffer) == NIVALO_CLI_FRAME_NONE &&
+                frame.expire(75U, buffer) == NIVALO_CLI_FRAME_DROPPED,
+            "a discarded frame didn't end at its own deadline");
+    require(frame.push('{', 76U, buffer) == NIVALO_CLI_FRAME_NONE && frame.push('}', 76U, buffer) == NIVALO_CLI_FRAME_NONE &&
+                frame.push('\n', 76U, buffer) == NIVALO_CLI_FRAME_READY,
+            "the frame after a discarded one wasn't read");
     frame.reset(buffer);
 
     require(frame.push('\0', 20U, buffer) == NIVALO_CLI_FRAME_NONE, "NUL transition failed");

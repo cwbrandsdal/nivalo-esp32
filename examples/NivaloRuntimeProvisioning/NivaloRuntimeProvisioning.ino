@@ -59,13 +59,10 @@ void setup()
   // Defaults use the WPA2 setup portal (per-unit setup code provisioned over USB) and the
   // certificate-validating claim flow. No Wi-Fi, device, MQTT, or firmware-signing secret is
   // compiled in. Production remains fail-closed when flash/NVS encryption is unavailable.
+  // Its console also says what isn't as it should be of the serial ports it serves.
   NivaloProvisioningConfig config;
   const bool provisioningStarted = provisioning.begin(config);
 
-  // After provisioning.begin(), which decides whether the console writes to UART0 as well and which
-  // ports it serves (it may leave the USB port out).
-  const char *serialProblem = nivaloStockSerialProblem();
-  if (serialProblem != NULL) console.line(NIVALO_LOG_WARNING, "serial: %s", serialProblem);
   if (!registered) console.line(NIVALO_LOG_ERROR, "SDK registration failed");
   if (!provisioningStarted) console.line(NIVALO_LOG_ERROR, "provisioning could not start");
 }

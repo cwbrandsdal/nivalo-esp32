@@ -163,11 +163,8 @@ void setup()
         NIVALO_DEV_MQTT_HOST, NIVALO_DEV_MQTT_CLIENT_ID, NIVALO_DEV_MQTT_USERNAME, NIVALO_DEV_MQTT_PASSWORD, "", NIVALO_DEV_MQTT_PORT, ""};
     provision.localDeveloperFixture = &fixture;
 #endif
+    // Its console also says what isn't as it should be of the serial ports it serves.
     provisioning.begin(provision);
-    // After provisioning.begin(), which decides whether the console writes to UART0 as well and which
-    // ports it serves (it may leave the USB port out).
-    const char *serialProblem = nivaloStockSerialProblem();
-    if (serialProblem != NULL) console.line(NIVALO_LOG_WARNING, "serial: %s", serialProblem);
     if (!registered) console.line(NIVALO_LOG_ERROR, "SDK function/variable registration failed");
 }
 

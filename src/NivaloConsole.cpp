@@ -20,9 +20,9 @@ NivaloLineQueue<Print> queue;
 SerialPort serialPortWriter;
 
 #if NIVALO_SERIAL_TWO_PORTS
-// When the SDK serves the chip's USB and UART0 and owns UART0 (nivaloConsoleMirrorUart0()), UART0 gets
-// every line meant for the primary port as well, through a queue of its own: a USB host that doesn't
-// read never holds up UART0's lines, nor the other way round.
+// When the SDK serves the chip's USB and UART0 and serves setup on UART0 (nivaloConsoleSetupOnUart0()),
+// UART0 gets every line meant for the primary port as well, through a queue of its own: a USB host
+// that doesn't read never holds up UART0's lines, nor the other way round.
 struct UartPort
 {
     int availableForWrite() { return nivaloSerialUart0()->availableForWrite(); }
@@ -31,7 +31,7 @@ struct UartPort
 
 NivaloLineQueue<Print> uartQueue;
 UartPort uartPortWriter;
-bool uartMirror = false;
+bool setupOnUart0 = false;
 #endif
 
 // FNV-1a of the last queued line: the same line straight after it is not queued again, so a step
@@ -42,13 +42,28 @@ char bannerLines[2][NivaloConsole::LineCapacity] = {{0}};
 
 Print *serialPort() { return static_cast<Print *>(nivaloSerialPrimary()); }
 
-// Serial named as an output, when the core's TinyUSB CDC is Serial: the SDK's writer for it.
+// Serial named as an output, when the core's TinyUSB CDC is Serial: the SDK's writer for it while the
+// SDK serves it, else Serial itself, never UART0 in its place.
 Print *stockPrintFor(Print *port)
 {
 #if NIVALO_SERIAL_CORE_TINYUSB
-    if (port == static_cast<Print *>(&Serial)) return serialPort();
+    if (port == static_cast<Print *>(&Serial))
+    {
+        Stream *writer = nivaloStockStreamFor(&Serial);
+        return writer != NULL ? static_cast<Print *>(writer) : port;
+    }
 #endif
     return port;
+}
+
+// The default output: the primary port, but with CDC on boot and the core's USB not served (the
+// primary port is UART0 then) UART0 only while the SDK serves setup there, else Serial.
+Print *defaultPort()
+{
+#if NIVALO_SERIAL_CORE_TINYUSB
+    if (!setupOnUart0 && nivaloStockStreamFor(&Serial) == NULL) return static_cast<Print *>(&Serial);
+#endif
+    return serialPort();
 }
 
 uint32_t hashLine(const char *text)
@@ -100,12 +115,12 @@ void nivaloConsoleCliStarted(Print *port)
 #endif
 }
 
-void nivaloConsoleMirrorUart0(bool mirror)
+void nivaloConsoleSetupOnUart0(bool served)
 {
 #if NIVALO_SERIAL_TWO_PORTS
-    uartMirror = mirror;
+    setupOnUart0 = served;
 #else
-    (void)mirror;
+    (void)served;
 #endif
 }
 void NivaloConsole::configure(const NivaloLogConfig &config)
@@ -233,14 +248,14 @@ void NivaloConsole::enqueue(NivaloLogLevel level, const char *text, bool repeat)
         return;
     }
     lastLineHash = hash;
-    // The primary port by default, and Serial when it is that port (on the S2 the TinyUSB writer for
-    // it), so its lines are written, drained and muted as the CLI's replies are.
-    Print *output = _config.output == NULL ? serialPort() : stockPrintFor(_config.output);
+    // The primary port by default (defaultPort()), and Serial when it is that port (on the S2 the
+    // TinyUSB writer for it), so its lines are written, drained and muted as the CLI's replies are.
+    Print *output = _config.output == NULL ? defaultPort() : stockPrintFor(_config.output);
     queue.push(_config.sink != NULL ? NULL : output, _config.sink, _config.sinkContext, level, text);
 #if NIVALO_SERIAL_TWO_PORTS
-    // A line for the primary port goes to UART0 too, when the SDK owns it.
+    // A line for the primary port goes to UART0 too, while the SDK serves setup there.
     Print *uart0 = nivaloSerialUart0();
-    if (uartMirror && uart0 != NULL && _config.sink == NULL && _config.output == NULL)
+    if (setupOnUart0 && uart0 != NULL && _config.sink == NULL && _config.output == NULL)
         uartQueue.push(uart0, NULL, NULL, level, text);
 #endif
 }

@@ -13,6 +13,7 @@
 #include "NivaloCliReply.h"
 #include "NivaloCliSession.h"
 #include "NivaloClaimGuard.h"
+#include "NivaloClaimState.h"
 #include "NivaloCliTransaction.h"
 #include "NivaloClaimWifi.h"
 #include "NivaloConsole.h"
@@ -384,9 +385,8 @@ private:
 
     // begin() ran: a second one is refused.
     bool _begun = false;
-    // info.state: begin() read storage and decided; a pending claim may have been written in part.
-    bool _stateKnown = false;
-    bool _claimStateUncertain = false;
+    // What info says of the claim: only what storage and this provisioning confirm.
+    NivaloClaimState _claimState;
     bool _cliProvisioningAllowed = false;
     bool _storedCredentialsChanged = false;
     NivaloSessionEnvironment::Decision _storedSession = NivaloSessionEnvironment::USE;
