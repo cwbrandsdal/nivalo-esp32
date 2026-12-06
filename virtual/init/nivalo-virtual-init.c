@@ -65,10 +65,11 @@ static double now(void)
     return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 }
 
-// Lets any pending stop signal run its handler, then blocks the signals again.
-static void takePendingSignals(const sigset_t *original, const sigset_t *blocked)
+// Lets any pending stop signal run its handler (with the stop signals unblocked, whatever mask init was started
+// with), then blocks the signals again.
+static void takePendingSignals(const sigset_t *waiting, const sigset_t *blocked)
 {
-    sigprocmask(SIG_SETMASK, original, NULL);
+    sigprocmask(SIG_SETMASK, waiting, NULL);
     sigprocmask(SIG_BLOCK, blocked, NULL);
 }
 
@@ -159,7 +160,7 @@ int main(int argc, char **argv)
     int count = 0;
     for (int first = 1;; first = 0)
     {
-        takePendingSignals(&original, &blocked);
+        takePendingSignals(&waiting, &blocked);
         if (stopSignal != 0) return 128 + stopSignal;
 
         const double started = now();
@@ -207,7 +208,8 @@ int main(int argc, char **argv)
             signal(SIGTERM, SIG_DFL);
             signal(SIGINT, SIG_DFL);
             signal(SIGCHLD, SIG_DFL);
-            sigprocmask(SIG_SETMASK, &original, NULL);
+            // The program can always be stopped, whatever mask init was started with.
+            sigprocmask(SIG_SETMASK, &waiting, NULL);
             // A crash ends the program by its signal; no core file is written anywhere.
             const struct rlimit noCore = {0, 0};
             setrlimit(RLIMIT_CORE, &noCore);
@@ -218,11 +220,11 @@ int main(int argc, char **argv)
             _exit(127);
         }
         close(release[0]);
-        // The release, revocable until it is written: with the signals unblocked, a pending or arriving stop runs
-        // its handler, which closes the release, and the write then fails. A stop after the write is a stop of the
-        // running program, passed on below.
+        // The release, revocable until it is written: with the stop signals unblocked (whatever mask init was
+        // started with), a pending or arriving stop runs its handler, which closes the release, and the write then
+        // fails. A stop after the write is a stop of the running program, passed on below.
         releaseFd = release[1];
-        sigprocmask(SIG_SETMASK, &original, NULL);
+        sigprocmask(SIG_SETMASK, &waiting, NULL);
         const char go = 1;
         const int fd = releaseFd;
         const int released = stopSignal == 0 && fd >= 0 && write(fd, &go, 1) == 1;

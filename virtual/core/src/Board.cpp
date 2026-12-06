@@ -121,7 +121,9 @@ void show(Pin &pin)
     else if (pin.output)
     {
         pin.mode = pin.openDrain ? NIVALO_VIRTUAL_PIN_OUTPUT_OPEN_DRAIN : NIVALO_VIRTUAL_PIN_OUTPUT;
-        pin.value = pin.latch;
+        // An open-drain output with its latch HIGH releases the pad: its pull decides the level (nothing outside
+        // drives it), and the latch stays for a later mode change.
+        pin.value = pin.openDrain && pin.latch != 0U ? (pin.pull == 1U ? 1U : 0U) : pin.latch;
     }
     else if (pin.analog)
     {
@@ -406,13 +408,14 @@ private:
                     // One record per slot: a pin, or a snapshot when several changed (at most 50 records a second).
                     if (_snapshotNeeded || dirty > 1U)
                     {
+                        // Every pin the sketch set up; a pin that left the table (reset) is covered by its absence.
                         std::string snapshot;
                         uint8_t count = 0;
-                        for (int i = 0; i < PinCount && count < SnapshotPinsMax; ++i)
+                        for (int i = 0; i < PinCount; ++i)
                         {
-                            if (_pins[i].mode == NIVALO_VIRTUAL_PIN_UNSET) continue;
-                            appendPin(snapshot, i, _pins[i]);
                             _pins[i].dirty = false;
+                            if (_pins[i].mode == NIVALO_VIRTUAL_PIN_UNSET || count >= SnapshotPinsMax) continue;
+                            appendPin(snapshot, i, _pins[i]);
                             ++count;
                         }
                         snapshot.insert(snapshot.begin(), (char)count);
@@ -628,9 +631,10 @@ void nivaloVirtualPwmAttach(int pin, int ledcChannel, uint32_t duty, uint8_t bit
 {
     if (!nivaloVirtualPinCanOutput(pin)) return;
     channel().change(pin, pin, [ledcChannel, duty, bits](int, Pin &state) {
-        // ledc_channel_config: the pin becomes an output (input disabled) driven by the channel.
+        // ledc_channel_config: the pin becomes a plain output (input and open drain off) driven by the channel.
         state.input = false;
         state.output = true;
+        state.openDrain = false;
         state.analog = false;
         state.led = false;
         state.channel = ledcChannel;

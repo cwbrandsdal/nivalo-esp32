@@ -33,6 +33,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <mutex>
+
 namespace
 {
 // What a board's claim stores but a virtual device has no use for: the Wi-Fi network (the virtual station is
@@ -143,14 +145,20 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &)
 
     // The device's protocol state (boot counter, journal, catalog), decided by the store's own admission:
     // - this device's complete history (its journal and a readable boot counter) is kept as it is;
-    // - only the sandbox's first start, on a store that held nothing when the program started (the sketch may have
-    //   saved its own settings since), may enrol the device, and only while both the journal and the boot counter
-    //   are missing (first enrolment), so a second begin(), or a store that lost one of them, never re-seeds;
+    // - the program's first begin(), on the sandbox's first start and a store that held nothing when the program
+    //   started (the sketch may have saved its own settings since), may enrol the device, and only while both the
+    //   journal and the boot counter are missing (first enrolment). That chance is used up by the first begin(),
+    //   whatever it decides, so a later begin() (another object, after an erase, after records were lost) must
+    //   find this device's history and never re-seeds it;
     // - anything else, a partial store or another device's, ends the run as state lost: going on could repeat an
     //   epoch or mix two devices' records.
+    static std::mutex admissionLock;
+    static bool enrolmentUsed = false;
+    std::lock_guard<std::mutex> admissionGuard(admissionLock);
     NivaloDeviceStore store;
     const char *id = credentials.deviceId.c_str();
-    const bool fresh = nivaloVirtualFirstStart() && nivaloVirtualStoreEmptyAtStart();
+    const bool fresh = !enrolmentUsed && nivaloVirtualFirstStart() && nivaloVirtualStoreEmptyAtStart();
+    enrolmentUsed = true;
     const NivaloIdentityAdmission admission = fresh ? store.admitDeveloperFixture(id) : store.admitManualCredentials(id);
     const bool admitted =
         admission == NIVALO_IDENTITY_KEEP ||

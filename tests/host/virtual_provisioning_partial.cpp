@@ -1,13 +1,15 @@
-// The virtual provisioning never re-seeds a partial protocol store (review of #131): the device enrols on a fresh
-// first start, its boot counter is then lost, and a second begin() in the same program must end the run as state
-// lost instead of writing boot 0 beside the surviving journal (which could repeat an epoch). The test passes when
-// the program says the stored state is gone; "re-seeded" means the defect is back.
+// The virtual provisioning never re-seeds a store that has held this device's history (review of #131): the device
+// enrols on a fresh first start, then loses records (NIVALO_TEST_LOSE: "boot", its boot counter; "both", the boot
+// counter and the journal), and a second begin() in the same program must end the run as state lost instead of
+// writing boot 0 (which could repeat an epoch and lose the replay history). The test passes when the program says the
+// stored state is gone; "re-seeded" means the defect is back.
 #include <Arduino.h>
 #include <NivaloProvisioning.h>
 #include <nvs.h>
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 void setup()
@@ -36,11 +38,14 @@ void setup()
         fputs("the fresh enrolment failed\n", stderr);
         exit(1);
     }
-    // The boot counter is lost; the journal survives.
+    // Records are lost.
+    const char *lose = getenv("NIVALO_TEST_LOSE");
+    const bool both = lose != NULL && strcmp(lose, "both") == 0;
     nvs_handle_t handle;
-    if (nvs_open("nivalo-dev", NVS_READWRITE, &handle) != ESP_OK || nvs_erase_key(handle, "boot") != ESP_OK)
+    if (nvs_open("nivalo-dev", NVS_READWRITE, &handle) != ESP_OK || nvs_erase_key(handle, "boot") != ESP_OK ||
+        (both && nvs_erase_key(handle, "journal") != ESP_OK))
     {
-        fputs("couldn't remove the boot counter\n", stderr);
+        fputs("couldn't remove the records\n", stderr);
         exit(1);
     }
     nvs_close(handle);

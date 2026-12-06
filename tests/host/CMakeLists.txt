@@ -727,15 +727,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
     # GCC quotes the name with ' or with typographic quotes, by locale.
     set_tests_properties(nivalo_virtual_spi_hidden PROPERTIES PASS_REGULAR_EXPRESSION "SPI[^ ]* was not declared")
 
-    # The virtual provisioning never re-seeds a partial protocol store (a lost boot counter beside its journal).
+    # The virtual provisioning never re-seeds a store that held this device's history: after enrolment the boot
+    # counter is lost, or the boot counter and the journal, and a second begin() must end as state lost.
     nivalo_virtual_program(nivalo_virtual_provisioning_partial LIBRARY nivalo_virtual_esp32c3_production
                            SOURCES virtual_provisioning_partial.cpp)
-    add_test(NAME nivalo_virtual_provisioning_partial COMMAND nivalo_virtual_provisioning_partial)
-    set_tests_properties(nivalo_virtual_provisioning_partial PROPERTIES
-        ENVIRONMENT "NIVALO_VIRTUAL_STATE_FILE=${CMAKE_CURRENT_BINARY_DIR}/virtual-provisioning-nvs.bin;NIVALO_VIRTUAL_IDENTITY=${CMAKE_CURRENT_BINARY_DIR}/virtual-provisioning-identity.json;NIVALO_VIRTUAL_FIRST_START=1"
-        PASS_REGULAR_EXPRESSION "stored state is gone"
-        FAIL_REGULAR_EXPRESSION "re-seeded"
-        TIMEOUT 20)
+    foreach(lose boot both)
+        add_test(NAME nivalo_virtual_provisioning_lost_${lose} COMMAND nivalo_virtual_provisioning_partial)
+        set_tests_properties(nivalo_virtual_provisioning_lost_${lose} PROPERTIES
+            ENVIRONMENT "NIVALO_TEST_LOSE=${lose};NIVALO_VIRTUAL_STATE_FILE=${CMAKE_CURRENT_BINARY_DIR}/virtual-provisioning-${lose}.bin;NIVALO_VIRTUAL_IDENTITY=${CMAKE_CURRENT_BINARY_DIR}/virtual-provisioning-${lose}.json;NIVALO_VIRTUAL_FIRST_START=1"
+            PASS_REGULAR_EXPRESSION "stored state is gone"
+            FAIL_REGULAR_EXPRESSION "re-seeded"
+            TIMEOUT 20)
+    endforeach()
 
     # The store's durability rules: it holds the SDK's boot counter and journal, so a restart must find exactly the
     # writes that succeeded.

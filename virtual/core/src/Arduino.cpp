@@ -153,13 +153,14 @@ uint32_t configureLocked(uint8_t channel, uint32_t freq, uint8_t bits)
     return actual;
 }
 
+// ledcWrite's path to the register: the HAL turns all bits set (by the channel's own last resolution) into fully on,
+// then ESP-IDF takes the duty as a signed value and skips a negative one; the register keeps the duty's integer bits.
 void writeLocked(uint8_t channel, uint32_t duty)
 {
-    // As the HAL: all bits set means fully on, one more than the maximum.
     const uint32_t maximum = (1U << ledc[channel].resolution) - 1U;
     if (duty == maximum && maximum != 1U) duty = maximum + 1U;
-    // More than fully on is fully on.
-    ledc[channel].duty = duty > maximum + 1U ? maximum + 1U : duty;
+    if ((int32_t)duty < 0) return;
+    ledc[channel].duty = duty & ((1U << (LedcMaxBits + 1U)) - 1U);
     showLocked(channel);
 }
 
@@ -286,7 +287,7 @@ void analogWrite(uint8_t pin, int value)
     attachLocked(pin, (uint8_t)channel);
     analogChannelOfPin[pin] = (int8_t)channel;
     // The driver skips a negative duty: the output keeps the one it had.
-    if (value >= 0) writeLocked((uint8_t)channel, (uint32_t)value);
+    writeLocked((uint8_t)channel, (uint32_t)value);
 }
 
 uint32_t analogReadMilliVolts(uint8_t pin)
