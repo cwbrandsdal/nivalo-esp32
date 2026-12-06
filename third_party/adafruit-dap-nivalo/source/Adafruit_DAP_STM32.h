@@ -77,9 +77,6 @@ private:
   // Nivalo: the port generation this object's last select() started, failed
   // or not; deselect() touches the target only while it's still current.
   uint32_t _owner_generation;
-  bool owns_target(void) const {
-    return _owner_generation == _port_generation;
-  }
 
   bool flash_wait_idle(void);
   bool flash_unlock(void);

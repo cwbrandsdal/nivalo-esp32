@@ -974,6 +974,58 @@ void aHandlerThatSelectsElsewhereStopsTheCleanup()
     check(target.resets == resets + 2 && !target.coreHalted, "handler: the second programmer releases the target");
 }
 
+void aHandlerThatSelectsAgainStopsTheCleanup()
+{
+    // The same programmer selects again from inside the error handler of its own deselect(): the newer
+    // select() owns the target, and the older cleanup must not reset and release it.
+    reset();
+    fillFlash(29U);
+    Adafruit_DAP_STM32 dap;
+    check(connected(dap), "reselect: selects");
+    bool selectedAgain = false;
+    bool once = true;
+    target.fault = [&once](const Access &a) {
+        bool const hit = once && a.ap && !a.read && a.reg == 0x0C && a.tar == Demcr;
+        if (hit) once = false;
+        return hit;
+    };
+    errorHook = [&dap, &selectedAgain]() {
+        uint32_t id = 0U;
+        selectedAgain = dap.select(&id);
+    };
+    int const resets = target.resets;
+    reported.clear();
+    dap.deselect();
+    check(selectedAgain, "reselect: selected again from inside the error handler");
+    check(target.resets == resets + 1 && target.coreHalted,
+          "reselect: only the newer select() reset the target; the core stays halted");
+    check(reported.size() == 2U, "reselect: the failed write and the stopped cleanup are reported");
+    check(dap.programPrepare(FlashBase, 64U) && target.coreHalted, "reselect: the newer selection programs a halted core");
+}
+
+void losingTheTargetDuringTheReleaseIsReported()
+{
+    // The release's vector catch clear fails, and its error handler selects with a second programmer.
+    reset();
+    fillFlash(30U);
+    Adafruit_DAP_STM32 first;
+    check(connected(first), "release: the first programmer selects");
+    Adafruit_DAP_STM32 second;
+    target.fault = [](const Access &a) { return a.ap && !a.read && a.reg == 0x0C && a.tar == Demcr && a.data == 0U; };
+    errorHook = [&second]() {
+        uint32_t id = 0U;
+        (void)second.select(&id);
+    };
+    int const resets = target.resets;
+    reported.clear();
+    first.deselect();
+    target.fault = nullptr;
+    check(target.resets == resets + 2 && target.coreHalted,
+          "release: the first reset, then the second programmer's select(); the core stays halted");
+    check(reported.size() == 2U, "release: the failed write and the stopped cleanup are reported");
+    check(second.programPrepare(FlashBase, 64U), "release: the second programmer keeps its selection");
+}
+
 void aStaleProgrammerLeavesTheTargetAlone()
 {
     reset();
@@ -1092,6 +1144,8 @@ int main()
     aFailedVectorCatchWriteAsksForNoReset();
     aLaterSelectSupersedesTheOwner();
     aHandlerThatSelectsElsewhereStopsTheCleanup();
+    aHandlerThatSelectsAgainStopsTheCleanup();
+    losingTheTargetDuringTheReleaseIsReported();
     recoversAfterAWriteDataError();
     aRefusedWriteLeavesTheControllerLocked();
     crcReportsAFailedRead();

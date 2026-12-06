@@ -38,7 +38,9 @@ The maintained delta is deliberately small:
    error clear (`dap_target_prepare()`, `deselect()`) includes the write data
    error, which upstream's mask left set. `deselect()` acts only for the
    programmer whose `select()` (failed or not) is the latest since the last
-   connect; it clears the error first and resets the target only after a
+   connect, and stops (and says so) as soon as a later connect or `select()`,
+   by any programmer including this one, say from inside its error handler,
+   supersedes it; it clears the error first and resets the target only after a
    successful write catches the reset vector and a successful status read
    clears any earlier reset indication. It
    switches halting debug off only once the reset (`DHCSR.S_RESET_ST`) and the
