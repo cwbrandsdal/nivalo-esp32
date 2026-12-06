@@ -714,7 +714,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
                            SOURCES virtual_preset_header_first.cpp PRESET NIVALO_PRESET_FEATHERESP32)
     nivalo_virtual_program(nivalo_virtual_spi_after_sdk LIBRARY nivalo_virtual_esp32c3_production
                            SOURCES virtual_spi_after_sdk.cpp)
-    foreach(refused nivalo_virtual_preset_header_first nivalo_virtual_spi_after_sdk)
+    nivalo_virtual_program(nivalo_virtual_spi_hidden LIBRARY nivalo_virtual_esp32c3_production
+                           SOURCES virtual_spi_hidden.cpp)
+    foreach(refused nivalo_virtual_preset_header_first nivalo_virtual_spi_after_sdk nivalo_virtual_spi_hidden)
         set_target_properties(${refused} ${refused}_sketch PROPERTIES EXCLUDE_FROM_ALL ON)
         add_test(NAME ${refused} COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}" --target ${refused}_sketch)
     endforeach()
@@ -722,6 +724,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
         PASS_REGULAR_EXPRESSION "NIVALO_PRESET_FEATHERESP32 is the Feather ESP32's wiring, but this build is for another chip")
     set_tests_properties(nivalo_virtual_spi_after_sdk PROPERTIES
         PASS_REGULAR_EXPRESSION "SPI isn't available on the virtual device")
+    set_tests_properties(nivalo_virtual_spi_hidden PROPERTIES PASS_REGULAR_EXPRESSION "'SPI' was not declared")
 
     # The store's durability rules: it holds the SDK's boot counter and journal, so a restart must find exactly the
     # writes that succeeded.

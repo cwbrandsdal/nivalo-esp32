@@ -1,3 +1,5 @@
+// The bridge's own file: on the virtual board its header declares SPI here only (README, "Virtual board").
+#define NIVALO_LINK_SPI_TRANSPORT_IMPLEMENTATION 1
 #include "NivaloLinkSpiTransport.h"
 
 static constexpr uint32_t NIVALO_LINK_SPI_CLOCK_HZ = 500000UL;

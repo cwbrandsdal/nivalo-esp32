@@ -11,9 +11,11 @@ typedef int gpio_num_t;
 #define GPIO_NUM_NC (-1)
 #define GPIO_NUM_MAX SOC_GPIO_PIN_COUNT
 
-#define GPIO_IS_VALID_GPIO(gpio_num) ((gpio_num) >= 0 && (((1ULL << (gpio_num)) & SOC_GPIO_VALID_GPIO_MASK) != 0))
+// ESP-IDF's checks on the whole argument; any number outside 0 to 63 is invalid (never a shift past the mask).
+#define GPIO_IS_VALID_GPIO(gpio_num)                                                                                   \
+    ((gpio_num) >= 0 && (gpio_num) < 64 && (((1ULL << (gpio_num)) & SOC_GPIO_VALID_GPIO_MASK) != 0))
 #define GPIO_IS_VALID_OUTPUT_GPIO(gpio_num)                                                                            \
-    ((gpio_num) >= 0 && (((1ULL << (gpio_num)) & SOC_GPIO_VALID_OUTPUT_GPIO_MASK) != 0))
+    ((gpio_num) >= 0 && (gpio_num) < 64 && (((1ULL << (gpio_num)) & SOC_GPIO_VALID_OUTPUT_GPIO_MASK) != 0))
 
 typedef enum
 {

@@ -27,9 +27,8 @@
 
 namespace
 {
-// The pin table's index space: the chip's GPIOs, and the kits' RGB LED, which the S2, S3 and C3 variants
-// number SOC_GPIO_PIN_COUNT + its GPIO. Only pins that exist (nivaloVirtualPinExists) are ever set.
-const int PinCount = SOC_GPIO_PIN_COUNT + 64;
+// The pin table: the chip's GPIOs. Only pins that exist (nivaloVirtualPinExists) are ever set.
+const int PinCount = SOC_GPIO_PIN_COUNT;
 // Serial waiting for the reader at most; beyond it serial is dropped (and counted), pins never are.
 const size_t SerialQueueBytes = 64U * 1024U;
 // Serial a run writes in all, across restarts; then one marker and nothing more.
@@ -47,13 +46,18 @@ const std::chrono::steady_clock::time_point &startTime()
 }
 
 // The run's serial budget, shared with every other start of the program through nivalo-virtual-init's memory
-// (NIVALO_VIRTUAL_RUN_FD); a program started without init counts on its own.
+// (NIVALO_VIRTUAL_RUN_FD); a program started without init counts on its own. The notice is pending, for the run,
+// from the first output the limit holds back until a reader has taken it, whichever start that is.
 struct RunBudget
 {
     std::atomic<uint64_t> serialBytes;
     std::atomic<uint32_t> serialCut;
+    std::atomic<uint32_t> noticeDelivered;
 };
 static_assert(ATOMIC_LLONG_LOCK_FREE == 2 && ATOMIC_INT_LOCK_FREE == 2, "the run budget is shared between processes");
+
+// False when init passed a budget that couldn't be mapped: the channel says so once.
+bool runBudgetShared = true;
 
 RunBudget &runBudget()
 {
@@ -63,18 +67,22 @@ RunBudget &runBudget()
         {
             void *shared = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, atoi(descriptor), 0);
             if (shared != MAP_FAILED) return static_cast<RunBudget *>(shared);
+            runBudgetShared = false;
         }
         return new RunBudget();
     }();
     return *budget;
 }
 
+// A pin: its mode, the level it shows (driven, pulled or sampled), and the output latch a digital write sets.
+// As on the board, the latch drives the pin only while it is an output; it is applied when the pin becomes one.
 struct Pin
 {
-    Pin() : mode(NIVALO_VIRTUAL_PIN_UNSET), value(0U), pwmBits(0U), dirty(false) {}
+    Pin() : mode(NIVALO_VIRTUAL_PIN_UNSET), value(0U), latch(0U), pwmBits(0U), dirty(false) {}
 
     NivaloVirtualPinMode mode;
     uint32_t value;
+    uint32_t latch;
     uint8_t pwmBits;
     bool dirty;
 };
@@ -83,24 +91,16 @@ class BoardChannel
 {
 public:
     BoardChannel()
-        : _socketMode(false), _fd(-1), _dropped(0U), _snapshotNeeded(false), _noticePending(false),
-          _restartReason(NULL), _restartSent(false), _writerIdle(false)
+        : _socketMode(false), _fd(-1), _dropped(0U), _snapshotNeeded(false), _restartReason(NULL), _restartSent(false),
+          _writerIdle(false), _pinSlotScheduled(false)
     {
         _wake[0] = _wake[1] = -1;
-        // A crash's restart, which only the next start can report (nivalo-virtual-init passes it on).
-        const char *cause = getenv("NIVALO_VIRTUAL_RESTART_CAUSE");
-        if (cause != NULL && cause[0] != '\0') _startCause.assign(cause, strnlen(cause, 128U));
         const char *path = getenv("NIVALO_VIRTUAL_BOARD_SOCKET");
         if (path != NULL && path[0] != '\0' && pipe2(_wake, O_NONBLOCK | O_CLOEXEC) == 0)
         {
             _path = path;
             _socketMode = true;
-            if (!_startCause.empty()) _restartReason = _startCause.c_str();
             std::thread([this]() { writerLoop(); }).detach();
-        }
-        else if (!_startCause.empty())
-        {
-            fprintf(stderr, "[restart] %s\n", _startCause.c_str());
         }
     }
 
@@ -110,13 +110,13 @@ public:
         const uint64_t before = budget.serialBytes.fetch_add(length);
         const size_t allowed =
             before >= SerialLimitBytes ? 0U : (size_t)std::min<uint64_t>(length, SerialLimitBytes - before);
-        // The first output the limit holds back, in this start or any other, gets the run's one marker.
-        const bool notice = allowed < length && budget.serialCut.exchange(1U) == 0U;
+        // The first output the limit holds back, in this start or any other, makes the run's one notice pending.
+        if (allowed < length) budget.serialCut.store(1U);
         std::lock_guard<std::mutex> guard(_lock);
         if (!_socketMode)
         {
             if (allowed > 0U) (void)fwrite(data, 1, allowed, stdout);
-            if (notice) fputs(SerialLimitNotice, stdout);
+            if (allowed < length && budget.noticeDelivered.exchange(1U) == 0U) fputs(SerialLimitNotice, stdout);
             (void)fflush(stdout);
             return;
         }
@@ -128,21 +128,25 @@ public:
             _dropped += (uint32_t)(allowed - taken);
             _snapshotNeeded = true;
         }
-        if (notice) _noticePending = true;
         wakeWriter();
     }
 
-    void pin(int number, const Pin &state)
+    // Stores a pin's state; shown is false for a change nobody can see (an output latch while the pin isn't an
+    // output), which updates the table without a record.
+    void pin(int number, const Pin &state, bool shown)
     {
         std::lock_guard<std::mutex> guard(_lock);
+        const bool wasDirty = _pins[number].dirty;
         _pins[number] = state;
-        _pins[number].dirty = true;
+        _pins[number].dirty = wasDirty || shown;
+        if (!shown) return;
         if (!_socketMode)
         {
             fprintf(stderr, "[pin] GPIO%d %s %u\n", number, modeName(state.mode), (unsigned)state.value);
             return;
         }
-        wakeWriter();
+        // A pin slot already scheduled sends this change too; the writer sleeps until then.
+        if (!_pinSlotScheduled) wakeWriter();
     }
 
     Pin read(int number)
@@ -285,6 +289,7 @@ private:
         {
             std::lock_guard<std::mutex> guard(_lock);
             _writerIdle = false;
+            _pinSlotScheduled = false;
         }
         if (count < 2U || fds[1].revents == 0) return;
         if ((fds[1].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0)
@@ -321,15 +326,19 @@ private:
             }
             std::string batch;
             bool restartIncluded = false;
+            bool noticeIncluded = false;
             int waitMs = -1;
+            RunBudget &budget = runBudget();
             {
                 std::lock_guard<std::mutex> guard(_lock);
                 const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
                 const bool pinsDue = now - lastPins >= PinInterval;
-                const bool pinsPending = _snapshotNeeded || anyDirty();
+                const size_t dirty = dirtyCount();
+                const bool pinsPending = _snapshotNeeded || dirty > 0U;
                 if (pinsPending && pinsDue)
                 {
-                    if (_snapshotNeeded)
+                    // One record per slot: a pin, or a snapshot when several changed (at most 50 records a second).
+                    if (_snapshotNeeded || dirty > 1U)
                     {
                         std::string snapshot;
                         uint8_t count = 0;
@@ -359,7 +368,7 @@ private:
                 }
                 else if (pinsPending)
                 {
-                    // The next pin slot: sleep until then unless other work arrives first.
+                    // The next pin slot: sleep until then unless serial or a restart arrives first.
                     const auto left =
                         std::chrono::duration_cast<std::chrono::milliseconds>(lastPins + PinInterval - now).count();
                     waitMs = left < 1 ? 1 : (int)left;
@@ -370,10 +379,17 @@ private:
                     appendRecord(batch, 'S', _serial.data(), take);
                     _serial.erase(0, take);
                 }
-                if (_noticePending && _serial.empty())
+                if (_serial.empty() && budget.serialCut.load() != 0U && budget.noticeDelivered.load() == 0U)
                 {
                     appendRecord(batch, 'S', SerialLimitNotice, sizeof(SerialLimitNotice) - 1U);
-                    _noticePending = false;
+                    noticeIncluded = true;
+                }
+                if (!runBudgetShared && !_budgetReported)
+                {
+                    static const char Note[] =
+                        "[virtual board] the run's serial budget couldn't be shared: this start counts its own\r\n";
+                    appendRecord(batch, 'S', Note, sizeof(Note) - 1U);
+                    _budgetReported = true;
                 }
                 if (_dropped != 0U)
                 {
@@ -390,7 +406,11 @@ private:
                     _restartReason = NULL;
                     restartIncluded = true;
                 }
-                if (batch.empty()) _writerIdle = true;
+                if (batch.empty())
+                {
+                    _writerIdle = true;
+                    _pinSlotScheduled = waitMs > 0;
+                }
             }
             if (batch.empty())
             {
@@ -402,6 +422,7 @@ private:
                 disconnect();
                 continue;
             }
+            if (noticeIncluded) budget.noticeDelivered.store(1U);
             if (restartIncluded)
             {
                 std::lock_guard<std::mutex> guard(_lock);
@@ -410,13 +431,14 @@ private:
         }
     }
 
-    bool anyDirty() const
+    size_t dirtyCount() const
     {
+        size_t count = 0U;
         for (int i = 0; i < PinCount; ++i)
         {
-            if (_pins[i].dirty) return true;
+            if (_pins[i].dirty) ++count;
         }
-        return false;
+        return count;
     }
 
     std::mutex _lock;
@@ -428,11 +450,12 @@ private:
     std::string _serial;
     uint32_t _dropped;
     bool _snapshotNeeded;
-    bool _noticePending;
-    std::string _startCause;
     const char *_restartReason;
     bool _restartSent;
     bool _writerIdle;
+    // The writer sleeps until a pin slot it has scheduled; pin changes meanwhile don't wake it.
+    bool _pinSlotScheduled;
+    bool _budgetReported = false;
 };
 
 BoardChannel &channel()
@@ -443,7 +466,7 @@ BoardChannel &channel()
 
 // Pins the chip refused, each reported once (a sketch writing in a loop would otherwise flood its serial).
 std::mutex refusedLock;
-bool refusedReported[PinCount] = {false};
+bool refusedReported[256] = {false};
 
 // The service task's wake-ups: a pipe it polls together with the broker connection.
 int wakePipe[2] = {-1, -1};
@@ -475,27 +498,18 @@ void nivaloVirtualSerialWrite(const uint8_t *data, size_t length)
     if (data != NULL && length > 0U) channel().serial(data, length);
 }
 
-bool nivaloVirtualPinExists(int pin)
-{
-    if (pin >= 0 && pin < SOC_GPIO_PIN_COUNT) return GPIO_IS_VALID_GPIO(pin);
-#if defined(RGB_BUILTIN)
-    return pin == RGB_BUILTIN;
-#else
-    return false;
-#endif
-}
+bool nivaloVirtualPinExists(int pin) { return pin >= 0 && pin < SOC_GPIO_PIN_COUNT && GPIO_IS_VALID_GPIO(pin); }
 
 bool nivaloVirtualPinCanOutput(int pin)
 {
-    if (pin >= 0 && pin < SOC_GPIO_PIN_COUNT) return GPIO_IS_VALID_OUTPUT_GPIO(pin);
-    return nivaloVirtualPinExists(pin);
+    return pin >= 0 && pin < SOC_GPIO_PIN_COUNT && GPIO_IS_VALID_OUTPUT_GPIO(pin);
 }
 
 void nivaloVirtualPinRefused(int pin, const char *call, const char *why)
 {
     {
         std::lock_guard<std::mutex> guard(refusedLock);
-        const int slot = pin >= 0 && pin < PinCount ? pin : PinCount - 1;
+        const int slot = pin & 0xff;
         if (refusedReported[slot]) return;
         refusedReported[slot] = true;
     }
@@ -504,39 +518,57 @@ void nivaloVirtualPinRefused(int pin, const char *call, const char *why)
     if (length > 0) nivaloVirtualSerialWrite(reinterpret_cast<const uint8_t *>(line), strlen(line));
 }
 
+namespace
+{
+bool driven(NivaloVirtualPinMode mode)
+{
+    return mode == NIVALO_VIRTUAL_PIN_OUTPUT || mode == NIVALO_VIRTUAL_PIN_OUTPUT_OPEN_DRAIN;
+}
+} // namespace
+
 void nivaloVirtualPinMode(int pin, NivaloVirtualPinMode mode)
 {
     if (!nivaloVirtualPinExists(pin)) return;
     Pin state = channel().read(pin);
     state.mode = mode;
     state.pwmBits = 0U;
-    if (mode == NIVALO_VIRTUAL_PIN_INPUT_PULLUP) state.value = 1U;
-    else if (mode == NIVALO_VIRTUAL_PIN_INPUT || mode == NIVALO_VIRTUAL_PIN_INPUT_PULLDOWN) state.value = 0U;
-    channel().pin(pin, state);
+    // An output drives its latch; an input shows its pull (nothing outside drives it until the editor can).
+    if (driven(mode)) state.value = state.latch;
+    else state.value = mode == NIVALO_VIRTUAL_PIN_INPUT_PULLUP ? 1U : 0U;
+    channel().pin(pin, state, true);
 }
 
-void nivaloVirtualPinWrite(int pin, uint32_t value, uint8_t pwmBits)
+void nivaloVirtualPinWrite(int pin, uint32_t value)
 {
     if (!nivaloVirtualPinCanOutput(pin)) return;
     Pin state = channel().read(pin);
-    if (pwmBits > 0U)
-    {
-        state.mode = NIVALO_VIRTUAL_PIN_PWM;
-    }
-    else if (state.mode == NIVALO_VIRTUAL_PIN_UNSET || state.mode == NIVALO_VIRTUAL_PIN_PWM)
-    {
-        // As on the board: a write to a pin that wasn't set up drives it anyway once it is an output.
-        state.mode = NIVALO_VIRTUAL_PIN_OUTPUT;
-    }
-    if (state.value == value && state.pwmBits == pwmBits && state.mode != NIVALO_VIRTUAL_PIN_UNSET &&
-        !(state.mode == NIVALO_VIRTUAL_PIN_INPUT || state.mode == NIVALO_VIRTUAL_PIN_INPUT_PULLUP ||
-          state.mode == NIVALO_VIRTUAL_PIN_INPUT_PULLDOWN))
-    {
-        return;
-    }
-    state.value = value;
-    state.pwmBits = pwmBits;
-    channel().pin(pin, state);
+    state.latch = value != 0U ? 1U : 0U;
+    // The latch drives the pin only while it is a plain output (not an input, nor routed to a PWM channel).
+    const bool shown = driven(state.mode) && state.value != state.latch;
+    if (driven(state.mode)) state.value = state.latch;
+    channel().pin(pin, state, shown);
+}
+
+void nivaloVirtualPinPwm(int pin, uint32_t duty, uint8_t bits)
+{
+    if (!nivaloVirtualPinCanOutput(pin)) return;
+    Pin state = channel().read(pin);
+    const bool shown = state.mode != NIVALO_VIRTUAL_PIN_PWM || state.value != duty || state.pwmBits != bits;
+    state.mode = NIVALO_VIRTUAL_PIN_PWM;
+    state.value = duty;
+    state.pwmBits = bits;
+    channel().pin(pin, state, shown);
+}
+
+void nivaloVirtualLedWrite(int pin, bool on)
+{
+    if (!nivaloVirtualPinCanOutput(pin)) return;
+    Pin state = channel().read(pin);
+    const bool shown = state.mode != NIVALO_VIRTUAL_PIN_OUTPUT || state.value != (on ? 1U : 0U);
+    state.mode = NIVALO_VIRTUAL_PIN_OUTPUT;
+    state.value = on ? 1U : 0U;
+    state.pwmBits = 0U;
+    channel().pin(pin, state, shown);
 }
 
 int nivaloVirtualPinRead(int pin)
@@ -567,12 +599,6 @@ bool nivaloVirtualFirstStart()
     const char *value = getenv("NIVALO_VIRTUAL_FIRST_START");
     // A program started by hand (no init) is on its first start.
     return value == NULL || strcmp(value, "0") != 0;
-}
-
-void nivaloVirtualBoardStart()
-{
-    // The channel opens at start-up, so a crash's restart is reported even by a sketch that stays silent.
-    (void)channel();
 }
 
 void nivaloServiceWake()

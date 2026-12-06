@@ -22,11 +22,14 @@
 //   'A' with a 4-byte little-endian count of seconds: start, with that whole-run limit (the time left to the
 //       run deadline by the supervisor's clock, plus 60 s), at most 3,720;
 //   'X' or anything else, or the socket closing: start nothing.
+// The whole exchange, connect included, has GO_AHEAD_WAIT_S: a supervisor that accepts and never answers (or
+// answers part of a record) ends the gate by its alarm, and nothing starts.
 // On 'A' it execs NIVALO_VIRTUAL_TIMEOUT --signal=KILL <seconds> <program> [arguments...]: coreutils' timeout,
 // the hard backstop for the whole run, at a fixed path (no PATH search).
 #define _GNU_SOURCE
 #include <errno.h>
 #include <libgen.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,6 +42,7 @@
 #ifndef NIVALO_VIRTUAL_TIMEOUT
 #define NIVALO_VIRTUAL_TIMEOUT "/usr/bin/timeout"
 #endif
+#define GO_AHEAD_WAIT_S 30
 
 static int readAll(int fd, unsigned char *buffer, size_t length)
 {
@@ -121,6 +125,9 @@ int main(int argc, char **argv)
         fprintf(stderr, "usage: nivalo-virtual-gate -- <program> [arguments...]\n");
         return 2;
     }
+    // SIGALRM's default action ends the gate: no answer in time is a refusal.
+    signal(SIGALRM, SIG_DFL);
+    alarm(GO_AHEAD_WAIT_S);
     const char *path = setting("NIVALO_VIRTUAL_BOARD_SOCKET", "/run/nivalo/board.sock");
     struct sockaddr_un address;
     memset(&address, 0, sizeof(address));
@@ -145,6 +152,7 @@ int main(int argc, char **argv)
         return 1;
     }
     close(fd);
+    alarm(0);
     const uint32_t seconds = (uint32_t)payload[0] | ((uint32_t)payload[1] << 8) | ((uint32_t)payload[2] << 16) |
                              ((uint32_t)payload[3] << 24);
     if (seconds == 0U || seconds > 3660U + 60U) return 1;

@@ -3,11 +3,18 @@
 
 #include <Arduino.h>
 #if defined(NIVALO_VIRTUAL_BOARD)
-// The virtual board's SPI.h refuses a sketch that includes it; the bridge (never used on a virtual device)
-// still needs its declarations (README, "Virtual board").
+// On the virtual board SPI isn't available to sketches, and sketches see this header through NivaloDevice.h, so the
+// virtual SPI.h declares it only for the bridge's own file (NIVALO_LINK_SPI_TRANSPORT_IMPLEMENTATION) and nothing
+// anywhere else (README, "Virtual board"). The board build includes it as before, which keeps its libraries in the
+// same order.
+#if defined(NIVALO_LINK_SPI_TRANSPORT_IMPLEMENTATION)
 #define NIVALO_VIRTUAL_SDK_INTERNAL_SPI 1
+#else
+#define NIVALO_VIRTUAL_SDK_HIDDEN_SPI 1
+#endif
 #include <SPI.h>
 #undef NIVALO_VIRTUAL_SDK_INTERNAL_SPI
+#undef NIVALO_VIRTUAL_SDK_HIDDEN_SPI
 #else
 #include <SPI.h>
 #endif

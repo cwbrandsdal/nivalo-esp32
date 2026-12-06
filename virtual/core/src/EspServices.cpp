@@ -466,19 +466,25 @@ bool sntp_enabled(void)
 void sntp_restart(void) { sntp_init(); }
 
 
+// ESP-IDF's GPIO driver on the pin table: physical GPIOs only, the whole argument checked (never narrowed to
+// another pin), and its own errors. The Arduino RGB LED alias isn't a GPIO here, as it isn't in ESP-IDF.
 esp_err_t gpio_set_level(gpio_num_t gpio_num, uint32_t level)
 {
-    digitalWrite((uint8_t)gpio_num, level != 0U ? HIGH : LOW);
+    if (!GPIO_IS_VALID_OUTPUT_GPIO(gpio_num)) return ESP_ERR_INVALID_ARG;
+    nivaloVirtualPinWrite(gpio_num, level != 0U ? 1U : 0U);
     return ESP_OK;
 }
-int gpio_get_level(gpio_num_t gpio_num) { return digitalRead((uint8_t)gpio_num); }
+int gpio_get_level(gpio_num_t gpio_num) { return GPIO_IS_VALID_GPIO(gpio_num) ? nivaloVirtualPinRead(gpio_num) : 0; }
 esp_err_t gpio_set_direction(gpio_num_t gpio_num, gpio_mode_t mode)
 {
-    pinMode((uint8_t)gpio_num, (mode & GPIO_MODE_OUTPUT) ? OUTPUT : INPUT);
+    if (!GPIO_IS_VALID_GPIO(gpio_num)) return ESP_ERR_INVALID_ARG;
+    if ((mode & GPIO_MODE_OUTPUT) != 0 && !GPIO_IS_VALID_OUTPUT_GPIO(gpio_num)) return ESP_ERR_INVALID_ARG;
+    pinMode((uint8_t)gpio_num, (mode & GPIO_MODE_OUTPUT) != 0 ? OUTPUT : INPUT);
     return ESP_OK;
 }
 esp_err_t gpio_reset_pin(gpio_num_t gpio_num)
 {
+    if (!GPIO_IS_VALID_GPIO(gpio_num)) return ESP_ERR_INVALID_ARG;
     pinMode((uint8_t)gpio_num, INPUT);
     return ESP_OK;
 }

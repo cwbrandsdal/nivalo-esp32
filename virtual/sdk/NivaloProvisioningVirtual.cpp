@@ -13,7 +13,12 @@
 //                 CONNECT may pass the real one, which must meet the claim's credential rules.
 // The build's environment holds the broker endpoint to the platform's, exactly as on a board
 // (NivaloSessionEnvironment.h): a staging program refuses production's broker even if the file names it.
+// The SDK's headers are written for the board's build, where the empty log macros (CORE_DEBUG_LEVEL 0) leave some
+// parameters unused; this file is held to -Werror, the SDK's own files aren't.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
 #include "NivaloProvisioning.h"
+#pragma GCC diagnostic pop
 
 #include <ArduinoJson.h>
 #include <NivaloVirtualBoard.h>
@@ -137,12 +142,13 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &)
     if (NivaloSessionEnvironment::buildEnvironment() != NULL) credentials.environment = NivaloSessionEnvironment::buildEnvironment();
 
     // The device's protocol state (boot counter, journal, catalog). Only the sandbox's first start, and only on a
-    // store that holds nothing at all, gives the device a fresh identity. Any other start must find this device's
+    // store that held nothing at all when the program started (the sketch may have written its own settings since),
+    // gives the device a fresh identity. Any other start must find this device's
     // complete history (the store's own admission: its journal and a readable boot counter) and keeps it as it is.
     // Anything else, a partial store or another device's, ends the run as state lost: going on could repeat an
     // epoch or mix two devices' records.
     NivaloDeviceStore store;
-    const bool fresh = nivaloVirtualFirstStart() && nivaloVirtualStoreEmpty();
+    const bool fresh = nivaloVirtualFirstStart() && nivaloVirtualStoreEmptyAtStart();
     const bool admitted = fresh ? store.initializeIdentity(credentials.deviceId.c_str()) &&
                                       store.identityReady(credentials.deviceId.c_str())
                                 : store.admitManualCredentials(credentials.deviceId.c_str()) == NIVALO_IDENTITY_KEEP;

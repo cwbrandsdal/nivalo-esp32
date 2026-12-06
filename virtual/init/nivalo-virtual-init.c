@@ -10,24 +10,28 @@
 //
 // A restart is any end of the program except NIVALO_VIRTUAL_EXIT_STATE_LOST (4) and a failed exec (127): a
 // requested restart (exit 3: ESP.restart(), a watchdog, an overdue handler; the program reports those itself),
-// a crash or a signal, or another exit. For those last ones the next start gets NIVALO_VIRTUAL_RESTART_CAUSE,
-// which it reports on the board channel. After 5 restarts within 60 s init gives up and exits 3 ("kept
-// restarting"); on a lost store it exits 4.
+// a crash or a signal, or another exit. Init reports those last ones on the board channel (an 'R' record on its
+// own connection to NIVALO_VIRTUAL_BOARD_SOCKET, or stderr without one) before the next start, so they are
+// reported even when the program never gets far enough to open the channel. After 5 restarts within 60 s init
+// gives up, says so on the channel and exits 3 ("kept restarting"); on a lost store it exits 4.
 //
 // SIGTERM or SIGINT stops the run: init passes the signal on, and once the program has ended it exits with
-// 128 + the signal, never starting it again. A stop that arrives between two starts is never lost: init checks
-// for it right before each start.
+// 128 + the signal, never starting it again. Each start waits for init's release after the fork, and init gives
+// it only after a last look for a stop, so a stop that arrives before a start is never followed by one.
 //
-// The run's serial budget (8 MiB with one marker, NivaloVirtualBoard.h) spans restarts: init creates it in
+// The run's serial budget (8 MiB with one notice, NivaloVirtualBoard.h) spans restarts: init creates it in
 // shared memory and passes it on as NIVALO_VIRTUAL_RUN_FD.
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -56,6 +60,42 @@ static void takePendingSignals(const sigset_t *original, const sigset_t *blocked
     sigprocmask(SIG_BLOCK, blocked, NULL);
 }
 
+// One record on the board channel, on a connection of init's own (the supervisor reads every connection), or the
+// text on stderr when there is no channel. Bounded: a reader that doesn't take it within 2 s loses it.
+static void report(char kind, const char *text)
+{
+    fprintf(stderr, "nivalo-virtual-init: %s\n", text);
+    const char *path = getenv("NIVALO_VIRTUAL_BOARD_SOCKET");
+    struct sockaddr_un address;
+    if (path == NULL || path[0] == '\0' || strlen(path) >= sizeof(address.sun_path)) return;
+    memset(&address, 0, sizeof(address));
+    address.sun_family = AF_UNIX;
+    memcpy(address.sun_path, path, strlen(path) + 1U);
+    const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return;
+    const struct timeval limit = {2, 0};
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
+    if (connect(fd, (struct sockaddr *)&address, sizeof(address)) == 0)
+    {
+        unsigned char record[3 + 256];
+        size_t length = strlen(text);
+        if (length > 256U) length = 256U;
+        record[0] = (unsigned char)kind;
+        record[1] = (unsigned char)(length & 0xffU);
+        record[2] = (unsigned char)(length >> 8);
+        memcpy(record + 3, text, length);
+        size_t sent = 0;
+        while (sent < 3U + length)
+        {
+            const ssize_t n = send(fd, record + sent, 3U + length - sent, MSG_NOSIGNAL);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            sent += (size_t)n;
+        }
+    }
+    close(fd);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2)
@@ -79,6 +119,10 @@ int main(int argc, char **argv)
         snprintf(value, sizeof(value), "%d", budget);
         setenv("NIVALO_VIRTUAL_RUN_FD", value, 1);
     }
+    else
+    {
+        report('S', "[virtual board] the run's serial budget couldn't be created: each start counts its own\r\n");
+    }
 
     struct sigaction action;
     memset(&action, 0, sizeof(action));
@@ -101,7 +145,6 @@ int main(int argc, char **argv)
 
     double starts[RESTARTS_ALLOWED + 1];
     int count = 0;
-    char cause[96] = "";
     for (int first = 1;; first = 0)
     {
         takePendingSignals(&original, &blocked);
@@ -117,12 +160,21 @@ int main(int argc, char **argv)
         count = kept;
         if (count >= RESTARTS_ALLOWED)
         {
-            fprintf(stderr, "nivalo-virtual-init: the board kept restarting (%d times within %d s); stopping\n",
-                    RESTARTS_ALLOWED, RESTART_WINDOW_S);
+            char line[128];
+            snprintf(line, sizeof(line), "[virtual board] the board kept restarting (%d times within %d s); stopped\r\n",
+                     RESTARTS_ALLOWED, RESTART_WINDOW_S);
+            report('S', line);
             return EXIT_RESTART;
         }
         starts[count++] = started;
 
+        // The start waits for a release byte, which init sends only after its last look for a stop.
+        int release[2];
+        if (pipe2(release, O_CLOEXEC) != 0)
+        {
+            perror("nivalo-virtual-init: pipe");
+            return 1;
+        }
         const pid_t child = fork();
         if (child < 0)
         {
@@ -131,6 +183,15 @@ int main(int argc, char **argv)
         }
         if (child == 0)
         {
+            close(release[1]);
+            char go = 0;
+            ssize_t got;
+            do
+            {
+                got = read(release[0], &go, 1);
+            } while (got < 0 && errno == EINTR);
+            if (got != 1) _exit(127);
+            close(release[0]);
             signal(SIGTERM, SIG_DFL);
             signal(SIGINT, SIG_DFL);
             signal(SIGCHLD, SIG_DFL);
@@ -139,13 +200,28 @@ int main(int argc, char **argv)
             const struct rlimit noCore = {0, 0};
             setrlimit(RLIMIT_CORE, &noCore);
             setenv("NIVALO_VIRTUAL_FIRST_START", first ? "1" : "0", 1);
-            if (cause[0] != '\0') setenv("NIVALO_VIRTUAL_RESTART_CAUSE", cause, 1);
-            else unsetenv("NIVALO_VIRTUAL_RESTART_CAUSE");
             char *const childArgv[] = {argv[1], NULL};
             execv(argv[1], childArgv);
             perror("nivalo-virtual-init: exec");
             _exit(127);
         }
+        close(release[0]);
+        takePendingSignals(&original, &blocked);
+        if (stopSignal != 0)
+        {
+            // Stopped before the start: the child never runs the program.
+            close(release[1]);
+            while (waitpid(child, NULL, 0) < 0 && errno == EINTR)
+            {
+            }
+            return 128 + stopSignal;
+        }
+        const char go = 1;
+        if (write(release[1], &go, 1) != 1)
+        {
+            perror("nivalo-virtual-init: release");
+        }
+        close(release[1]);
 
         int status = 0;
         int forwarded = 0;
@@ -169,18 +245,17 @@ int main(int argc, char **argv)
         if (stopSignal != 0) return 128 + stopSignal;
         if (WIFEXITED(status) && WEXITSTATUS(status) == EXIT_STATE_LOST) return EXIT_STATE_LOST;
         if (WIFEXITED(status) && WEXITSTATUS(status) == 127) return 127;
-        // Any other end is a board restart. The program reported a requested one itself.
+        // Any other end is a board restart. The program reported a requested one itself; init reports the rest.
+        char cause[96];
         if (WIFSIGNALED(status))
         {
             snprintf(cause, sizeof(cause), "the program crashed (signal %d)", WTERMSIG(status));
+            report('R', cause);
         }
         else if (WIFEXITED(status) && WEXITSTATUS(status) != EXIT_RESTART)
         {
             snprintf(cause, sizeof(cause), "the program exited (status %d)", WEXITSTATUS(status));
-        }
-        else
-        {
-            cause[0] = '\0';
+            report('R', cause);
         }
     }
 }

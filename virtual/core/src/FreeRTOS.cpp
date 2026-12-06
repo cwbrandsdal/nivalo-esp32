@@ -1,7 +1,9 @@
 // FreeRTOS on the virtual board: tasks are threads, queues and semaphores are mutex-and-condition objects.
-// A task that deletes itself ends its thread at once. A task deleted by another one ends at its next delay,
-// notification wait, or queue or semaphore call (a thread can't be stopped from outside safely); one blocked
-// for ever without such a call keeps running.
+// A task that deletes itself ends its thread at once. A task deleted by another one (a thread can't be stopped
+// from outside safely) never takes anything again: it ends at once if it is in a delay or a notification wait,
+// within a second if it waits on a queue or a semaphore, and otherwise at its next such call. It never receives
+// an item, a semaphore or a notification after its deletion. A deleted task's record is freed, and every call
+// that takes a task handle checks it against the live tasks first, so a stale handle is refused.
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <freertos/semphr.h>
@@ -32,8 +34,7 @@ struct NivaloVirtualTask
     std::condition_variable notifyChanged;
     uint32_t notifyValue = 0U;
     bool notifyPending = false;
-    // Set by vTaskDelete from another task; the task ends at its next delay or wait. A deleted task's
-    // record is kept (a handle another task still holds stays harmless), its thread isn't.
+    // Set by vTaskDelete from another task.
     std::atomic<bool> deleteRequested{false};
 };
 
@@ -61,30 +62,51 @@ NivaloVirtualTask *adoptCurrentThread()
     return task;
 }
 
-// Ends the calling task's thread, as FreeRTOS ends a deleted task: it leaves the registry and never runs again.
+// Takes the task out of the registry (with tasksLock held); false if it wasn't in it.
+bool unregister(NivaloVirtualTask *task)
+{
+    std::vector<NivaloVirtualTask *> &all = tasks();
+    for (size_t i = 0; i < all.size(); ++i)
+    {
+        if (all[i] == task)
+        {
+            all.erase(all.begin() + (long)i);
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether a handle names a live task (with tasksLock held).
+bool live(TaskHandle_t task)
+{
+    for (NivaloVirtualTask *each : tasks())
+    {
+        if (each == task) return true;
+    }
+    return false;
+}
+
+// Ends the calling task's thread, as FreeRTOS ends a deleted task: it leaves the registry, its record is freed
+// (every call that takes a handle checks it under tasksLock, so none is using it) and it never runs again.
 [[noreturn]] void endCurrentTask()
 {
     NivaloVirtualTask *task = currentTask;
     if (task != nullptr)
     {
         std::lock_guard<std::mutex> guard(tasksLock);
-        std::vector<NivaloVirtualTask *> &all = tasks();
-        for (size_t i = 0; i < all.size(); ++i)
-        {
-            if (all[i] == task)
-            {
-                all.erase(all.begin() + (long)i);
-                break;
-            }
-        }
+        if (unregister(task)) delete task;
+        currentTask = nullptr;
     }
     pthread_exit(nullptr);
 }
 
+bool deleted() { return currentTask != nullptr && currentTask->deleteRequested.load(std::memory_order_acquire); }
+
 // Ends the calling task here if another task deleted it.
 void endIfDeleted()
 {
-    if (currentTask != nullptr && currentTask->deleteRequested.load(std::memory_order_acquire)) endCurrentTask();
+    if (deleted()) endCurrentTask();
 }
 
 std::chrono::steady_clock::time_point deadlineAfter(TickType_t ticks)
@@ -102,6 +124,26 @@ bool waitFor(std::unique_lock<std::mutex> &lock, std::condition_variable &condit
         return true;
     }
     return condition.wait_until(lock, deadlineAfter(ticks), ready);
+}
+
+// A queue's or semaphore's wait: until ready(), the ticks pass, or the calling task is deleted, which it checks
+// at least once a second (vTaskDelete doesn't know which object a task waits on) and before ready(), so a deleted
+// task never takes what arrives. True when ready; the caller ends a deleted task.
+template <typename Ready>
+bool waitTaking(std::unique_lock<std::mutex> &lock, std::condition_variable &condition, TickType_t ticks, Ready ready)
+{
+    const bool forever = ticks == portMAX_DELAY;
+    const std::chrono::steady_clock::time_point deadline = deadlineAfter(forever ? 0U : ticks);
+    for (;;)
+    {
+        if (deleted()) return false;
+        if (ready()) return true;
+        const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+        if (!forever && now >= deadline) return false;
+        std::chrono::steady_clock::time_point until = now + std::chrono::seconds(1);
+        if (!forever && deadline < until) until = deadline;
+        (void)condition.wait_until(lock, until);
+    }
 }
 } // namespace
 
@@ -172,9 +214,11 @@ BaseType_t xTaskCreatePinnedToCore(TaskFunction_t code, const char *name, uint32
     (void)pthread_attr_setstacksize(&attributes, asked > 256U * 1024U ? asked : 256U * 1024U);
     (void)pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
     {
-        // Registered before it runs, so it can find itself; a creation that fails leaves no trace.
+        // Registered before it runs, so it can find itself; a creation that fails leaves no trace. The handle is
+        // given out before the thread starts: a task that ends at once frees its record.
         std::lock_guard<std::mutex> guard(tasksLock);
         tasks().push_back(task);
+        if (createdTask != nullptr) *createdTask = task;
     }
     pthread_t thread;
     const int created = pthread_create(&thread, &attributes, runTask, start);
@@ -183,13 +227,13 @@ BaseType_t xTaskCreatePinnedToCore(TaskFunction_t code, const char *name, uint32
     {
         {
             std::lock_guard<std::mutex> guard(tasksLock);
-            tasks().pop_back();
+            (void)unregister(task);
+            if (createdTask != nullptr) *createdTask = nullptr;
         }
         delete start;
         delete task;
         return errCOULD_NOT_ALLOCATE_REQUIRED_MEMORY;
     }
-    if (createdTask != nullptr) *createdTask = task;
     return pdPASS;
 }
 
@@ -202,13 +246,9 @@ BaseType_t xTaskCreate(TaskFunction_t code, const char *name, uint32_t stackDept
 void vTaskDelete(TaskHandle_t task)
 {
     if (task == nullptr || task == adoptCurrentThread()) endCurrentTask();
-    {
-        std::lock_guard<std::mutex> guard(tasksLock);
-        bool known = false;
-        for (NivaloVirtualTask *each : tasks()) known = known || each == task;
-        if (!known) return;
-    }
-    std::lock_guard<std::mutex> guard(task->notifyLock);
+    std::lock_guard<std::mutex> guard(tasksLock);
+    if (!live(task)) return;
+    std::lock_guard<std::mutex> notify(task->notifyLock);
     task->deleteRequested.store(true, std::memory_order_release);
     task->notifyChanged.notify_all();
 }
@@ -257,7 +297,8 @@ TaskHandle_t xTaskGetHandle(const char *name)
 char *pcTaskGetName(TaskHandle_t task)
 {
     if (task == nullptr) task = adoptCurrentThread();
-    return const_cast<char *>(task->name.c_str());
+    std::lock_guard<std::mutex> guard(tasksLock);
+    return live(task) ? const_cast<char *>(task->name.c_str()) : nullptr;
 }
 
 // Stacks aren't measured on the virtual board: a quarter of the task's stack, so the SDK's figure reads as
@@ -265,17 +306,31 @@ char *pcTaskGetName(TaskHandle_t task)
 UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t task)
 {
     if (task == nullptr) task = adoptCurrentThread();
-    return task->stackDepth / 4U;
+    std::lock_guard<std::mutex> guard(tasksLock);
+    return live(task) ? task->stackDepth / 4U : 0U;
 }
 
-UBaseType_t uxTaskPriorityGet(TaskHandle_t task) { return (task != nullptr ? task : adoptCurrentThread())->priority; }
-void vTaskPrioritySet(TaskHandle_t task, UBaseType_t priority) { (task != nullptr ? task : adoptCurrentThread())->priority = priority; }
+UBaseType_t uxTaskPriorityGet(TaskHandle_t task)
+{
+    if (task == nullptr) task = adoptCurrentThread();
+    std::lock_guard<std::mutex> guard(tasksLock);
+    return live(task) ? task->priority : 0U;
+}
+
+void vTaskPrioritySet(TaskHandle_t task, UBaseType_t priority)
+{
+    if (task == nullptr) task = adoptCurrentThread();
+    std::lock_guard<std::mutex> guard(tasksLock);
+    if (live(task)) task->priority = priority;
+}
 void vTaskSuspendAll(void) {}
 BaseType_t xTaskResumeAll(void) { return pdFALSE; }
 
 BaseType_t xTaskNotify(TaskHandle_t task, uint32_t value, eNotifyAction action)
 {
     if (task == nullptr) return pdFAIL;
+    std::lock_guard<std::mutex> registry(tasksLock);
+    if (!live(task)) return pdFAIL;
     std::lock_guard<std::mutex> guard(task->notifyLock);
     switch (action)
     {
@@ -362,7 +417,7 @@ BaseType_t queueSend(QueueHandle_t queue, const void *item, TickType_t ticks, bo
     if (queue == nullptr) return pdFAIL;
     std::unique_lock<std::mutex> lock(queue->lock);
     if (overwrite && queue->items.size() >= queue->length) queue->items.clear();
-    const bool room = waitFor(lock, queue->changed, ticks, [queue]() { return queue->items.size() < queue->length; });
+    const bool room = waitTaking(lock, queue->changed, ticks, [queue]() { return queue->items.size() < queue->length; });
     if (!room)
     {
         lock.unlock();
@@ -382,7 +437,7 @@ BaseType_t queueReceive(QueueHandle_t queue, void *buffer, TickType_t ticks, boo
     endIfDeleted();
     if (queue == nullptr) return pdFAIL;
     std::unique_lock<std::mutex> lock(queue->lock);
-    if (!waitFor(lock, queue->changed, ticks, [queue]() { return !queue->items.empty(); }))
+    if (!waitTaking(lock, queue->changed, ticks, [queue]() { return !queue->items.empty(); }))
     {
         lock.unlock();
         endIfDeleted();
@@ -490,7 +545,7 @@ BaseType_t xSemaphoreTake(SemaphoreHandle_t s, TickType_t ticks)
     endIfDeleted();
     if (s == nullptr) return pdFAIL;
     std::unique_lock<std::mutex> lock(s->lock);
-    if (!waitFor(lock, s->changed, ticks, [s]() { return s->count > 0U; }))
+    if (!waitTaking(lock, s->changed, ticks, [s]() { return s->count > 0U; }))
     {
         lock.unlock();
         endIfDeleted();
@@ -513,6 +568,7 @@ BaseType_t xSemaphoreGive(SemaphoreHandle_t s)
 
 BaseType_t xSemaphoreTakeRecursive(SemaphoreHandle_t s, TickType_t ticks)
 {
+    endIfDeleted();
     if (s == nullptr) return pdFAIL;
     std::unique_lock<std::mutex> lock(s->lock);
     if (s->depth > 0U && s->owner == std::this_thread::get_id())
@@ -520,7 +576,12 @@ BaseType_t xSemaphoreTakeRecursive(SemaphoreHandle_t s, TickType_t ticks)
         ++s->depth;
         return pdPASS;
     }
-    if (!waitFor(lock, s->changed, ticks, [s]() { return s->depth == 0U; })) return pdFAIL;
+    if (!waitTaking(lock, s->changed, ticks, [s]() { return s->depth == 0U; }))
+    {
+        lock.unlock();
+        endIfDeleted();
+        return pdFAIL;
+    }
     s->owner = std::this_thread::get_id();
     s->depth = 1U;
     s->count = 0U;

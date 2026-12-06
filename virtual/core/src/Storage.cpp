@@ -64,13 +64,18 @@ struct Handle
 class Store
 {
 public:
-    Store() : nextHandle(1U), readable(true), initialized(true)
+    Store() : nextHandle(1U), readable(true), initialized(true), emptyAtStart(false)
     {
         const char *path = getenv("NIVALO_VIRTUAL_STATE_FILE");
         if (path != NULL && path[0] != '\0')
         {
             _path = path;
             load();
+        }
+        emptyAtStart = readable;
+        for (Namespaces::const_iterator space = spaces.begin(); space != spaces.end(); ++space)
+        {
+            if (!space->second.empty()) emptyAtStart = false;
         }
     }
 
@@ -83,6 +88,8 @@ public:
     bool readable;
     // False after nvs_flash_erase until nvs_flash_init, as on the board.
     bool initialized;
+    // Whether the store held no key when the program started, before any of its code could write.
+    bool emptyAtStart;
 
     // Changes one namespace and writes the store. If the write fails, the namespace is put back as it was.
     template <typename Change> esp_err_t change(const std::string &space, Change apply)
@@ -500,16 +507,11 @@ esp_err_t nvs_flash_erase_partition(const char *part_name)
 }
 } // extern "C"
 
-bool nivaloVirtualStoreEmpty()
+bool nivaloVirtualStoreEmptyAtStart()
 {
     Store &s = store();
     std::lock_guard<std::mutex> guard(s.lock);
-    if (!s.readable) return false;
-    for (Namespaces::const_iterator space = s.spaces.begin(); space != s.spaces.end(); ++space)
-    {
-        if (!space->second.empty()) return false;
-    }
-    return true;
+    return s.emptyAtStart;
 }
 
 // --- Preferences (Arduino-ESP32 2.0.17's, on the NVS above) ----------------------------------------------------------

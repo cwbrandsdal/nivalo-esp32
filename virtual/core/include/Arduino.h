@@ -170,12 +170,14 @@ void digitalWrite(uint8_t pin, uint8_t val);
 int digitalRead(uint8_t pin);
 
 void analogWrite(uint8_t pin, int value);
-void analogWriteResolution(int bits);
+void analogWriteResolution(uint8_t bits);
 void analogWriteFrequency(uint32_t freq);
 uint16_t analogRead(uint8_t pin);
 uint32_t analogReadMilliVolts(uint8_t pin);
 void analogReadResolution(uint8_t bits);
+#if defined(CONFIG_IDF_TARGET_ESP32)
 void analogSetWidth(uint8_t bits);
+#endif
 void analogSetAttenuation(int attenuation);
 void analogSetPinAttenuation(uint8_t pin, int attenuation);
 void analogSetClockDiv(uint8_t clockDiv);
@@ -187,6 +189,12 @@ uint32_t ledcReadFreq(uint8_t channel);
 void ledcAttachPin(uint8_t pin, uint8_t channel);
 void ledcDetachPin(uint8_t pin);
 uint32_t ledcChangeFrequency(uint8_t channel, uint32_t freq, uint8_t resolution_bits);
+typedef enum
+{
+    NOTE_C, NOTE_Cs, NOTE_D, NOTE_Eb, NOTE_E, NOTE_F, NOTE_Fs, NOTE_G, NOTE_Gs, NOTE_A, NOTE_Bb, NOTE_B, NOTE_MAX
+} note_t;
+uint32_t ledcWriteTone(uint8_t channel, uint32_t freq);
+uint32_t ledcWriteNote(uint8_t channel, note_t note, uint8_t octave);
 
 void attachInterrupt(uint8_t pin, voidFuncPtr handler, int mode);
 void attachInterruptArg(uint8_t pin, voidFuncPtrArg handler, void *arg, int mode);

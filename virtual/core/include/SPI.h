@@ -1,7 +1,9 @@
-// SPI isn't available on the virtual board. Only the SDK's bridge transport (NivaloLinkSpiTransport.h, unused
-// on a virtual device) includes this header for its declarations, with NIVALO_VIRTUAL_SDK_INTERNAL_SPI set for
-// that one include. Any other include gets this error at its line, before the include guard, so a sketch that
-// includes it after the SDK has is refused too, while its board build still uses SPI.
+// SPI isn't available on the virtual board. Only the SDK's bridge (unused on a virtual device) includes this header:
+// its own file for the declarations, with NIVALO_VIRTUAL_SDK_INTERNAL_SPI set for that one include, and its header,
+// which sketches see through NivaloDevice.h, with NIVALO_VIRTUAL_SDK_HIDDEN_SPI, which declares nothing. Any other
+// include gets this error at its line, before the include guard, so a sketch that includes it after the SDK has is
+// refused too, while its board build still uses SPI.
+#if !defined(NIVALO_VIRTUAL_SDK_HIDDEN_SPI)
 #if !defined(NIVALO_VIRTUAL_SDK_INTERNAL_SPI)
 #error "SPI isn't available on the virtual device; the board build still uses it"
 #endif
@@ -51,4 +53,5 @@ public:
 
 extern SPIClass SPI;
 
+#endif
 #endif
