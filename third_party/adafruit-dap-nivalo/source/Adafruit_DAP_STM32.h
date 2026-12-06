@@ -73,6 +73,9 @@ private:
            _selected_connection == _connections;
   }
   uint32_t _selected_connection;
+  // Nivalo: the connection this object's last select() ran on, failed or not;
+  // only then does deselect() touch the target.
+  uint32_t _attempted_connection;
 
   bool flash_wait_idle(void);
   bool flash_unlock(void);

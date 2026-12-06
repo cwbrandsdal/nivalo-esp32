@@ -2559,12 +2559,14 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   still locked, and reports a failed control register, word or lock write;
   verification and the checked CRC fail when a read fails; a flash that stays
   busy times out after 40 s of sleeping polls; `deselect()` starts the new
-  image from its reset (also after a failed transfer or write data error),
-  never resumes the core where it stopped, keeps it halted when the reset
-  doesn't show, and ends the selection, as any connect of the shared port
-  does; and after a failed write (a write data error too), both reconnecting
-  (with the reset) and retrying without a reset program and verify the
-  known-good image. Built with AddressSanitizer where the compiler has it; MSVC skips it.
+  image from its reset (also after a failed transfer, a write data error or
+  a failed `select()`), never resumes the core where it stopped whichever
+  status read or reset request fails or is ignored, keeps it halted and
+  reports it when the reset isn't confirmed, leaves a target another
+  programmer selected since alone, and ends the selection, as any connect of
+  the shared port does; and after a failed write (a write data error too),
+  both reconnecting (with the reset) and retrying without a reset program and
+  verify the known-good image. Built with AddressSanitizer where the compiler has it; MSVC skips it.
 
 The execution tests also cover asynchronous completion tokens, correctly
 rounded argument numbers, the order of arming, the final clock reading and the

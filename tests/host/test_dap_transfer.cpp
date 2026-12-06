@@ -84,6 +84,7 @@ struct Target
     bool shortBlockReply = false;              // a block read reports one word fewer, with an OK status
     bool blockStatusFault = false;             // a block read reports every word, with a FAULT status
     bool writeDataFaults = false;              // a faulted write is a write data parity error
+    bool resetIgnored = false;                 // the reset request is acknowledged but nothing resets
     bool badEcho = false;                      // the next reply echoes another command
 };
 
@@ -221,6 +222,7 @@ bool memWrite(uint32_t address, uint32_t data)
     }
     if (address == Aircr && data == 0x05FA0004U)
     {
+        if (target.resetIgnored) return true;
         // A system reset puts the flash controller back to its reset state; the flash keeps its contents.
         target.resets++;
         target.locked = true;
@@ -707,6 +709,10 @@ void anUnknownDeviceIsRefused()
     check(!dap.programFlash(FlashBase, image.data(), (uint32_t)image.size(), true), "unknown: nothing is programmed");
     dap.erase();
     check(target.crWrites == writes && target.flash[0] != 0xFFFFFFFFU, "unknown: the flash controller was never touched");
+    int const resets = target.resets;
+    dap.deselect();
+    check(target.resets == resets + 1 && !target.coreHalted && !target.debugEnabled,
+          "unknown: deselect() after the failed select() still releases the core");
 }
 
 void offsetsAddressTheFlash()
@@ -758,9 +764,11 @@ void deselectReleasesTheCore()
         check(!dap.dap_write_word(FlashBase, 0U), what + ": a transfer faults");
         target.fault = nullptr;
         int const resets = target.resets;
+        reported.clear();
         dap.deselect();
         check(target.resets == resets + 1 && !target.sticky && !target.wdataErr,
               what + ": the sticky error clears and the target is reset");
+        check(reported.empty(), what + ": the error is cleared first, so every step of deselect() succeeds");
         check(!target.coreHalted && !target.debugEnabled, what + ": the core runs its firmware");
         refusesFlashWork(dap, what);
     }
@@ -795,22 +803,107 @@ void anyConnectEndsEverySelection()
     refusesFlashWork(dap, "low-level connect without select");
 }
 
-void aResetThatDoesNotShowKeepsTheCoreHalted()
+bool isDhcsrRead(const Access &a) { return a.ap && a.read && a.reg == 0x0C && a.tar == Dhcsr; }
+bool isResetRequest(const Access &a) { return a.ap && !a.read && a.reg == 0x0C && a.tar == Aircr; }
+
+// Programs an image, so the core would run stale code if it resumed where it stopped.
+void programTarget(Adafruit_DAP_STM32 &dap, const std::string &what)
 {
     reset();
     fillFlash(23U);
-    Adafruit_DAP_STM32 dap;
     const std::vector<uint8_t> image = imageOf(512U, 24U);
     check(connected(dap) && dap.programPrepare(FlashBase, (uint32_t)image.size()) &&
               dap.programFlash(FlashBase, image.data(), (uint32_t)image.size(), true),
-          "unseen reset: programs");
-    target.fault = [](const Access &a) { return a.ap && !a.read && a.reg == 0x0C && a.tar == Aircr; };
+          what + ": programs");
     reported.clear();
+}
+
+void deselectReleasesOnlyAfterAConfirmedReset()
+{
+    struct Scenario
+    {
+        const char *name;
+        bool resetHappens;
+        bool released;
+    };
+    // Each scenario's faults, in the order deselect() meets them.
+    const Scenario scenarios[] = {
+        {"reset request faults", false, false},
+        {"reset request ignored", false, false},
+        {"every status read faults", false, false},
+        {"two status reads and the reset request fault", false, false},
+        {"the first status read faults once", true, true},
+        {"status reads fault after the reset request", true, false},
+    };
+    for (int index = 0; index < 6; index++)
+    {
+        const Scenario &scenario = scenarios[index];
+        std::string const what = std::string("deselect, ") + scenario.name;
+        Adafruit_DAP_STM32 dap;
+        programTarget(dap, what);
+        int dhcsrReads = 0;
+        bool resetRequested = false;
+        switch (index)
+        {
+        case 0:
+            target.fault = isResetRequest;
+            break;
+        case 1:
+            target.resetIgnored = true;
+            break;
+        case 2:
+            target.fault = isDhcsrRead;
+            break;
+        case 3:
+            target.fault = [&dhcsrReads](const Access &a) {
+                return isResetRequest(a) || (isDhcsrRead(a) && dhcsrReads++ < 2);
+            };
+            break;
+        case 4:
+            target.fault = [&dhcsrReads](const Access &a) { return isDhcsrRead(a) && dhcsrReads++ < 1; };
+            break;
+        default:
+            target.fault = [&resetRequested](const Access &a) {
+                if (isResetRequest(a)) resetRequested = true;
+                return isDhcsrRead(a) && resetRequested;
+            };
+            break;
+        }
+        int const resets = target.resets;
+        dap.deselect();
+        check(target.resets == resets + (scenario.resetHappens ? 1 : 0), what + ": resets as expected");
+        check(!target.ranStaleState, what + ": the core never resumes where it stopped");
+        if (scenario.released)
+        {
+            check(!target.coreHalted && !target.debugEnabled, what + ": the new image runs");
+        }
+        else
+        {
+            check(target.coreHalted, what + ": the core stays halted");
+            check(!reported.empty(), what + ": it's reported");
+        }
+        if (index == 1) check(reported.size() == 1U, what + ": the unconfirmed reset is reported");
+        target.fault = nullptr;
+    }
+}
+
+void aStaleProgrammerLeavesTheTargetAlone()
+{
+    reset();
+    fillFlash(25U);
+    Adafruit_DAP_STM32 stale;
+    check(connected(stale), "stale: the first programmer selects");
+    Adafruit_DAP_STM32 current;
+    check(connected(current), "stale: a second programmer connects and selects");
     int const resets = target.resets;
-    dap.deselect();
-    check(target.resets == resets && target.coreHalted && !target.ranStaleState,
-          "unseen reset: the core stays halted instead of resuming where it stopped");
-    check(!reported.empty(), "unseen reset: it's reported");
+    reported.clear();
+    stale.deselect();
+    check(target.resets == resets && target.coreHalted && target.debugEnabled,
+          "stale: its deselect() doesn't reset or release the target");
+    check(!reported.empty(), "stale: the skipped deselect() is reported");
+    check(current.programPrepare(FlashBase, 64U), "stale: the current programmer keeps its selection");
+    current.deselect();
+    check(target.resets == resets + 1 && !target.coreHalted, "stale: the current programmer releases the target");
 }
 
 void recoversAfterAWriteDataError()
@@ -906,7 +999,8 @@ int main()
     deselectReleasesTheCore();
     aReconnectNeedsANewSelect();
     anyConnectEndsEverySelection();
-    aResetThatDoesNotShowKeepsTheCoreHalted();
+    deselectReleasesOnlyAfterAConfirmedReset();
+    aStaleProgrammerLeavesTheTargetAlone();
     recoversAfterAWriteDataError();
     aRefusedWriteLeavesTheControllerLocked();
     crcReportsAFailedRead();

@@ -144,8 +144,10 @@ enum {
 // Nivalo: the largest flash in the sector map below (two 1 MB banks).
 #define STM32_MAX_FLASH_KB 2048UL
 
-// Nivalo: DHCSR.S_RESET_ST (the core was reset since DHCSR was last read), and
-// how long deselect() waits to see it.
+// Nivalo: DHCSR status bits (C_DEBUGEN; S_HALT; S_RESET_ST, the core was
+// reset since DHCSR was last read), and how long deselect() waits for a reset.
+#define DHCSR_C_DEBUGEN (1UL << 0)
+#define DHCSR_S_HALT (1UL << 17)
 #define DHCSR_S_RESET_ST (1UL << 25)
 #define RESET_WAIT_MS 100UL
 
@@ -153,17 +155,20 @@ enum {
 // Implementation
 //--------------------------------------------------------------------+
 
-Adafruit_DAP_STM32::Adafruit_DAP_STM32(void) : _selected_connection(0) {
+Adafruit_DAP_STM32::Adafruit_DAP_STM32(void)
+    : _selected_connection(0), _attempted_connection(0xFFFFFFFFUL) {
   memset(&target_device, 0, sizeof(target_device));
 }
 
 bool Adafruit_DAP_STM32::select(uint32_t *found_id) {
   uint32_t flash_word = 0, mcuid = 0;
 
-  // Nivalo: nothing from an earlier select survives a failed one.
+  // Nivalo: nothing from an earlier select survives a failed one, and this
+  // object now owns the target on this connection for deselect().
   target_device.name = NULL;
   target_device.flash_size = 0;
   *found_id = 0;
+  _attempted_connection = _connections;
 
   if (!dap_target_prepare())
     return false;
@@ -441,39 +446,66 @@ bool Adafruit_DAP_STM32::programFlash(uint32_t addr, const uint8_t *buf, uint32_
 
 void Adafruit_DAP_STM32::deselect(void) {
   uint32_t dhcsr = 0;
+  bool cleared = false;
   bool reset_seen = false;
+  bool confirmed = false;
 
-  // Nivalo: each step is tried even after an earlier one failed, and a sticky
-  // error from a failed transfer is cleared first. The core stays halted until
-  // the reset, which starts the image now in flash from its reset vector.
-  // Halting debug is switched off only once that reset shows in
-  // DHCSR.S_RESET_ST (read once before, to clear it), so the core never
-  // resumes from where it stopped; if it doesn't show, the core stays halted
-  // and error_message says so. The selection ends here.
+  // Nivalo: the selection ends here. Only the programmer whose select() ran on
+  // the current connection of the shared SWD port touches the target (a
+  // failed select() too, so it can still release the core it halted).
+  target_device.name = NULL;
+  target_device.flash_size = 0;
+  if (_attempted_connection != _connections) {
+    dap_error("deselect() skipped: the SWD port was connected again since "
+              "this select()");
+    return;
+  }
+
+  // Each step is tried even after an earlier one failed, and a sticky error
+  // from a failed transfer is cleared first.
   dap_write_reg(SWD_DP_W_ABORT, 0x0000001e);
   flash_lock();
 
-  dap_write_word(DEMCR, 0x00000000);
-  dap_read_word(DHCSR, &dhcsr);
-  dap_write_word(AIRCR, 0x05fa0004);
+  // The target is reset with its reset vector caught, so the core stops at
+  // the vector of the image now in flash, and it's released only once that
+  // reset (DHCSR.S_RESET_ST) and halt are seen. One successful DHCSR read
+  // first clears S_RESET_ST, so an earlier reset can't count; without it no
+  // reset is asked for. Unconfirmed, the core isn't released: it stays halted
+  // where it stopped or at the new reset vector, never resuming where it
+  // stopped on the new flash contents.
+  dap_write_word(DEMCR, 0x00000001);
+  for (int attempt = 0; attempt < 2 && !cleared; attempt++) {
+    cleared = dap_read_word(DHCSR, &dhcsr);
+    if (!cleared)
+      dap_write_reg(SWD_DP_W_ABORT, 0x0000001e);
+  }
 
-  uint32_t const start = millis();
-  do {
-    delay(1);
-    dap_write_reg(SWD_DP_W_ABORT, 0x0000001e);
-    if (dap_read_word(DHCSR, &dhcsr) && (dhcsr & DHCSR_S_RESET_ST)) {
-      reset_seen = true;
-      break;
-    }
-  } while (millis() - start < RESET_WAIT_MS);
+  if (cleared) {
+    dap_write_word(AIRCR, 0x05fa0004);
 
-  if (reset_seen)
+    uint32_t const start = millis();
+    do {
+      delay(1);
+      dap_write_reg(SWD_DP_W_ABORT, 0x0000001e);
+      if (!dap_read_word(DHCSR, &dhcsr))
+        continue;
+      if (dhcsr & DHCSR_S_RESET_ST)
+        reset_seen = true;
+      // Halted at the reset vector, or with halting debug off running from it.
+      if (reset_seen &&
+          ((dhcsr & DHCSR_S_HALT) || !(dhcsr & DHCSR_C_DEBUGEN))) {
+        confirmed = true;
+        break;
+      }
+    } while (millis() - start < RESET_WAIT_MS);
+  }
+
+  if (confirmed) {
+    dap_write_word(DEMCR, 0x00000000);
     dap_write_word(DHCSR, 0xa05f0000);
-  else
-    dap_error("STM32 reset not seen; the core stays halted");
-
-  target_device.name = NULL;
-  target_device.flash_size = 0;
+  } else {
+    dap_error("STM32 reset not confirmed; the core isn't released");
+  }
 }
 
 bool Adafruit_DAP_STM32::protectBoot(void) {
