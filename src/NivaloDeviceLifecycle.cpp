@@ -445,6 +445,9 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     _firmware.layoutId = _firmware.chipTarget != NULL && _layout != NULL ? _layout->id : NULL;
     _firmware.firmwareProductId = running.productId[0] != '\0' ? running.productId : NULL;
     _firmware.securityVersion = _firmware.firmwareProductId != NULL ? running.securityVersion : 0U;
+    // nivalo-protocol#7: this SDK takes the envelope's session on its downlinks, so the platform stamps them
+    // (NivaloFunctionContext, nivaloPublishedForSession()).
+    _firmware.acceptsSessionStamp = true;
     _ota.apiOrigin = config.apiOrigin == NULL ? NULL : _apiOrigin.c_str();
     // A staging or production build downloads updates only from its own environment's API.
     _ota.environmentOrigin = nivaloBuildIsReleaseProfile() ? nivaloBuildApiOrigin() : NULL;

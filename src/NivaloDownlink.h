@@ -32,6 +32,12 @@ struct NivaloOperation
     // This delivery's envelope sentAt: when the platform published it (server UTC, ms). It changes
     // with every republication; 0 when it could not be read.
     int64_t sentAtMs = 0;
+    // This delivery's envelope session (nivalo-protocol#7): the session epoch the platform published
+    // it for, after it had processed that session's birth. Changes with every republication; read
+    // only for the application's session check (NivaloInvocation), it decides nothing here.
+    bool sessionStamped = false;
+    uint32_t stampBoot = 0U;
+    uint32_t stampConnection = 0U;
     // Generic command. arguments holds the exact bytes of payload.arguments as received (a JSON
     // object, NUL-terminated); they are parsed once, by the handler's preparation, never
     // re-serialized.
@@ -63,6 +69,8 @@ NivaloDownlinkOutcome nivaloParseDownlink(const NivaloTopics &topics, const char
 // Schema checks, exposed for the conformance tests.
 bool nivaloValidEnvelope(JsonVariantConst envelope);
 bool nivaloValidFirmware(JsonVariantConst firmware);
+// The envelope's session (nivalo-protocol#7): exactly boot and connection, each 1-4294967295.
+bool nivaloValidSessionStamp(JsonVariantConst session);
 bool nivaloValidCommandPayload(JsonVariantConst payload);
 bool nivaloValidOtaPayload(JsonVariantConst payload);
 bool nivaloValidOtaManifest(JsonVariantConst manifest);

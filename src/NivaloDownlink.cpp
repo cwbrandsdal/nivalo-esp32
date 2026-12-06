@@ -214,14 +214,21 @@ bool nivaloValidCommandArguments(JsonVariantConst arguments)
 
 bool nivaloValidFirmware(JsonVariantConst value)
 {
-    static const char *const Members[] = {"version",  "hardware", "targets",           "otaSlotBytes",
-                                          "chipTarget", "layoutId", "firmwareProductId", "securityVersion"};
+    static const char *const Members[] = {"version",    "hardware", "targets",           "otaSlotBytes",
+                                          "chipTarget", "layoutId", "firmwareProductId", "securityVersion",
+                                          "acceptsSessionStamp"};
     if (!value.is<JsonObjectConst>())
     {
         return false;
     }
     JsonObjectConst firmware = value.as<JsonObjectConst>();
-    if (!onlyMembers(firmware, Members, 8U) || !has(firmware, "version") || !has(firmware, "hardware") ||
+    // nivalo-protocol#7: acceptsSessionStamp is true or omitted.
+    if (has(firmware, "acceptsSessionStamp") &&
+        !(firmware["acceptsSessionStamp"].is<bool>() && firmware["acceptsSessionStamp"].as<bool>()))
+    {
+        return false;
+    }
+    if (!onlyMembers(firmware, Members, 9U) || !has(firmware, "version") || !has(firmware, "hardware") ||
         !has(firmware, "targets") || !nivaloValidTextValue(firmware["version"], 64U) ||
         !nivaloValidTextValue(firmware["hardware"], 64U) || !firmware["targets"].is<JsonArrayConst>())
     {
@@ -269,20 +276,34 @@ bool nivaloValidFirmware(JsonVariantConst value)
     return true;
 }
 
+bool nivaloValidSessionStamp(JsonVariantConst value)
+{
+    static const char *const Members[] = {"boot", "connection"};
+    if (!value.is<JsonObjectConst>())
+    {
+        return false;
+    }
+    JsonObjectConst session = value.as<JsonObjectConst>();
+    return onlyMembers(session, Members, 2U) && nivaloValidPositiveUint32(session["boot"]) &&
+           nivaloValidPositiveUint32(session["connection"]);
+}
+
 bool nivaloValidEnvelope(JsonVariantConst value)
 {
-    static const char *const Members[] = {"schema", "messageId", "deviceId", "sentAt", "correlationId", "firmware", "payload"};
+    static const char *const Members[] = {"schema",   "messageId", "deviceId", "sentAt", "correlationId",
+                                          "firmware", "session",   "payload"};
     if (!value.is<JsonObjectConst>())
     {
         return false;
     }
     JsonObjectConst envelope = value.as<JsonObjectConst>();
     const char *schema = text(envelope["schema"]);
-    return onlyMembers(envelope, Members, 7U) && schema != NULL && strcmp(schema, NivaloV11::SchemaMarker) == 0 &&
+    return onlyMembers(envelope, Members, 8U) && schema != NULL && strcmp(schema, NivaloV11::SchemaMarker) == 0 &&
            nivaloValidUuidValue(envelope["messageId"]) && nivaloValidUuidValue(envelope["deviceId"]) &&
            nivaloValidUtcValue(envelope["sentAt"]) &&
            (!has(envelope, "correlationId") || nivaloValidUuidValue(envelope["correlationId"])) &&
            (!has(envelope, "firmware") || nivaloValidFirmware(envelope["firmware"])) &&
+           (!has(envelope, "session") || nivaloValidSessionStamp(envelope["session"])) &&
            envelope["payload"].is<JsonObjectConst>();
 }
 
@@ -415,6 +436,14 @@ NivaloDownlinkOutcome nivaloParseDownlink(const NivaloTopics &topics, const char
     if (!nivaloParseUtc(text(envelope["sentAt"]), &operation->sentAtMs))
     {
         operation->sentAtMs = 0;
+    }
+    // The session this delivery was published for (nivalo-protocol#7), already checked with the
+    // envelope; likewise only for the application.
+    if (has(envelope.as<JsonObjectConst>(), "session"))
+    {
+        operation->sessionStamped = true;
+        operation->stampBoot = envelope["session"]["boot"].as<uint32_t>();
+        operation->stampConnection = envelope["session"]["connection"].as<uint32_t>();
     }
 
     // firmware-placement (section 4.3): envelope firmware belongs on availability birth only.
