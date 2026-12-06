@@ -2545,16 +2545,21 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   across the counter wrap, `discard()` drops only what was posted before it,
   and between two threads 200,000 records arrive whole and in order.
 - `nivalo_dap_transfer_tests`: the maintained DAP fork's STM32 driver against
-  a fake debugger and a model of an STM32F4's debug port, memory access port
-  and flash controller that can fail any word transfer. Block reads return
-  exactly the target's bytes, a final partial word included, without writing
-  past the buffer; a faulted, short or mismatched reply, a failed register
-  access or an unaligned block fails the call while the error handler returns;
-  programming writes an odd-length image whole and reports a failed control
-  register, word or lock write; verification fails when a read fails; a flash
-  that stays busy times out after 40 s; and after a failed write, reconnecting
-  programs and verifies the known-good image. Built with AddressSanitizer
-  where the compiler has it.
+  a fake debugger and a model of an STM32F4's debug port, memory access port,
+  SRAM, system reset and flash controller that can fail any word transfer.
+  Block reads return exactly the target's bytes, a final partial word
+  included, without writing past the buffer or using an unaligned word
+  access; a faulted, short or mismatched reply, a failed register access or
+  an unaligned block fails the call while the error handler returns; a block
+  write of a partial word is refused and writes nothing; a blank or zero flash
+  size fails `select()`, and nothing is erased or programmed without one;
+  programming writes an odd-length image whole, refuses an unaligned or
+  out-of-flash write with the controller still locked, and reports a failed
+  control register, word or lock write; verification and the checked CRC fail
+  when a read fails; a flash that stays busy times out after 40 s of sleeping
+  polls; and after a failed write, both reconnecting (with the reset) and
+  retrying without a reset program and verify the known-good image. Built with
+  AddressSanitizer where the compiler has it; MSVC skips it.
 
 The execution tests also cover asynchronous completion tokens, correctly
 rounded argument numbers, the order of arming, the final clock reading and the

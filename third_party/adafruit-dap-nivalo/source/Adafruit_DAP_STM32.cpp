@@ -141,6 +141,9 @@ enum {
 // to 16 s and a 128 KB sector up to 2 s with 32-bit parallelism.
 #define FLASH_BUSY_TIMEOUT_MS 40000UL
 
+// Nivalo: the largest flash in the sector map below (two 1 MB banks).
+#define STM32_MAX_FLASH_KB 2048UL
+
 //--------------------------------------------------------------------+
 // Implementation
 //--------------------------------------------------------------------+
@@ -166,9 +169,16 @@ bool Adafruit_DAP_STM32::select(uint32_t *found_id) {
       !dap_write_word(AIRCR, 0x05fa0004))
     return false;
 
-  if (!dap_read_word(STM32_FLASHSIZE, &flash_word) ||
+  // Nivalo: the flash size (KB) is the upper half-word of the aligned word
+  // that holds it; a blank or zero value is refused, since erase ranges are
+  // checked against it.
+  if (!dap_read_word(STM32_FLASHSIZE & ~3UL, &flash_word) ||
       !dap_read_word(DAP_DBGMCU_IDCODE, &mcuid))
     return false;
+
+  if ((flash_word >> 16) == 0 || (flash_word >> 16) > STM32_MAX_FLASH_KB)
+    return dap_error("STM32 reports an invalid flash size (%lu KB)",
+                     (unsigned long)(flash_word >> 16));
 
   target_device.flash_size = (flash_word >> 16) * 1024;
 
@@ -196,8 +206,14 @@ bool Adafruit_DAP_STM32::flash_unlock(void) {
   if (!(cr & FLASH_CR_LOCK))
     return true;
 
-  return dap_write_word(FLASH_KEYR, 0x45670123) && // key 1
-         dap_write_word(FLASH_KEYR, 0xCDEF89AB);   // key 2
+  if (!dap_write_word(FLASH_KEYR, 0x45670123) || // key 1
+      !dap_write_word(FLASH_KEYR, 0xCDEF89AB) || // key 2
+      !dap_read_word(FLASH_CR, &cr))
+    return false;
+  if (cr & FLASH_CR_LOCK)
+    return dap_error("STM32 flash controller stayed locked");
+
+  return true;
 }
 
 bool Adafruit_DAP_STM32::flash_lock(void) {
@@ -205,6 +221,8 @@ bool Adafruit_DAP_STM32::flash_lock(void) {
 }
 
 // Nivalo: false when the status can't be read or the controller stays busy.
+// Between polls it sleeps a tick, so a high-priority caller doesn't starve the
+// idle task (and its watchdog) through an erase.
 bool Adafruit_DAP_STM32::flash_wait_idle(void) {
   uint32_t const start = millis();
 
@@ -219,7 +237,7 @@ bool Adafruit_DAP_STM32::flash_wait_idle(void) {
       return dap_error("STM32 flash still busy after %lu ms",
                        (unsigned long)FLASH_BUSY_TIMEOUT_MS);
 
-    yield();
+    delay(1);
   }
 }
 
@@ -273,11 +291,11 @@ bool Adafruit_DAP_STM32::erase_sectors(uint32_t addr, uint32_t size) {
   uint64_t const end = (uint64_t)addr + size;
 
   // Nivalo: an empty range erases nothing (upstream looped over every sector
-  // number), and a range past the target's flash is refused.
+  // number), and a range past the flash select() found is refused.
   if (size == 0)
     return true;
-  if (target_device.flash_size != 0 && end > target_device.flash_size)
-    return dap_error("erase range 0x%08lx+%lu exceeds the %lu byte flash",
+  if (target_device.flash_size == 0 || end > target_device.flash_size)
+    return dap_error("erase range 0x%08lx+%lu is outside the %lu byte flash",
                      (unsigned long)addr, (unsigned long)size,
                      (unsigned long)target_device.flash_size);
 
@@ -324,16 +342,34 @@ void Adafruit_DAP_STM32::programBlock(uint32_t addr, const uint8_t *buf,
 // Nivalo: false at the first failure; error_message says what failed.
 bool Adafruit_DAP_STM32::flash_write(uint32_t addr, const uint8_t *buf,
                                      uint32_t size) {
+  uint32_t const whole = size & ~3UL;
+  uint8_t tail[4];
+
   if (!size) {
     return true;
   }
+
+  // Nivalo: the arguments are checked before the controller is unlocked, so a
+  // refused call leaves it as it was.
+  if ((addr & 3) || addr < FLASH_START_ADDR ||
+      (uint64_t)(addr - FLASH_START_ADDR) + size > target_device.flash_size)
+    return dap_error("flash write of %lu bytes at 0x%08lx is unaligned or "
+                     "outside the %lu byte flash",
+                     (unsigned long)size, (unsigned long)addr,
+                     (unsigned long)target_device.flash_size);
+
+  // Nivalo: a final partial word is written whole, padded with 0xff (the value
+  // of erased flash), instead of being dropped.
+  memset(tail, 0xff, sizeof(tail));
+  memcpy(tail, buf + whole, size - whole);
 
   return flash_unlock() && flash_wait_idle() &&
          // Enable programming bit: PG
          dap_write_word(FLASH_CR, FLASH_CR_PG | FLASH_CR_PSIZE_WORD) &&
          // Program the whole buffer
-         dap_write_block(addr, buf, (int)size) && flash_wait_idle() &&
-         flash_lock();
+         (whole == 0 || dap_write_block(addr, buf, (int)whole)) &&
+         (whole == size || dap_write_block(addr + whole, tail, 4)) &&
+         flash_wait_idle() && flash_lock();
 }
 
 bool Adafruit_DAP_STM32::verifyFlash(uint32_t addr, const uint8_t *data,

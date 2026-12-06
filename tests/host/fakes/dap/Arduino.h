@@ -1,5 +1,6 @@
 // Host stand-in for <Arduino.h> as the Adafruit DAP fork's driver uses it (test_dap_transfer.cpp): a
-// clock that only yield() and delay() move, so a flash wait that never ends shows as a timeout.
+// clock that only delay() moves. yield() doesn't sleep (on the ESP32 it leaves the idle task starved), so a
+// wait that only yields never times out here and the test hangs.
 #ifndef NIVALO_HOST_FAKE_DAP_ARDUINO_H
 #define NIVALO_HOST_FAKE_DAP_ARDUINO_H
 
@@ -18,7 +19,7 @@ inline uint32_t &nivaloFakeMillis()
 
 inline uint32_t millis() { return nivaloFakeMillis(); }
 inline void delay(uint32_t ms) { nivaloFakeMillis() += ms; }
-inline void yield() { nivaloFakeMillis() += 1U; }
+inline void yield() {}
 inline void noInterrupts() {}
 inline void interrupts() {}
 

@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <functional>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "Adafruit_DAP.h"
@@ -30,6 +31,9 @@ const uint32_t FlashSr = 0x40023C0CU;
 const uint32_t FlashCr = 0x40023C10U;
 const uint32_t DbgmcuIdcode = 0xE0042000U;
 const uint32_t FlashSizeWord = 0x1FFF7A20U; // the flash size is its upper half-word
+const uint32_t Aircr = 0xE000ED0CU;
+const uint32_t SramBase = 0x20000000U;
+const uint32_t SramBytes = 1024U;
 const uint32_t CrPg = 1U << 0, CrSer = 1U << 1, CrMer = 1U << 2, CrStrt = 1U << 16, CrLock = 1U << 31;
 const uint32_t SrBsy = 1U << 16;
 const int AckNone = 7; // no target drove the ACK bits
@@ -46,6 +50,9 @@ struct Access
 struct Target
 {
     std::vector<uint32_t> flash = std::vector<uint32_t>(FlashBytes / 4U, 0xFFFFFFFFU);
+    std::vector<uint32_t> sram = std::vector<uint32_t>(SramBytes / 4U, 0U);
+    uint32_t flashSizeKb = FlashBytes / 1024U; // the flash size register
+    int resets = 0;                            // system resets (AIRCR.SYSRESETREQ)
     uint32_t tar = 0U;
     bool sticky = false;   // a FAULT holds the AP until the ABORT write clears it
     bool locked = true;    // FLASH_CR.LOCK
@@ -57,6 +64,7 @@ struct Target
     bool linkDown = false;
     int crWrites = 0;
     bool oversizeReply = false;
+    bool unalignedAccess = false; // a word access at an address that isn't word aligned
     // Faults
     std::function<bool(const Access &)> fault; // true answers that word transfer with FAULT
     bool shortBlockReply = false;              // a block read reports one word fewer, with an OK status
@@ -107,9 +115,9 @@ void eraseSector(uint32_t sector)
 
 uint32_t memRead(uint32_t address)
 {
-    address &= ~3U; // a word access ignores the low address bits
     if (address >= FlashBase && address < FlashBase + FlashBytes) return target.flash[(address - FlashBase) / 4U];
-    if (address == FlashSizeWord) return ((FlashBytes / 1024U) << 16) | 0xFFFFU;
+    if (address >= SramBase && address < SramBase + SramBytes) return target.sram[(address - SramBase) / 4U];
+    if (address == FlashSizeWord) return (target.flashSizeKb << 16) | 0xFFFFU;
     if (address == DbgmcuIdcode) return 0x10006421U;
     if (address == FlashSr)
     {
@@ -168,7 +176,23 @@ bool memWrite(uint32_t address, uint32_t data)
         target.busyPolls = 1;
         return true;
     }
-    return true; // the core's debug registers
+    if (address >= SramBase && address < SramBase + SramBytes)
+    {
+        target.sram[(address - SramBase) / 4U] = data;
+        return true;
+    }
+    if (address == Aircr && data == 0x05FA0004U)
+    {
+        // A system reset puts the flash controller back to its reset state; the flash keeps its contents.
+        target.resets++;
+        target.locked = true;
+        target.lockedUp = false;
+        target.keyStep = 0;
+        target.programming = false;
+        target.busyPolls = 0;
+        return true;
+    }
+    return true; // the core's other debug registers
 }
 
 int access(uint8_t request, uint32_t &data)
@@ -203,8 +227,11 @@ int access(uint8_t request, uint32_t &data)
     {
         uint32_t const at = target.tar;
         target.tar = (at & ~0x3FFU) | ((at + 4U) & 0x3FFU); // auto-increment wraps inside 1 KB
-        if (attempt.read) data = memRead(at);
-        else if (!memWrite(at, data))
+        // The Cortex-M AHB-AP ignores the low address bits of a word access, so an unaligned address reads
+        // or writes the aligned word around it. The driver never asks for one.
+        if (at & 3U) target.unalignedAccess = true;
+        if (attempt.read) data = memRead(at & ~3U);
+        else if (!memWrite(at & ~3U, data))
         {
             target.sticky = true;
             return DAP_TRANSFER_FAULT;
@@ -352,6 +379,7 @@ void readsExactlyTheBytesAsked()
             check(untouched, what + ": nothing written past the buffer");
         }
     check(!target.oversizeReply, "read: every reply fits a report");
+    check(!target.unalignedAccess, "read: every word access is aligned");
     check(reported.empty(), "read: no error reported");
 }
 
@@ -432,6 +460,7 @@ void connectAndSelectNeedATarget()
     check(dap.select(&id), "select succeeds");
     check(id == 0x421U && dap.target_device.name != NULL && dap.target_device.flash_size == FlashBytes,
           "select reports the device and its flash size");
+    check(!target.unalignedAccess, "select reads the flash size with an aligned word access");
 
     target.fault = [](const Access &a) { return a.ap && a.read && a.reg == 0x0C && a.tar == DbgmcuIdcode; };
     check(!dap.select(&id), "select fails when the device id can't be read");
@@ -466,6 +495,7 @@ void programsAnOddLengthImage()
     check(dap.programFlash(FlashBase, image.data(), (uint32_t)image.size(), true), "program: writes and verifies");
     check(flashHolds(image), "program: the flash holds the image, its final partial word padded with 0xff");
     check(target.locked && !target.lockedUp, "program: the flash is locked again");
+    check(!target.unalignedAccess, "program: every word access is aligned");
     check(reported.empty(), "program: no error reported");
 }
 
@@ -530,15 +560,119 @@ void recoversAfterAFailedProgramming()
           "recovery: the candidate fails mid-write");
     check(!target.locked, "recovery: the failure left the flash controller unlocked");
 
-    // What the handler does next: connect again and write the known-good image.
+    // What the handler does next: connect again (select() resets the target, which locks the flash
+    // controller) and write the known-good image.
     const std::vector<uint8_t> knownGood = imageOf(1501U, 8U);
     uint32_t id = 0U;
+    int const resets = target.resets;
     check(dap.targetConnect() && dap.select(&id), "recovery: reconnects");
-    check(dap.programPrepare(FlashBase, (uint32_t)knownGood.size()), "recovery: erases again without locking up");
+    check(target.resets == resets + 1 && target.locked, "recovery: the reset locked the flash controller");
+    check(dap.programPrepare(FlashBase, (uint32_t)knownGood.size()), "recovery: erases again");
     check(dap.programFlash(FlashBase, knownGood.data(), (uint32_t)knownGood.size(), true),
           "recovery: the known-good image writes and verifies");
     check(flashHolds(knownGood) && !target.lockedUp, "recovery: the flash holds the known-good image");
 }
+
+void retriesWithoutAReset()
+{
+    reset();
+    fillFlash(5U);
+    Adafruit_DAP_STM32 dap;
+    const std::vector<uint8_t> candidate = imageOf(2048U, 6U);
+    check(connected(dap) && dap.programPrepare(FlashBase, (uint32_t)candidate.size()), "retry: prepares");
+    bool once = true;
+    target.fault = [&once](const Access &a) {
+        bool const hit = once && a.ap && !a.read && a.reg == 0x0C && a.tar == FlashBase + 1024U;
+        if (hit) once = false;
+        return hit;
+    };
+    check(!dap.programFlash(FlashBase, candidate.data(), (uint32_t)candidate.size(), true), "retry: the write fails");
+
+    // Clearing the sticky error without a reset leaves the flash controller unlocked: no keys may go to it.
+    int const resets = target.resets;
+    check(dap.dap_target_prepare(), "retry: the sticky error clears");
+    check(!target.locked, "retry: the flash controller is still unlocked");
+    const std::vector<uint8_t> knownGood = imageOf(1501U, 8U);
+    check(dap.programPrepare(FlashBase, (uint32_t)knownGood.size()), "retry: erases again without locking up");
+    check(dap.programFlash(FlashBase, knownGood.data(), (uint32_t)knownGood.size(), true),
+          "retry: the known-good image writes and verifies");
+    check(flashHolds(knownGood) && !target.lockedUp && target.resets == resets,
+          "retry: the flash holds the known-good image, with no reset");
+}
+
+void partialWordsAreNotWrittenToMemory()
+{
+    reset();
+    target.sram[0] = 0x04030201U;
+    target.sram[1] = 0x44332211U;
+    Adafruit_DAP_STM32 dap;
+    check(connected(dap), "memory: connects");
+    const uint8_t five[] = {0xA1U, 0xA2U, 0xA3U, 0xA4U, 0xA5U};
+    check(!dap.dap_write_block(SramBase, five, 5), "a block write of a partial word is refused");
+    check(target.sram[0] == 0x04030201U && target.sram[1] == 0x44332211U, "a refused block write writes nothing");
+    check(dap.dap_write_block(SramBase, five, 4) && target.sram[0] == 0xA4A3A2A1U && target.sram[1] == 0x44332211U,
+          "a whole-word block write writes exactly its words");
+}
+
+void aBlankFlashSizeIsRefused()
+{
+    const uint32_t blanks[] = {0U, 0xFFFFU};
+    for (uint32_t blank : blanks)
+    {
+        reset();
+        fillFlash(11U);
+        target.flashSizeKb = blank;
+        std::string const what = "flash size " + std::to_string(blank) + ": ";
+        Adafruit_DAP_STM32 dap;
+        uint32_t id = 0U;
+        check(dap.begin(1, 2, 3, onDapError) && dap.targetConnect(), what + "connects");
+        check(!dap.select(&id) && dap.target_device.flash_size == 0U, what + "select fails");
+        int const writes = target.crWrites;
+        check(!dap.programPrepare(FlashBase, FlashBytes + 4U), what + "no erase without a flash size");
+        const std::vector<uint8_t> image = imageOf(64U, 3U);
+        check(!dap.programFlash(FlashBase, image.data(), (uint32_t)image.size(), false),
+              what + "no programming without a flash size");
+        check(target.crWrites == writes && target.locked && target.flash[0] != 0xFFFFFFFFU,
+              what + "the flash controller was never touched");
+    }
+}
+
+void aRefusedWriteLeavesTheControllerLocked()
+{
+    reset();
+    Adafruit_DAP_STM32 dap;
+    check(connected(dap), "refused: connects");
+    const std::vector<uint8_t> image = imageOf(8U, 2U);
+    check(!dap.programFlash(FlashBase + 2U, image.data(), 4U, false), "an unaligned flash write is refused");
+    check(!dap.programFlash(FlashBase + FlashBytes - 4U, image.data(), 8U, false),
+          "a flash write past the end is refused");
+    check(!dap.programFlash(SramBase, image.data(), 4U, false), "a flash write outside the flash is refused");
+    check(target.locked && !target.programming && target.crWrites == 0,
+          "a refused write leaves the flash controller locked and untouched");
+}
+
+void crcReportsAFailedRead()
+{
+    reset();
+    fillFlash(13U);
+    Adafruit_DAP_STM32 dap;
+    check(connected(dap), "crc: connects");
+    Adafruit_DAP_CRC32 expected;
+    for (uint32_t offset = 0U; offset < 1000U; offset++)
+    {
+        uint8_t const byte = flashByte(offset);
+        expected.add(&byte, 1U);
+    }
+    uint32_t crc = 0U;
+    check(dap.computeFlashCRC32(FlashBase, 1000U, &crc) && crc == expected.get(), "crc: the checked sum matches");
+    target.fault = [](const Access &a) { return a.ap && a.read && a.reg == 0x0C && a.tar >= FlashBase + 512U; };
+    check(!dap.computeFlashCRC32(FlashBase, 1000U, &crc), "crc: a failed read fails the checked sum");
+    check(dap.computeFlashCRC32(FlashBase, 1000U) == 0U, "crc: the unchecked sum is 0 after a failed read");
+}
+
+static_assert(!std::is_copy_constructible<Adafruit_DAP_STM32>::value &&
+                  !std::is_copy_assignable<Adafruit_DAP_STM32>::value,
+              "a programmer's error_message can point into it, so it can't be copied");
 
 void eraseRangesAreChecked()
 {
@@ -563,6 +697,11 @@ int main()
     programmingErrorsAreReturned();
     aFlashThatStaysBusyTimesOut();
     recoversAfterAFailedProgramming();
+    retriesWithoutAReset();
+    partialWordsAreNotWrittenToMemory();
+    aBlankFlashSizeIsRefused();
+    aRefusedWriteLeavesTheControllerLocked();
+    crcReportsAFailedRead();
     eraseRangesAreChecked();
     if (failures == 0) std::printf("dap transfer tests passed\n");
     return failures == 0 ? 0 : 1;

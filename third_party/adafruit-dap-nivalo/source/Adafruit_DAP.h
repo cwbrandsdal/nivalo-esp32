@@ -159,8 +159,10 @@ enum {
   DAP_TYPEID_STM32
 };
 
-// Nivalo: the handler is told about each failed transfer and must return; the
-// method that failed reports it through its return value and error_message.
+// Nivalo: with Adafruit_DAP_STM32 the handler is only told about each failure
+// and may return; the method that failed reports it through its return value
+// and error_message. The SAM and nRF targets still carry on after calling it,
+// so give them a handler that doesn't return.
 typedef void (*ErrorHandler)(const char *error);
 
 typedef struct {
@@ -178,6 +180,10 @@ public:
     _error_text[0] = '\0';
   };
   virtual ~Adafruit_DAP(void){};
+  // Nivalo: error_message can point into this object, and a programmer drives
+  // one set of pins, so it isn't copied.
+  Adafruit_DAP(const Adafruit_DAP &) = delete;
+  Adafruit_DAP &operator=(const Adafruit_DAP &) = delete;
   bool begin(int swclk, int swdio, int nreset, ErrorHandler perror);
 
   // High level methods
@@ -203,7 +209,7 @@ public:
   uint32_t dap_read_word(uint32_t addr);
   bool dap_write_word(uint32_t addr, uint32_t data);
   // Block transfers need a word-aligned address. A read returns exactly size
-  // bytes; a write pads a final partial word with 0xff (erased flash).
+  // bytes (a final partial word is read whole); a write takes whole words only.
   bool dap_read_block(uint32_t addr, uint8_t *data, int size);
   bool dap_write_block(uint32_t addr, const uint8_t *data, int size);
   bool dap_reset_link(void);
@@ -232,8 +238,10 @@ public:
   // program to flash with (without erase), same as programBlock with verify option
   virtual bool programFlash(uint32_t addr, const uint8_t *buf, uint32_t count, bool do_verify) = 0;
 
-  // compute flash crc32 (Nivalo: 0 when a read fails)
+  // compute flash crc32 (Nivalo: 0 when a read fails, which a real sum can
+  // also be; the three-argument form returns false instead)
   virtual uint32_t computeFlashCRC32(uint32_t addr, uint32_t size);
+  bool computeFlashCRC32(uint32_t addr, uint32_t size, uint32_t *crc);
 
   // unlock bootloader
   virtual bool protectBoot(void) = 0;

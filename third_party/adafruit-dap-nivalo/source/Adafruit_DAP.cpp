@@ -454,8 +454,12 @@ bool Adafruit_DAP::dap_write_block(uint32_t addr, const uint8_t *data,
   int const max_size = (512 - 5) & ~3; // max size is 504
   int offs = 0;
 
-  if (size < 0 || (size > 0 && (addr & 3)))
-    return dap_error("block write of %d bytes at 0x%08lx isn't word aligned",
+  // Nivalo: whole words only, refused before anything is written (upstream
+  // dropped a final partial word; padding it would overwrite the bytes after
+  // it). Adafruit_DAP_STM32::programFlash pads a flash image's last word.
+  if (size < 0 || (size & 3) || (size > 0 && (addr & 3)))
+    return dap_error("block write of %d bytes at 0x%08lx isn't whole aligned "
+                     "words",
                      size, (unsigned long)addr);
 
   while (size) {
@@ -465,9 +469,7 @@ bool Adafruit_DAP::dap_write_block(uint32_t addr, const uint8_t *data,
     align = 0x400 - (addr - (addr & ~0x3ff));
     sz = (size > max_size) ? max_size : size;
     sz = (sz > align) ? align : sz;
-    // Nivalo: a final partial word is written whole, padded with 0xff (the
-    // value of erased flash), instead of being dropped.
-    words = (sz + 3) / 4;
+    words = sz / 4;
 
     if (!dap_write_reg(SWD_AP_TAR, addr))
       return false;
@@ -478,8 +480,7 @@ bool Adafruit_DAP::dap_write_block(uint32_t addr, const uint8_t *data,
     buf[3] = (words >> 8) & 0xff;
     buf[4] = SWD_AP_DRW | DAP_TRANSFER_APnDP;
     memcpy(&buf[5], &data[offs], sz);
-    memset(&buf[5 + sz], 0xff, words * 4 - sz);
-    if (!dbg_dap_cmd(buf, 5 + words * 4, 0))
+    if (!dbg_dap_cmd(buf, 5 + sz, 0))
       return dap_error("no valid reply writing the block at 0x%08lx",
                        (unsigned long)addr);
 
@@ -554,6 +555,12 @@ bool Adafruit_DAP::dap_target_prepare(void) {
 void Adafruit_DAP::dap_set_clock(uint32_t clock) { dap_setup_clock(clock); }
 
 uint32_t Adafruit_DAP::computeFlashCRC32(uint32_t addr, uint32_t size) {
+  uint32_t crc = 0;
+  return computeFlashCRC32(addr, size, &crc) ? crc : 0;
+}
+
+bool Adafruit_DAP::computeFlashCRC32(uint32_t addr, uint32_t size,
+                                     uint32_t *crc) {
   Adafruit_DAP_CRC32 crc32;
   uint8_t buf[512];
 
@@ -561,12 +568,13 @@ uint32_t Adafruit_DAP::computeFlashCRC32(uint32_t addr, uint32_t size) {
     uint32_t count = min(size, (uint32_t) sizeof(buf));
 
     if (!dap_read_block(addr, buf, (int) count))
-      return 0;
+      return false;
     crc32.add(buf, count);
 
     addr += count;
     size -= count;
   }
 
-  return crc32.get();
+  *crc = crc32.get();
+  return true;
 }

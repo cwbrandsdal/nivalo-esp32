@@ -58,7 +58,9 @@ public:
   bool verifyFlash(uint32_t addr, const uint8_t *data, uint32_t size);
 
   // Nivalo: erases the sectors that [addr, addr + size) covers, like
-  // program_start(), and returns false on a failure. erase(), program_start()
+  // program_start(), and returns false on a failure. Erasing and programming
+  // need a successful select(), whose flash size bounds them; programFlash()
+  // pads an image's final partial word with 0xff. erase(), program_start()
   // and programBlock() keep upstream's signatures: they stop at the first
   // failure, which only error_message reports.
   bool programPrepare(uint32_t addr, uint32_t size);

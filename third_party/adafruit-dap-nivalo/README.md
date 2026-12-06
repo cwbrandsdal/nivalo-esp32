@@ -12,15 +12,25 @@ The maintained delta is deliberately small:
 1. `Adafruit_DAP_STM32.cpp` adds STM32 device ID `0x421`.
 2. Transfers report failure instead of passing it off as success (issue #31).
    `Adafruit_DAP.cpp/.h` check every register and block transfer's status and
-   transfer count, copy only the bytes the debugger replied with, read and
-   write a final partial word whole (a write pads it with `0xff`), and refuse
-   unaligned block transfers. `Adafruit_DAP_STM32.cpp/.h` return those
-   failures from `select()`, `programPrepare()`, `programFlash()` and
-   `verifyFlash()`, bound every flash-busy wait to 40 s, refuse erase ranges
-   past the flash, and write the unlock keys only to a locked controller, so a
-   retry after a failure can program the known-good image. The error handler
-   passed to `begin()` is only told about a failure and must return; an OTA
-   handler acts on the return values and `error_message`. `erase()`,
+   transfer count and copy only the bytes the debugger replied with. Block
+   transfers need a word-aligned address; a read returns exactly the bytes
+   asked for (a final partial word is read whole), and a write takes whole
+   words only, refused before anything is written. A checked
+   `computeFlashCRC32(addr, size, &crc)` returns false on a failed read; the
+   unchecked one returns 0. A programmer can't be copied.
+   `Adafruit_DAP_STM32.cpp/.h` return those failures from `select()`,
+   `programPrepare()`, `programFlash()` and `verifyFlash()`. `select()` reads
+   the flash size from its aligned word and refuses a blank or zero size;
+   erasing and programming need a successful `select()` and stay inside the
+   flash it found, with arguments checked before the flash controller is
+   unlocked. `programFlash()` pads an image's final partial word with `0xff`.
+   Flash-busy waits sleep a tick between polls and end after 40 s. The unlock
+   keys go only to a locked controller, and LOCK is read back after them, so
+   a retry after a failure can program the known-good image. With the STM32
+   target the error handler passed to `begin()` is only told about a failure
+   and may return; an OTA handler acts on the return values and
+   `error_message`. The SAM and nRF targets still carry on after calling the
+   handler, so give them one that doesn't return. `erase()`,
    `program_start()` and `programBlock()` keep upstream's signatures, so they
    stop at the first failure but can't return it.
 3. `library.properties` assigns the local fork identity/version and exact
