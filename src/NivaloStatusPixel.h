@@ -19,6 +19,13 @@
 #endif
 #endif
 
+// The virtual board has no status pixel: one layout of this class, whatever board flags a recipe sets, so a
+// sketch file and the precompiled SDK always agree on NivaloDevice's size (README, "Virtual board").
+#if defined(NIVALO_VIRTUAL_BOARD)
+#undef NIVALO_STATUS_NEOPIXEL_ENABLED
+#define NIVALO_STATUS_NEOPIXEL_ENABLED 0
+#endif
+
 #if NIVALO_STATUS_NEOPIXEL_ENABLED && NIVALO_BOARD_PROFILE_SELECTED && !defined(NIVALO_STATUS_NEOPIXEL_PIN)
 #error "The board profile has no status pixel: set NIVALO_STATUS_NEOPIXEL_PIN to the pixel's GPIO, or NIVALO_STATUS_NEOPIXEL_ENABLED=0"
 #endif

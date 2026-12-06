@@ -2,7 +2,22 @@
 #define NIVALO_LINK_SPI_TRANSPORT_H
 
 #include <Arduino.h>
+#if defined(NIVALO_VIRTUAL_BOARD)
+// On the virtual board SPI isn't available to sketches, and sketches see this header through NivaloDevice.h, so the
+// virtual SPI.h declares it only for the bridge's own file (NIVALO_LINK_SPI_TRANSPORT_IMPLEMENTATION) and nothing
+// anywhere else (README, "Virtual board"). The board build includes it as before, which keeps its libraries in the
+// same order.
+#if defined(NIVALO_LINK_SPI_TRANSPORT_IMPLEMENTATION)
+#define NIVALO_VIRTUAL_SDK_INTERNAL_SPI 1
+#else
+#define NIVALO_VIRTUAL_SDK_HIDDEN_SPI 1
+#endif
 #include <SPI.h>
+#undef NIVALO_VIRTUAL_SDK_INTERNAL_SPI
+#undef NIVALO_VIRTUAL_SDK_HIDDEN_SPI
+#else
+#include <SPI.h>
+#endif
 #include "NivaloLinkReceiveSequence.h"
 
 static constexpr size_t NIVALO_LINK_SPI_FRAME_SIZE = 1024U;

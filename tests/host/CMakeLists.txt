@@ -670,3 +670,111 @@ if(Python3_FOUND)
             --protocol "${NIVALO_PROTOCOL_DIR}" --samples "${NIVALO_UPLINK_SAMPLES}")
     set_tests_properties(nivalo_v11_uplink_reference_model PROPERTIES FIXTURES_REQUIRED nivalo_uplink_samples)
 endif()
+
+# --- Virtual board (README, "Virtual board") ---------------------------------------------------------------------
+# The SDK and sketches compiled for Linux, as Nivalo Build runs a sketch as a virtual device (nivalo-platform#487).
+# Linux only: the virtual board is Linux code. The ESP32-C3 chip target for production runs (Hello, and the preset
+# check); the other recipes are compiled only, without optimization, to keep CI fast. The lessons are
+# nivalo-platform's: its packaging check builds every template on every recipe in the toolchain image.
+# PubSubClient 2.8 is library.json's pin; its example sketches are dropped, so arduino-lint never finds them in a
+# build folder inside the checkout.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
+    FetchContent_Declare(
+        pubsubclient
+        URL https://github.com/knolleary/pubsubclient/archive/refs/tags/v2.8.tar.gz
+        URL_HASH SHA256=f94bdfdc62bddaf89fcb680986ee3691369660f2fa7751d9414370c6d1c83b3d
+        PATCH_COMMAND ${CMAKE_COMMAND} -E remove_directory examples
+        SOURCE_SUBDIR do-not-add
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    )
+    FetchContent_MakeAvailable(pubsubclient)
+    set(NIVALO_VIRTUAL_ARDUINOJSON_INCLUDE "${NIVALO_HOST_INCLUDE}")
+    set(NIVALO_VIRTUAL_PUBSUBCLIENT_SOURCE "${pubsubclient_SOURCE_DIR}/src")
+    # The host tests' mbedTLS has what the SDK's files use; a full configuration is the toolchain image's.
+    set(NIVALO_VIRTUAL_MBEDTLS_TARGET nivalo_host_mbedtls)
+    set(NIVALO_VIRTUAL_WERROR ON)
+    include(../../virtual/NivaloVirtual.cmake)
+    nivalo_virtual_tools()
+    nivalo_virtual_library(nivalo_virtual_esp32c3_production CHIP esp32c3 ENVIRONMENT production)
+    nivalo_virtual_program(nivalo_virtual_hello LIBRARY nivalo_virtual_esp32c3_production
+                           SOURCES ../../templates/platformio/src/main.cpp)
+    nivalo_warnings(nivalo-virtual-init)
+    nivalo_warnings(nivalo-virtual-gate)
+    # A preset for another chip fails as in the board build, with the SDK's own message.
+    nivalo_virtual_program(nivalo_virtual_preset_mismatch LIBRARY nivalo_virtual_esp32c3_production
+                           SOURCES ../../templates/platformio/src/main.cpp PRESET NIVALO_PRESET_FEATHERESP32)
+    set_target_properties(nivalo_virtual_preset_mismatch nivalo_virtual_preset_mismatch_sketch PROPERTIES EXCLUDE_FROM_ALL ON)
+    add_test(NAME nivalo_virtual_preset_mismatch
+        COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}" --target nivalo_virtual_preset_mismatch_sketch)
+    set_tests_properties(nivalo_virtual_preset_mismatch PROPERTIES
+        PASS_REGULAR_EXPRESSION "NIVALO_PRESET_FEATHERESP32 is the Feather ESP32's wiring, but this build is for another chip")
+    # The same with the board profiles included first, and SPI.h included after the SDK (which includes it for its
+    # bridge): neither verdict depends on the order of a sketch's includes.
+    nivalo_virtual_program(nivalo_virtual_preset_header_first LIBRARY nivalo_virtual_esp32c3_production
+                           SOURCES virtual_preset_header_first.cpp PRESET NIVALO_PRESET_FEATHERESP32)
+    nivalo_virtual_program(nivalo_virtual_spi_after_sdk LIBRARY nivalo_virtual_esp32c3_production
+                           SOURCES virtual_spi_after_sdk.cpp)
+    nivalo_virtual_program(nivalo_virtual_spi_hidden LIBRARY nivalo_virtual_esp32c3_production
+                           SOURCES virtual_spi_hidden.cpp)
+    foreach(refused nivalo_virtual_preset_header_first nivalo_virtual_spi_after_sdk nivalo_virtual_spi_hidden)
+        set_target_properties(${refused} ${refused}_sketch PROPERTIES EXCLUDE_FROM_ALL ON)
+        add_test(NAME ${refused} COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}" --target ${refused}_sketch)
+    endforeach()
+    set_tests_properties(nivalo_virtual_preset_header_first PROPERTIES
+        PASS_REGULAR_EXPRESSION "NIVALO_PRESET_FEATHERESP32 is the Feather ESP32's wiring, but this build is for another chip")
+    set_tests_properties(nivalo_virtual_spi_after_sdk PROPERTIES
+        PASS_REGULAR_EXPRESSION "SPI isn't available on the virtual device")
+    # GCC quotes the name with ' or with typographic quotes, by locale.
+    set_tests_properties(nivalo_virtual_spi_hidden PROPERTIES PASS_REGULAR_EXPRESSION "SPI[^ ]* was not declared")
+
+    # The virtual provisioning never re-seeds a store that held this device's history: after enrolment the boot
+    # counter is lost, or the boot counter and the journal, and a second begin() must end as state lost.
+    nivalo_virtual_program(nivalo_virtual_provisioning_partial LIBRARY nivalo_virtual_esp32c3_production
+                           SOURCES virtual_provisioning_partial.cpp)
+    foreach(lose boot both)
+        add_test(NAME nivalo_virtual_provisioning_lost_${lose} COMMAND nivalo_virtual_provisioning_partial)
+        set_tests_properties(nivalo_virtual_provisioning_lost_${lose} PROPERTIES
+            ENVIRONMENT "NIVALO_VIRTUAL_BOARD_SOCKET=;NIVALO_TEST_LOSE=${lose};NIVALO_VIRTUAL_STATE_FILE=${CMAKE_CURRENT_BINARY_DIR}/virtual-provisioning-${lose}.bin;NIVALO_VIRTUAL_IDENTITY=${CMAKE_CURRENT_BINARY_DIR}/virtual-provisioning-${lose}.json;NIVALO_VIRTUAL_FIRST_START=1"
+            PASS_REGULAR_EXPRESSION "enrolled.*stored state is gone"
+            FAIL_REGULAR_EXPRESSION "re-seeded"
+            TIMEOUT 20)
+    endforeach()
+    # Two begin() calls at once on a fresh store: one enrols, the other keeps; neither ends the run.
+    add_test(NAME nivalo_virtual_provisioning_concurrent COMMAND nivalo_virtual_provisioning_partial)
+    set_tests_properties(nivalo_virtual_provisioning_concurrent PROPERTIES
+        ENVIRONMENT "NIVALO_VIRTUAL_BOARD_SOCKET=;NIVALO_TEST_LOSE=none-concurrent;NIVALO_VIRTUAL_STATE_FILE=${CMAKE_CURRENT_BINARY_DIR}/virtual-provisioning-concurrent.bin;NIVALO_VIRTUAL_IDENTITY=${CMAKE_CURRENT_BINARY_DIR}/virtual-provisioning-concurrent.json;NIVALO_VIRTUAL_FIRST_START=1"
+        PASS_REGULAR_EXPRESSION "both ready in 20 of 20"
+        TIMEOUT 20)
+
+    # The store's durability rules: it holds the SDK's boot counter and journal, so a restart must find exactly the
+    # writes that succeeded.
+    add_executable(nivalo_virtual_storage_tests test_virtual_storage.cpp
+                   ../../virtual/core/src/Storage.cpp ../../virtual/core/src/WString.cpp)
+    target_link_libraries(nivalo_virtual_storage_tests PRIVATE nivalo_virtual_esp32c3_production_settings)
+    nivalo_virtual_dialect(nivalo_virtual_storage_tests)
+    nivalo_warnings(nivalo_virtual_storage_tests)
+    add_test(NAME nivalo_virtual_storage COMMAND nivalo_virtual_storage_tests)
+    set_tests_properties(nivalo_virtual_storage PROPERTIES
+        ENVIRONMENT "NIVALO_STORAGE_TEST_FOLDER=${CMAKE_CURRENT_BINARY_DIR}/virtual-storage")
+
+    # Every other recipe this repository has a sketch for, compiled: Hello on the other three chip targets, each chip
+    # target with its kit's preset, and the Feather kit's legacy project (its board recipe, examples/Esp32Only).
+    option(NIVALO_VIRTUAL_MATRIX "Compile every virtual recipe (README, \"Virtual board\")" ON)
+    if(NIVALO_VIRTUAL_MATRIX)
+        set(hello ../../templates/platformio/src/main.cpp)
+        foreach(chip esp32 esp32s2 esp32s3)
+            nivalo_virtual_library(nivalo_virtual_${chip}_staging CHIP ${chip} ENVIRONMENT staging COMPILE_ONLY)
+            nivalo_virtual_program(nivalo_virtual_hello_${chip} LIBRARY nivalo_virtual_${chip}_staging SOURCES ${hello})
+        endforeach()
+        nivalo_virtual_program(nivalo_virtual_hello_esp32_feather_preset LIBRARY nivalo_virtual_esp32_staging
+                               SOURCES ${hello} PRESET NIVALO_PRESET_FEATHERESP32)
+        nivalo_virtual_program(nivalo_virtual_hello_esp32s3_kit_preset LIBRARY nivalo_virtual_esp32s3_staging
+                               SOURCES ${hello} PRESET NIVALO_PRESET_ESP32_S3_DEVKITC_1)
+        nivalo_virtual_program(nivalo_virtual_hello_esp32c3_kit_preset LIBRARY nivalo_virtual_esp32c3_production
+                               SOURCES ${hello} PRESET NIVALO_PRESET_ESP32_C3_DEVKITM_1)
+        nivalo_virtual_library(nivalo_virtual_featheresp32_staging CHIP esp32 ENVIRONMENT staging
+                               BOARD NIVALO_BOARD_FEATHER_ESP32 COMPILE_ONLY)
+        nivalo_virtual_program(nivalo_virtual_feather_kit_hello LIBRARY nivalo_virtual_featheresp32_staging
+                               SOURCES ../../examples/Esp32Only/src/main.cpp)
+    endif()
+endif()

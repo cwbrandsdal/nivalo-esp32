@@ -32,6 +32,8 @@
 #include "NivaloSketchFunctions.h"
 #include "NivaloSystemClock.h"
 
+#include "NivaloServiceWake.h"
+
 class NivaloFacadeKey
 {
 public:
@@ -295,8 +297,12 @@ void Service::run()
         publish();
         deliverReports();
         // Blocks until the next tick, so the idle task (watched on the ESP32 and S3) and, on the C3,
-        // the sketch's task run in between.
+        // the sketch's task run in between. On the virtual board: until there is work, at most 50 ms.
+#if defined(NIVALO_VIRTUAL_BOARD)
+        nivaloServiceIdle();
+#else
         vTaskDelay(1);
+#endif
     }
 }
 
@@ -553,7 +559,7 @@ void NivaloClass::loop()
     // come in order, and the download waits for STARTING), else a function handler.
     if (service == NULL) return;
     NivaloHandoff &handoff = service->handoff();
-    if (!handoff.runPhase(otaCallback)) (void)handoff.runOffered();
+    if (handoff.runPhase(otaCallback) || handoff.runOffered()) NIVALO_SERVICE_WAKE();
     // The reporting's own work (a batch due, a refused snapshot's retry), not from inside a callback.
     NivaloReporter *current = reporter.load(std::memory_order_relaxed);
     if (current != NULL && !handoff.insideCallback()) current->service(registeredVariables(), sketchSession());
@@ -609,7 +615,9 @@ bool NivaloClass::state(const char *name, const char *valueJson)
 
 void NivaloClass::log(const char *text)
 {
-    if (service != NULL) service->logLines().post(text);
+    if (service == NULL) return;
+    service->logLines().post(text);
+    NIVALO_SERVICE_WAKE();
 }
 
 bool NivaloClass::logToConsole(const char *text, const char *severity)
@@ -648,7 +656,10 @@ bool NivaloClass::complete(uint32_t token, NivaloReply reply)
 {
     if (service == NULL) return false;
     if (NivaloSketchAccess::messageOmitted(reply)) nivaloNoteOmittedReplyMessage();
-    return service->handoff().complete(token, NivaloSketchAccess::outcome(reply), NivaloSketchAccess::message(reply));
+    const bool completed =
+        service->handoff().complete(token, NivaloSketchAccess::outcome(reply), NivaloSketchAccess::message(reply));
+    NIVALO_SERVICE_WAKE();
+    return completed;
 }
 
 bool NivaloClass::connected() const
