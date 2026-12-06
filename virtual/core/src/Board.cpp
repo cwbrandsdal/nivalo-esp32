@@ -74,18 +74,73 @@ RunBudget &runBudget()
     return *budget;
 }
 
-// A pin: its mode, the level it shows (driven, pulled or sampled), and the output latch a digital write sets.
-// As on the board, the latch drives the pin only while it is an output; it is applied when the pin becomes one.
+// A pin as the chip holds it: its input and output enables, open drain, pulls, the output latch a digital write
+// sets, and what drives it through the GPIO matrix (the GPIO's own latch, an LEDC channel, or the kit's RGB LED
+// driver). What it shows (mode, value, PWM bits) follows from those (show()). As on the board, the latch drives the
+// pin only while it is an output routed to the GPIO; it is applied when the pin becomes one.
 struct Pin
 {
-    Pin() : mode(NIVALO_VIRTUAL_PIN_UNSET), value(0U), latch(0U), pwmBits(0U), dirty(false) {}
+    Pin()
+        : input(false), output(false), openDrain(false), analog(false), pull(0U), latch(0U), channel(-1), duty(0U),
+          dutyBits(0U), led(false), ledOn(false), mode(NIVALO_VIRTUAL_PIN_UNSET), value(0U), pwmBits(0U), dirty(false)
+    {
+    }
 
+    bool input;
+    bool output;
+    bool openDrain;
+    bool analog;
+    uint8_t pull; // 0 none, 1 up, 2 down
+    uint32_t latch;
+    int channel; // the LEDC channel routed to the pin, or -1
+    uint32_t duty;
+    uint8_t dutyBits;
+    bool led;
+    bool ledOn;
+    // What it shows.
     NivaloVirtualPinMode mode;
     uint32_t value;
-    uint32_t latch;
     uint8_t pwmBits;
     bool dirty;
 };
+
+void show(Pin &pin)
+{
+    pin.pwmBits = 0U;
+    if (pin.output && pin.channel >= 0)
+    {
+        pin.mode = NIVALO_VIRTUAL_PIN_PWM;
+        pin.value = pin.duty;
+        pin.pwmBits = pin.dutyBits;
+    }
+    else if (pin.output && pin.led)
+    {
+        pin.mode = NIVALO_VIRTUAL_PIN_OUTPUT;
+        pin.value = pin.ledOn ? 1U : 0U;
+    }
+    else if (pin.output)
+    {
+        pin.mode = pin.openDrain ? NIVALO_VIRTUAL_PIN_OUTPUT_OPEN_DRAIN : NIVALO_VIRTUAL_PIN_OUTPUT;
+        pin.value = pin.latch;
+    }
+    else if (pin.analog)
+    {
+        pin.mode = NIVALO_VIRTUAL_PIN_ANALOG;
+        pin.value = 0U;
+    }
+    else if (pin.input)
+    {
+        // Nothing outside drives an input until the editor can: it reads its pull.
+        pin.mode = pin.pull == 1U ? NIVALO_VIRTUAL_PIN_INPUT_PULLUP
+                                  : (pin.pull == 2U ? NIVALO_VIRTUAL_PIN_INPUT_PULLDOWN : NIVALO_VIRTUAL_PIN_INPUT);
+        pin.value = pin.pull == 1U ? 1U : 0U;
+    }
+    else
+    {
+        pin.mode = NIVALO_VIRTUAL_PIN_UNSET;
+        pin.value = 0U;
+    }
+}
 
 class BoardChannel
 {
@@ -131,22 +186,30 @@ public:
         wakeWriter();
     }
 
-    // Stores a pin's state; shown is false for a change nobody can see (an output latch while the pin isn't an
-    // output), which updates the table without a record.
-    void pin(int number, const Pin &state, bool shown)
+    // Changes pins in place, under one lock, so two calls on one pin never undo each other: apply(number, pin) for
+    // each pin from first to last. A pin whose shown state changed gets a record.
+    template <typename Apply> void change(int first, int last, Apply apply)
     {
         std::lock_guard<std::mutex> guard(_lock);
-        const bool wasDirty = _pins[number].dirty;
-        _pins[number] = state;
-        _pins[number].dirty = wasDirty || shown;
-        if (!shown) return;
-        if (!_socketMode)
+        bool any = false;
+        for (int number = first; number <= last; ++number)
         {
-            fprintf(stderr, "[pin] GPIO%d %s %u\n", number, modeName(state.mode), (unsigned)state.value);
-            return;
+            Pin &pin = _pins[number];
+            const NivaloVirtualPinMode mode = pin.mode;
+            const uint32_t value = pin.value;
+            const uint8_t bits = pin.pwmBits;
+            apply(number, pin);
+            show(pin);
+            if (pin.mode == mode && pin.value == value && pin.pwmBits == bits) continue;
+            pin.dirty = true;
+            any = true;
+            if (!_socketMode)
+            {
+                fprintf(stderr, "[pin] GPIO%d %s %u\n", number, modeName(pin.mode), (unsigned)pin.value);
+            }
         }
         // A pin slot already scheduled sends this change too; the writer sleeps until then.
-        if (!_pinSlotScheduled) wakeWriter();
+        if (any && _socketMode && !_pinSlotScheduled) wakeWriter();
     }
 
     Pin read(int number)
@@ -154,6 +217,10 @@ public:
         std::lock_guard<std::mutex> guard(_lock);
         return _pins[number];
     }
+
+    // Opens the channel (main() calls it before setup()), so a reader gets this start's snapshot and any pending
+    // notice even from a sketch that stays quiet.
+    void start() {}
 
     void restart(const char *reason)
     {
@@ -314,10 +381,8 @@ private:
             {
                 if (!connectSocket())
                 {
-                    {
-                        std::lock_guard<std::mutex> guard(_lock);
-                        _writerIdle = true;
-                    }
+                    // The retry waits its full 200 ms: nothing wakes it (the writer isn't marked idle), and what
+                    // changes meanwhile is kept for the snapshot that follows the connect.
                     waitForWork(200);
                     continue;
                 }
@@ -327,6 +392,7 @@ private:
             std::string batch;
             bool restartIncluded = false;
             bool noticeIncluded = false;
+            bool budgetNoteIncluded = false;
             int waitMs = -1;
             RunBudget &budget = runBudget();
             {
@@ -389,7 +455,7 @@ private:
                     static const char Note[] =
                         "[virtual board] the run's serial budget couldn't be shared: this start counts its own\r\n";
                     appendRecord(batch, 'S', Note, sizeof(Note) - 1U);
-                    _budgetReported = true;
+                    budgetNoteIncluded = true;
                 }
                 if (_dropped != 0U)
                 {
@@ -423,6 +489,7 @@ private:
                 continue;
             }
             if (noticeIncluded) budget.noticeDelivered.store(1U);
+            if (budgetNoteIncluded) _budgetReported = true;
             if (restartIncluded)
             {
                 std::lock_guard<std::mutex> guard(_lock);
@@ -518,64 +585,94 @@ void nivaloVirtualPinRefused(int pin, const char *call, const char *why)
     if (length > 0) nivaloVirtualSerialWrite(reinterpret_cast<const uint8_t *>(line), strlen(line));
 }
 
-namespace
-{
-bool driven(NivaloVirtualPinMode mode)
-{
-    return mode == NIVALO_VIRTUAL_PIN_OUTPUT || mode == NIVALO_VIRTUAL_PIN_OUTPUT_OPEN_DRAIN;
-}
-} // namespace
+void nivaloVirtualBoardStart() { channel().start(); }
 
-void nivaloVirtualPinMode(int pin, NivaloVirtualPinMode mode)
+void nivaloVirtualPinConfigure(int pin, unsigned flags)
 {
     if (!nivaloVirtualPinExists(pin)) return;
-    Pin state = channel().read(pin);
-    state.mode = mode;
-    state.pwmBits = 0U;
-    // An output drives its latch; an input shows its pull (nothing outside drives it until the editor can).
-    if (driven(mode)) state.value = state.latch;
-    else state.value = mode == NIVALO_VIRTUAL_PIN_INPUT_PULLUP ? 1U : 0U;
-    channel().pin(pin, state, true);
+    channel().change(pin, pin, [flags](int, Pin &state) {
+        state.input = (flags & NIVALO_VIRTUAL_PIN_CONFIG_INPUT) != 0U;
+        state.output = (flags & NIVALO_VIRTUAL_PIN_CONFIG_OUTPUT) != 0U;
+        state.openDrain = (flags & NIVALO_VIRTUAL_PIN_CONFIG_OPEN_DRAIN) != 0U;
+        state.analog = (flags & NIVALO_VIRTUAL_PIN_CONFIG_ANALOG) != 0U;
+        state.pull = (flags & NIVALO_VIRTUAL_PIN_CONFIG_PULLUP) != 0U
+                         ? 1U
+                         : ((flags & NIVALO_VIRTUAL_PIN_CONFIG_PULLDOWN) != 0U ? 2U : 0U);
+        // gpio_config routes the pin to the GPIO: no LEDC channel or LED driver drives it after.
+        state.channel = -1;
+        state.led = false;
+    });
+}
+
+void nivaloVirtualPinDirection(int pin, bool input, bool output, bool openDrain)
+{
+    if (!nivaloVirtualPinExists(pin)) return;
+    channel().change(pin, pin, [input, output, openDrain](int, Pin &state) {
+        // gpio_set_direction: the enables and open drain change, the pulls stay; an output enable routes the GPIO.
+        state.input = input;
+        state.output = output;
+        state.openDrain = openDrain;
+        state.analog = false;
+        state.channel = -1;
+        state.led = false;
+    });
 }
 
 void nivaloVirtualPinWrite(int pin, uint32_t value)
 {
     if (!nivaloVirtualPinCanOutput(pin)) return;
-    Pin state = channel().read(pin);
-    state.latch = value != 0U ? 1U : 0U;
-    // The latch drives the pin only while it is a plain output (not an input, nor routed to a PWM channel).
-    const bool shown = driven(state.mode) && state.value != state.latch;
-    if (driven(state.mode)) state.value = state.latch;
-    channel().pin(pin, state, shown);
+    channel().change(pin, pin, [value](int, Pin &state) { state.latch = value != 0U ? 1U : 0U; });
 }
 
-void nivaloVirtualPinPwm(int pin, uint32_t duty, uint8_t bits)
+void nivaloVirtualPwmAttach(int pin, int ledcChannel, uint32_t duty, uint8_t bits)
 {
     if (!nivaloVirtualPinCanOutput(pin)) return;
-    Pin state = channel().read(pin);
-    const bool shown = state.mode != NIVALO_VIRTUAL_PIN_PWM || state.value != duty || state.pwmBits != bits;
-    state.mode = NIVALO_VIRTUAL_PIN_PWM;
-    state.value = duty;
-    state.pwmBits = bits;
-    channel().pin(pin, state, shown);
+    channel().change(pin, pin, [ledcChannel, duty, bits](int, Pin &state) {
+        // ledc_channel_config: the pin becomes an output (input disabled) driven by the channel.
+        state.input = false;
+        state.output = true;
+        state.analog = false;
+        state.led = false;
+        state.channel = ledcChannel;
+        state.duty = duty;
+        state.dutyBits = bits;
+    });
+}
+
+void nivaloVirtualPwmShow(int ledcChannel, uint32_t duty, uint8_t bits)
+{
+    channel().change(0, SOC_GPIO_PIN_COUNT - 1, [ledcChannel, duty, bits](int, Pin &state) {
+        if (state.channel != ledcChannel) return;
+        state.duty = duty;
+        state.dutyBits = bits;
+    });
+}
+
+void nivaloVirtualPwmDetach(int pin)
+{
+    if (!nivaloVirtualPinCanOutput(pin)) return;
+    // pinMatrixOutDetach: the GPIO drives the pin again, with its latch; its enables stay as the channel left them.
+    channel().change(pin, pin, [](int, Pin &state) { state.channel = -1; });
 }
 
 void nivaloVirtualLedWrite(int pin, bool on)
 {
     if (!nivaloVirtualPinCanOutput(pin)) return;
-    Pin state = channel().read(pin);
-    const bool shown = state.mode != NIVALO_VIRTUAL_PIN_OUTPUT || state.value != (on ? 1U : 0U);
-    state.mode = NIVALO_VIRTUAL_PIN_OUTPUT;
-    state.value = on ? 1U : 0U;
-    state.pwmBits = 0U;
-    channel().pin(pin, state, shown);
+    channel().change(pin, pin, [on](int, Pin &state) {
+        state.output = true;
+        state.analog = false;
+        state.channel = -1;
+        state.led = true;
+        state.ledOn = on;
+    });
 }
 
 int nivaloVirtualPinRead(int pin)
 {
     if (!nivaloVirtualPinExists(pin)) return 0;
     const Pin state = channel().read(pin);
-    return state.value != 0U ? 1 : 0;
+    // With its input disabled a pin reads 0, as ESP-IDF documents.
+    return state.input && state.value != 0U ? 1 : 0;
 }
 
 uint16_t nivaloVirtualAnalogMillivolts(int pin)

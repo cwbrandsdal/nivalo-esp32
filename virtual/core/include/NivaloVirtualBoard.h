@@ -49,6 +49,8 @@ enum NivaloVirtualPinMode : uint8_t
 
 // Microseconds since the program started, on the monotonic clock; never wraps in practice.
 uint64_t nivaloVirtualMicros();
+// Opens the board channel; main() calls it before setup(), so every start is shown even if the sketch stays quiet.
+void nivaloVirtualBoardStart();
 
 // Serial output (every Serial object writes here).
 void nivaloVirtualSerialWrite(const uint8_t *data, size_t length);
@@ -58,12 +60,28 @@ bool nivaloVirtualPinExists(int pin);
 bool nivaloVirtualPinCanOutput(int pin);
 // One serial line, once per pin: "[virtual board] <call>(<pin>): <why>; ignored".
 void nivaloVirtualPinRefused(int pin, const char *call, const char *why);
-// A pin's mode: an output drives its latch, an input shows its pull.
-void nivaloVirtualPinMode(int pin, NivaloVirtualPinMode mode);
-// A digital write: sets the output latch, which drives the pin only while it is an output.
+// A pin holds what the chip holds: input and output enables, open drain, pulls, its output latch, and what drives it
+// (the GPIO's latch, an LEDC channel, or the kit's RGB LED driver). Each call changes it in one step.
+enum : unsigned
+{
+    NIVALO_VIRTUAL_PIN_CONFIG_INPUT = 1U,
+    NIVALO_VIRTUAL_PIN_CONFIG_OUTPUT = 2U,
+    NIVALO_VIRTUAL_PIN_CONFIG_OPEN_DRAIN = 4U,
+    NIVALO_VIRTUAL_PIN_CONFIG_PULLUP = 8U,
+    NIVALO_VIRTUAL_PIN_CONFIG_PULLDOWN = 16U,
+    NIVALO_VIRTUAL_PIN_CONFIG_ANALOG = 32U
+};
+// gpio_config: enables, open drain and pulls as given; the GPIO drives the pin (no channel after).
+void nivaloVirtualPinConfigure(int pin, unsigned flags);
+// gpio_set_direction: enables and open drain change, pulls stay; the GPIO drives the pin.
+void nivaloVirtualPinDirection(int pin, bool input, bool output, bool openDrain);
+// A digital write: sets the output latch, which drives the pin only while it is an output routed to the GPIO.
 void nivaloVirtualPinWrite(int pin, uint32_t value);
-// A PWM channel drives the pin: duty at the channel's resolution.
-void nivaloVirtualPinPwm(int pin, uint32_t duty, uint8_t bits);
+// LEDC: a channel attached to a pin (an output, input disabled), a channel's duty shown on every pin routed to it
+// now, and a pin detached from its channel (the GPIO's latch drives it again).
+void nivaloVirtualPwmAttach(int pin, int channel, uint32_t duty, uint8_t bits);
+void nivaloVirtualPwmShow(int channel, uint32_t duty, uint8_t bits);
+void nivaloVirtualPwmDetach(int pin);
 // The kit's RGB LED, lit or not, on its data GPIO.
 void nivaloVirtualLedWrite(int pin, bool on);
 int nivaloVirtualPinRead(int pin);

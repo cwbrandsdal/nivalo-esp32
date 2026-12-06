@@ -48,7 +48,25 @@ std::vector<NivaloVirtualTask *> &tasks()
 }
 thread_local NivaloVirtualTask *currentTask = nullptr;
 
-// The task of a thread FreeRTOS didn't create (main(), which runs setup() and loop(), and esp_timer's).
+bool unregister(NivaloVirtualTask *task);
+
+// A thread FreeRTOS didn't create gets a task when it first calls FreeRTOS, and gives it back when it ends: its
+// record leaves the registry and is freed then, once (a task deleted with vTaskDelete has done that already).
+struct AdoptedTask
+{
+    NivaloVirtualTask *task = nullptr;
+    ~AdoptedTask()
+    {
+        if (task == nullptr) return;
+        std::lock_guard<std::mutex> guard(tasksLock);
+        if (unregister(task)) delete task;
+        task = nullptr;
+    }
+};
+thread_local AdoptedTask adopted;
+
+// The task of a thread FreeRTOS didn't create (main(), which runs setup() and loop(), esp_timer's, a sketch's own
+// threads).
 NivaloVirtualTask *adoptCurrentThread()
 {
     if (currentTask != nullptr) return currentTask;
@@ -57,6 +75,7 @@ NivaloVirtualTask *adoptCurrentThread()
     task->stackDepth = CONFIG_ARDUINO_LOOP_STACK_SIZE;
     task->priority = 1U;
     currentTask = task;
+    adopted.task = task;
     std::lock_guard<std::mutex> guard(tasksLock);
     tasks().push_back(task);
     return task;
@@ -97,6 +116,7 @@ bool live(TaskHandle_t task)
         std::lock_guard<std::mutex> guard(tasksLock);
         if (unregister(task)) delete task;
         currentTask = nullptr;
+        if (adopted.task == task) adopted.task = nullptr;
     }
     pthread_exit(nullptr);
 }

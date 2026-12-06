@@ -44,6 +44,14 @@
 #endif
 #define GO_AHEAD_WAIT_S 30
 
+// The answer's deadline. The gate is the sandbox's first process (PID 1), for which the kernel ignores a signal's
+// default action, so the alarm has a handler of its own.
+static void onDeadline(int signal)
+{
+    (void)signal;
+    _exit(1);
+}
+
 static int readAll(int fd, unsigned char *buffer, size_t length)
 {
     size_t got = 0;
@@ -125,8 +133,15 @@ int main(int argc, char **argv)
         fprintf(stderr, "usage: nivalo-virtual-gate -- <program> [arguments...]\n");
         return 2;
     }
-    // SIGALRM's default action ends the gate: no answer in time is a refusal.
-    signal(SIGALRM, SIG_DFL);
+    // No answer in time is a refusal: the alarm ends the gate.
+    struct sigaction deadline;
+    memset(&deadline, 0, sizeof(deadline));
+    deadline.sa_handler = onDeadline;
+    sigaction(SIGALRM, &deadline, NULL);
+    sigset_t alarmOnly;
+    sigemptyset(&alarmOnly);
+    sigaddset(&alarmOnly, SIGALRM);
+    sigprocmask(SIG_UNBLOCK, &alarmOnly, NULL);
     alarm(GO_AHEAD_WAIT_S);
     const char *path = setting("NIVALO_VIRTUAL_BOARD_SOCKET", "/run/nivalo/board.sock");
     struct sockaddr_un address;
@@ -153,6 +168,7 @@ int main(int argc, char **argv)
     }
     close(fd);
     alarm(0);
+    signal(SIGALRM, SIG_DFL);
     const uint32_t seconds = (uint32_t)payload[0] | ((uint32_t)payload[1] << 8) | ((uint32_t)payload[2] << 16) |
                              ((uint32_t)payload[3] << 24);
     if (seconds == 0U || seconds > 3660U + 60U) return 1;

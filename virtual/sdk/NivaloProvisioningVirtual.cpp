@@ -141,17 +141,20 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &)
     credentials.wifiPassword = VirtualWifiPassword;
     if (NivaloSessionEnvironment::buildEnvironment() != NULL) credentials.environment = NivaloSessionEnvironment::buildEnvironment();
 
-    // The device's protocol state (boot counter, journal, catalog). Only the sandbox's first start, and only on a
-    // store that held nothing at all when the program started (the sketch may have written its own settings since),
-    // gives the device a fresh identity. Any other start must find this device's
-    // complete history (the store's own admission: its journal and a readable boot counter) and keeps it as it is.
-    // Anything else, a partial store or another device's, ends the run as state lost: going on could repeat an
-    // epoch or mix two devices' records.
+    // The device's protocol state (boot counter, journal, catalog), decided by the store's own admission:
+    // - this device's complete history (its journal and a readable boot counter) is kept as it is;
+    // - only the sandbox's first start, on a store that held nothing when the program started (the sketch may have
+    //   saved its own settings since), may enrol the device, and only while both the journal and the boot counter
+    //   are missing (first enrolment), so a second begin(), or a store that lost one of them, never re-seeds;
+    // - anything else, a partial store or another device's, ends the run as state lost: going on could repeat an
+    //   epoch or mix two devices' records.
     NivaloDeviceStore store;
+    const char *id = credentials.deviceId.c_str();
     const bool fresh = nivaloVirtualFirstStart() && nivaloVirtualStoreEmptyAtStart();
-    const bool admitted = fresh ? store.initializeIdentity(credentials.deviceId.c_str()) &&
-                                      store.identityReady(credentials.deviceId.c_str())
-                                : store.admitManualCredentials(credentials.deviceId.c_str()) == NIVALO_IDENTITY_KEEP;
+    const NivaloIdentityAdmission admission = fresh ? store.admitDeveloperFixture(id) : store.admitManualCredentials(id);
+    const bool admitted =
+        admission == NIVALO_IDENTITY_KEEP ||
+        (admission == NIVALO_IDENTITY_FIRST_ENROLLMENT && store.initializeIdentity(id) && store.identityReady(id));
     store.end();
     if (!admitted) nivaloVirtualExit(NIVALO_VIRTUAL_EXIT_STATE_LOST, "the virtual device's stored state is gone");
 

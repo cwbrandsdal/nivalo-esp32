@@ -16,8 +16,8 @@
 // gives up, says so on the channel and exits 3 ("kept restarting"); on a lost store it exits 4.
 //
 // SIGTERM or SIGINT stops the run: init passes the signal on, and once the program has ended it exits with
-// 128 + the signal, never starting it again. Each start waits for init's release after the fork, and init gives
-// it only after a last look for a stop, so a stop that arrives before a start is never followed by one.
+// 128 + the signal, never starting it again. Each start waits for init's release after the fork; a stop delivered
+// before the release is written revokes it, so a stop that arrives before a start is never followed by one.
 //
 // The run's serial budget (8 MiB with one notice, NivaloVirtualBoard.h) spans restarts: init creates it in
 // shared memory and passes it on as NIVALO_VIRTUAL_RUN_FD.
@@ -42,8 +42,20 @@
 #define RESTART_WINDOW_S 60
 
 static volatile sig_atomic_t stopSignal = 0;
+// The start's release while it can still be revoked, or -1: a stop delivered meanwhile closes it, so the release's
+// write fails and the start never runs the program.
+static volatile sig_atomic_t releaseFd = -1;
 
-static void onStop(int signal) { stopSignal = signal; }
+static void onStop(int signal)
+{
+    stopSignal = signal;
+    const int fd = releaseFd;
+    if (fd >= 0)
+    {
+        releaseFd = -1;
+        close(fd);
+    }
+}
 static void onChild(int signal) { (void)signal; }
 
 static double now(void)
@@ -206,22 +218,29 @@ int main(int argc, char **argv)
             _exit(127);
         }
         close(release[0]);
-        takePendingSignals(&original, &blocked);
-        if (stopSignal != 0)
+        // The release, revocable until it is written: with the signals unblocked, a pending or arriving stop runs
+        // its handler, which closes the release, and the write then fails. A stop after the write is a stop of the
+        // running program, passed on below.
+        releaseFd = release[1];
+        sigprocmask(SIG_SETMASK, &original, NULL);
+        const char go = 1;
+        const int fd = releaseFd;
+        const int released = stopSignal == 0 && fd >= 0 && write(fd, &go, 1) == 1;
+        sigprocmask(SIG_BLOCK, &blocked, NULL);
+        if (releaseFd >= 0)
         {
-            // Stopped before the start: the child never runs the program.
-            close(release[1]);
+            close(releaseFd);
+            releaseFd = -1;
+        }
+        if (!released)
+        {
+            // Never started: the child sees the release closed and exits without running the program.
+            if (stopSignal == 0) perror("nivalo-virtual-init: release");
             while (waitpid(child, NULL, 0) < 0 && errno == EINTR)
             {
             }
-            return 128 + stopSignal;
+            return stopSignal != 0 ? 128 + stopSignal : 1;
         }
-        const char go = 1;
-        if (write(release[1], &go, 1) != 1)
-        {
-            perror("nivalo-virtual-init: release");
-        }
-        close(release[1]);
 
         int status = 0;
         int forwarded = 0;

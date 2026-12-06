@@ -478,14 +478,16 @@ int gpio_get_level(gpio_num_t gpio_num) { return GPIO_IS_VALID_GPIO(gpio_num) ? 
 esp_err_t gpio_set_direction(gpio_num_t gpio_num, gpio_mode_t mode)
 {
     if (!GPIO_IS_VALID_GPIO(gpio_num)) return ESP_ERR_INVALID_ARG;
-    if ((mode & GPIO_MODE_OUTPUT) != 0 && !GPIO_IS_VALID_OUTPUT_GPIO(gpio_num)) return ESP_ERR_INVALID_ARG;
-    pinMode((uint8_t)gpio_num, (mode & GPIO_MODE_OUTPUT) != 0 ? OUTPUT : INPUT);
+    if ((mode & GPIO_MODE_DEF_OUTPUT) != 0 && !GPIO_IS_VALID_OUTPUT_GPIO(gpio_num)) return ESP_ERR_INVALID_ARG;
+    nivaloVirtualPinDirection(gpio_num, (mode & GPIO_MODE_DEF_INPUT) != 0, (mode & GPIO_MODE_DEF_OUTPUT) != 0,
+                              (mode & GPIO_MODE_DEF_OD) != 0);
     return ESP_OK;
 }
 esp_err_t gpio_reset_pin(gpio_num_t gpio_num)
 {
+    // ESP-IDF: input and output disabled, pull-up on.
     if (!GPIO_IS_VALID_GPIO(gpio_num)) return ESP_ERR_INVALID_ARG;
-    pinMode((uint8_t)gpio_num, INPUT);
+    nivaloVirtualPinConfigure(gpio_num, NIVALO_VIRTUAL_PIN_CONFIG_PULLUP);
     return ESP_OK;
 }
 

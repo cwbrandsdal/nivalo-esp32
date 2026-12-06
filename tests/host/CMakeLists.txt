@@ -724,7 +724,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
         PASS_REGULAR_EXPRESSION "NIVALO_PRESET_FEATHERESP32 is the Feather ESP32's wiring, but this build is for another chip")
     set_tests_properties(nivalo_virtual_spi_after_sdk PROPERTIES
         PASS_REGULAR_EXPRESSION "SPI isn't available on the virtual device")
-    set_tests_properties(nivalo_virtual_spi_hidden PROPERTIES PASS_REGULAR_EXPRESSION "'SPI' was not declared")
+    # GCC quotes the name with ' or with typographic quotes, by locale.
+    set_tests_properties(nivalo_virtual_spi_hidden PROPERTIES PASS_REGULAR_EXPRESSION "SPI[^ ]* was not declared")
+
+    # The virtual provisioning never re-seeds a partial protocol store (a lost boot counter beside its journal).
+    nivalo_virtual_program(nivalo_virtual_provisioning_partial LIBRARY nivalo_virtual_esp32c3_production
+                           SOURCES virtual_provisioning_partial.cpp)
+    add_test(NAME nivalo_virtual_provisioning_partial COMMAND nivalo_virtual_provisioning_partial)
+    set_tests_properties(nivalo_virtual_provisioning_partial PROPERTIES
+        ENVIRONMENT "NIVALO_VIRTUAL_STATE_FILE=${CMAKE_CURRENT_BINARY_DIR}/virtual-provisioning-nvs.bin;NIVALO_VIRTUAL_IDENTITY=${CMAKE_CURRENT_BINARY_DIR}/virtual-provisioning-identity.json;NIVALO_VIRTUAL_FIRST_START=1"
+        PASS_REGULAR_EXPRESSION "stored state is gone"
+        FAIL_REGULAR_EXPRESSION "re-seeded"
+        TIMEOUT 20)
 
     # The store's durability rules: it holds the SDK's boot counter and journal, so a restart must find exactly the
     # writes that succeeded.

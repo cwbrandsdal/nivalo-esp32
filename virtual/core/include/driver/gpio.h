@@ -17,12 +17,19 @@ typedef int gpio_num_t;
 #define GPIO_IS_VALID_OUTPUT_GPIO(gpio_num)                                                                            \
     ((gpio_num) >= 0 && (gpio_num) < 64 && (((1ULL << (gpio_num)) & SOC_GPIO_VALID_OUTPUT_GPIO_MASK) != 0))
 
+#define GPIO_MODE_DEF_DISABLE (0)
+#define GPIO_MODE_DEF_INPUT (1 << 0)
+#define GPIO_MODE_DEF_OUTPUT (1 << 1)
+#define GPIO_MODE_DEF_OD (1 << 2)
+
 typedef enum
 {
-    GPIO_MODE_DISABLE = 0,
-    GPIO_MODE_INPUT = 1,
-    GPIO_MODE_OUTPUT = 2,
-    GPIO_MODE_INPUT_OUTPUT = 3
+    GPIO_MODE_DISABLE = GPIO_MODE_DEF_DISABLE,
+    GPIO_MODE_INPUT = GPIO_MODE_DEF_INPUT,
+    GPIO_MODE_OUTPUT = GPIO_MODE_DEF_OUTPUT,
+    GPIO_MODE_OUTPUT_OD = GPIO_MODE_DEF_OUTPUT | GPIO_MODE_DEF_OD,
+    GPIO_MODE_INPUT_OUTPUT_OD = GPIO_MODE_DEF_INPUT | GPIO_MODE_DEF_OUTPUT | GPIO_MODE_DEF_OD,
+    GPIO_MODE_INPUT_OUTPUT = GPIO_MODE_DEF_INPUT | GPIO_MODE_DEF_OUTPUT
 } gpio_mode_t;
 
 #ifdef __cplusplus
