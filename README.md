@@ -2558,10 +2558,11 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   returns, refuses an unaligned or out-of-flash write with the controller
   still locked, and reports a failed control register, word or lock write;
   verification and the checked CRC fail when a read fails; a flash that stays
-  busy times out after 40 s of sleeping polls; `deselect()` releases the core
-  after a failed transfer; and after a failed write, both reconnecting (with
-  the reset) and retrying without a reset program and verify the known-good
-  image. Built with AddressSanitizer where the compiler has it; MSVC skips it.
+  busy times out after 40 s of sleeping polls; `deselect()` leaves the core
+  running its firmware after a failed transfer or write data error and ends
+  the selection, as a reconnect does; and after a failed write (a write data
+  error too), both reconnecting (with the reset) and retrying without a reset
+  program and verify the known-good image. Built with AddressSanitizer where the compiler has it; MSVC skips it.
 
 The execution tests also cover asynchronous completion tokens, correctly
 rounded argument numbers, the order of arming, the final clock reading and the

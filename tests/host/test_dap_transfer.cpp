@@ -32,6 +32,8 @@ const uint32_t FlashCr = 0x40023C10U;
 const uint32_t DbgmcuIdcode = 0xE0042000U;
 const uint32_t FlashSizeWord = 0x1FFF7A20U; // the flash size is its upper half-word
 const uint32_t Aircr = 0xE000ED0CU;
+const uint32_t Dhcsr = 0xE000EDF0U;
+const uint32_t Demcr = 0xE000EDFCU;
 const uint32_t SramBase = 0x20000000U;
 const uint32_t SramBytes = 1024U;
 const uint32_t CrPg = 1U << 0, CrSer = 1U << 1, CrMer = 1U << 2, CrStrt = 1U << 16, CrLock = 1U << 31;
@@ -55,7 +57,14 @@ struct Target
     uint32_t idcode = 0x10006421U;             // DBGMCU_IDCODE: an STM32F446
     int resets = 0;                            // system resets (AIRCR.SYSRESETREQ)
     uint32_t tar = 0U;
-    bool sticky = false;   // a FAULT holds the AP until the ABORT write clears it
+    bool sticky = false;   // a FAULT holds the AP until the ABORT write clears it (STKERRCLR)
+    bool wdataErr = false; // so does a write data parity error (WDERRCLR)
+    // The core's halting debug: DHCSR.C_DEBUGEN and C_HALT, DEMCR.VC_CORERESET. A system reset keeps them
+    // (they're in the debug domain); the core comes out of it halted if debug is on and either is set.
+    bool debugEnabled = false;
+    bool haltRequested = false;
+    bool resetVectorCatch = false;
+    bool coreHalted = false;
     bool locked = true;    // FLASH_CR.LOCK
     bool lockedUp = false; // keys written to an unlocked controller: FLASH_CR is locked until reset
     int keyStep = 0;
@@ -70,6 +79,7 @@ struct Target
     std::function<bool(const Access &)> fault; // true answers that word transfer with FAULT
     bool shortBlockReply = false;              // a block read reports one word fewer, with an OK status
     bool blockStatusFault = false;             // a block read reports every word, with a FAULT status
+    bool writeDataFaults = false;              // a faulted write is a write data parity error
     bool badEcho = false;                      // the next reply echoes another command
 };
 
@@ -182,6 +192,18 @@ bool memWrite(uint32_t address, uint32_t data)
         target.sram[(address - SramBase) / 4U] = data;
         return true;
     }
+    if (address == Dhcsr && (data >> 16) == 0xA05FU)
+    {
+        target.debugEnabled = (data & 1U) != 0U;
+        target.haltRequested = target.debugEnabled && (data & 2U) != 0U;
+        target.coreHalted = target.haltRequested;
+        return true;
+    }
+    if (address == Demcr)
+    {
+        target.resetVectorCatch = (data & 1U) != 0U;
+        return true;
+    }
     if (address == Aircr && data == 0x05FA0004U)
     {
         // A system reset puts the flash controller back to its reset state; the flash keeps its contents.
@@ -191,6 +213,7 @@ bool memWrite(uint32_t address, uint32_t data)
         target.keyStep = 0;
         target.programming = false;
         target.busyPolls = 0;
+        target.coreHalted = target.debugEnabled && (target.resetVectorCatch || target.haltRequested);
         return true;
     }
     return true; // the core's other debug registers
@@ -208,16 +231,21 @@ int access(uint8_t request, uint32_t &data)
     if (target.linkDown) return AckNone;
     if (target.fault && target.fault(attempt))
     {
-        target.sticky = true;
+        if (target.writeDataFaults && !attempt.read) target.wdataErr = true;
+        else target.sticky = true;
         return DAP_TRANSFER_FAULT;
     }
     if (!attempt.ap)
     {
         if (attempt.read) data = attempt.reg == 0x00 ? 0x2BA01477U : (attempt.reg == 0x04 ? 0xF0000000U : 0U);
-        else if (attempt.reg == 0x00 && (data & 0x04U)) target.sticky = false; // ABORT.STKERRCLR
+        else if (attempt.reg == 0x00)
+        {
+            if (data & 0x04U) target.sticky = false;   // ABORT.STKERRCLR
+            if (data & 0x08U) target.wdataErr = false; // ABORT.WDERRCLR
+        }
         return DAP_TRANSFER_OK;
     }
-    if (target.sticky) return DAP_TRANSFER_FAULT;
+    if (target.sticky || target.wdataErr) return DAP_TRANSFER_FAULT;
     if (attempt.reg == 0x04)
     {
         if (attempt.read) data = target.tar;
@@ -680,18 +708,77 @@ void offsetsAddressTheFlash()
     check(flashHolds(next) && !target.unalignedAccess, "offsets: the flash holds the next image");
 }
 
-void deselectReleasesTheCoreAfterAFault()
+bool refusesFlashWork(Adafruit_DAP_STM32 &dap, const std::string &what)
+{
+    int const writes = target.crWrites;
+    const std::vector<uint8_t> image = imageOf(64U, 3U);
+    reported.clear();
+    bool const prepared = dap.programPrepare(FlashBase, (uint32_t)image.size());
+    bool const programmed = dap.programFlash(FlashBase, image.data(), (uint32_t)image.size(), false);
+    dap.erase();
+    bool const refused = !prepared && !programmed && reported.size() == 3U && target.crWrites == writes;
+    check(refused, what + ": no erase, mass erase or programming, each reported");
+    return refused;
+}
+
+void deselectReleasesTheCore()
+{
+    const bool writeDataErrors[] = {false, true};
+    for (bool writeDataError : writeDataErrors)
+    {
+        std::string const what = writeDataError ? "deselect after a write data error" : "deselect after a fault";
+        reset();
+        fillFlash(17U);
+        Adafruit_DAP_STM32 dap;
+        check(connected(dap) && target.coreHalted, what + ": select halts the core");
+        target.writeDataFaults = writeDataError;
+        target.fault = [](const Access &a) { return a.ap && a.reg == 0x0C && a.tar == FlashBase; };
+        check(!dap.dap_write_word(FlashBase, 0U), what + ": a transfer faults");
+        target.fault = nullptr;
+        int const resets = target.resets;
+        dap.deselect();
+        check(target.resets == resets + 1 && !target.sticky && !target.wdataErr,
+              what + ": the sticky error clears and the target is reset");
+        check(!target.coreHalted && !target.debugEnabled, what + ": the core runs its firmware");
+        refusesFlashWork(dap, what);
+    }
+}
+
+void aReconnectNeedsANewSelect()
 {
     reset();
+    fillFlash(18U);
     Adafruit_DAP_STM32 dap;
-    check(connected(dap), "deselect: connects");
-    target.fault = [](const Access &a) { return a.ap && a.read && a.reg == 0x0C && a.tar == FlashBase; };
-    uint32_t word = 0U;
-    check(!dap.dap_read_word(FlashBase, &word), "deselect: a read faults");
-    target.fault = nullptr;
-    int const resets = target.resets;
-    dap.deselect();
-    check(target.resets == resets + 1 && !target.sticky, "deselect: the sticky error clears and the core is reset");
+    check(connected(dap), "reconnect: connects and selects");
+    check(dap.targetConnect(), "reconnect: connects again");
+    refusesFlashWork(dap, "reconnect without select");
+    uint32_t id = 0U;
+    check(dap.select(&id) && dap.programPrepare(FlashBase, 64U), "reconnect: select allows flash work again");
+}
+
+void recoversAfterAWriteDataError()
+{
+    reset();
+    fillFlash(19U);
+    Adafruit_DAP_STM32 dap;
+    const std::vector<uint8_t> candidate = imageOf(2048U, 20U);
+    check(connected(dap) && dap.programPrepare(FlashBase, (uint32_t)candidate.size()), "write data error: prepares");
+    target.writeDataFaults = true;
+    bool once = true;
+    target.fault = [&once](const Access &a) {
+        bool const hit = once && a.ap && !a.read && a.reg == 0x0C && a.tar == FlashBase + 1024U;
+        if (hit) once = false;
+        return hit;
+    };
+    check(!dap.programFlash(FlashBase, candidate.data(), (uint32_t)candidate.size(), true),
+          "write data error: the candidate fails");
+    check(target.wdataErr, "write data error: the parity error holds the access port");
+    const std::vector<uint8_t> knownGood = imageOf(1501U, 21U);
+    uint32_t id = 0U;
+    check(dap.targetConnect() && dap.select(&id) && !target.wdataErr, "write data error: reconnects and clears it");
+    check(dap.programPrepare(FlashBase, (uint32_t)knownGood.size()) &&
+              dap.programFlash(FlashBase, knownGood.data(), (uint32_t)knownGood.size(), true) && flashHolds(knownGood),
+          "write data error: the known-good image writes and verifies");
 }
 
 void aRefusedWriteLeavesTheControllerLocked()
@@ -759,7 +846,9 @@ int main()
     aBlankFlashSizeIsRefused();
     anUnknownDeviceIsRefused();
     offsetsAddressTheFlash();
-    deselectReleasesTheCoreAfterAFault();
+    deselectReleasesTheCore();
+    aReconnectNeedsANewSelect();
+    recoversAfterAWriteDataError();
     aRefusedWriteLeavesTheControllerLocked();
     crcReportsAFailedRead();
     eraseRangesAreChecked();

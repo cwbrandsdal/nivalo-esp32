@@ -53,6 +53,9 @@ bool Adafruit_DAP::begin(int swclk, int swdio, int nreset, ErrorHandler perr) {
 }
 
 bool Adafruit_DAP::targetConnect(uint32_t swj_clock) {
+  // Nivalo: a target selected before doesn't carry over to this connection.
+  _connections++;
+
   // First disconnect, in case this really is e reconnect
   if (!dap_disconnect()) return false;
   if (!dap_connect()) return false;
@@ -546,7 +549,9 @@ bool Adafruit_DAP::dap_read_idcode(uint32_t *v) {
 
 //-----------------------------------------------------------------------------
 bool Adafruit_DAP::dap_target_prepare(void) {
-  return dap_write_reg(SWD_DP_W_ABORT, 0x00000016) && // DP_ABORT_STKCMPCLR  = 2| DP_ABORT_STKERRCLR = 4 | DP_ABORT_ORUNERRCLR = 0x10
+  // Nivalo: clears every sticky flag, the write data error included (upstream
+  // wrote 0x16, which leaves a write parity error blocking the AP).
+  return dap_write_reg(SWD_DP_W_ABORT, 0x0000001e) && // DP_ABORT_STKCMPCLR  = 2| DP_ABORT_STKERRCLR = 4 | DP_ABORT_WDERRCLR = 8 | DP_ABORT_ORUNERRCLR = 0x10
          dap_write_reg(SWD_DP_W_SELECT, 0x00000000) && // DP_SELECT_APBANKSEL(0) = 0 | DP_SELECT_APSEL(0) = 0
          dap_write_reg(SWD_DP_W_CTRL_STAT, 0x50000f00) && // DP_CST_CDBGPWRUPREQ = 0x10000000 | DP_CST_CSYSPWRUPREQ = 0x40000000| DP_CST_MASKLANE(0xf) = 0x0F00
          dap_write_reg(SWD_AP_CSW, 0x23000052); // AP_CSW_ADDRINC_SINGLE = 0x10 | AP_CSW_DEVICEEN = 0x40 | AP_CSW_PROT(0x23) = 0x23000000 | AP_CSW_SIZE_WORD = 0x02

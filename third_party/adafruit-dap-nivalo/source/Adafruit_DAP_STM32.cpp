@@ -148,7 +148,7 @@ enum {
 // Implementation
 //--------------------------------------------------------------------+
 
-Adafruit_DAP_STM32::Adafruit_DAP_STM32(void) {
+Adafruit_DAP_STM32::Adafruit_DAP_STM32(void) : _selected_connection(0) {
   memset(&target_device, 0, sizeof(target_device));
 }
 
@@ -192,8 +192,9 @@ bool Adafruit_DAP_STM32::select(uint32_t *found_id) {
     return dap_error("unknown STM32 device 0x%03lx", (unsigned long)mcuid);
 
   // Nivalo: only a recognised device gets a flash size, which every erase and
-  // write needs.
+  // write needs, and only for this connection.
   target_device.flash_size = (flash_word >> 16) * 1024;
+  _selected_connection = _connections;
 
   return true;
 }
@@ -245,7 +246,7 @@ bool Adafruit_DAP_STM32::flash_wait_idle(void) {
 
 void Adafruit_DAP_STM32::erase(void) {
   // Nivalo: like every other flash operation, only after a successful select().
-  if (target_device.flash_size == 0) {
+  if (!selected()) {
     dap_error("STM32 mass erase needs a successful select()");
     return;
   }
@@ -302,7 +303,7 @@ bool Adafruit_DAP_STM32::erase_sectors(uint32_t addr, uint32_t size) {
   // number), and a range past the flash select() found is refused.
   if (size == 0)
     return true;
-  if (target_device.flash_size == 0 || end > target_device.flash_size)
+  if (!selected() || end > target_device.flash_size)
     return dap_error("erase range 0x%08lx+%lu is outside the %lu byte flash",
                      (unsigned long)addr, (unsigned long)size,
                      (unsigned long)target_device.flash_size);
@@ -365,7 +366,7 @@ bool Adafruit_DAP_STM32::flash_write(uint32_t addr, const uint8_t *buf,
 
   // Nivalo: the arguments are checked before the controller is unlocked, so a
   // refused call leaves it as it was.
-  if ((addr & 3) || addr < FLASH_START_ADDR ||
+  if (!selected() || (addr & 3) || addr < FLASH_START_ADDR ||
       (uint64_t)(addr - FLASH_START_ADDR) + size > target_device.flash_size)
     return dap_error("flash write of %lu bytes at 0x%08lx is unaligned or "
                      "outside the %lu byte flash",
@@ -431,11 +432,18 @@ bool Adafruit_DAP_STM32::programFlash(uint32_t addr, const uint8_t *buf, uint32_
 void Adafruit_DAP_STM32::deselect(void) {
   // Nivalo: each step is tried even after an earlier one failed, and a sticky
   // error from a failed transfer is cleared first so the core is released.
-  dap_write_reg(SWD_DP_W_ABORT, 0x00000016);
+  // Halting debug is switched off (which also drops the halt request select()
+  // made) before the reset, so the target starts its firmware. The selection
+  // ends here.
+  dap_write_reg(SWD_DP_W_ABORT, 0x0000001e);
   flash_lock();
 
   dap_write_word(DEMCR, 0x00000000);
+  dap_write_word(DHCSR, 0xa05f0000);
   dap_write_word(AIRCR, 0x05fa0004);
+
+  target_device.name = NULL;
+  target_device.flash_size = 0;
 }
 
 bool Adafruit_DAP_STM32::protectBoot(void) {

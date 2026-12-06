@@ -66,6 +66,14 @@ public:
   bool programPrepare(uint32_t addr, uint32_t size);
 
 private:
+  // Nivalo: select() succeeded on the current connection and no deselect()
+  // came after it.
+  bool selected(void) const {
+    return target_device.flash_size != 0 &&
+           _selected_connection == _connections;
+  }
+  uint32_t _selected_connection;
+
   bool flash_wait_idle(void);
   bool flash_unlock(void);
   bool flash_lock(void);
