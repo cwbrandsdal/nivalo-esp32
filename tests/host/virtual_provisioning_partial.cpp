@@ -12,6 +12,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <thread>
+
 void setup()
 {
     const char *state = getenv("NIVALO_VIRTUAL_STATE_FILE");
@@ -32,6 +34,19 @@ void setup()
     fclose(file);
 
     NivaloProvisioningConfig config;
+    const char *mode = getenv("NIVALO_TEST_LOSE");
+    if (mode != NULL && strcmp(mode, "none-concurrent") == 0)
+    {
+        // Two begin() calls at once on a fresh store: one enrols, the other finds the device's history; both are ready.
+        NivaloProvisioning one;
+        NivaloProvisioning two;
+        bool twoReady = false;
+        std::thread other([&]() { twoReady = two.begin(config); });
+        const bool oneReady = one.begin(config);
+        other.join();
+        fputs(oneReady && twoReady ? "both ready\n" : "a concurrent begin() failed\n", stderr);
+        exit(oneReady && twoReady ? 0 : 1);
+    }
     NivaloProvisioning first;
     if (!first.begin(config))
     {
