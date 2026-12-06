@@ -1676,6 +1676,10 @@ int replyMessages()
         V11_CHECK(nivaloDangerLevel(NivaloDanger::Dangerous, &level) && std::strcmp(level, "dangerous") == 0, "dangerous");
         V11_CHECK(!nivaloDangerLevel(static_cast<NivaloDanger>(7), &level), "an unknown level was accepted");
         V11_CHECK(NivaloFunctionOptions().danger == NivaloDanger::NotStated, "options state a level by default");
+        // Fixed values: code built against an earlier header keeps its levels.
+        V11_CHECK(static_cast<int>(NivaloDanger::Safe) == 0 && static_cast<int>(NivaloDanger::Operational) == 1 &&
+                      static_cast<int>(NivaloDanger::Disruptive) == 2 && static_cast<int>(NivaloDanger::Dangerous) == 3,
+                  "NivaloDanger's values changed");
     }
     {
         // No message at all is not an omission.
@@ -1749,8 +1753,8 @@ int registryDangerLevel()
     for (const auto &c : cases)
     {
         NivaloSdkRegistry registry;
-        NivaloFunctionMetadata metadata;
-        metadata.dangerLevel = c.level;
+        NivaloFunctionMetadata metadata; // NULL: the default, untouched
+        if (c.level != NULL) metadata.dangerLevel = c.level;
         const bool added =
             registry.addSketchFunction("setLight", nivaloCallSketchHandler, NivaloSketchAccess::opaque(setLight), metadata);
         V11_CHECK(added == c.added, "level " << (c.level ? c.level : "NULL") << ": added " << added);

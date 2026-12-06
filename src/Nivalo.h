@@ -81,7 +81,8 @@ private:
 
 // What calling a function can do. NotStated leaves the level out of the catalog, which the cloud
 // never reads as Safe (nivalo-protocol#6); a function that switches an output should state one.
-enum class NivaloDanger { NotStated, Safe, Operational, Disruptive, Dangerous };
+// The values are fixed: code built against an earlier header keeps meaning the same levels.
+enum class NivaloDanger { Safe = 0, Operational = 1, Disruptive = 2, Dangerous = 3, NotStated = 4 };
 
 struct NivaloFunctionOptions {
     /// Optional catalog hints. The SDK copies valid values on registration.
