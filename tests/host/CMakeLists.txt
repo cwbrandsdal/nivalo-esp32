@@ -735,7 +735,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
         add_test(NAME nivalo_virtual_provisioning_lost_${lose} COMMAND nivalo_virtual_provisioning_partial)
         set_tests_properties(nivalo_virtual_provisioning_lost_${lose} PROPERTIES
             ENVIRONMENT "NIVALO_TEST_LOSE=${lose};NIVALO_VIRTUAL_STATE_FILE=${CMAKE_CURRENT_BINARY_DIR}/virtual-provisioning-${lose}.bin;NIVALO_VIRTUAL_IDENTITY=${CMAKE_CURRENT_BINARY_DIR}/virtual-provisioning-${lose}.json;NIVALO_VIRTUAL_FIRST_START=1"
-            PASS_REGULAR_EXPRESSION "stored state is gone"
+            PASS_REGULAR_EXPRESSION "enrolled.*stored state is gone"
             FAIL_REGULAR_EXPRESSION "re-seeded"
             TIMEOUT 20)
     endforeach()

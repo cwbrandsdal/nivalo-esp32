@@ -95,8 +95,25 @@ bool issuedIdentity(const String &value, const String &deviceId)
 NivaloProvisioning::NivaloProvisioning() {}
 NivaloProvisioning::~NivaloProvisioning() {}
 
+namespace
+{
+std::mutex admissionLock;
+bool enrolmentUsed = false;
+
+// The program's first begin() takes its one chance to enrol, whatever happens to that call (an unreadable identity
+// included): every later begin() must find this device's history.
+bool takeEnrolment()
+{
+    std::lock_guard<std::mutex> guard(admissionLock);
+    const bool first = !enrolmentUsed;
+    enrolmentUsed = true;
+    return first;
+}
+} // namespace
+
 bool NivaloProvisioning::begin(const NivaloProvisioningConfig &)
 {
+    const bool mayEnrol = takeEnrolment();
     const char *path = getenv("NIVALO_VIRTUAL_IDENTITY");
     if (path == NULL || path[0] == '\0') path = "/in/identity.json";
     String text;
@@ -152,13 +169,10 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &)
     //   find this device's history and never re-seeds it;
     // - anything else, a partial store or another device's, ends the run as state lost: going on could repeat an
     //   epoch or mix two devices' records.
-    static std::mutex admissionLock;
-    static bool enrolmentUsed = false;
     std::lock_guard<std::mutex> admissionGuard(admissionLock);
     NivaloDeviceStore store;
     const char *id = credentials.deviceId.c_str();
-    const bool fresh = !enrolmentUsed && nivaloVirtualFirstStart() && nivaloVirtualStoreEmptyAtStart();
-    enrolmentUsed = true;
+    const bool fresh = mayEnrol && nivaloVirtualFirstStart() && nivaloVirtualStoreEmptyAtStart();
     const NivaloIdentityAdmission admission = fresh ? store.admitDeveloperFixture(id) : store.admitManualCredentials(id);
     const bool admitted =
         admission == NIVALO_IDENTITY_KEEP ||

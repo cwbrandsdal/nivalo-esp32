@@ -2,7 +2,7 @@
 // enrols on a fresh first start, then loses records (NIVALO_TEST_LOSE: "boot", its boot counter; "both", the boot
 // counter and the journal), and a second begin() in the same program must end the run as state lost instead of
 // writing boot 0 (which could repeat an epoch and lose the replay history). The test passes when the program says the
-// stored state is gone; "re-seeded" means the defect is back.
+// stored state is gone after it enrolled; "re-seeded" means the defect is back.
 #include <Arduino.h>
 #include <NivaloProvisioning.h>
 #include <nvs.h>
@@ -38,6 +38,9 @@ void setup()
         fputs("the fresh enrolment failed\n", stderr);
         exit(1);
     }
+    // The test passes only after this line: a failed first enrolment can't pass for the refusal below.
+    fputs("enrolled\n", stderr);
+    fflush(stderr);
     // Records are lost.
     const char *lose = getenv("NIVALO_TEST_LOSE");
     const bool both = lose != NULL && strcmp(lose, "both") == 0;
