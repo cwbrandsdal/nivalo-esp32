@@ -411,6 +411,131 @@ int filterCases()
     return checked;
 }
 
+std::string commandEnvelope(const std::string &session)
+{
+    const std::string payload = std::string("{\"commandSeq\":42,\"issuedAt\":\"2026-11-24T12:00:00Z\",") +
+                                "\"expiresAt\":\"2026-11-24T12:05:00Z\",\"command\":\"setHeater\",\"arguments\":{\"on\":true}}";
+    return std::string("{\"schema\":\"nivalo.iot.v1.1\",\"messageId\":\"33333333-3333-4333-8333-3333000000ef\",") +
+           "\"deviceId\":\"" + DeviceId + "\",\"sentAt\":\"2026-11-24T12:00:05.250Z\",\"correlationId\":\"" + CommandId +
+           "\"," + session + "\"payload\":" + payload + "}";
+}
+
+NivaloDownlinkOutcome parseCommand(const std::string &envelope, NivaloOperation *operation)
+{
+    const std::string topic = std::string("nivalo/v1.1/devices/") + DeviceId + "/commands/" + CommandId;
+    NivaloTopics topics;
+    topics.configure(DeviceId);
+    return nivaloParseDownlink(topics, topic.c_str(), reinterpret_cast<const uint8_t *>(envelope.data()), envelope.size(),
+                               operation);
+}
+
+// The context a handler reads for operation, delivered in session (7, arrivalConnection), as the
+// device prepares it (NivaloDevice::Platform::prepareFunction).
+NivaloFunctionContext preparedContext(const NivaloOperation &operation, uint32_t arrivalConnection)
+{
+    NivaloInvocation invocation;
+    invocation.prepare(operation.id, operation.seq, operation.issuedAtMs, operation.expiresAtMs, operation.sentAtMs, 7U,
+                       arrivalConnection, 80000, operation.sessionStamped, operation.stampBoot, operation.stampConnection);
+    invocation.arm(4U);
+    NivaloFunctionContext context;
+    V11_CHECK(invocation.context(4U, &context), "no context");
+    return context;
+}
+
+int sessionStampCases()
+{
+    int checked = 0;
+
+    // nivalo-protocol fixtures/v1.1/vectors/session-stamp.json, "check": the device's session check.
+    std::unique_ptr<DynamicJsonDocument> document = loadFixture("fixtures/v1.1/vectors/session-stamp.json");
+    for (JsonObjectConst testCase : (*document)["check"].as<JsonArrayConst>())
+    {
+        context() = std::string("session-stamp.json check ") + str(testCase["id"]) + ": " + str(testCase["description"]);
+        NivaloInvocation invocation;
+        const bool stamped = !testCase["stamp"].isNull();
+        invocation.prepare(CommandId, 42U, Utc, Utc + 300000, Utc + 100, testCase["arrival"][0].as<uint32_t>(),
+                           testCase["arrival"][1].as<uint32_t>(), 80000, stamped,
+                           stamped ? testCase["stamp"][0].as<uint32_t>() : 0U,
+                           stamped ? testCase["stamp"][1].as<uint32_t>() : 0U);
+        invocation.arm(3U);
+        NivaloFunctionContext functionContext;
+        V11_CHECK(invocation.context(3U, &functionContext), "no context");
+        NivaloSession session;
+        session.established = testCase["current"]["established"].as<bool>();
+        session.confirmed = session.established;
+        session.boot = testCase["current"]["epoch"][0].as<uint32_t>();
+        session.connection = testCase["current"]["epoch"][1].as<uint32_t>();
+        V11_CHECK(nivaloPublishedForSession(functionContext, session) == testCase["expect"].as<bool>(),
+                  "expected " << (testCase["expect"].as<bool>() ? "a pass" : "a refusal"));
+        checked++;
+    }
+    context() = "session-stamp.json check";
+    V11_CHECK(checked >= 6, "the check cases were not found");
+
+    context() = "a delivery stamped for the previous connection is refused in the new one";
+    {
+        // Published for (7, 3) after its birth; the device reconnected as (7, 4) before it landed.
+        NivaloOperation operation;
+        V11_CHECK(parseCommand(commandEnvelope("\"session\":{\"boot\":7,\"connection\":3},"), &operation) ==
+                          NIVALO_DOWNLINK_IDENTIFIED &&
+                      operation.valid,
+                  "a stamped downlink was not accepted");
+        V11_CHECK(operation.sessionStamped && operation.stampBoot == 7U && operation.stampConnection == 3U,
+                  "stamp " << operation.stampBoot << "/" << operation.stampConnection);
+        const NivaloFunctionContext stale = preparedContext(operation, 4U);
+        V11_CHECK(stale.sessionStamped && stale.stampedBoot == 7U && stale.stampedConnection == 3U, "context stamp");
+        V11_CHECK(!nivaloPublishedForSession(stale, currentSession(4U)), "a stale-epoch command passed");
+        // The same publication arriving in (7, 3) passes while that session is current.
+        const NivaloFunctionContext fresh = preparedContext(operation, 3U);
+        V11_CHECK(nivaloPublishedForSession(fresh, currentSession(3U)), "a command stamped for this session was refused");
+        V11_CHECK(!nivaloPublishedForSession(fresh, currentSession(4U)), "the session changed before the effect");
+        checked++;
+    }
+
+    context() = "an unstamped delivery proves nothing, whatever re-arm says";
+    {
+        NivaloOperation operation;
+        V11_CHECK(parseCommand(commandEnvelope(""), &operation) == NIVALO_DOWNLINK_IDENTIFIED && operation.valid,
+                  "an unstamped downlink was not accepted");
+        V11_CHECK(!operation.sessionStamped && operation.stampBoot == 0U && operation.stampConnection == 0U, "a stamp appeared");
+        const NivaloFunctionContext unstamped = preparedContext(operation, 3U);
+        V11_CHECK(!unstamped.sessionStamped && !nivaloPublishedForSession(unstamped, currentSession(3U)),
+                  "an unstamped command passed the session check");
+        checked++;
+    }
+
+    context() = "a malformed stamp makes the downlink unidentified";
+    {
+        const char *const Malformed[] = {
+            "\"session\":{\"boot\":0,\"connection\":3},",          "\"session\":{\"boot\":7},",
+            "\"session\":{\"boot\":7,\"connection\":3,\"x\":1},", "\"session\":[7,3],",
+            "\"session\":null,",                                   "\"session\":{\"boot\":7.0,\"connection\":3},",
+            "\"session\":{\"boot\":7,\"connection\":4294967296},"};
+        for (const char *session : Malformed)
+        {
+            NivaloOperation operation;
+            V11_CHECK(parseCommand(commandEnvelope(session), &operation) == NIVALO_DOWNLINK_DROPPED, session);
+        }
+        checked++;
+    }
+
+    context() = "the old helpers are unchanged by a stamp";
+    {
+        NivaloOperation operation;
+        V11_CHECK(parseCommand(commandEnvelope("\"session\":{\"boot\":7,\"connection\":3},"), &operation) ==
+                      NIVALO_DOWNLINK_IDENTIFIED,
+                  "not identified");
+        const NivaloFunctionContext stamped = preparedContext(operation, 3U);
+        V11_CHECK(nivaloPublishAgeWithin(stamped, 5000U) && stamped.sentAtMs == Utc + 250, "publish age");
+        // Arrived at 80 s; the subscriptions were acknowledged at 10.2 s.
+        V11_CHECK(nivaloArrivedAfterRearm(stamped, currentSession(3U), 69800U) &&
+                      !nivaloArrivedAfterRearm(stamped, currentSession(3U), 69801U),
+                  "re-arm");
+        checked++;
+    }
+    return checked;
+}
+
 int invocationCases()
 {
     int checked = 0;
@@ -507,6 +632,7 @@ int main()
     int checked = sessionCases();
     checked += framerCases();
     checked += filterCases();
+    checked += sessionStampCases();
     checked += invocationCases();
     return finish("safe-actuator state", checked);
 }

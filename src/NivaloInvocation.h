@@ -27,6 +27,13 @@ struct NivaloFunctionContext
     uint32_t sessionBoot = 0U;
     uint32_t sessionConnection = 0U;
     int64_t receivedAtMs = 0;
+    // The delivery's session stamp (nivalo-protocol#7): the session epoch the platform published it
+    // for, after it had processed that session's birth. sessionStamped is false when the delivery
+    // carried none (a platform that doesn't stamp, a session whose birth it hasn't processed, or a
+    // payload stored before it reserved room for one); stampedBoot and stampedConnection are 0 then.
+    bool sessionStamped = false;
+    uint32_t stampedBoot = 0U;
+    uint32_t stampedConnection = 0U;
 };
 
 class NivaloInvocation
@@ -35,7 +42,8 @@ public:
     // Before the claim, when a generic command's handler is prepared. Clears the context, the
     // message and the result of the previous invocation.
     void prepare(const char *commandId, uint32_t commandSeq, int64_t issuedAtMs, int64_t expiresAtMs,
-                 int64_t sentAtMs, uint32_t sessionBoot, uint32_t sessionConnection, int64_t receivedAtMs);
+                 int64_t sentAtMs, uint32_t sessionBoot, uint32_t sessionConnection, int64_t receivedAtMs,
+                 bool sessionStamped = false, uint32_t stampedBoot = 0U, uint32_t stampedConnection = 0U);
     // The executor's token for this invocation (armPrepared), or 0 when the final clock reading
     // refused it (disarmPrepared).
     void arm(uint32_t token) { _token = token; }
@@ -67,6 +75,16 @@ private:
 // The ACK result the executor records for a handler outcome.
 NivaloResult nivaloFunctionResult(NivaloFunctionOutcome outcome);
 
+// The session check (spec 10.4, nivalo-protocol#7), a proof: the delivery carries a session stamp,
+// the stamp is the epoch it arrived in, and session (read now, with device.session()) is still that
+// session, established. Then the platform published it after it had processed this session's birth,
+// so nothing published for an earlier session, or before this one's birth, passes; no re-arm delay is
+// needed. False without a stamp: a platform that doesn't stamp yet, a session whose birth it hasn't
+// processed, or a delivery from before a reconnect. Evaluate it right before the effect, on the
+// loop task, with a fresh device.session(): a pass from before a wait or a hand-off doesn't count.
+// It says nothing about how long ago the command was issued; nivaloPublishAgeWithin() bounds that.
+bool nivaloPublishedForSession(const NivaloFunctionContext &context, const NivaloSession &session);
+
 // A filter, not a proof: the platform published this delivery at most maxQueuedMs after it issued
 // the command (sentAt - issuedAt, both the platform's clock). It drops commands that sat in the
 // platform's queue (an outage, a restart, a busy device), but a publish that left the gateway in
@@ -79,8 +97,9 @@ bool nivaloPublishAgeWithin(const NivaloFunctionContext &context, uint32_t maxQu
 // and at least rearmDelayMs after the later of: the broker granted both subscriptions, and the
 // broker started being heard without a gap. Nothing published before the subscription arrives
 // (clean session, no retained commands), and the delay is meant to outlast an ordinary delay on
-// the way from the platform. Nothing bounds a single publication's delay today, so one held up
-// longer passes (README, "Safe actuators"; nivalo-platform#455, nivalo-protocol#7).
+// the way from the platform. Nothing bounds a single publication's delay, so one held up longer
+// passes (README, "Safe actuators"). On a platform that stamps sessions, nivaloPublishedForSession()
+// replaces it; it is not a fallback for an unstamped delivery there.
 bool nivaloArrivedAfterRearm(const NivaloFunctionContext &context, const NivaloSession &session, uint32_t rearmDelayMs);
 
 #endif
