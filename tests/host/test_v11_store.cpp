@@ -1,13 +1,16 @@
 // Durable protocol state through the real NivaloDeviceStore (on a map-backed native NVS API): what
 // a credential change may do to the journal and the boot counter (section 15), and how unreadable
-// records read (OTA floor, catalog). The executor is booted from the store as the device does.
+// records read (OTA floor, catalog). The executor is booted from the store as the device does. Also the virtual
+// device's store seed: the floors a run starts from (virtual/sdk/NivaloVirtualSeed.h).
 
+#include <ArduinoJson.h>
 #include <nvs.h>
 
 #include "NivaloArguments.h"
 #include "NivaloDeviceStore.h"
 #include "NivaloDownlink.h"
 #include "NivaloExecutor.h"
+#include "NivaloVirtualSeed.h"
 #include "v11_test_support.h"
 
 #include <cstring>
@@ -356,11 +359,170 @@ int floorCases()
     checked++;
     return checked;
 }
+
+// --- The virtual device's store seed (virtual/sdk/NivaloVirtualSeed.h; nivalo-platform#487) ---------------------
+
+bool parseSeed(const char *json, NivaloVirtualSeed *seed)
+{
+    StaticJsonDocument<1024> document;
+    if (deserializeJson(document, json) != DeserializationError::Ok) return false;
+    return nivaloVirtualParseSeed(document["seed"], seed);
+}
+
+// One function, as a sketch registers it: its catalog's digest is never the seed's zeros.
+class OneFunction : public NivaloCatalogSource
+{
+public:
+    size_t capabilityCount() const override { return 1U; }
+    NivaloCapabilityKind capabilityKind(size_t) const override { return NIVALO_KIND_FUNCTION; }
+    const char *capabilityName(size_t) const override { return "setLight"; }
+    void writeDefinition(size_t, NivaloJsonWriter &writer) const override
+    {
+        static const char Definition[] = "{\"argumentExample\":\"{\\\"on\\\":true}\",\"sortOrder\":0,\"timeoutSeconds\":30}";
+        writer.raw(Definition, sizeof(Definition) - 1U);
+    }
+};
+
+int seedCases()
+{
+    int checked = 0;
+    // Operation 41's ID as command() builds it (41 = 0x29).
+    const char Floor41[] = "44444444-4444-4444-8444-444400000029";
+
+    context() = "the seed's contract: what the platform writes is read, anything else refuses the identity";
+    {
+        NivaloVirtualSeed seed;
+        V11_CHECK(parseSeed("{}", &seed) && seed.bootBase == 0U && seed.catalogBase == 0U && seed.floorSequence == 0U,
+                  "a missing seed is all zeros");
+        V11_CHECK(parseSeed("{\"seed\":null}", &seed) && seed.bootBase == 0U, "a null seed is all zeros");
+        V11_CHECK(parseSeed("{\"seed\":{\"bootBase\":2048,\"catalogBase\":1024,\"floor\":{\"sequence\":41,"
+                            "\"operationId\":\"44444444-4444-4444-8444-444400000029\",\"class\":\"command\"}}}",
+                            &seed) &&
+                      seed.bootBase == 2048U && seed.catalogBase == 1024U && seed.floorSequence == 41U &&
+                      std::strcmp(seed.floorOperationId, Floor41) == 0 && seed.floorClass == NIVALO_OPERATION_COMMAND,
+                  "a full seed");
+        V11_CHECK(parseSeed("{\"seed\":{\"bootBase\":4294966271,\"catalogBase\":2147482623,\"floor\":null}}", &seed) &&
+                      seed.bootBase == 4294966271U && seed.catalogBase == 2147482623U && seed.floorSequence == 0U,
+                  "the largest bases, and a null floor");
+        V11_CHECK(parseSeed("{\"seed\":{\"bootBase\":0,\"catalogBase\":0,\"floor\":{\"sequence\":1,"
+                            "\"operationId\":\"44444444-4444-4444-8444-444400000001\",\"class\":\"ota\"}}}",
+                            &seed) &&
+                      seed.floorClass == NIVALO_OPERATION_OTA,
+                  "an OTA floor");
+        const char *const Refused[] = {
+            "{\"seed\":{\"bootBase\":4294966272,\"catalogBase\":0}}",
+            "{\"seed\":{\"bootBase\":0,\"catalogBase\":2147482624}}",
+            "{\"seed\":{\"bootBase\":-1,\"catalogBase\":0}}",
+            "{\"seed\":{\"bootBase\":1.5,\"catalogBase\":0}}",
+            "{\"seed\":{\"bootBase\":\"1\",\"catalogBase\":0}}",
+            "{\"seed\":{\"catalogBase\":0}}",
+            "{\"seed\":{\"bootBase\":0}}",
+            "{\"seed\":{\"bootBase\":0,\"catalogBase\":0,\"extra\":1}}",
+            "{\"seed\":[]}",
+            "{\"seed\":{\"bootBase\":0,\"catalogBase\":0,\"floor\":5}}",
+            "{\"seed\":{\"bootBase\":0,\"catalogBase\":0,\"floor\":{\"sequence\":0,"
+            "\"operationId\":\"44444444-4444-4444-8444-444400000000\",\"class\":\"command\"}}}",
+            "{\"seed\":{\"bootBase\":0,\"catalogBase\":0,\"floor\":{\"sequence\":41,"
+            "\"operationId\":\"44444444-4444-4444-8444-44440000002a\",\"class\":\"command\"}}}",
+            "{\"seed\":{\"bootBase\":0,\"catalogBase\":0,\"floor\":{\"sequence\":41,"
+            "\"operationId\":\"44444444-4444-4444-8444-444400000029\",\"class\":\"job\"}}}",
+            "{\"seed\":{\"bootBase\":0,\"catalogBase\":0,\"floor\":{\"sequence\":41,"
+            "\"operationId\":\"44444444-4444-4444-8444-444400000029\",\"class\":\"command\",\"extra\":1}}}",
+            "{\"seed\":{\"bootBase\":0,\"catalogBase\":0,\"floor\":{\"sequence\":41,\"class\":\"command\"}}}",
+        };
+        for (const char *json : Refused)
+        {
+            V11_CHECK(!parseSeed(json, &seed), "a malformed seed was read: " << json);
+        }
+    }
+    checked++;
+
+    // Run 1: a fresh sandbox; the sketch executes operation 41, whose ACK never reaches the platform.
+    nvs().reset();
+    {
+        NivaloDeviceStore store;
+        StorePlatform platform(store);
+        NivaloVirtualSeed none;
+        V11_CHECK(store.admitDeveloperFixture(DeviceId) == NIVALO_IDENTITY_FIRST_ENROLLMENT &&
+                      nivaloVirtualSeedStore(store, DeviceId, none),
+                  "run 1 enrols");
+        NivaloExecutor executor(platform);
+        V11_CHECK(boot(store, platform, executor, DeviceId), "boot counter readable");
+        executor.deliver(command(DeviceId, 41U));
+        V11_CHECK(platform.handlerCalls == 1 && executor.journal().highWater == 41U, "operation 41 executed in run 1");
+        NivaloCatalogState stored;
+        V11_CHECK(store.loadCatalog(&stored) == NIVALO_STORE_MISSING, "catalog base 0 wrote a catalog record");
+        NivaloCatalogState next;
+        V11_CHECK(nivaloPlanCatalog(OneFunction(), NULL, &next) == NIVALO_CATALOG_CHANGED && next.revision == 1U,
+                  "with catalog base 0 the first revision isn't 1");
+    }
+
+    context() = "run 2 starts from the platform's floors: boot range, catalog range, journal at the floor";
+    nvs().reset();
+    NivaloDeviceStore store;
+    StorePlatform platform(store);
+    NivaloVirtualSeed seed;
+    V11_CHECK(parseSeed("{\"seed\":{\"bootBase\":1024,\"catalogBase\":1024,\"floor\":{\"sequence\":41,"
+                        "\"operationId\":\"44444444-4444-4444-8444-444400000029\",\"class\":\"command\"}}}",
+                        &seed),
+              "run 2's seed");
+    V11_CHECK(store.admitDeveloperFixture(DeviceId) == NIVALO_IDENTITY_FIRST_ENROLLMENT, "run 2 may enrol");
+    nvs().writes.clear();
+    V11_CHECK(nivaloVirtualSeedStore(store, DeviceId, seed), "run 2's seed written");
+    V11_CHECK(!nvs().writes.empty() && nvs().writes.back() == "nivalo-dev/boot",
+              "the boot counter isn't the last write (a start that died midway could be admitted)");
+    V11_CHECK(store.admitManualCredentials(DeviceId) == NIVALO_IDENTITY_KEEP, "the seeded store isn't this device's");
+    uint32_t counter = 0U;
+    V11_CHECK(store.loadBoot(&counter) == NIVALO_STORE_OK && counter == 1024U, "boot counter " << counter);
+    NivaloJournal journal;
+    V11_CHECK(store.loadJournal(&journal) == NIVALO_STORE_OK && journal.highWater == 41U && journal.hasLast &&
+                  journal.seq == 41U && std::strcmp(journal.commandId, Floor41) == 0 &&
+                  journal.operationClass == NIVALO_OPERATION_COMMAND && journal.phase == NIVALO_PHASE_DONE &&
+                  journal.result.status == NIVALO_ACK_INDETERMINATE &&
+                  journal.result.code == NIVALO_CODE_EXECUTION_UNKNOWN,
+              "the seeded journal");
+    for (uint8_t byte : journal.fingerprint) V11_CHECK(byte == 0U, "the seeded fingerprint isn't zeros");
+    checked++;
+
+    context() = "run 2: the catalog's first revision is the base + 1";
+    {
+        NivaloCatalogState stored;
+        NivaloCatalogState next;
+        V11_CHECK(store.loadCatalog(&stored) == NIVALO_STORE_OK && stored.revision == 1024U, "the seeded catalog");
+        V11_CHECK(nivaloPlanCatalog(OneFunction(), &stored, &next) == NIVALO_CATALOG_CHANGED && next.revision == 1025U,
+                  "the first revision isn't 1025: " << next.revision);
+    }
+    checked++;
+
+    context() = "run 2: deliveries below, at and above the floor";
+    {
+        NivaloExecutor executor(platform);
+        V11_CHECK(boot(store, platform, executor, DeviceId), "boot counter readable");
+        executor.deliver(command(DeviceId, 40U));
+        V11_CHECK(platform.handlerCalls == 0 && platform.acks.size() == 1U &&
+                      platform.acks[0].result.status == NIVALO_ACK_INDETERMINATE &&
+                      platform.acks[0].result.code == NIVALO_CODE_REPLAY_SUPPRESSED,
+                  "below the floor isn't replay_suppressed");
+        platform.acks.clear();
+        // Run 1's operation 41 again (same ID, class and payload): the seed's record never matches its fingerprint.
+        executor.deliver(command(DeviceId, 41U));
+        V11_CHECK(platform.handlerCalls == 0 && platform.acks.size() == 1U &&
+                      platform.acks[0].result.status == NIVALO_ACK_FAILED &&
+                      platform.acks[0].result.code == NIVALO_CODE_ID_CONFLICT,
+                  "the floor isn't id_conflict");
+        platform.acks.clear();
+        executor.deliver(command(DeviceId, 42U));
+        V11_CHECK(platform.handlerCalls == 1 && executor.journal().highWater == 42U, "above the floor didn't execute");
+    }
+    checked++;
+    return checked;
+}
 } // namespace
 
 int main()
 {
     int checked = identityCases();
     checked += floorCases();
+    checked += seedCases();
     return finish("protocol state store", checked);
 }

@@ -11,6 +11,7 @@
 //   mqttPassword  optional; Nivalo Build never sends one (its relay replaces the CONNECT's credentials), and
 //                 a placeholder takes its place. A local run against a local relay that doesn't rewrite the
 //                 CONNECT may pass the real one, which must meet the claim's credential rules.
+//   seed          optional; the attempt's floors (NivaloVirtualSeed.h), which a fresh store starts from
 // The build's environment holds the broker endpoint to the platform's, exactly as on a board
 // (NivaloSessionEnvironment.h): a staging program refuses production's broker even if the file names it.
 // The SDK's headers are written for the board's build, where the empty log macros (CORE_DEBUG_LEVEL 0) leave some
@@ -27,6 +28,7 @@
 #include "NivaloCredentials.h"
 #include "NivaloDeviceStore.h"
 #include "NivaloSessionEnvironment.h"
+#include "NivaloVirtualSeed.h"
 #include "NivaloWire.h"
 
 #include <stdio.h>
@@ -113,7 +115,7 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &)
     const char *path = getenv("NIVALO_VIRTUAL_IDENTITY");
     if (path == NULL || path[0] == '\0') path = "/in/identity.json";
     String text;
-    StaticJsonDocument<1024> document;
+    StaticJsonDocument<2048> document;
     if (!readFile(path, text) || deserializeJson(document, text) != DeserializationError::Ok || !document.is<JsonObject>())
     {
         _lastError = "the virtual device's identity file is missing or unreadable";
@@ -125,7 +127,10 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &)
     const JsonObjectConst identity = document.as<JsonObjectConst>();
     const long port = identity["mqttPort"] | 0L;
     const bool passwordGiven = identity.containsKey("mqttPassword");
-    if (!copyText(identity["deviceId"], credentials.deviceId, 36U) || !nivaloIsUuid(credentials.deviceId.c_str()) ||
+    NivaloVirtualSeed seed;
+    const bool seedValid = nivaloVirtualParseSeed(identity["seed"], &seed);
+    if (!seedValid || !copyText(identity["deviceId"], credentials.deviceId, 36U) ||
+        !nivaloIsUuid(credentials.deviceId.c_str()) ||
         !copyText(identity["mqttHost"], credentials.mqttHost, 253U) ||
         !NivaloCliProvisioningPolicy::isMqttHost(credentials.mqttHost.c_str(), credentials.mqttHost.length()) ||
         port < 1 || port > 65535 || !NivaloCliProvisioningPolicy::isTlsPort((uint16_t)port) ||
@@ -160,9 +165,9 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &)
     // - this device's complete history (its journal and a readable boot counter) is kept as it is;
     // - the program's first begin(), on the sandbox's first start and a store that held nothing when the program
     //   started (the sketch may have saved its own settings since), may enrol the device, and only while both the
-    //   journal and the boot counter are missing (first enrolment). That chance is used up by the first begin(),
-    //   whatever it decides, so a later begin() (another object, after an erase, after records were lost) must
-    //   find this device's history and never re-seeds it;
+    //   journal and the boot counter are missing (first enrolment), starting from the identity's seed. That chance
+    //   is used up by the first begin(), whatever it decides, so a later begin() (another object, after an erase,
+    //   after records were lost) must find this device's history and never re-seeds it;
     // - anything else, a partial store or another device's, ends the run as state lost: going on could repeat an
     //   epoch or mix two devices' records.
     NivaloDeviceStore store;
@@ -171,7 +176,7 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &)
     const NivaloIdentityAdmission admission = fresh ? store.admitDeveloperFixture(id) : store.admitManualCredentials(id);
     const bool admitted =
         admission == NIVALO_IDENTITY_KEEP ||
-        (admission == NIVALO_IDENTITY_FIRST_ENROLLMENT && store.initializeIdentity(id) && store.identityReady(id));
+        (admission == NIVALO_IDENTITY_FIRST_ENROLLMENT && nivaloVirtualSeedStore(store, id, seed));
     store.end();
     if (!admitted) nivaloVirtualExit(NIVALO_VIRTUAL_EXIT_STATE_LOST, "the virtual device's stored state is gone");
 
