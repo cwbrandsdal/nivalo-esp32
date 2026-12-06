@@ -100,3 +100,17 @@ bool nivaloVirtualSeedStore(NivaloDeviceStore &store, const char *deviceId, cons
     return store.writeJournal(nivaloVirtualSeedJournal(deviceId, seed)) && store.writeBoot(seed.bootBase) &&
            store.identityReady(deviceId);
 }
+
+bool nivaloVirtualSeedHolds(NivaloDeviceStore &store, const NivaloVirtualSeed &seed)
+{
+    uint32_t boot = 0U;
+    NivaloJournal journal;
+    if (store.loadBoot(&boot) != NIVALO_STORE_OK || boot < seed.bootBase ||
+        store.loadJournal(&journal) != NIVALO_STORE_OK || journal.highWater < seed.floorSequence)
+    {
+        return false;
+    }
+    if (seed.catalogBase == 0U) return true;
+    NivaloCatalogState catalog;
+    return store.loadCatalog(&catalog) == NIVALO_STORE_OK && catalog.revision >= seed.catalogBase;
+}

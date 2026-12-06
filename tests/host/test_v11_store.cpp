@@ -515,6 +515,41 @@ int seedCases()
         V11_CHECK(platform.handlerCalls == 1 && executor.journal().highWater == 42U, "above the floor didn't execute");
     }
     checked++;
+
+    context() = "a kept store must still carry the attempt's floors";
+    {
+        V11_CHECK(nivaloVirtualSeedHolds(store, seed), "run 2's intact store doesn't hold its seed");
+        const std::map<std::string, FakeNvs::Entry> intact = nvs().entries;
+        nvs().entries.erase("nivalo-dev/catalog");
+        V11_CHECK(store.admitManualCredentials(DeviceId) == NIVALO_IDENTITY_KEEP && !nivaloVirtualSeedHolds(store, seed),
+                  "a store without its catalog record holds catalog base 1024 (the next catalog would be revision 1)");
+        nvs().entries = intact;
+        V11_CHECK(store.writeBoot(1023U) && !nivaloVirtualSeedHolds(store, seed), "a boot counter below the base holds");
+        nvs().entries = intact;
+        NivaloJournal behind = nivaloVirtualSeedJournal(DeviceId, NivaloVirtualSeed());
+        V11_CHECK(store.writeJournal(behind) && !nivaloVirtualSeedHolds(store, seed), "a journal below the floor holds");
+        nvs().entries = intact;
+        NivaloVirtualSeed noCatalog = seed;
+        noCatalog.catalogBase = 0U;
+        nvs().entries.erase("nivalo-dev/catalog");
+        V11_CHECK(nivaloVirtualSeedHolds(store, noCatalog), "catalog base 0 needs no catalog record");
+        nvs().entries = intact;
+    }
+    checked++;
+
+    context() = "a seed whose catalog write fails leaves a store no start admits";
+    {
+        nvs().reset();
+        NivaloDeviceStore failing;
+        V11_CHECK(failing.admitDeveloperFixture(DeviceId) == NIVALO_IDENTITY_FIRST_ENROLLMENT, "a fresh store may enrol");
+        nvs().writeErrors["nivalo-dev/catalog"] = ESP_FAIL;
+        V11_CHECK(!nivaloVirtualSeedStore(failing, DeviceId, seed), "the seed was written without its catalog record");
+        uint32_t boot = 0U;
+        V11_CHECK(failing.loadBoot(&boot) == NIVALO_STORE_MISSING, "a failed seed left a boot counter");
+        nvs().writeErrors.clear();
+        V11_CHECK(failing.admitManualCredentials(DeviceId) != NIVALO_IDENTITY_KEEP, "a restart kept a half-seeded store");
+    }
+    checked++;
     return checked;
 }
 } // namespace

@@ -27,6 +27,7 @@
 #include "NivaloCliProvisioningPolicy.h"
 #include "NivaloCredentials.h"
 #include "NivaloDeviceStore.h"
+#include "NivaloJsonStrict.h"
 #include "NivaloSessionEnvironment.h"
 #include "NivaloVirtualSeed.h"
 #include "NivaloWire.h"
@@ -116,7 +117,10 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &)
     if (path == NULL || path[0] == '\0') path = "/in/identity.json";
     String text;
     StaticJsonDocument<2048> document;
-    if (!readFile(path, text) || deserializeJson(document, text) != DeserializationError::Ok || !document.is<JsonObject>())
+    // Strict first (NivaloJsonStrict.h): ArduinoJson would take a duplicate member or a NUL inside a string, and a
+    // C-string comparison after it would read "command\u0000x" as "command".
+    if (!readFile(path, text) || nivaloScanJson(text.c_str(), text.length(), 4U, 48U, NULL) != NIVALO_JSON_OK ||
+        deserializeJson(document, text) != DeserializationError::Ok || !document.is<JsonObject>())
     {
         _lastError = "the virtual device's identity file is missing or unreadable";
         _state = NIVALO_PROVISIONING_ERROR;
@@ -174,8 +178,9 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &)
     const char *id = credentials.deviceId.c_str();
     const bool fresh = mayEnrol && nivaloVirtualFirstStart() && nivaloVirtualStoreEmptyAtStart();
     const NivaloIdentityAdmission admission = fresh ? store.admitDeveloperFixture(id) : store.admitManualCredentials(id);
+    // A kept store must still carry the attempt's floors (nivaloVirtualSeedHolds), or it would publish outside them.
     const bool admitted =
-        admission == NIVALO_IDENTITY_KEEP ||
+        (admission == NIVALO_IDENTITY_KEEP && nivaloVirtualSeedHolds(store, seed)) ||
         (admission == NIVALO_IDENTITY_FIRST_ENROLLMENT && nivaloVirtualSeedStore(store, id, seed));
     store.end();
     if (!admitted) nivaloVirtualExit(NIVALO_VIRTUAL_EXIT_STATE_LOST, "the virtual device's stored state is gone");
