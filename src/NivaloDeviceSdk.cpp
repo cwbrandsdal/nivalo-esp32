@@ -269,10 +269,8 @@ bool NivaloDevice::Platform::hasFunction(const char *name)
 bool NivaloDevice::Platform::prepareFunction(const NivaloOperation &operation)
 {
     // What the handler may read about this command (functionContext()); usable once armed.
-    _device._invocation.prepare(operation.id, operation.seq, operation.issuedAtMs, operation.expiresAtMs,
-                                operation.sentAtMs, _device._workingEpoch.boot, _device._workingEpoch.connection,
-                                _device._workingReceivedMs, operation.sessionStamped, operation.stampBoot,
-                                operation.stampConnection);
+    _device._invocation.prepare(operation, _device._workingEpoch.boot, _device._workingEpoch.connection,
+                                _device._workingReceivedMs);
     // Parsed once from the bytes received; the validator and later the handler see this object.
     _device._preparedFunction = _device._sdkRegistry.findFunction(operation.command);
     if (_device._preparedFunction == NULL || !_device._prepared.prepare(operation.arguments, operation.argumentsLength))

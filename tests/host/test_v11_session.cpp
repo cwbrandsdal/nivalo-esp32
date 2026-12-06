@@ -429,13 +429,12 @@ NivaloDownlinkOutcome parseCommand(const std::string &envelope, NivaloOperation 
                                operation);
 }
 
-// The context a handler reads for operation, delivered in session (7, arrivalConnection), as the
-// device prepares it (NivaloDevice::Platform::prepareFunction).
+// The context a handler reads for operation, delivered in session (7, arrivalConnection), through the
+// same mapping the device uses (NivaloDevice::Platform::prepareFunction).
 NivaloFunctionContext preparedContext(const NivaloOperation &operation, uint32_t arrivalConnection)
 {
     NivaloInvocation invocation;
-    invocation.prepare(operation.id, operation.seq, operation.issuedAtMs, operation.expiresAtMs, operation.sentAtMs, 7U,
-                       arrivalConnection, 80000, operation.sessionStamped, operation.stampBoot, operation.stampConnection);
+    invocation.prepare(operation, 7U, arrivalConnection, 80000);
     invocation.arm(4U);
     NivaloFunctionContext context;
     V11_CHECK(invocation.context(4U, &context), "no context");
@@ -487,8 +486,33 @@ int sessionStampCases()
         V11_CHECK(!nivaloPublishedForSession(stale, currentSession(4U)), "a stale-epoch command passed");
         // The same publication arriving in (7, 3) passes while that session is current.
         const NivaloFunctionContext fresh = preparedContext(operation, 3U);
+        V11_CHECK(fresh.sessionBoot == 7U && fresh.sessionConnection == 3U && fresh.stampedConnection == 3U,
+                  "arrival and stamp mixed up");
         V11_CHECK(nivaloPublishedForSession(fresh, currentSession(3U)), "a command stamped for this session was refused");
         V11_CHECK(!nivaloPublishedForSession(fresh, currentSession(4U)), "the session changed before the effect");
+        // A restart before the effect: the new boot's first connection number can be 3 again.
+        NivaloSession rebooted = currentSession(3U);
+        rebooted.boot = 8U;
+        V11_CHECK(!nivaloPublishedForSession(fresh, rebooted), "a new boot with the same connection number passed");
+        checked++;
+    }
+
+    context() = "the stamp, not the arrival epoch, is what the check compares";
+    {
+        // Stamped for (7, 3), arrived in (7, 4) and checked in (7, 4): the arrival epoch must not stand in for it.
+        NivaloOperation operation;
+        V11_CHECK(parseCommand(commandEnvelope("\"session\":{\"boot\":7,\"connection\":3},"), &operation) ==
+                      NIVALO_DOWNLINK_IDENTIFIED,
+                  "not identified");
+        const NivaloFunctionContext stale = preparedContext(operation, 4U);
+        V11_CHECK(stale.sessionConnection == 4U && stale.stampedConnection == 3U, "the stamp took the arrival epoch");
+        // Stamped for (6, 4): same connection number, earlier boot.
+        NivaloOperation earlierBoot;
+        V11_CHECK(parseCommand(commandEnvelope("\"session\":{\"boot\":6,\"connection\":4},"), &earlierBoot) ==
+                      NIVALO_DOWNLINK_IDENTIFIED,
+                  "not identified");
+        V11_CHECK(!nivaloPublishedForSession(preparedContext(earlierBoot, 4U), currentSession(4U)),
+                  "a stamp of an earlier boot passed");
         checked++;
     }
 

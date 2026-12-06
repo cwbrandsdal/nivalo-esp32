@@ -2079,9 +2079,10 @@ ACK message:
   - the delivery's session stamp, `sessionStamped` with `stampedBoot` and
     `stampedConnection`: the session the platform published it for, after it
     had processed that session's birth (nivalo-protocol#7). There is none from a
-    platform that doesn't stamp yet, for a session whose birth it hasn't
-    processed, or for a delivery published before a reconnect that the platform
-    hasn't seen yet.
+    platform that doesn't stamp yet, or for a session whose birth it hasn't
+    processed (once it has seen the session at all). A delivery published before
+    a reconnect the platform hadn't seen yet carries the previous session's
+    stamp, which differs from the epoch it arrived in.
 
   The three times are on the platform's clock. Returns false otherwise. Call
   it on the task that runs `loop()`.
@@ -2182,7 +2183,10 @@ application does:
    when a command was issued: one issued during a short outage and published
    after the new birth passes it. This filter drops commands that waited in the
    platform's queue: an outage, a restart, a busy device. The gateway polls
-   every second, so 5000 ms leaves room.
+   every second, so 5000 ms leaves room. It bounds only the time from issuance
+   to publication. The way to the device and the wait for the handler are
+   outside it, so it is no limit on a command's age when it takes effect; the
+   lease below bounds what an on can do.
 4. **A lease of the output's own time.** Switch the output off after a fixed
    time unless a new command renews it. Use the device's monotonic timer,
    from a task or timer that runs even while `loop()` blocks, and do not tie
@@ -2256,10 +2260,16 @@ NivaloFunctionOutcome setHeater(JsonObjectConst arguments)
         lastSeq = context.commandSeq;
         return NIVALO_FUNCTION_SUCCEEDED;
     }
-    // Published for the session the device is in now, read right before the effect, and not held at the platform.
-    if (!nivaloPublishedForSession(context, device.session()) || !nivaloPublishAgeWithin(context, 5000U))
+    // Published for the session the device is in now, read right before the effect...
+    if (!nivaloPublishedForSession(context, device.session()))
     {
-        device.setFunctionMessage("refused: sent before the device reconnected; send it again");
+        device.setFunctionMessage("refused: not published for this connection; send it again");
+        return NIVALO_FUNCTION_FAILED;
+    }
+    // ...and not held at the platform.
+    if (!nivaloPublishAgeWithin(context, 5000U))
+    {
+        device.setFunctionMessage("refused: waited too long at the platform; send it again");
         return NIVALO_FUNCTION_FAILED;
     }
     driveHeater(true, now() + OnLeaseMs);  // renewed only by another command

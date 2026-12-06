@@ -31,6 +31,13 @@ void NivaloInvocation::prepare(const char *commandId, uint32_t commandSeq, int64
     _message[0] = 0;
 }
 
+void NivaloInvocation::prepare(const NivaloOperation &operation, uint32_t arrivalBoot, uint32_t arrivalConnection,
+                               int64_t receivedAtMs)
+{
+    prepare(operation.id, operation.seq, operation.issuedAtMs, operation.expiresAtMs, operation.sentAtMs, arrivalBoot,
+            arrivalConnection, receivedAtMs, operation.sessionStamped, operation.stampBoot, operation.stampConnection);
+}
+
 bool NivaloInvocation::context(uint32_t activeToken, NivaloFunctionContext *out) const
 {
     if (!_prepared || _token == 0U || activeToken != _token || out == NULL)
