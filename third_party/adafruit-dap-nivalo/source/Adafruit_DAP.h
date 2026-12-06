@@ -260,10 +260,12 @@ protected:
 
   ErrorHandler perror_exit;
   char _error_text[96];
-  // Nivalo: counts dap_connect() calls on the one SWD port every programmer
-  // object shares (begin() leaves it disconnected), so a target knows its
-  // selection is from the current connection.
-  static uint32_t _connections;
+  // Nivalo: moves on with every dap_connect() of the one SWD port every
+  // programmer object shares (begin() leaves it disconnected) and with every
+  // select() by a target that tracks it, so a selection or the right to
+  // release the target belongs only to the latest select() since the latest
+  // connect.
+  static uint32_t _port_generation;
 };
 
 // Simple and low code CRC calculation (copied from arduino-rp2040's PicoOTA)

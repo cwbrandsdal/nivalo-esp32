@@ -887,6 +887,45 @@ void deselectReleasesOnlyAfterAConfirmedReset()
     }
 }
 
+void aFailedVectorCatchWriteAsksForNoReset()
+{
+    // select() halts the core and then fails at its vector catch write; deselect()'s fails too.
+    reset();
+    fillFlash(26U);
+    Adafruit_DAP_STM32 dap;
+    uint32_t id = 0U;
+    check(dap.begin(1, 2, 3, onDapError) && dap.targetConnect(), "vector catch: connects");
+    target.fault = [](const Access &a) { return a.ap && !a.read && a.reg == 0x0C && a.tar == Demcr; };
+    check(!dap.select(&id) && target.coreHalted, "vector catch: select() fails with the core halted");
+    int const resets = target.resets;
+    reported.clear();
+    dap.deselect();
+    check(target.resets == resets && target.coreHalted,
+          "vector catch: without it no reset is asked for, and the core stays halted");
+    check(!reported.empty(), "vector catch: it's reported");
+}
+
+void aLaterSelectSupersedesTheOwner()
+{
+    reset();
+    fillFlash(27U);
+    Adafruit_DAP_STM32 first;
+    check(connected(first), "superseded: the first programmer selects");
+    Adafruit_DAP_STM32 second; // on the same connection, without connecting again
+    uint32_t id = 0U;
+    check(second.select(&id), "superseded: a second programmer selects");
+    refusesFlashWork(first, "superseded: the first programmer");
+    int const resets = target.resets;
+    reported.clear();
+    first.deselect();
+    check(target.resets == resets && target.coreHalted,
+          "superseded: the first programmer's deselect() leaves the target alone");
+    check(!reported.empty(), "superseded: the skipped deselect() is reported");
+    check(second.programPrepare(FlashBase, 64U), "superseded: the second programmer keeps its selection");
+    second.deselect();
+    check(target.resets == resets + 1 && !target.coreHalted, "superseded: the second programmer releases the target");
+}
+
 void aStaleProgrammerLeavesTheTargetAlone()
 {
     reset();
@@ -1001,6 +1040,8 @@ int main()
     anyConnectEndsEverySelection();
     deselectReleasesOnlyAfterAConfirmedReset();
     aStaleProgrammerLeavesTheTargetAlone();
+    aFailedVectorCatchWriteAsksForNoReset();
+    aLaterSelectSupersedesTheOwner();
     recoversAfterAWriteDataError();
     aRefusedWriteLeavesTheControllerLocked();
     crcReportsAFailedRead();

@@ -156,7 +156,7 @@ enum {
 //--------------------------------------------------------------------+
 
 Adafruit_DAP_STM32::Adafruit_DAP_STM32(void)
-    : _selected_connection(0), _attempted_connection(0xFFFFFFFFUL) {
+    : _selected_generation(0xFFFFFFFFUL), _owner_generation(0xFFFFFFFFUL) {
   memset(&target_device, 0, sizeof(target_device));
 }
 
@@ -164,11 +164,12 @@ bool Adafruit_DAP_STM32::select(uint32_t *found_id) {
   uint32_t flash_word = 0, mcuid = 0;
 
   // Nivalo: nothing from an earlier select survives a failed one, and this
-  // object now owns the target on this connection for deselect().
+  // select() supersedes every earlier one, by any programmer object: this
+  // object alone now owns the target for deselect().
   target_device.name = NULL;
   target_device.flash_size = 0;
   *found_id = 0;
-  _attempted_connection = _connections;
+  _owner_generation = ++_port_generation;
 
   if (!dap_target_prepare())
     return false;
@@ -204,7 +205,7 @@ bool Adafruit_DAP_STM32::select(uint32_t *found_id) {
   // Nivalo: only a recognised device gets a flash size, which every erase and
   // write needs, and only for this connection.
   target_device.flash_size = (flash_word >> 16) * 1024;
-  _selected_connection = _connections;
+  _selected_generation = _owner_generation;
 
   return true;
 }
@@ -446,18 +447,19 @@ bool Adafruit_DAP_STM32::programFlash(uint32_t addr, const uint8_t *buf, uint32_
 
 void Adafruit_DAP_STM32::deselect(void) {
   uint32_t dhcsr = 0;
+  bool caught = false;
   bool cleared = false;
   bool reset_seen = false;
   bool confirmed = false;
 
-  // Nivalo: the selection ends here. Only the programmer whose select() ran on
-  // the current connection of the shared SWD port touches the target (a
+  // Nivalo: the selection ends here. Only the programmer whose select() is the
+  // latest one since the shared SWD port was connected touches the target (a
   // failed select() too, so it can still release the core it halted).
   target_device.name = NULL;
   target_device.flash_size = 0;
-  if (_attempted_connection != _connections) {
-    dap_error("deselect() skipped: the SWD port was connected again since "
-              "this select()");
+  if (_owner_generation != _port_generation) {
+    dap_error("deselect() skipped: the SWD port was connected or another "
+              "select() ran since this one");
     return;
   }
 
@@ -468,19 +470,24 @@ void Adafruit_DAP_STM32::deselect(void) {
 
   // The target is reset with its reset vector caught, so the core stops at
   // the vector of the image now in flash, and it's released only once that
-  // reset (DHCSR.S_RESET_ST) and halt are seen. One successful DHCSR read
-  // first clears S_RESET_ST, so an earlier reset can't count; without it no
-  // reset is asked for. Unconfirmed, the core isn't released: it stays halted
-  // where it stopped or at the new reset vector, never resuming where it
-  // stopped on the new flash contents.
-  dap_write_word(DEMCR, 0x00000001);
-  for (int attempt = 0; attempt < 2 && !cleared; attempt++) {
+  // reset (DHCSR.S_RESET_ST) and halt are seen. The reset is asked for only
+  // after a successful write arms the vector catch and a successful DHCSR
+  // read clears S_RESET_ST, so an earlier reset can't count (each gets one
+  // retry after an ABORT). Unconfirmed, the core isn't released: it stays
+  // halted where it stopped or at the new reset vector, never resuming where
+  // it stopped on the new flash contents.
+  for (int attempt = 0; attempt < 2 && !caught; attempt++) {
+    caught = dap_write_word(DEMCR, 0x00000001);
+    if (!caught)
+      dap_write_reg(SWD_DP_W_ABORT, 0x0000001e);
+  }
+  for (int attempt = 0; attempt < 2 && caught && !cleared; attempt++) {
     cleared = dap_read_word(DHCSR, &dhcsr);
     if (!cleared)
       dap_write_reg(SWD_DP_W_ABORT, 0x0000001e);
   }
 
-  if (cleared) {
+  if (caught && cleared) {
     dap_write_word(AIRCR, 0x05fa0004);
 
     uint32_t const start = millis();

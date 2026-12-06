@@ -44,7 +44,7 @@
 static uint8_t hid_buffer[256];
 #define REPORT_SIZE 64
 
-uint32_t Adafruit_DAP::_connections = 0;
+uint32_t Adafruit_DAP::_port_generation = 0;
 
 bool Adafruit_DAP::begin(int swclk, int swdio, int nreset, ErrorHandler perr) {
   perror_exit = perr;
@@ -145,7 +145,7 @@ bool Adafruit_DAP::dap_connect(void) {
 
   // Nivalo: a target selected before, by any programmer object, doesn't carry
   // over to this connection.
-  _connections++;
+  _port_generation++;
 
   buf[0] = ID_DAP_CONNECT;
   buf[1] = DAP_PORT_SWD;

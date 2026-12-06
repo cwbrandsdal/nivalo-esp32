@@ -66,16 +66,17 @@ public:
   bool programPrepare(uint32_t addr, uint32_t size);
 
 private:
-  // Nivalo: select() succeeded since the shared SWD port was last connected
-  // (by any programmer object), and no deselect() came after it.
+  // Nivalo: this object's select() is the latest one on the shared SWD port,
+  // which no connect (by any programmer object) followed, it succeeded, and no
+  // deselect() came after it.
   bool selected(void) const {
     return target_device.flash_size != 0 &&
-           _selected_connection == _connections;
+           _selected_generation == _port_generation;
   }
-  uint32_t _selected_connection;
-  // Nivalo: the connection this object's last select() ran on, failed or not;
-  // only then does deselect() touch the target.
-  uint32_t _attempted_connection;
+  uint32_t _selected_generation;
+  // Nivalo: the port generation this object's last select() started, failed
+  // or not; deselect() touches the target only while it's still current.
+  uint32_t _owner_generation;
 
   bool flash_wait_idle(void);
   bool flash_unlock(void);

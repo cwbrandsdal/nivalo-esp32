@@ -24,11 +24,11 @@ The maintained delta is deliberately small:
    `programPrepare()`, `programFlash()` and `verifyFlash()`. `select()` reads
    the flash size from its aligned word, refuses a blank or zero size, and
    keeps it only for a recognised device; erasing (mass erase too) and
-   programming need a successful `select()` since the shared SWD port was
-   last connected, by any programmer object (`dap_connect()`, which
-   `targetConnect()` calls, or `deselect()` ends it), and stay inside the
-   flash it found, with arguments checked before the flash controller is
-   unlocked.
+   programming need this object's `select()` to be the latest successful one
+   since the shared SWD port was last connected, by any programmer object
+   (`dap_connect()`, which `targetConnect()` calls, another `select()` or
+   `deselect()` ends it), and stay inside the flash it found, with arguments
+   checked before the flash controller is unlocked.
    Addresses below `0x08000000` are offsets into the flash, as
    `program_start()` returns them, for writing and verifying alike.
    `programFlash()` pads an image's final partial word with `0xff`.
@@ -37,9 +37,10 @@ The maintained delta is deliberately small:
    a retry after a failure can program the known-good image. The sticky
    error clear (`dap_target_prepare()`, `deselect()`) includes the write data
    error, which upstream's mask left set. `deselect()` acts only for the
-   programmer whose `select()` (failed or not) ran on the current connection;
-   it clears the error first and resets the target with the reset vector
-   caught, after a status read that clears any earlier reset indication. It
+   programmer whose `select()` (failed or not) is the latest since the last
+   connect; it clears the error first and resets the target only after a
+   successful write catches the reset vector and a successful status read
+   clears any earlier reset indication. It
    switches halting debug off only once the reset (`DHCSR.S_RESET_ST`) and the
    halt at the new image's reset vector are seen; otherwise the core isn't
    released and that's reported, so the core never resumes where it stopped.
