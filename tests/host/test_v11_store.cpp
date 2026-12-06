@@ -1,13 +1,16 @@
 // Durable protocol state through the real NivaloDeviceStore (on a map-backed native NVS API): what
 // a credential change may do to the journal and the boot counter (section 15), and how unreadable
-// records read (OTA floor, catalog). The executor is booted from the store as the device does.
+// records read (OTA floor, catalog). The executor is booted from the store as the device does. Also the virtual
+// device's store seed: the floors a run starts from (virtual/sdk/NivaloVirtualSeed.h).
 
+#include <ArduinoJson.h>
 #include <nvs.h>
 
 #include "NivaloArguments.h"
 #include "NivaloDeviceStore.h"
 #include "NivaloDownlink.h"
 #include "NivaloExecutor.h"
+#include "NivaloVirtualSeed.h"
 #include "v11_test_support.h"
 
 #include <cstring>
@@ -356,11 +359,243 @@ int floorCases()
     checked++;
     return checked;
 }
+
+// --- The virtual device's store seed (virtual/sdk/NivaloVirtualSeed.h; nivalo-platform#487) ---------------------
+
+bool parseSeed(const char *json, NivaloVirtualSeed *seed)
+{
+    StaticJsonDocument<1024> document;
+    if (deserializeJson(document, json) != DeserializationError::Ok) return false;
+    return nivaloVirtualParseSeed(document["seed"], seed);
+}
+
+// One function, as a sketch registers it: its catalog's digest is never the seed's zeros.
+class OneFunction : public NivaloCatalogSource
+{
+public:
+    size_t capabilityCount() const override { return 1U; }
+    NivaloCapabilityKind capabilityKind(size_t) const override { return NIVALO_KIND_FUNCTION; }
+    const char *capabilityName(size_t) const override { return "setLight"; }
+    void writeDefinition(size_t, NivaloJsonWriter &writer) const override
+    {
+        static const char Definition[] = "{\"argumentExample\":\"{\\\"on\\\":true}\",\"sortOrder\":0,\"timeoutSeconds\":30}";
+        writer.raw(Definition, sizeof(Definition) - 1U);
+    }
+};
+
+int seedCases()
+{
+    int checked = 0;
+    // Operation 41's ID as command() builds it (41 = 0x29).
+    const char Floor41[] = "44444444-4444-4444-8444-444400000029";
+
+    context() = "the seed's contract: what the platform writes is read, anything else refuses the identity";
+    {
+        NivaloVirtualSeed seed;
+        V11_CHECK(parseSeed("{}", &seed) && seed.bootBase == 0U && seed.catalogBase == 0U && seed.floorSequence == 0U,
+                  "a missing seed is all zeros");
+        V11_CHECK(parseSeed("{\"seed\":null}", &seed) && seed.bootBase == 0U, "a null seed is all zeros");
+        V11_CHECK(parseSeed("{\"seed\":{\"bootBase\":2048,\"catalogBase\":1024,\"floor\":{\"sequence\":41,"
+                            "\"operationId\":\"44444444-4444-4444-8444-444400000029\",\"class\":\"command\"}}}",
+                            &seed) &&
+                      seed.bootBase == 2048U && seed.catalogBase == 1024U && seed.floorSequence == 41U &&
+                      std::strcmp(seed.floorOperationId, Floor41) == 0 && seed.floorClass == NIVALO_OPERATION_COMMAND,
+                  "a full seed");
+        V11_CHECK(parseSeed("{\"seed\":{\"bootBase\":4294966271,\"catalogBase\":2147482623,\"floor\":null}}", &seed) &&
+                      seed.bootBase == 4294966271U && seed.catalogBase == 2147482623U && seed.floorSequence == 0U,
+                  "the largest bases, and a null floor");
+        V11_CHECK(parseSeed("{\"seed\":{\"bootBase\":0,\"catalogBase\":0,\"floor\":{\"sequence\":1,"
+                            "\"operationId\":\"44444444-4444-4444-8444-444400000001\",\"class\":\"ota\"}}}",
+                            &seed) &&
+                      seed.floorClass == NIVALO_OPERATION_OTA,
+                  "an OTA floor");
+        const char *const Refused[] = {
+            "{\"seed\":{\"bootBase\":4294966272,\"catalogBase\":0}}",
+            "{\"seed\":{\"bootBase\":0,\"catalogBase\":2147482624}}",
+            "{\"seed\":{\"bootBase\":-1,\"catalogBase\":0}}",
+            "{\"seed\":{\"bootBase\":1.5,\"catalogBase\":0}}",
+            "{\"seed\":{\"bootBase\":\"1\",\"catalogBase\":0}}",
+            "{\"seed\":{\"catalogBase\":0}}",
+            "{\"seed\":{\"bootBase\":0}}",
+            "{\"seed\":{\"bootBase\":0,\"catalogBase\":0,\"extra\":1}}",
+            "{\"seed\":[]}",
+            "{\"seed\":{\"bootBase\":0,\"catalogBase\":0,\"floor\":5}}",
+            "{\"seed\":{\"bootBase\":0,\"catalogBase\":0,\"floor\":{\"sequence\":0,"
+            "\"operationId\":\"44444444-4444-4444-8444-444400000000\",\"class\":\"command\"}}}",
+            "{\"seed\":{\"bootBase\":0,\"catalogBase\":0,\"floor\":{\"sequence\":41,"
+            "\"operationId\":\"44444444-4444-4444-8444-44440000002a\",\"class\":\"command\"}}}",
+            "{\"seed\":{\"bootBase\":0,\"catalogBase\":0,\"floor\":{\"sequence\":41,"
+            "\"operationId\":\"44444444-4444-4444-8444-444400000029\",\"class\":\"job\"}}}",
+            "{\"seed\":{\"bootBase\":0,\"catalogBase\":0,\"floor\":{\"sequence\":41,"
+            "\"operationId\":\"44444444-4444-4444-8444-444400000029\",\"class\":\"command\",\"extra\":1}}}",
+            "{\"seed\":{\"bootBase\":0,\"catalogBase\":0,\"floor\":{\"sequence\":41,\"class\":\"command\"}}}",
+        };
+        for (const char *json : Refused)
+        {
+            V11_CHECK(!parseSeed(json, &seed), "a malformed seed was read: " << json);
+        }
+    }
+    checked++;
+
+    // Run 1: a fresh sandbox; the sketch executes operation 41, whose ACK never reaches the platform.
+    nvs().reset();
+    {
+        NivaloDeviceStore store;
+        StorePlatform platform(store);
+        NivaloVirtualSeed none;
+        V11_CHECK(store.admitDeveloperFixture(DeviceId) == NIVALO_IDENTITY_FIRST_ENROLLMENT &&
+                      nivaloVirtualSeedStore(store, DeviceId, none),
+                  "run 1 enrols");
+        NivaloExecutor executor(platform);
+        V11_CHECK(boot(store, platform, executor, DeviceId), "boot counter readable");
+        executor.deliver(command(DeviceId, 41U));
+        V11_CHECK(platform.handlerCalls == 1 && executor.journal().highWater == 41U, "operation 41 executed in run 1");
+        NivaloCatalogState stored;
+        V11_CHECK(store.loadCatalog(&stored) == NIVALO_STORE_MISSING, "catalog base 0 wrote a catalog record");
+        NivaloCatalogState next;
+        V11_CHECK(nivaloPlanCatalog(OneFunction(), NULL, &next) == NIVALO_CATALOG_CHANGED && next.revision == 1U,
+                  "with catalog base 0 the first revision isn't 1");
+    }
+
+    context() = "run 2 starts from the platform's floors: boot range, catalog range, journal at the floor";
+    nvs().reset();
+    NivaloDeviceStore store;
+    StorePlatform platform(store);
+    NivaloVirtualSeed seed;
+    V11_CHECK(parseSeed("{\"seed\":{\"bootBase\":1024,\"catalogBase\":1024,\"floor\":{\"sequence\":41,"
+                        "\"operationId\":\"44444444-4444-4444-8444-444400000029\",\"class\":\"command\"}}}",
+                        &seed),
+              "run 2's seed");
+    V11_CHECK(store.admitDeveloperFixture(DeviceId) == NIVALO_IDENTITY_FIRST_ENROLLMENT, "run 2 may enrol");
+    nvs().writes.clear();
+    V11_CHECK(nivaloVirtualSeedStore(store, DeviceId, seed), "run 2's seed written");
+    V11_CHECK(!nvs().writes.empty() && nvs().writes.back() == "nivalo-dev/boot",
+              "the boot counter isn't the last write (a start that died midway could be admitted)");
+    V11_CHECK(store.admitManualCredentials(DeviceId) == NIVALO_IDENTITY_KEEP, "the seeded store isn't this device's");
+    uint32_t counter = 0U;
+    V11_CHECK(store.loadBoot(&counter) == NIVALO_STORE_OK && counter == 1024U, "boot counter " << counter);
+    NivaloJournal journal;
+    V11_CHECK(store.loadJournal(&journal) == NIVALO_STORE_OK && journal.highWater == 41U && journal.hasLast &&
+                  journal.seq == 41U && std::strcmp(journal.commandId, Floor41) == 0 &&
+                  journal.operationClass == NIVALO_OPERATION_COMMAND && journal.phase == NIVALO_PHASE_DONE &&
+                  journal.result.status == NIVALO_ACK_INDETERMINATE &&
+                  journal.result.code == NIVALO_CODE_EXECUTION_UNKNOWN,
+              "the seeded journal");
+    for (uint8_t byte : journal.fingerprint) V11_CHECK(byte == 0U, "the seeded fingerprint isn't zeros");
+    checked++;
+
+    context() = "run 2: the catalog's first revision is the base + 1";
+    {
+        NivaloCatalogState stored;
+        NivaloCatalogState next;
+        V11_CHECK(store.loadCatalog(&stored) == NIVALO_STORE_OK && stored.revision == 1024U, "the seeded catalog");
+        V11_CHECK(nivaloPlanCatalog(OneFunction(), &stored, &next) == NIVALO_CATALOG_CHANGED && next.revision == 1025U,
+                  "the first revision isn't 1025: " << next.revision);
+    }
+    checked++;
+
+    context() = "run 2: deliveries below, at and above the floor";
+    {
+        NivaloExecutor executor(platform);
+        V11_CHECK(boot(store, platform, executor, DeviceId), "boot counter readable");
+        executor.deliver(command(DeviceId, 40U));
+        V11_CHECK(platform.handlerCalls == 0 && platform.acks.size() == 1U &&
+                      platform.acks[0].result.status == NIVALO_ACK_INDETERMINATE &&
+                      platform.acks[0].result.code == NIVALO_CODE_REPLAY_SUPPRESSED,
+                  "below the floor isn't replay_suppressed");
+        platform.acks.clear();
+        // Run 1's operation 41 again (same ID, class and payload): the seed's record never matches its fingerprint.
+        executor.deliver(command(DeviceId, 41U));
+        V11_CHECK(platform.handlerCalls == 0 && platform.acks.size() == 1U &&
+                      platform.acks[0].result.status == NIVALO_ACK_FAILED &&
+                      platform.acks[0].result.code == NIVALO_CODE_ID_CONFLICT,
+                  "the floor isn't id_conflict");
+        platform.acks.clear();
+        executor.deliver(command(DeviceId, 42U));
+        V11_CHECK(platform.handlerCalls == 1 && executor.journal().highWater == 42U, "above the floor didn't execute");
+    }
+    checked++;
+
+    context() = "a kept store must still carry the attempt's floors";
+    {
+        // The check only reads: whatever it decides, every record stays as it was (a refusal that rewrote a counter
+        // would let the next start reuse an epoch).
+        const auto holds = [&](const NivaloVirtualSeed &against) {
+            const size_t writes = nvs().writes.size();
+            const size_t entries = nvs().entries.size();
+            const bool held = nivaloVirtualSeedHolds(store, against);
+            V11_CHECK(nvs().writes.size() == writes && nvs().entries.size() == entries, "the floors check wrote to the store");
+            return held;
+        };
+        V11_CHECK(holds(seed), "run 2's intact store doesn't hold its seed");
+        const std::map<std::string, FakeNvs::Entry> intact = nvs().entries;
+        nvs().entries.erase("nivalo-dev/catalog");
+        V11_CHECK(store.admitManualCredentials(DeviceId) == NIVALO_IDENTITY_KEEP && !holds(seed),
+                  "a store without its catalog record holds catalog base 1024 (the next catalog would be revision 1)");
+        nvs().entries = intact;
+        // The boot counter from B to B + 1023 (the next boot at most B + 1024), nothing outside.
+        V11_CHECK(store.writeBoot(1023U) && !holds(seed), "a boot counter below the base holds");
+        V11_CHECK(store.writeBoot(2047U) && holds(seed), "boot counter B + 1023 doesn't hold");
+        V11_CHECK(store.writeBoot(2048U) && !holds(seed), "boot counter B + 1024 holds (the next boot, B + 1025, is outside the range)");
+        uint32_t kept = 0U;
+        V11_CHECK(store.loadBoot(&kept) == NIVALO_STORE_OK && kept == 2048U, "the refusal changed the boot counter: " << kept);
+        nvs().entries = intact;
+        NivaloJournal behind = nivaloVirtualSeedJournal(DeviceId, NivaloVirtualSeed());
+        V11_CHECK(store.writeJournal(behind) && !holds(seed), "a journal below the floor holds");
+        nvs().entries = intact;
+        // A readable catalog record from C to C + 1023, nothing outside.
+        NivaloCatalogState catalog;
+        catalog.revision = 1023U;
+        V11_CHECK(store.writeCatalog(catalog) && !holds(seed), "catalog revision C - 1 holds (the next could be C, outside the range)");
+        catalog.revision = 2047U;
+        V11_CHECK(store.writeCatalog(catalog) && holds(seed), "catalog revision C + 1023 doesn't hold");
+        catalog.revision = 2048U;
+        V11_CHECK(store.writeCatalog(catalog) && !holds(seed), "catalog revision C + 1024 holds");
+        NivaloCatalogState keptCatalog;
+        V11_CHECK(store.loadCatalog(&keptCatalog) == NIVALO_STORE_OK && keptCatalog.revision == 2048U,
+                  "the refusal changed the catalog record");
+        nvs().entries = intact;
+        NivaloVirtualSeed noCatalog = seed;
+        noCatalog.catalogBase = 0U;
+        nvs().entries.erase("nivalo-dev/catalog");
+        V11_CHECK(holds(noCatalog), "catalog base 0 needs no catalog record");
+        catalog.revision = 1023U;
+        V11_CHECK(store.writeCatalog(catalog) && holds(noCatalog), "catalog base 0, revision 1023");
+        catalog.revision = 1024U;
+        V11_CHECK(store.writeCatalog(catalog) && !holds(noCatalog), "catalog base 0, revision 1024 holds");
+        // Only a missing record passes for no catalog: one that exists and can't be read, or doesn't decode, doesn't.
+        catalog.revision = 5U;
+        V11_CHECK(store.writeCatalog(catalog), "catalog");
+        nvs().unreadable.insert("nivalo-dev/catalog");
+        V11_CHECK(!holds(noCatalog), "an unreadable catalog record holds catalog base 0");
+        nvs().unreadable.clear();
+        nvs().entries["nivalo-dev/catalog"].bytes.assign(3U, 0xffU);
+        V11_CHECK(!holds(noCatalog), "a catalog record that doesn't decode holds catalog base 0");
+        nvs().entries = intact;
+    }
+    checked++;
+
+    context() = "a seed whose catalog write fails leaves a store no start admits";
+    {
+        nvs().reset();
+        NivaloDeviceStore failing;
+        V11_CHECK(failing.admitDeveloperFixture(DeviceId) == NIVALO_IDENTITY_FIRST_ENROLLMENT, "a fresh store may enrol");
+        nvs().writeErrors["nivalo-dev/catalog"] = ESP_FAIL;
+        V11_CHECK(!nivaloVirtualSeedStore(failing, DeviceId, seed), "the seed was written without its catalog record");
+        uint32_t boot = 0U;
+        V11_CHECK(failing.loadBoot(&boot) == NIVALO_STORE_MISSING, "a failed seed left a boot counter");
+        nvs().writeErrors.clear();
+        V11_CHECK(failing.admitManualCredentials(DeviceId) != NIVALO_IDENTITY_KEEP, "a restart kept a half-seeded store");
+    }
+    checked++;
+    return checked;
+}
 } // namespace
 
 int main()
 {
     int checked = identityCases();
     checked += floorCases();
+    checked += seedCases();
     return finish("protocol state store", checked);
 }

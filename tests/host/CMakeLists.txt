@@ -204,8 +204,10 @@ endforeach()
 
 # The durable protocol state (NivaloDeviceStore) against a map-backed stand-in for the native NVS
 # API, so identity changes and unreadable records are exercised on the real store code.
-add_executable(nivalo_v11_store_tests test_v11_store.cpp ../../src/NivaloDeviceStore.cpp)
-target_include_directories(nivalo_v11_store_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
+add_executable(nivalo_v11_store_tests test_v11_store.cpp ../../src/NivaloDeviceStore.cpp
+    ../../virtual/sdk/NivaloVirtualSeed.cpp)
+target_include_directories(nivalo_v11_store_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/fakes"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../virtual/sdk")
 target_link_libraries(nivalo_v11_store_tests PRIVATE nivalo_v11)
 target_compile_definitions(nivalo_v11_store_tests PRIVATE NIVALO_PROTOCOL_DIR="${NIVALO_PROTOCOL_DIR}")
 nivalo_warnings(nivalo_v11_store_tests)
@@ -746,6 +748,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
         PASS_REGULAR_EXPRESSION "both ready in 20 of 20"
         TIMEOUT 20)
 
+    # A run's starts from the platform's seed: the first start enrols from it, a restart keeps the store (a claim
+    # included), a restart without its store ends as state lost.
+    nivalo_virtual_program(nivalo_virtual_seed_runs LIBRARY nivalo_virtual_esp32c3_production SOURCES virtual_seed_runs.cpp)
+    add_test(NAME nivalo_virtual_seed_runs COMMAND nivalo_virtual_seed_runs)
+    set_tests_properties(nivalo_virtual_seed_runs PROPERTIES
+        ENVIRONMENT "NIVALO_VIRTUAL_BOARD_SOCKET=;NIVALO_VIRTUAL_STATE_FILE=${CMAKE_CURRENT_BINARY_DIR}/virtual-seed-runs.bin;NIVALO_VIRTUAL_IDENTITY=${CMAKE_CURRENT_BINARY_DIR}/virtual-seed-runs.json"
+        PASS_REGULAR_EXPRESSION "seed runs: ok"
+        FAIL_REGULAR_EXPRESSION "FAILED"
+        TIMEOUT 20)
+
     # The store's durability rules: it holds the SDK's boot counter and journal, so a restart must find exactly the
     # writes that succeeded.
     add_executable(nivalo_virtual_storage_tests test_virtual_storage.cpp
@@ -758,8 +770,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
         ENVIRONMENT "NIVALO_STORAGE_TEST_FOLDER=${CMAKE_CURRENT_BINARY_DIR}/virtual-storage")
 
     # Every other recipe this repository has a sketch for, compiled: Hello on the other three chip targets, each chip
-    # target with its kit's preset, and the Feather kit's legacy project (its board recipe, examples/Esp32Only).
-    option(NIVALO_VIRTUAL_MATRIX "Compile every virtual recipe (README, \"Virtual board\")" ON)
+    # target with its kit's preset, and the Feather kit's legacy project (its board recipe, examples/Esp32Only). Off by
+    # default, so CI stays under its 5 minutes; nivalo-platform's packaging check builds every template on every recipe.
+    option(NIVALO_VIRTUAL_MATRIX "Compile every virtual recipe (README, \"Virtual board\")" OFF)
     if(NIVALO_VIRTUAL_MATRIX)
         set(hello ../../templates/platformio/src/main.cpp)
         foreach(chip esp32 esp32s2 esp32s3)

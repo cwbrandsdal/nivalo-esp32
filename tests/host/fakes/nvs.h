@@ -55,7 +55,7 @@ struct FakeNvs
     std::map<std::string, esp_err_t> readErrors;
     // Namespaces whose open fails with this error.
     std::map<std::string, esp_err_t> openErrors;
-    // Keys whose string write (nvs_set_str) fails with this error, writing nothing.
+    // Keys whose write (nvs_set_str, nvs_set_blob, nvs_set_u32) fails with this error, writing nothing.
     std::map<std::string, esp_err_t> writeErrors;
     // Keys whose next string reads fail at the lookup (ESP_FAIL), this many of them: a read that
     // fails now and then. Each failed read counts one down.
@@ -192,6 +192,11 @@ inline esp_err_t fakeNvsSetBlob(nvs_handle_t handle, const char *key, const void
     {
         return ESP_ERR_NVS_INVALID_HANDLE;
     }
+    std::map<std::string, esp_err_t>::const_iterator error = nvs.writeErrors.find(where);
+    if (error != nvs.writeErrors.end())
+    {
+        return error->second;
+    }
     FakeNvs::Entry entry;
     entry.isBlob = true;
     entry.bytes.assign(static_cast<const uint8_t *>(value), static_cast<const uint8_t *>(value) + length);
@@ -295,6 +300,11 @@ inline esp_err_t fakeNvsSetU32(nvs_handle_t handle, const char *key, uint32_t va
     if (!nvs.path(handle, key, &where))
     {
         return ESP_ERR_NVS_INVALID_HANDLE;
+    }
+    std::map<std::string, esp_err_t>::const_iterator error = nvs.writeErrors.find(where);
+    if (error != nvs.writeErrors.end())
+    {
+        return error->second;
     }
     FakeNvs::Entry entry;
     entry.number = value;
