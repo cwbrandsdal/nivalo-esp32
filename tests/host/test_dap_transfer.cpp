@@ -52,6 +52,7 @@ struct Target
     std::vector<uint32_t> flash = std::vector<uint32_t>(FlashBytes / 4U, 0xFFFFFFFFU);
     std::vector<uint32_t> sram = std::vector<uint32_t>(SramBytes / 4U, 0U);
     uint32_t flashSizeKb = FlashBytes / 1024U; // the flash size register
+    uint32_t idcode = 0x10006421U;             // DBGMCU_IDCODE: an STM32F446
     int resets = 0;                            // system resets (AIRCR.SYSRESETREQ)
     uint32_t tar = 0U;
     bool sticky = false;   // a FAULT holds the AP until the ABORT write clears it
@@ -118,7 +119,7 @@ uint32_t memRead(uint32_t address)
     if (address >= FlashBase && address < FlashBase + FlashBytes) return target.flash[(address - FlashBase) / 4U];
     if (address >= SramBase && address < SramBase + SramBytes) return target.sram[(address - SramBase) / 4U];
     if (address == FlashSizeWord) return (target.flashSizeKb << 16) | 0xFFFFU;
-    if (address == DbgmcuIdcode) return 0x10006421U;
+    if (address == DbgmcuIdcode) return target.idcode;
     if (address == FlashSr)
     {
         if (target.stuckBusy) return SrBsy;
@@ -153,7 +154,7 @@ bool memWrite(uint32_t address, uint32_t data)
     if (address == FlashCr)
     {
         target.crWrites++;
-        if (target.locked || target.lockedUp) return false;
+        if (target.locked || target.lockedUp) return true; // a locked FLASH_CR ignores writes
         if (data & CrLock)
         {
             target.locked = true;
@@ -632,9 +633,65 @@ void aBlankFlashSizeIsRefused()
         const std::vector<uint8_t> image = imageOf(64U, 3U);
         check(!dap.programFlash(FlashBase, image.data(), (uint32_t)image.size(), false),
               what + "no programming without a flash size");
+        reported.clear();
+        dap.erase();
+        check(!reported.empty(), what + "no mass erase without a flash size, and it's reported");
         check(target.crWrites == writes && target.locked && target.flash[0] != 0xFFFFFFFFU,
               what + "the flash controller was never touched");
     }
+}
+
+void anUnknownDeviceIsRefused()
+{
+    reset();
+    fillFlash(12U);
+    target.idcode = 0x10006423U; // not in the driver's table
+    Adafruit_DAP_STM32 dap;
+    uint32_t id = 0U;
+    check(dap.begin(1, 2, 3, onDapError) && dap.targetConnect(), "unknown: connects");
+    check(!dap.select(&id) && id == 0x423U, "unknown: select fails and reports the id");
+    check(dap.target_device.name == NULL && dap.target_device.flash_size == 0U, "unknown: no flash size is kept");
+    int const writes = target.crWrites;
+    const std::vector<uint8_t> image = imageOf(64U, 3U);
+    check(!dap.programPrepare(FlashBase, (uint32_t)image.size()), "unknown: nothing is erased");
+    check(!dap.programFlash(FlashBase, image.data(), (uint32_t)image.size(), true), "unknown: nothing is programmed");
+    dap.erase();
+    check(target.crWrites == writes && target.flash[0] != 0xFFFFFFFFU, "unknown: the flash controller was never touched");
+}
+
+void offsetsAddressTheFlash()
+{
+    reset();
+    fillFlash(14U);
+    Adafruit_DAP_STM32 dap;
+    check(connected(dap), "offsets: connects");
+    // The upstream flow: program_start() takes an address and returns the offset to program at.
+    const std::vector<uint8_t> image = imageOf(1501U, 15U);
+    uint32_t const offset = dap.program_start(FlashBase, (uint32_t)image.size());
+    check(offset == 0U, "offsets: program_start returns the offset");
+    dap.programBlock(offset, image.data(), (uint32_t)image.size());
+    check(flashHolds(image), "offsets: programBlock at the offset writes the flash");
+    check(dap.verifyFlash(offset, image.data(), (uint32_t)image.size()), "offsets: verifyFlash at the offset verifies");
+
+    const std::vector<uint8_t> next = imageOf(999U, 16U);
+    check(dap.programPrepare(0U, (uint32_t)next.size()) &&
+              dap.programFlash(0U, next.data(), (uint32_t)next.size(), true),
+          "offsets: programPrepare and programFlash take an offset");
+    check(flashHolds(next) && !target.unalignedAccess, "offsets: the flash holds the next image");
+}
+
+void deselectReleasesTheCoreAfterAFault()
+{
+    reset();
+    Adafruit_DAP_STM32 dap;
+    check(connected(dap), "deselect: connects");
+    target.fault = [](const Access &a) { return a.ap && a.read && a.reg == 0x0C && a.tar == FlashBase; };
+    uint32_t word = 0U;
+    check(!dap.dap_read_word(FlashBase, &word), "deselect: a read faults");
+    target.fault = nullptr;
+    int const resets = target.resets;
+    dap.deselect();
+    check(target.resets == resets + 1 && !target.sticky, "deselect: the sticky error clears and the core is reset");
 }
 
 void aRefusedWriteLeavesTheControllerLocked()
@@ -700,6 +757,9 @@ int main()
     retriesWithoutAReset();
     partialWordsAreNotWrittenToMemory();
     aBlankFlashSizeIsRefused();
+    anUnknownDeviceIsRefused();
+    offsetsAddressTheFlash();
+    deselectReleasesTheCoreAfterAFault();
     aRefusedWriteLeavesTheControllerLocked();
     crcReportsAFailedRead();
     eraseRangesAreChecked();

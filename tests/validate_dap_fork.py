@@ -38,6 +38,7 @@ def main() -> None:
         "Adafruit_DAP.h",
         "Adafruit_DAP_STM32.cpp",
         "Adafruit_DAP_STM32.h",
+        "Adafruit_DAP_nRF5x.cpp",
         "library.properties",
     }
     assert {path.name for path in SOURCE.iterdir() if path.is_file()} == set(provenance["filesSha256"]) | {"library.json"}

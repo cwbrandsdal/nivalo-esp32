@@ -267,7 +267,17 @@ void Adafruit_DAP_nRF5x::programBlock(uint32_t addr, const uint8_t *buf, uint32_
     }
 
     if (hasdata) {
-      dap_write_block(addr, buf, (int)bytes);
+      // Nivalo: block writes take whole words; a final partial word goes out
+      // padded with 0xff (erased flash).
+      uint32_t const whole = bytes & ~3UL;
+      if (whole) {
+        dap_write_block(addr, buf, (int)whole);
+      }
+      if (whole != bytes) {
+        uint8_t tail[4] = {0xFF, 0xFF, 0xFF, 0xFF};
+        memcpy(tail, buf + whole, bytes - whole);
+        dap_write_block(addr + whole, tail, 4);
+      }
     }
 
     addr += bytes;
@@ -310,7 +320,9 @@ bool Adafruit_DAP_nRF5x::programFlash(uint32_t addr, const uint8_t *buf,
     }
 
     if (hasdata) {
-      dap_write_block(addr, data, (int)bytes);
+      // Nivalo: whole words (block writes take nothing else); data is padded
+      // with 0xff.
+      dap_write_block(addr, data, (int)((bytes + 3) & ~3UL));
 
       /* Optionally verify the written data */
       if (do_verify) {

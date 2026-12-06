@@ -239,7 +239,9 @@ public:
   virtual bool programFlash(uint32_t addr, const uint8_t *buf, uint32_t count, bool do_verify) = 0;
 
   // compute flash crc32 (Nivalo: 0 when a read fails, which a real sum can
-  // also be; the three-argument form returns false instead)
+  // also be; the three-argument form returns false instead. It sums what SWD
+  // reads, for the STM32 and nRF targets; the SAM targets' own two-argument
+  // sum, from their DSU, hides it.)
   virtual uint32_t computeFlashCRC32(uint32_t addr, uint32_t size);
   bool computeFlashCRC32(uint32_t addr, uint32_t size, uint32_t *crc);
 

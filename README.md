@@ -2552,14 +2552,16 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   access; a faulted, short or mismatched reply, a failed register access or
   an unaligned block fails the call while the error handler returns; a block
   write of a partial word is refused and writes nothing; a blank or zero flash
-  size fails `select()`, and nothing is erased or programmed without one;
-  programming writes an odd-length image whole, refuses an unaligned or
-  out-of-flash write with the controller still locked, and reports a failed
-  control register, word or lock write; verification and the checked CRC fail
-  when a read fails; a flash that stays busy times out after 40 s of sleeping
-  polls; and after a failed write, both reconnecting (with the reset) and
-  retrying without a reset program and verify the known-good image. Built with
-  AddressSanitizer where the compiler has it; MSVC skips it.
+  size or an unknown device fails `select()`, and nothing is erased (mass
+  erase included) or programmed without a successful one; programming writes
+  an odd-length image whole, at an address or at the offset `program_start()`
+  returns, refuses an unaligned or out-of-flash write with the controller
+  still locked, and reports a failed control register, word or lock write;
+  verification and the checked CRC fail when a read fails; a flash that stays
+  busy times out after 40 s of sleeping polls; `deselect()` releases the core
+  after a failed transfer; and after a failed write, both reconnecting (with
+  the reset) and retrying without a reset program and verify the known-good
+  image. Built with AddressSanitizer where the compiler has it; MSVC skips it.
 
 The execution tests also cover asynchronous completion tokens, correctly
 rounded argument numbers, the order of arming, the final clock reading and the
