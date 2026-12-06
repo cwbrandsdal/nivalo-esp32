@@ -7,11 +7,14 @@
 #include <NivaloProvisioning.h>
 #include <nvs.h>
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <thread>
 
 void setup()
@@ -38,14 +41,53 @@ void setup()
     if (mode != NULL && strcmp(mode, "none-concurrent") == 0)
     {
         // Two begin() calls at once on a fresh store: one enrols, the other finds the device's history; both are ready.
-        NivaloProvisioning one;
-        NivaloProvisioning two;
-        bool twoReady = false;
-        std::thread other([&]() { twoReady = two.begin(config); });
-        const bool oneReady = one.begin(config);
-        other.join();
-        fputs(oneReady && twoReady ? "both ready\n" : "a concurrent begin() failed\n", stderr);
-        exit(oneReady && twoReady ? 0 : 1);
+        // A race shows only sometimes, so 20 fresh programs (forked children, each with its own store, which no one
+        // has opened yet) try it; every one must succeed.
+        int failed = 0;
+        for (int trial = 0; trial < 20; ++trial)
+        {
+            const pid_t child = fork();
+            if (child < 0)
+            {
+                ++failed;
+                continue;
+            }
+            if (child == 0)
+            {
+                char path[512];
+                snprintf(path, sizeof(path), "%s.%d", state, trial);
+                (void)unlink(path);
+                setenv("NIVALO_VIRTUAL_STATE_FILE", path, 1);
+                NivaloProvisioning one;
+                NivaloProvisioning two;
+                bool twoReady = false;
+                // Both calls start together (a spin barrier), so they overlap.
+                std::atomic<int> arrived(0);
+                std::thread other([&]() {
+                    arrived.fetch_add(1);
+                    while (arrived.load() < 2)
+                    {
+                    }
+                    twoReady = two.begin(config);
+                });
+                arrived.fetch_add(1);
+                while (arrived.load() < 2)
+                {
+                }
+                const bool oneReady = one.begin(config);
+                other.join();
+                _exit(oneReady && twoReady ? 0 : 1);
+            }
+            int status = 0;
+            pid_t reaped;
+            do
+            {
+                reaped = waitpid(child, &status, 0);
+            } while (reaped < 0 && errno == EINTR);
+            if (reaped != child || !WIFEXITED(status) || WEXITSTATUS(status) != 0) ++failed;
+        }
+        fprintf(stderr, failed == 0 ? "both ready in 20 of 20\n" : "a concurrent begin() failed in %d of 20\n", failed);
+        exit(failed == 0 ? 0 : 1);
     }
     NivaloProvisioning first;
     if (!first.begin(config))

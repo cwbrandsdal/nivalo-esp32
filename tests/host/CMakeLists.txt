@@ -743,7 +743,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
     add_test(NAME nivalo_virtual_provisioning_concurrent COMMAND nivalo_virtual_provisioning_partial)
     set_tests_properties(nivalo_virtual_provisioning_concurrent PROPERTIES
         ENVIRONMENT "NIVALO_TEST_LOSE=none-concurrent;NIVALO_VIRTUAL_STATE_FILE=${CMAKE_CURRENT_BINARY_DIR}/virtual-provisioning-concurrent.bin;NIVALO_VIRTUAL_IDENTITY=${CMAKE_CURRENT_BINARY_DIR}/virtual-provisioning-concurrent.json;NIVALO_VIRTUAL_FIRST_START=1"
-        PASS_REGULAR_EXPRESSION "both ready"
+        PASS_REGULAR_EXPRESSION "both ready in 20 of 20"
         TIMEOUT 20)
 
     # The store's durability rules: it holds the SDK's boot counter and journal, so a restart must find exactly the
