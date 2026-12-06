@@ -57,15 +57,18 @@ public:
   bool programFlash(uint32_t addr, const uint8_t *buf, uint32_t count, bool do_verify = true);
   bool verifyFlash(uint32_t addr, const uint8_t *data, uint32_t size);
 
-  // backward compatible
-  void programPrepare(uint32_t addr, uint32_t size) {
-    program_start(addr, size);
-  }
+  // Nivalo: erases the sectors that [addr, addr + size) covers, like
+  // program_start(), and returns false on a failure. erase(), program_start()
+  // and programBlock() keep upstream's signatures: they stop at the first
+  // failure, which only error_message reports.
+  bool programPrepare(uint32_t addr, uint32_t size);
 
 private:
-  bool flash_busy(void);
-  void flash_unlock(void);
-  void flash_lock(void);
+  bool flash_wait_idle(void);
+  bool flash_unlock(void);
+  bool flash_lock(void);
+  bool erase_sectors(uint32_t offset, uint32_t size);
+  bool flash_write(uint32_t addr, const uint8_t *buf, uint32_t size);
 };
 
 #endif /* ADAFRUIT_DAP_STM32_H_ */

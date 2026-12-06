@@ -235,7 +235,7 @@ def main() -> None:
         assert dependency == f"nivalo-ci/Nivalo Adafruit DAP@{dap_identity['version']}"
 
         bridge_path.write_text(
-            bridge.replace(dependency, "nivalo-ci/Nivalo Adafruit DAP@1.8.3-nivalo.2"),
+            bridge.replace(dependency, "nivalo-ci/Nivalo Adafruit DAP@1.8.3-nivalo.1"),
             encoding="utf-8",
         )
         expect_stage_rejected(device)

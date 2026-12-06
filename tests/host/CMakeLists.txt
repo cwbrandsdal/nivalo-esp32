@@ -472,6 +472,22 @@ target_include_directories(nivalo_staged_image_tests PRIVATE ../../src)
 target_compile_features(nivalo_staged_image_tests PRIVATE cxx_std_11)
 nivalo_warnings(nivalo_staged_image_tests)
 add_test(NAME nivalo_staged_image_tests COMMAND nivalo_staged_image_tests)
+
+# The Adafruit DAP fork's STM32 driver (third_party/adafruit-dap-nivalo) against a fake debugger (#31): a
+# failed or short transfer comes back as a failure, never as bytes the target didn't send, and every flash
+# wait ends. AddressSanitizer catches a copy past the debugger's reply buffer.
+set(NIVALO_DAP_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/adafruit-dap-nivalo/source")
+add_executable(nivalo_dap_transfer_tests test_dap_transfer.cpp
+    "${NIVALO_DAP_SOURCE}/Adafruit_DAP.cpp" "${NIVALO_DAP_SOURCE}/Adafruit_DAP_STM32.cpp")
+target_include_directories(nivalo_dap_transfer_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/fakes/dap" "${NIVALO_DAP_SOURCE}")
+target_compile_definitions(nivalo_dap_transfer_tests PRIVATE ARDUINO=10817)
+target_compile_features(nivalo_dap_transfer_tests PRIVATE cxx_std_11)
+nivalo_warnings(nivalo_dap_transfer_tests)
+if(NOT MSVC AND NOT MINGW)
+    target_compile_options(nivalo_dap_transfer_tests PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
+    target_link_options(nivalo_dap_transfer_tests PRIVATE -fsanitize=address,undefined)
+endif()
+add_test(NAME nivalo_dap_transfer_tests COMMAND nivalo_dap_transfer_tests)
 target_compile_definitions(nivalo_portable_identity_portable_tests PRIVATE NIVALO_PORTABLE_TARGET=1 EXPECT_BOARD_PROFILE="esp32s3")
 target_compile_definitions(nivalo_portable_identity_unprofiled_tests PRIVATE EXPECT_BOARD_PROFILE="")
 target_compile_definitions(nivalo_portable_identity_preset_tests PRIVATE NIVALO_PORTABLE_TARGET=1

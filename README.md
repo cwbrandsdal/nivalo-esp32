@@ -2356,8 +2356,11 @@ advertise MCU execution or STM32 OTA in v1.1: the birth lists only `esp32`,
 commands run only on registered ESP32 functions, and MCU definitions and
 command status frames are not reported. STM32 SWD programming was removed from
 the command path (it remains in history at `4e0368d`,
-`src/NivaloDeviceOta.cpp`); the bridge profile and its DAP defects are tracked
-in issue #31.
+`src/NivaloDeviceOta.cpp`). The DAP fork now returns every transfer failure
+instead of passing it off as success or hanging in its error handler (issue
+#31, `third_party/adafruit-dap-nivalo/README.md`); an STM32 OTA handler that
+comes back must act on those results and use `programPrepare()`,
+`programFlash()` and `verifyFlash()`, which return them.
 
 NivaloLink invalid SPI frames are aggregated into at most one
 `esp32.nivalolink.frame_invalid` event per minute after the initial report.
@@ -2370,8 +2373,9 @@ seconds.
 the original board wiring, while products can supply their own map before begin.
 Bridge builds use the repository-local maintained Adafruit DAP fork under
 `third_party/adafruit-dap-nivalo/`. It vendors official tag `1.8.3` with commit,
-license, and per-file hash provenance, adds STM32 ID `0x421` in maintained
-source, and uses explicit local dependency paths—never a build-time patch.
+license, and per-file hash provenance, adds STM32 ID `0x421` and transfer error
+reporting in maintained source, and uses explicit local dependency paths—never
+a build-time patch.
 
 ## Host tests
 
@@ -2540,6 +2544,17 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   when full without overwriting, gives each record whole, once and in order
   across the counter wrap, `discard()` drops only what was posted before it,
   and between two threads 200,000 records arrive whole and in order.
+- `nivalo_dap_transfer_tests`: the maintained DAP fork's STM32 driver against
+  a fake debugger and a model of an STM32F4's debug port, memory access port
+  and flash controller that can fail any word transfer. Block reads return
+  exactly the target's bytes, a final partial word included, without writing
+  past the buffer; a faulted, short or mismatched reply, a failed register
+  access or an unaligned block fails the call while the error handler returns;
+  programming writes an odd-length image whole and reports a failed control
+  register, word or lock write; verification fails when a read fails; a flash
+  that stays busy times out after 40 s; and after a failed write, reconnecting
+  programs and verifies the known-good image. Built with AddressSanitizer
+  where the compiler has it.
 
 The execution tests also cover asynchronous completion tokens, correctly
 rounded argument numbers, the order of arming, the final clock reading and the
