@@ -48,11 +48,12 @@ jobs:
           python-version: "3.12"
       - name: Install Python tools
         run: python -m pip install --disable-pip-version-check platformio==6.1.19 cryptography==46.0.7 jsonschema==4.25.1 rfc3339-validator==0.1.4
+      # Built outside the checkout, so nothing it downloads is ever part of the library arduino-lint checks.
       - name: Host behavior tests
         run: |
-          cmake -S tests/host -B build/host -DCMAKE_BUILD_TYPE=Release -DNIVALO_PROTOCOL_DIR="$NIVALO_PROTOCOL_DIR"
-          cmake --build build/host --parallel
-          ctest --test-dir build/host --output-on-failure
+          cmake -S tests/host -B "$RUNNER_TEMP/host" -DCMAKE_BUILD_TYPE=Release -DNIVALO_PROTOCOL_DIR="$NIVALO_PROTOCOL_DIR"
+          cmake --build "$RUNNER_TEMP/host" --parallel
+          ctest --test-dir "$RUNNER_TEMP/host" --output-on-failure
       - name: Claim and provenance checks
         run: |
           python tests/validate_provisioning.py

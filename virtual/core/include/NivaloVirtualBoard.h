@@ -7,14 +7,20 @@
 // when that variable is unset, stdout (serial) and stderr (pins, restarts) as text, for a local run.
 // Records on the socket are framed: one kind byte, a 16-bit little-endian payload length, the payload.
 //   'S'  serial bytes, as written (at most 1 KiB per record)
-//   'P'  one pin: pin (1 byte), mode (1 byte, NivaloVirtualPinMode), value (2 bytes LE: 0/1, or a PWM duty),
+//   'P'  one pin: pin (1 byte), mode (1 byte, NivaloVirtualPinMode), value (4 bytes LE: 0/1, or a PWM duty),
 //        PWM resolution in bits (1 byte, 0 for a digital pin)
-//   'N'  a snapshot: a count (1 byte), then that many 'P' payloads; every pin the sketch set up
-//   'R'  a restart is next: the reason as text
+//   'N'  a snapshot: a count (1 byte, at most 48), then that many 'P' payloads; every pin the sketch set up
+//   'R'  a restart: the reason as text. A restart the program asks for (ESP.restart(), a watchdog) sends it
+//        just before the program ends; a crash's is sent by the next start, first (NIVALO_VIRTUAL_RESTART_CAUSE)
 //   'D'  serial was dropped: the bytes dropped since the last 'D' (4 bytes LE)
 // Writes never block the sketch. Serial may be dropped when the reader falls behind (then a 'D' record
-// follows). A pin's latest state is never dropped: it stays pending until written, and a snapshot follows
-// every reconnect and every drop.
+// follows), and a run writes at most 8 MiB of it across restarts, then one notice. A pin's latest state is
+// never dropped: it stays pending until written, and a snapshot follows every reconnect and every drop. The
+// reader may send nothing yet; what it sends is discarded, and its closing the socket is noticed even while
+// the board is idle.
+//
+// Only pins the chip has exist (ESP-IDF 4.4.7's GPIO masks, and the kit's RGB LED where the variant numbers
+// one). A call on another pin has no effect and one serial line says so, once per pin, as the board's HAL logs.
 #ifndef NIVALO_VIRTUAL_BOARD_H
 #define NIVALO_VIRTUAL_BOARD_H
 
@@ -40,13 +46,19 @@ enum NivaloVirtualPinMode : uint8_t
 
 // Microseconds since the program started, on the monotonic clock; never wraps in practice.
 uint64_t nivaloVirtualMicros();
+// The board channel opens at start-up (main() calls it), so a crash's restart is reported even by a silent sketch.
+void nivaloVirtualBoardStart();
 
 // Serial output (every Serial object writes here).
 void nivaloVirtualSerialWrite(const uint8_t *data, size_t length);
 
 // The pin table. Set and read pins through Arduino's functions; these are what they call.
+bool nivaloVirtualPinExists(int pin);
+bool nivaloVirtualPinCanOutput(int pin);
+// One serial line, once per pin: "[virtual board] <call>(<pin>): <why>; ignored".
+void nivaloVirtualPinRefused(int pin, const char *call, const char *why);
 void nivaloVirtualPinMode(int pin, NivaloVirtualPinMode mode);
-void nivaloVirtualPinWrite(int pin, uint16_t value, uint8_t pwmBits);
+void nivaloVirtualPinWrite(int pin, uint32_t value, uint8_t pwmBits);
 int nivaloVirtualPinRead(int pin);
 uint16_t nivaloVirtualAnalogMillivolts(int pin);
 
@@ -57,6 +69,8 @@ uint16_t nivaloVirtualAnalogMillivolts(int pin);
 
 // True for the sketch's first start in this sandbox; false after a restart (nivalo-virtual-init says which).
 bool nivaloVirtualFirstStart();
+// True when the store (NVS) is readable and holds no key in any namespace: nothing a device could have written.
+bool nivaloVirtualStoreEmpty();
 
 // The one broker endpoint the program may connect to (the device credential's host and port), set by the
 // virtual provisioning; WiFiClientSecure refuses every other.

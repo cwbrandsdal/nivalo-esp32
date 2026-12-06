@@ -105,10 +105,30 @@
 #define PROGMEM
 #define PGM_P const char *
 #define PSTR(s) (s)
+// The board's widths, whatever the host's: a word is 2 bytes, a dword 4 (unsigned long is 8 on the host). Read
+// with memcpy, so an unaligned table entry reads as on the board.
+static inline uint16_t nivaloVirtualPgmReadWord(const void *address)
+{
+    uint16_t value;
+    memcpy(&value, address, sizeof(value));
+    return value;
+}
+static inline uint32_t nivaloVirtualPgmReadDword(const void *address)
+{
+    uint32_t value;
+    memcpy(&value, address, sizeof(value));
+    return value;
+}
+static inline float nivaloVirtualPgmReadFloat(const void *address)
+{
+    float value;
+    memcpy(&value, address, sizeof(value));
+    return value;
+}
 #define pgm_read_byte(addr) (*(const unsigned char *)(addr))
-#define pgm_read_word(addr) (*(const unsigned short *)(addr))
-#define pgm_read_dword(addr) (*(const unsigned long *)(addr))
-#define pgm_read_float(addr) (*(const float *)(addr))
+#define pgm_read_word(addr) nivaloVirtualPgmReadWord((const void *)(addr))
+#define pgm_read_dword(addr) nivaloVirtualPgmReadDword((const void *)(addr))
+#define pgm_read_float(addr) nivaloVirtualPgmReadFloat((const void *)(addr))
 #define pgm_read_ptr(addr) (*(const void **)(addr))
 #define pgm_read_byte_near(addr) pgm_read_byte(addr)
 #define pgm_read_word_near(addr) pgm_read_word(addr)
@@ -217,7 +237,10 @@ uint16_t makeWord(uint16_t w);
 uint16_t makeWord(uint8_t h, uint8_t l);
 #define word(...) makeWord(__VA_ARGS__)
 
-extern "C" bool getLocalTime(struct tm *info, uint32_t ms);
+// Arduino-ESP32 2.0.17's C++ declarations, with their default arguments.
+unsigned long pulseIn(uint8_t pin, uint8_t state, unsigned long timeout = 1000000L);
+unsigned long pulseInLong(uint8_t pin, uint8_t state, unsigned long timeout = 1000000L);
+extern "C" bool getLocalTime(struct tm *info, uint32_t ms = 5000);
 extern "C" void configTime(long gmtOffset_sec, int daylightOffset_sec, const char *server1,
                            const char *server2 = nullptr, const char *server3 = nullptr);
 extern "C" void configTzTime(const char *tz, const char *server1, const char *server2 = nullptr,

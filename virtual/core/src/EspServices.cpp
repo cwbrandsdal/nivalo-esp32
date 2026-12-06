@@ -403,45 +403,68 @@ esp_err_t esp_wifi_get_max_tx_power(int8_t *power)
     return ESP_OK;
 }
 
-// SNTP: the host clock is the source, so a start reports a completed synchronisation at once.
+// SNTP: the host clock is the source, so a start reports a completed synchronisation at once, and again every
+// 15 minutes, as the board's SNTP client keeps the clock policy's sync fresh. The running flag and the callback
+// are read together, and the callback runs outside the lock (it may call back into SNTP).
+static std::mutex sntpLock;
 static sntp_sync_time_cb_t syncCallback = nullptr;
 static bool sntpRunning = false;
-void sntp_set_time_sync_notification_cb(sntp_sync_time_cb_t callback) { syncCallback = callback; }
-sntp_sync_status_t sntp_get_sync_status(void) { return sntpRunning ? SNTP_SYNC_STATUS_COMPLETED : SNTP_SYNC_STATUS_RESET; }
+
+static void reportSync()
+{
+    sntp_sync_time_cb_t callback;
+    {
+        std::lock_guard<std::mutex> guard(sntpLock);
+        callback = sntpRunning ? syncCallback : nullptr;
+    }
+    if (callback == nullptr) return;
+    struct timeval now;
+    gettimeofday(&now, nullptr);
+    callback(&now);
+}
+
+void sntp_set_time_sync_notification_cb(sntp_sync_time_cb_t callback)
+{
+    std::lock_guard<std::mutex> guard(sntpLock);
+    syncCallback = callback;
+}
+sntp_sync_status_t sntp_get_sync_status(void)
+{
+    std::lock_guard<std::mutex> guard(sntpLock);
+    return sntpRunning ? SNTP_SYNC_STATUS_COMPLETED : SNTP_SYNC_STATUS_RESET;
+}
 void sntp_setoperatingmode(uint8_t) {}
 void sntp_setservername(uint8_t, const char *) {}
 void sntp_init(void)
 {
     static std::once_flag resync;
-    sntpRunning = true;
-    if (syncCallback != nullptr)
     {
-        struct timeval now;
-        gettimeofday(&now, nullptr);
-        syncCallback(&now);
+        std::lock_guard<std::mutex> guard(sntpLock);
+        sntpRunning = true;
     }
-    // And again every 15 minutes, as the board's SNTP client keeps the clock policy's sync fresh.
+    reportSync();
     std::call_once(resync, []() {
         std::thread([]() {
             for (;;)
             {
                 std::this_thread::sleep_for(std::chrono::minutes(15));
-                if (sntpRunning && syncCallback != nullptr)
-                {
-                    struct timeval now;
-                    gettimeofday(&now, nullptr);
-                    syncCallback(&now);
-                }
+                reportSync();
             }
         }).detach();
     });
 }
-void sntp_stop(void) { sntpRunning = false; }
-bool sntp_enabled(void) { return sntpRunning; }
+void sntp_stop(void)
+{
+    std::lock_guard<std::mutex> guard(sntpLock);
+    sntpRunning = false;
+}
+bool sntp_enabled(void)
+{
+    std::lock_guard<std::mutex> guard(sntpLock);
+    return sntpRunning;
+}
 void sntp_restart(void) { sntp_init(); }
 
-esp_err_t nvs_flash_init(void) { return ESP_OK; }
-esp_err_t nvs_flash_erase(void) { return ESP_OK; }
 
 esp_err_t gpio_set_level(gpio_num_t gpio_num, uint32_t level)
 {

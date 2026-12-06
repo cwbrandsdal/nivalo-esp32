@@ -14,6 +14,8 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
+#include <thread>
 
 WiFiClass WiFi;
 
@@ -107,6 +109,24 @@ namespace
 // (NivaloProvisioningVirtual.cpp) from the identity file.
 char allowedHost[128] = {0};
 uint16_t allowedPort = 0U;
+
+// A connect or a write waits at most the client's timeout (Stream::setTimeout, which the SDK sets), so a relay
+// that stops reading or a full listen queue never stalls the service until its watchdog restarts the board.
+const unsigned long DefaultTimeoutMs = 30000UL;
+
+std::chrono::steady_clock::time_point deadlineIn(unsigned long timeoutMs)
+{
+    return std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs > 0UL ? timeoutMs : DefaultTimeoutMs);
+}
+
+int millisecondsLeft(std::chrono::steady_clock::time_point deadline)
+{
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+    return left.count() <= 0 ? 0 : (left.count() > 1000 ? 1000 : (int)left.count());
+}
+
+// An error after which the connection is no use: anything but "try again".
+bool hardError(int error) { return error != EAGAIN && error != EWOULDBLOCK && error != EINTR; }
 } // namespace
 
 void nivaloVirtualAllowBroker(const char *host, uint16_t port)
@@ -138,18 +158,46 @@ int WiFiClientSecure::connect(const char *host, uint16_t port)
         snprintf(_lastError, sizeof(_lastError), "no MQTT relay (NIVALO_VIRTUAL_MQTT_SOCKET)");
         return 0;
     }
-    const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (fd < 0)
     {
         snprintf(_lastError, sizeof(_lastError), "socket: %s", strerror(errno));
         return 0;
     }
-    sockaddr_un address = {};
+    sockaddr_un address;
+    memset(&address, 0, sizeof(address));
     address.sun_family = AF_UNIX;
     memcpy(address.sun_path, path, strlen(path) + 1U);
-    if (::connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0)
+    // A Unix socket whose listen queue is full refuses a non-blocking connect with EAGAIN: try again until the
+    // deadline. One that is in progress completes when the socket turns writable.
+    const std::chrono::steady_clock::time_point deadline = deadlineIn(getTimeout());
+    for (;;)
     {
-        snprintf(_lastError, sizeof(_lastError), "the MQTT relay didn't answer: %s", strerror(errno));
+        if (::connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0) break;
+        const int error = errno;
+        if (error == EINPROGRESS)
+        {
+            pollfd ready = {fd, POLLOUT, 0};
+            int result = 0;
+            socklen_t size = sizeof(result);
+            while (poll(&ready, 1, millisecondsLeft(deadline)) == 0 && millisecondsLeft(deadline) > 0)
+            {
+            }
+            if ((ready.revents & POLLOUT) != 0 && getsockopt(fd, SOL_SOCKET, SO_ERROR, &result, &size) == 0 &&
+                result == 0)
+            {
+                break;
+            }
+            snprintf(_lastError, sizeof(_lastError), "the MQTT relay didn't answer");
+            close(fd);
+            return 0;
+        }
+        if ((error == EAGAIN || error == EINTR) && millisecondsLeft(deadline) > 0)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            continue;
+        }
+        snprintf(_lastError, sizeof(_lastError), "the MQTT relay didn't answer: %s", strerror(error));
         close(fd);
         return 0;
     }
@@ -162,19 +210,30 @@ int WiFiClientSecure::connect(const char *host, uint16_t port)
 
 size_t WiFiClientSecure::write(const uint8_t *buf, size_t size)
 {
-    if (_socket < 0) return 0U;
+    if (_socket < 0 || buf == nullptr) return 0U;
+    // Every byte by the deadline, or the connection closes: a packet cut short leaves the stream unusable, so the
+    // caller (PubSubClient) sees fewer bytes than it wrote and connects again.
+    const std::chrono::steady_clock::time_point deadline = deadlineIn(getTimeout());
     size_t sent = 0;
     while (sent < size)
     {
-        const ssize_t n = send(_socket, buf + sent, size - sent, MSG_NOSIGNAL);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0)
+        const ssize_t n = send(_socket, buf + sent, size - sent, MSG_NOSIGNAL | MSG_DONTWAIT);
+        if (n > 0)
         {
-            snprintf(_lastError, sizeof(_lastError), "the MQTT relay closed the connection");
-            stop();
-            break;
+            sent += (size_t)n;
+            continue;
         }
-        sent += (size_t)n;
+        const int error = n < 0 ? errno : EPIPE;
+        if (!hardError(error) && millisecondsLeft(deadline) > 0)
+        {
+            pollfd ready = {_socket, POLLOUT, 0};
+            (void)poll(&ready, 1, millisecondsLeft(deadline));
+            if ((ready.revents & (POLLERR | POLLHUP | POLLNVAL)) == 0) continue;
+        }
+        snprintf(_lastError, sizeof(_lastError), hardError(error) ? "the MQTT relay closed the connection"
+                                                                  : "the MQTT relay stopped reading");
+        stop();
+        break;
     }
     return sent;
 }
@@ -248,13 +307,18 @@ uint8_t WiFiClientSecure::connected()
 {
     if (_socket < 0) return 0;
     if (_start < _end) return 1;
-    // A closed relay shows as readable with nothing to read.
+    // A closed relay shows as readable with nothing to read, a broken one as an error.
     pollfd fd = {_socket, POLLIN, 0};
     if (poll(&fd, 1, 0) > 0)
     {
+        if ((fd.revents & (POLLERR | POLLNVAL)) != 0)
+        {
+            stop();
+            return 0;
+        }
         char probe;
         const ssize_t n = recv(_socket, &probe, 1, MSG_PEEK | MSG_DONTWAIT);
-        if (n == 0)
+        if (n == 0 || (n < 0 && hardError(errno)))
         {
             stop();
             return 0;

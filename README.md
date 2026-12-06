@@ -2454,37 +2454,46 @@ The SDK compiles its environment, chip and board decisions into its own files, s
 
 A preset is a define for the sketch's files only, as in the board recipe. The chip's SoC constants are ESP-IDF
 4.4.7's, so a sketch's pin checks, and the SDK's refusal of a preset built for another chip, decide as they do for
-the board.
+the board, whatever order a sketch includes its headers in (the recipe defines `ESP_PLATFORM`, as the board's does).
+Everything compiles as exactly gnu++11, the board's dialect. `COMPILE_ONLY` builds a library without optimization,
+for a recipe that is only compiled.
 
 **What a virtual device has:**
 
 | Part | On the virtual board |
 | --- | --- |
-| Start-up and time | `setup()`, then `loop()`. A `loop()` that returns at once is limited to 100 calls a second, which only a sketch busy-polling `millis()` notices. `millis()`/`micros()` are 32-bit with Arduino's wrap. `esp_timer_get_time()` is 64-bit microseconds. The host's clock is the time source: `configTime()` reports a synchronised clock at once and again every 15 minutes. |
-| FreeRTOS, `esp_timer`, the task watchdog | Tasks, delays, queues, mutexes, semaphores and notifications on threads, with 1 kHz tick semantics. Timers run in deadline order on one thread. A watchdog that panics restarts the board. |
-| Pins and ADC | `pinMode`, `digitalWrite/Read`, `analogWrite` and `ledc*` keep a pin table. A write to a pin the chip can't drive has no effect, as on the board. `analogRead` gives mid-scale and `analogReadMilliVolts` 1650 mV. Inputs read their pull default, and interrupts are recorded. The editor will set inputs later. |
+| Start-up and time | `setup()`, then `loop()`. A `loop()` that returns at once is limited to 100 calls a second, which only a sketch busy-polling `millis()` notices. `millis()`/`micros()` count from the program's start and aren't cut to 32 bits: a run lasts at most an hour, so neither wraps, and a sketch's `unsigned long` (64-bit on the host) subtracts as on the board. `esp_timer_get_time()` is 64-bit microseconds. The host's clock is the time source: `configTime()` reports a synchronised clock at once and again every 15 minutes. |
+| FreeRTOS, `esp_timer`, the task watchdog | Tasks, delays, queues, mutexes, semaphores and notifications on threads, with 1 kHz tick semantics. A task that deletes itself ends its thread; one deleted by another task ends at its next delay, notification wait, or queue or semaphore call. Timers run in deadline order on one thread. A watchdog that panics restarts the board. |
+| Pins and ADC | `pinMode`, `digitalWrite/Read`, `analogWrite` and `ledc*` keep a pin table of the GPIOs the chip has (and the kit's RGB LED where the variant numbers one). A call the board's HAL refuses (a GPIO the chip doesn't have or can't drive, an LEDC channel or width beyond the chip's, a frequency its timer can't make) has no effect, and one serial line says so, once per pin. `analogRead` gives mid-scale at the returned resolution (2048 at 12 bits; `analogReadResolution` takes 1 to 16) and `analogReadMilliVolts` 1650 mV, on the chip's ADC pins; others read 0. Inputs read their pull default, and interrupts are recorded. The editor will set inputs later. |
 | Serial | Every `Serial` object writes to the board channel. Nothing arrives on them. |
-| Wi-Fi and network | A connected station with a synthetic signal (−55 dBm). The SDK's broker connection is the only way out: a plain MQTT stream over the run's relay (`NIVALO_VIRTUAL_MQTT_SOCKET`), which holds the TLS session. It accepts only the identity's broker host and port. `WiFiClient`, `HTTPClient`, `WebServer` and `DNSServer` refuse at run time with one serial line. |
-| Storage | `nvs_*` and `Preferences` in one file (`NIVALO_VIRTUAL_STATE_FILE`, written whole and renamed on every commit), or in memory. A file that can't be read fails every read instead of passing for an empty store. |
-| Identity | `/in/identity.json` (`NIVALO_VIRTUAL_IDENTITY`): the device ID, broker host and port, client ID and username. The password and Wi-Fi network are placeholders; the relay supplies the real password. The build's environment holds the broker to the platform's endpoint, as on a board. The virtual provisioning is ready at once and never opens a setup access point, a CLI or USB. |
+| Wi-Fi and network | A connected station with a synthetic signal (−55 dBm). The SDK's broker connection is the only way out: a plain MQTT stream over the run's relay (`NIVALO_VIRTUAL_MQTT_SOCKET`), which holds the TLS session. It accepts only the identity's broker host and port, and a connect or a write waits at most the client's timeout, so a relay that stops reading closes the connection instead of stalling the device. `WiFiClient` and `HTTPClient` refuse at run time with one serial line. |
+| Storage | `nvs_*` and `Preferences` in one file (`NIVALO_VIRTUAL_STATE_FILE`), or in memory. As on the board, where every set and erase is written to flash before it returns, every change is written to the file (whole, to a temporary file, then renamed) before it returns, and `nvs_commit()` has nothing left to do. A change whose write fails changes nothing, for any handle. There is one partition, `nvs`: a named one is refused. A read-only open of a namespace that was never created fails, `nvs_flash_erase()` erases the file too, and a file that can't be read fails every read instead of passing for an empty store. |
+| Identity | `/in/identity.json` (`NIVALO_VIRTUAL_IDENTITY`): the device ID, broker host and port, and the client ID and username, both `device-<the ID's 32 hex digits>`. The password is a placeholder unless the file gives one (which must meet the claim's rules); the relay supplies the real one. The Wi-Fi network is a placeholder. The build's environment holds the broker to the platform's endpoint, as on a board. The virtual provisioning is ready at once and never opens a setup access point, a CLI or USB. Only the sandbox's first start, on a store that holds nothing, gives the device a fresh identity; any other start must find this device's complete history and keeps it, and anything else ends the run as state lost. |
 | Firmware updates | None. The build has no product ID, so the SDK refuses every update before any download, and there is no flash, partition or layout. The birth names no chip target or layout. Its hardware is "Nivalo virtual ESP32" (or S2, S3, C3), and its version label is `virtual`. |
-| Restarts | `ESP.restart()`, `esp_restart()`, a watchdog or a crash ends the program. `nivalo-virtual-init` starts it again with the store as it was and tells the program it isn't the first start. After 5 restarts within 60 s it gives up. |
+| Restarts | `ESP.restart()`, `esp_restart()`, a watchdog or a crash ends the program. `nivalo-virtual-init` starts it again with the store as it was and tells the program it isn't the first start. The program reports a restart it asked for itself; a crash's is reported by the next start. After 5 restarts within 60 s init gives up. A stop (SIGTERM or SIGINT to init) ends the program and starts nothing again. |
 
-**Not available**, as a compile error at the `#include`: `SPI.h`, `Wire.h`, `WiFiUdp.h`, `esp_now.h`, `BLEDevice.h`, `Update.h` and `Adafruit_NeoPixel.h`. Each says the board build still uses it. Anything else the virtual board doesn't define fails to compile where it's used.
+**Not available**, as a compile error at the `#include`: `SPI.h`, `Wire.h`, `WiFiUdp.h`, `WebServer.h`, `DNSServer.h`, `esp_now.h`, `BLEDevice.h`, `Update.h` and `Adafruit_NeoPixel.h`, wherever the include stands (also after the SDK's own headers, which use some of them internally). Each says the board build still uses it. Anything else the virtual board doesn't define fails to compile where it's used.
 
 **The board channel** (`NIVALO_VIRTUAL_BOARD_SOCKET`, or stdout and stderr as text when unset) carries framed
 records: serial bytes, pin states, pin snapshots, restarts and dropped-serial counts. `virtual/core/include/NivaloVirtualBoard.h`
 defines them. Writes never block the sketch:
-- **Serial** can be dropped when the reader falls behind, and is cut at 8 MiB.
-- **A pin's latest state** is never dropped. A snapshot of every pin follows each reconnect and each drop.
+- **Serial** can be dropped when the reader falls behind, and is cut at 8 MiB per run, across restarts, with one notice.
+- **A pin's latest state** is never dropped. A snapshot of every pin follows each reconnect and each drop, and a
+  reader that goes away is noticed even while the board is idle.
 
-**Starting a run.** `nivalo-virtual-gate <timeout> nivalo-virtual-init <program>` is a sandbox's first process.
-Before anything else runs, it asks the run supervisor over the board channel for a go-ahead (`G`, answered by
-`A` with a whole-run limit in seconds, or by `X`). Without one it starts nothing.
+**Starting a run.** `nivalo-virtual-gate -- <program> [arguments]` is a sandbox's first process; on Nivalo Build,
+`/opt/nivalo/virtual/nivalo-virtual-gate -- /opt/nivalo/virtual/nivalo-virtual-init /run/program/program`. It gives
+each unset path its sandbox location (`/run/nivalo/board.sock`, `/run/nivalo/mqtt.sock`, `/state/nvs.bin`,
+`/in/identity.json`) and checks them. Then, before anything else runs, it asks the run supervisor over the board
+channel for a go-ahead (`G`, answered by `A` with a whole-run limit in seconds, or by `X`). Without one, or when a
+check fails (said on the board channel), it starts nothing. With one it runs the program under
+`/usr/bin/timeout --signal=KILL <limit>`, the run's hard backstop. `nivalo-virtual-init` needs
+`NIVALO_VIRTUAL_STATE_FILE`.
 
 The SDK itself changes only under `NIVALO_VIRTUAL_BOARD`, and board builds are unaffected:
-- the service task's idle wait, which blocks until there's work instead of ticking at 1 kHz;
-- the bridge's `SPI.h` include;
+- the service task's idle wait, which blocks until there's work instead of ticking at 1 kHz, and the wake-ups that end
+  it (`NivaloServiceWake.h`: an outbox record, a handler's result, a log line);
+- the bridge's `SPI.h` include, and the setup access point's `WebServer.h` and `DNSServer.h`;
 - a fixed-layout status pixel;
 - no chip target in the birth.
 
@@ -2594,9 +2603,15 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
 - `nivalo_firmware_trust_tests`: every key in `src/NivaloFirmwareTrust.cpp`,
   current and previous, is an ECDSA P-256 public key the device's mbedtls
   parses, with a unique key ID;
-- `nivalo_virtual_hello` and `nivalo_virtual_preset_mismatch`: the virtual board ("Virtual board") builds
-  the SDK and Hello for one recipe (the ESP32-C3 chip target, production), and a preset of another chip fails
-  with the SDK's own message. Nivalo Build's packaging check builds every template on every recipe;
+- the virtual board ("Virtual board", Linux only): `nivalo_virtual_hello` builds the SDK and Hello for the
+  ESP32-C3 chip target (production); `nivalo_virtual_preset_mismatch` and `nivalo_virtual_preset_header_first`
+  check that a preset of another chip fails with the SDK's own message, whatever the include order;
+  `nivalo_virtual_spi_after_sdk` that `SPI.h` stays refused after the SDK's headers; `nivalo_virtual_storage`
+  that the store keeps exactly the writes that succeeded (a failed one never becomes durable through another
+  handle), refuses other partitions and erases its file on `nvs_flash_erase()`. With `NIVALO_VIRTUAL_MATRIX` (on
+  by default) every other recipe is compiled: Hello on the other chip targets, each with its kit's preset, and the
+  Feather kit's legacy project. The lessons are nivalo-platform's, whose packaging check builds every template on
+  every recipe;
 - `nivalo_handoff_tests`: the starter API's functions on the real executor,
   prepared arguments, invocation, handoff, handler adapter and sampled clock,
   against a fake platform with a durable journal, a settable clock under one

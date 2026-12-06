@@ -1,9 +1,12 @@
 // The virtual board's serial ports, ESP object, IP addresses and the stand-ins the SDK declares but a virtual
 // device never uses (web server, DNS server, SPI).
 #include <Arduino.h>
-#include <DNSServer.h>
 #include <NivaloVirtualBoard.h>
+
+#define NIVALO_VIRTUAL_SDK_INTERNAL_SERVERS 1
+#include <DNSServer.h>
 #include <WebServer.h>
+#undef NIVALO_VIRTUAL_SDK_INTERNAL_SERVERS
 
 #define NIVALO_VIRTUAL_SDK_INTERNAL_SPI 1
 #include <SPI.h>

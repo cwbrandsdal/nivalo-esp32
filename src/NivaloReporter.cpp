@@ -5,6 +5,7 @@
 #include <mbedtls/sha256.h>
 
 #include "NivaloJsonStrict.h"
+#include "NivaloServiceWake.h"
 #include "NivaloWire.h"
 
 namespace
@@ -126,6 +127,7 @@ bool NivaloReporter::commit(NivaloUplinkRecord *record, NivaloUplinkKind kind, s
     record->generation = _generation;
     record->length = static_cast<uint16_t>(length);
     _outbox.commit();
+    NIVALO_SERVICE_WAKE();
     return true;
 }
 
@@ -148,6 +150,7 @@ bool NivaloReporter::postBatch()
         record->generation = _generation;
         record->length = static_cast<uint16_t>(length);
         _outbox.commit();
+        NIVALO_SERVICE_WAKE();
     }
     _batch.reset();
     return true;

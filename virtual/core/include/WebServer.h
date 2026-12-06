@@ -1,6 +1,11 @@
-// A web server on the virtual board: refused (the sandbox has no network). The SDK's provisioning header
-// declares one for the board's setup access point, which a virtual device never opens; a sketch's begin()
-// gets one serial line saying the server isn't available.
+// A web server isn't available on the virtual board (the sandbox has no network). Only the SDK's provisioning
+// header includes this one, for the setup access point a virtual device never opens, with
+// NIVALO_VIRTUAL_SDK_INTERNAL_SERVERS set for that include. Any other include gets this error at its line, before
+// the include guard, so a sketch's own include is refused wherever it stands.
+#if !defined(NIVALO_VIRTUAL_SDK_INTERNAL_SERVERS)
+#error "WebServer isn't available on the virtual device; the board build still uses it"
+#endif
+
 #ifndef WEBSERVER_H
 #define WEBSERVER_H
 

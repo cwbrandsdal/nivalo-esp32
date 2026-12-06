@@ -1,7 +1,8 @@
 // ESP-IDF's NVS on the virtual board: namespaces of typed keys in one store, kept in the file
 // NIVALO_VIRTUAL_STATE_FILE names (Nivalo Build: /state/nvs.bin, on a tmpfs inside the sandbox) or in
-// memory when it is unset. A commit writes the whole store to a temporary file and renames it over the old
-// one, so a restart finds either the store before the commit or the one after it, never a mix.
+// memory when it is unset. Every set and erase writes the whole store to a temporary file and renames it over
+// the old one before it returns, as the board writes flash before it returns; one that fails changes nothing.
+// There is one partition, the default "nvs".
 #ifndef NIVALO_VIRTUAL_NVS_H
 #define NIVALO_VIRTUAL_NVS_H
 
@@ -25,6 +26,8 @@ typedef nvs_open_mode_t nvs_open_mode;
 extern "C" {
 #endif
 esp_err_t nvs_open(const char *name, nvs_open_mode_t open_mode, nvs_handle_t *out_handle);
+esp_err_t nvs_open_from_partition(const char *part_name, const char *name, nvs_open_mode_t open_mode,
+                                  nvs_handle_t *out_handle);
 void nvs_close(nvs_handle_t handle);
 esp_err_t nvs_commit(nvs_handle_t handle);
 esp_err_t nvs_erase_key(nvs_handle_t handle, const char *key);

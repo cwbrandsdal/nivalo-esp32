@@ -32,14 +32,7 @@
 #include "NivaloSketchFunctions.h"
 #include "NivaloSystemClock.h"
 
-#if defined(NIVALO_VIRTUAL_BOARD)
-// The virtual board's idle wait and wake-ups (README, "Virtual board"): the service blocks until there is
-// work instead of ticking at 1 kHz, which would cost a host system call each time under gVisor.
-#include <NivaloVirtualBoard.h>
-#define NIVALO_SERVICE_WAKE() nivaloServiceWake()
-#else
-#define NIVALO_SERVICE_WAKE() ((void)0)
-#endif
+#include "NivaloServiceWake.h"
 
 class NivaloFacadeKey
 {

@@ -4,22 +4,41 @@
 // holds by its own clock on the host, so however late a container is activated, the sketch never starts
 // without a live authorization. No clock inside the sandbox is involved.
 //
-//   nivalo-virtual-gate <timeout program> <command...>
+//   nivalo-virtual-gate -- <program> [arguments...]
 //
-// It connects to NIVALO_VIRTUAL_BOARD_SOCKET and sends a 'G' record (empty payload). The answer is one record:
+// Nivalo Build's entrypoint is
+//   /opt/nivalo/virtual/nivalo-virtual-gate -- /opt/nivalo/virtual/nivalo-virtual-init /run/program/program
+//
+// The gate defines the hosted environment. Each of these that isn't set gets the sandbox's path:
+//   NIVALO_VIRTUAL_BOARD_SOCKET  /run/nivalo/board.sock
+//   NIVALO_VIRTUAL_MQTT_SOCKET   /run/nivalo/mqtt.sock
+//   NIVALO_VIRTUAL_STATE_FILE    /state/nvs.bin
+//   NIVALO_VIRTUAL_IDENTITY      /in/identity.json
+// It checks them before it asks: the program and NIVALO_VIRTUAL_TIMEOUT (below) can be run, the identity can be
+// read, the state file's folder can be written and the MQTT socket is a socket. A failed check starts nothing
+// and says why on the board channel, as serial output.
+//
+// The ask is a 'G' record (empty payload) on the board socket. The answer is one record:
 //   'A' with a 4-byte little-endian count of seconds: start, with that whole-run limit (the time left to the
-//       run deadline by the supervisor's clock, plus 60 s);
+//       run deadline by the supervisor's clock, plus 60 s), at most 3,720;
 //   'X' or anything else, or the socket closing: start nothing.
-// On 'A' it execs <timeout program> --signal=KILL <seconds> <command...>.
+// On 'A' it execs NIVALO_VIRTUAL_TIMEOUT --signal=KILL <seconds> <program> [arguments...]: coreutils' timeout,
+// the hard backstop for the whole run, at a fixed path (no PATH search).
 #define _GNU_SOURCE
 #include <errno.h>
+#include <libgen.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
+
+#ifndef NIVALO_VIRTUAL_TIMEOUT
+#define NIVALO_VIRTUAL_TIMEOUT "/usr/bin/timeout"
+#endif
 
 static int readAll(int fd, unsigned char *buffer, size_t length)
 {
@@ -34,21 +53,88 @@ static int readAll(int fd, unsigned char *buffer, size_t length)
     return 1;
 }
 
+static void sendAll(int fd, const void *data, size_t length)
+{
+    const unsigned char *bytes = data;
+    while (length > 0U)
+    {
+        const ssize_t n = send(fd, bytes, length, MSG_NOSIGNAL);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return;
+        bytes += n;
+        length -= (size_t)n;
+    }
+}
+
+// Tells the run what stopped the start, as one serial record.
+static int refuse(int fd, const char *reason)
+{
+    char text[256];
+    const int length = snprintf(text, sizeof(text), "[virtual board] not started: %s\r\n", reason);
+    fprintf(stderr, "nivalo-virtual-gate: %s\n", reason);
+    if (fd >= 0 && length > 0)
+    {
+        const size_t size = (size_t)length < sizeof(text) ? (size_t)length : sizeof(text) - 1U;
+        const unsigned char header[3] = {'S', (unsigned char)(size & 0xffU), (unsigned char)(size >> 8)};
+        sendAll(fd, header, sizeof(header));
+        sendAll(fd, text, size);
+    }
+    return 1;
+}
+
+static const char *setting(const char *name, const char *sandboxPath)
+{
+    const char *value = getenv(name);
+    if (value == NULL || value[0] == '\0')
+    {
+        setenv(name, sandboxPath, 1);
+        value = getenv(name);
+    }
+    return value;
+}
+
+// NULL when the hosted environment is usable, otherwise why not.
+static const char *check(const char *program, char *reason, size_t size)
+{
+    const char *identity = setting("NIVALO_VIRTUAL_IDENTITY", "/in/identity.json");
+    const char *state = setting("NIVALO_VIRTUAL_STATE_FILE", "/state/nvs.bin");
+    const char *mqtt = setting("NIVALO_VIRTUAL_MQTT_SOCKET", "/run/nivalo/mqtt.sock");
+    struct stat info;
+    if (access(NIVALO_VIRTUAL_TIMEOUT, X_OK) != 0) snprintf(reason, size, "%s can't be run", NIVALO_VIRTUAL_TIMEOUT);
+    else if (access(program, X_OK) != 0) snprintf(reason, size, "the program %s can't be run", program);
+    else if (access(identity, R_OK) != 0) snprintf(reason, size, "the identity %s can't be read", identity);
+    else if (stat(mqtt, &info) != 0 || !S_ISSOCK(info.st_mode)) snprintf(reason, size, "no MQTT relay at %s", mqtt);
+    else
+    {
+        char folder[256];
+        snprintf(folder, sizeof(folder), "%s", state);
+        if (access(dirname(folder), W_OK) != 0) snprintf(reason, size, "the state folder for %s isn't writable", state);
+        else return NULL;
+    }
+    return reason;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc < 3)
+    if (argc < 3 || strcmp(argv[1], "--") != 0)
     {
-        fprintf(stderr, "usage: nivalo-virtual-gate <timeout program> <command...>\n");
+        fprintf(stderr, "usage: nivalo-virtual-gate -- <program> [arguments...]\n");
         return 2;
     }
-    const char *path = getenv("NIVALO_VIRTUAL_BOARD_SOCKET");
+    const char *path = setting("NIVALO_VIRTUAL_BOARD_SOCKET", "/run/nivalo/board.sock");
     struct sockaddr_un address;
     memset(&address, 0, sizeof(address));
     address.sun_family = AF_UNIX;
-    if (path == NULL || strlen(path) >= sizeof(address.sun_path)) return 1;
+    if (strlen(path) >= sizeof(address.sun_path)) return refuse(-1, "the board socket's path is too long");
     memcpy(address.sun_path, path, strlen(path) + 1);
     const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (fd < 0 || connect(fd, (struct sockaddr *)&address, sizeof(address)) != 0) return 1;
+    if (fd < 0 || connect(fd, (struct sockaddr *)&address, sizeof(address)) != 0)
+    {
+        return refuse(-1, "no board channel");
+    }
+    char reason[192];
+    if (check(argv[2], reason, sizeof(reason)) != NULL) return refuse(fd, reason);
+
     const unsigned char request[3] = {'G', 0, 0};
     if (send(fd, request, sizeof(request), MSG_NOSIGNAL) != (ssize_t)sizeof(request)) return 1;
     unsigned char header[3];
@@ -67,11 +153,11 @@ int main(int argc, char **argv)
     const int commandCount = argc - 2;
     char **timeoutArgv = calloc((size_t)commandCount + 4U, sizeof(char *));
     if (timeoutArgv == NULL) return 1;
-    timeoutArgv[0] = argv[1];
-    timeoutArgv[1] = "--signal=KILL";
+    timeoutArgv[0] = (char *)NIVALO_VIRTUAL_TIMEOUT;
+    timeoutArgv[1] = (char *)"--signal=KILL";
     timeoutArgv[2] = limit;
     for (int i = 0; i < commandCount; ++i) timeoutArgv[3 + i] = argv[2 + i];
     timeoutArgv[3 + commandCount] = NULL;
-    execv(argv[1], timeoutArgv);
+    execv(NIVALO_VIRTUAL_TIMEOUT, timeoutArgv);
     return 1;
 }

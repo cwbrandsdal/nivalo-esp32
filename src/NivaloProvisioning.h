@@ -3,11 +3,22 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#if defined(NIVALO_VIRTUAL_BOARD)
+// The virtual board refuses a sketch that includes these; the setup access point (never opened on a virtual
+// device) still needs their declarations (README, "Virtual board").
+#define NIVALO_VIRTUAL_SDK_INTERNAL_SERVERS 1
 #include <DNSServer.h>
+#include <WebServer.h>
+#undef NIVALO_VIRTUAL_SDK_INTERNAL_SERVERS
+#else
+#include <DNSServer.h>
+#endif
 #include <Preferences.h>
 
 #include "NivaloQuietPreferences.h"
+#if !defined(NIVALO_VIRTUAL_BOARD)
 #include <WebServer.h>
+#endif
 
 #include "NivaloCliProvisioningPolicy.h"
 #include "NivaloCliReply.h"

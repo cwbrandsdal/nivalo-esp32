@@ -10,7 +10,9 @@
 #define EXTERNAL_NUM_INTERRUPTS SOC_GPIO_PIN_COUNT
 #define NUM_DIGITAL_PINS SOC_GPIO_PIN_COUNT
 
-#if defined(NIVALO_BOARD_FEATHER_ESP32)
+// The variant follows the recipe's board (its PlatformIO macro), never a sketch's preset: a preset for another
+// board is the SDK's to refuse, as in the board build.
+#if defined(ARDUINO_FEATHER_ESP32)
 static const uint8_t LED_BUILTIN = 13;
 #define BUILTIN_LED LED_BUILTIN
 #define LED_BUILTIN LED_BUILTIN

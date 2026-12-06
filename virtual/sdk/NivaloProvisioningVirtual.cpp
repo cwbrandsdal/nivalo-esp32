@@ -6,10 +6,11 @@
 // The identity file is one JSON object:
 //   deviceId      the virtual device's ID (canonical UUID)
 //   mqttHost      the environment's broker host, mqttPort its port (8883 production, 8884 staging)
-//   mqttClientId  the issued client ID, mqttUsername the username
+//   mqttClientId  the issued client ID, mqttUsername the username: both device-<the ID's 32 hex digits>, the
+//                 form the platform issues for a device it supplies credentials to
 //   mqttPassword  optional; Nivalo Build never sends one (its relay replaces the CONNECT's credentials), and
 //                 a placeholder takes its place. A local run against a local relay that doesn't rewrite the
-//                 CONNECT may pass the real one.
+//                 CONNECT may pass the real one, which must meet the claim's credential rules.
 // The build's environment holds the broker endpoint to the platform's, exactly as on a board
 // (NivaloSessionEnvironment.h): a staging program refuses production's broker even if the file names it.
 #include "NivaloProvisioning.h"
@@ -17,6 +18,7 @@
 #include <ArduinoJson.h>
 #include <NivaloVirtualBoard.h>
 
+#include "NivaloCliProvisioningPolicy.h"
 #include "NivaloCredentials.h"
 #include "NivaloDeviceStore.h"
 #include "NivaloSessionEnvironment.h"
@@ -69,6 +71,18 @@ bool copyText(JsonVariantConst value, String &out, size_t maximum)
     out = text;
     return true;
 }
+
+// The client ID and username the platform issues for a device ID: device-<its 32 hex digits, no hyphens>.
+bool issuedIdentity(const String &value, const String &deviceId)
+{
+    if (!NivaloCliProvisioningPolicy::isMqttIdentity(value.c_str(), value.length())) return false;
+    String expected = "device-";
+    for (size_t index = 0U; index < deviceId.length(); ++index)
+    {
+        if (deviceId[index] != '-') expected += deviceId[index];
+    }
+    return value == expected;
+}
 } // namespace
 
 NivaloProvisioning::NivaloProvisioning() {}
@@ -90,10 +104,18 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &)
     NivaloRuntimeCredentials credentials;
     const JsonObjectConst identity = document.as<JsonObjectConst>();
     const long port = identity["mqttPort"] | 0L;
+    const bool passwordGiven = identity.containsKey("mqttPassword");
     if (!copyText(identity["deviceId"], credentials.deviceId, 36U) || !nivaloIsUuid(credentials.deviceId.c_str()) ||
-        !copyText(identity["mqttHost"], credentials.mqttHost, 253U) || port < 1 || port > 65535 ||
+        !copyText(identity["mqttHost"], credentials.mqttHost, 253U) ||
+        !NivaloCliProvisioningPolicy::isMqttHost(credentials.mqttHost.c_str(), credentials.mqttHost.length()) ||
+        port < 1 || port > 65535 || !NivaloCliProvisioningPolicy::isTlsPort((uint16_t)port) ||
         !copyText(identity["mqttClientId"], credentials.mqttClientId, 128U) ||
-        !copyText(identity["mqttUsername"], credentials.mqttUsername, 128U))
+        !issuedIdentity(credentials.mqttClientId, credentials.deviceId) ||
+        !copyText(identity["mqttUsername"], credentials.mqttUsername, 128U) ||
+        !issuedIdentity(credentials.mqttUsername, credentials.deviceId) ||
+        (passwordGiven && (!copyText(identity["mqttPassword"], credentials.mqttPassword, 512U) ||
+                           !NivaloCliProvisioningPolicy::isMqttPassword(credentials.mqttPassword.c_str(),
+                                                                         credentials.mqttPassword.length()))))
     {
         _lastError = "the virtual device's identity file is incomplete";
         _state = NIVALO_PROVISIONING_ERROR;
@@ -109,25 +131,23 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &)
         say("[virtual device] the identity names another environment's broker: refused\r\n");
         return false;
     }
-    if (!copyText(identity["mqttPassword"], credentials.mqttPassword, 256U)) credentials.mqttPassword = PlaceholderPassword;
+    if (!passwordGiven) credentials.mqttPassword = PlaceholderPassword;
     credentials.wifiSsid = VirtualWifiSsid;
     credentials.wifiPassword = VirtualWifiPassword;
     if (NivaloSessionEnvironment::buildEnvironment() != NULL) credentials.environment = NivaloSessionEnvironment::buildEnvironment();
 
-    // The device's protocol state (boot counter, journal): a fresh store gets the device's identity on the
-    // sandbox's first start; a restart keeps the store as it is, and one that lost it can't go on.
+    // The device's protocol state (boot counter, journal, catalog). Only the sandbox's first start, and only on a
+    // store that holds nothing at all, gives the device a fresh identity. Any other start must find this device's
+    // complete history (the store's own admission: its journal and a readable boot counter) and keeps it as it is.
+    // Anything else, a partial store or another device's, ends the run as state lost: going on could repeat an
+    // epoch or mix two devices' records.
     NivaloDeviceStore store;
-    const bool opened = store.begin();
-    const bool ready = opened && store.identityReady(credentials.deviceId.c_str());
-    if (!ready)
-    {
-        if (!nivaloVirtualFirstStart() || !opened || !store.initializeIdentity(credentials.deviceId.c_str()))
-        {
-            store.end();
-            nivaloVirtualExit(NIVALO_VIRTUAL_EXIT_STATE_LOST, "the virtual device's stored state is gone");
-        }
-    }
+    const bool fresh = nivaloVirtualFirstStart() && nivaloVirtualStoreEmpty();
+    const bool admitted = fresh ? store.initializeIdentity(credentials.deviceId.c_str()) &&
+                                      store.identityReady(credentials.deviceId.c_str())
+                                : store.admitManualCredentials(credentials.deviceId.c_str()) == NIVALO_IDENTITY_KEEP;
     store.end();
+    if (!admitted) nivaloVirtualExit(NIVALO_VIRTUAL_EXIT_STATE_LOST, "the virtual device's stored state is gone");
 
     nivaloVirtualAllowBroker(credentials.mqttHost.c_str(), credentials.mqttPort);
     _credentials = credentials;

@@ -62,9 +62,10 @@ size_t Print::print(const String &s) { return write(s.c_str(), s.length()); }
 size_t Print::print(const char str[]) { return write(str); }
 size_t Print::print(char c) { return write((uint8_t)c); }
 size_t Print::print(unsigned char b, int base) { return print((unsigned long)b, base); }
-size_t Print::print(int n, int base) { return printSigned(n, base); }
+// int and long are 32 bits on the board: a negative one in another base than 10 shows its 32 bits.
+size_t Print::print(int n, int base) { return base == 10 ? printSigned(n, base) : printSigned((uint32_t)n, base); }
 size_t Print::print(unsigned int n, int base) { return print((unsigned long)n, base); }
-size_t Print::print(long n, int base) { return printSigned(n, base); }
+size_t Print::print(long n, int base) { return base == 10 ? printSigned(n, base) : printSigned((uint32_t)n, base); }
 size_t Print::print(long long n, int base) { return printSigned(n, base); }
 size_t Print::print(unsigned long n, int base) { return base == 0 ? write((uint8_t)n) : printNumber(n, (uint8_t)base); }
 size_t Print::print(unsigned long long n, int base)

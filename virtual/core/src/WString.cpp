@@ -49,9 +49,10 @@ String::String(String &&rval) noexcept : _buffer(std::move(rval._buffer)) {}
 String::String(const __FlashStringHelper *str) : String(reinterpret_cast<const char *>(str)) {}
 String::String(char c) : _buffer(1, c) {}
 String::String(unsigned char value, unsigned char base) : _buffer(integerText(value, false, base)) {}
-String::String(int value, unsigned char base) : _buffer(signedText(value, base)) {}
+// int and long are 32 bits on the board: a negative one in another base than 10 shows its 32 bits.
+String::String(int value, unsigned char base) : _buffer(base == 10 ? signedText(value, base) : integerText((uint32_t)value, false, base)) {}
 String::String(unsigned int value, unsigned char base) : _buffer(integerText(value, false, base)) {}
-String::String(long value, unsigned char base) : _buffer(signedText(value, base)) {}
+String::String(long value, unsigned char base) : _buffer(base == 10 ? signedText(value, base) : integerText((uint32_t)value, false, base)) {}
 String::String(unsigned long value, unsigned char base) : _buffer(integerText(value, false, base)) {}
 String::String(long long value, unsigned char base) : _buffer(signedText(value, base)) {}
 String::String(unsigned long long value, unsigned char base) : _buffer(integerText(value, false, base)) {}
