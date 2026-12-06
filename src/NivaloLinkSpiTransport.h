@@ -2,7 +2,15 @@
 #define NIVALO_LINK_SPI_TRANSPORT_H
 
 #include <Arduino.h>
+#if defined(NIVALO_VIRTUAL_BOARD)
+// The virtual board's SPI.h refuses a sketch that includes it; the bridge (never used on a virtual device)
+// still needs its declarations (README, "Virtual board").
+#define NIVALO_VIRTUAL_SDK_INTERNAL_SPI 1
 #include <SPI.h>
+#undef NIVALO_VIRTUAL_SDK_INTERNAL_SPI
+#else
+#include <SPI.h>
+#endif
 #include "NivaloLinkReceiveSequence.h"
 
 static constexpr size_t NIVALO_LINK_SPI_FRAME_SIZE = 1024U;

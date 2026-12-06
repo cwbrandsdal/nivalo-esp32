@@ -1,0 +1,70 @@
+// The virtual board's own interface (README, "Virtual board"): what the Linux stand-ins for Arduino-ESP32
+// share, and the contract with the program that runs a virtual device (nivalo-virtual-init) and with Nivalo
+// Build's run supervisor. Sketches don't use it.
+//
+// Board channel. Everything a person sees of the board (serial output, pin states, restarts) leaves on one
+// stream: the Unix socket named by NIVALO_VIRTUAL_BOARD_SOCKET (Nivalo Build: /run/nivalo/board.sock), or,
+// when that variable is unset, stdout (serial) and stderr (pins, restarts) as text, for a local run.
+// Records on the socket are framed: one kind byte, a 16-bit little-endian payload length, the payload.
+//   'S'  serial bytes, as written (at most 1 KiB per record)
+//   'P'  one pin: pin (1 byte), mode (1 byte, NivaloVirtualPinMode), value (2 bytes LE: 0/1, or a PWM duty),
+//        PWM resolution in bits (1 byte, 0 for a digital pin)
+//   'N'  a snapshot: a count (1 byte), then that many 'P' payloads; every pin the sketch set up
+//   'R'  a restart is next: the reason as text
+//   'D'  serial was dropped: the bytes dropped since the last 'D' (4 bytes LE)
+// Writes never block the sketch. Serial may be dropped when the reader falls behind (then a 'D' record
+// follows). A pin's latest state is never dropped: it stays pending until written, and a snapshot follows
+// every reconnect and every drop.
+#ifndef NIVALO_VIRTUAL_BOARD_H
+#define NIVALO_VIRTUAL_BOARD_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+// Exit codes nivalo-virtual-init reads: a restart the sketch or the SDK asked for (ESP.restart(), a
+// watchdog, an overdue handler) and a store that can no longer be trusted (the run ends).
+#define NIVALO_VIRTUAL_EXIT_RESTART 3
+#define NIVALO_VIRTUAL_EXIT_STATE_LOST 4
+
+enum NivaloVirtualPinMode : uint8_t
+{
+    NIVALO_VIRTUAL_PIN_UNSET = 0,
+    NIVALO_VIRTUAL_PIN_INPUT = 1,
+    NIVALO_VIRTUAL_PIN_INPUT_PULLUP = 2,
+    NIVALO_VIRTUAL_PIN_INPUT_PULLDOWN = 3,
+    NIVALO_VIRTUAL_PIN_OUTPUT = 4,
+    NIVALO_VIRTUAL_PIN_OUTPUT_OPEN_DRAIN = 5,
+    NIVALO_VIRTUAL_PIN_PWM = 6,
+    NIVALO_VIRTUAL_PIN_ANALOG = 7
+};
+
+// Microseconds since the program started, on the monotonic clock; never wraps in practice.
+uint64_t nivaloVirtualMicros();
+
+// Serial output (every Serial object writes here).
+void nivaloVirtualSerialWrite(const uint8_t *data, size_t length);
+
+// The pin table. Set and read pins through Arduino's functions; these are what they call.
+void nivaloVirtualPinMode(int pin, NivaloVirtualPinMode mode);
+void nivaloVirtualPinWrite(int pin, uint16_t value, uint8_t pwmBits);
+int nivaloVirtualPinRead(int pin);
+uint16_t nivaloVirtualAnalogMillivolts(int pin);
+
+// The board restarts: the reason goes on the board channel, pending output is given a moment, and the
+// process ends with NIVALO_VIRTUAL_EXIT_RESTART, which nivalo-virtual-init turns into a new start.
+[[noreturn]] void nivaloVirtualRestart(const char *reason);
+[[noreturn]] void nivaloVirtualExit(int code, const char *reason);
+
+// True for the sketch's first start in this sandbox; false after a restart (nivalo-virtual-init says which).
+bool nivaloVirtualFirstStart();
+
+// The one broker endpoint the program may connect to (the device credential's host and port), set by the
+// virtual provisioning; WiFiClientSecure refuses every other.
+void nivaloVirtualAllowBroker(const char *host, uint16_t port);
+
+// The service task's idle wait (Nivalo.cpp): returns once something woke it, or after at most maxMs.
+void nivaloServiceIdle(uint32_t maxMs = 50U);
+// Anything the service should look at now (a function's result, a reading, a log line).
+void nivaloServiceWake();
+
+#endif

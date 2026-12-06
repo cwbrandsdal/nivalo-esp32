@@ -1,0 +1,184 @@
+# The virtual board (README, "Virtual board"): the SDK and a sketch compiled for Linux, so a sketch can run
+# as a virtual device on Nivalo Build (nivalo-platform#487). Everything here is compiled only with
+# NIVALO_VIRTUAL_BOARD=1: an ESP32 build of the SDK never sees it.
+#
+# Include this file, set the three dependency folders, then:
+#
+#   nivalo_virtual_library(<target> CHIP <esp32|esp32s2|esp32s3|esp32c3> ENVIRONMENT <staging|production>
+#                          [BOARD <NIVALO_BOARD_* macro of a reference kit>])
+#   nivalo_virtual_program(<target> LIBRARY <library target> SOURCES <sketch files...> [PRESET <NIVALO_PRESET_* macro>])
+#
+# A library is the SDK built for one recipe: a chip target alone (the portable recipe), or a reference kit's
+# board (BOARD; the legacy and board-macro lessons build so). The SDK compiles its environment, chip and board
+# decisions into its own files, so each recipe and environment needs its own library. A preset is a define
+# for the sketch's files only, as in the board recipe (build_src_flags).
+#
+# Dependencies, the versions the firmware pins (library.json, Arduino-ESP32 2.0.17):
+#   NIVALO_VIRTUAL_ARDUINOJSON_INCLUDE  a folder whose ArduinoJson.h is ArduinoJson 6.21.6
+#   NIVALO_VIRTUAL_PUBSUBCLIENT_SOURCE  PubSubClient 2.8's src/ folder
+#   NIVALO_VIRTUAL_MBEDTLS_SOURCE       mbedTLS 2.28.7's source tree, built with its default configuration;
+#                                       or NIVALO_VIRTUAL_MBEDTLS_TARGET, an mbedTLS 2.28.7 library target already
+#                                       built with what the SDK uses (the host tests' own)
+
+set(NIVALO_VIRTUAL_DIR "${CMAKE_CURRENT_LIST_DIR}")
+find_package(Threads REQUIRED)
+get_filename_component(NIVALO_VIRTUAL_SDK_SOURCE "${CMAKE_CURRENT_LIST_DIR}/../src" ABSOLUTE)
+
+# The SDK's own files that the virtual board replaces: provisioning (setup access point, claim, USB CLI) by
+# the virtual provisioning, the serial ports (UART0, USB CDC) by the board channel.
+set(NIVALO_VIRTUAL_REPLACED_SOURCES NivaloProvisioning.cpp NivaloSerialPorts.cpp)
+
+function(nivalo_virtual_check_dependencies)
+    set(required NIVALO_VIRTUAL_ARDUINOJSON_INCLUDE NIVALO_VIRTUAL_PUBSUBCLIENT_SOURCE)
+    if(NOT DEFINED NIVALO_VIRTUAL_MBEDTLS_TARGET)
+        list(APPEND required NIVALO_VIRTUAL_MBEDTLS_SOURCE)
+    endif()
+    foreach(variable ${required})
+        if(NOT DEFINED ${variable} OR NOT EXISTS "${${variable}}")
+            message(FATAL_ERROR "The virtual board needs ${variable} (virtual/NivaloVirtual.cmake)")
+        endif()
+    endforeach()
+endfunction()
+
+# mbedTLS with its default configuration: the SDK's hashes, signature checks and random numbers. One copy
+# serves every library (nothing in it depends on the chip or the environment).
+function(nivalo_virtual_mbedtls)
+    if(TARGET nivalo_virtual_mbedtls OR DEFINED NIVALO_VIRTUAL_MBEDTLS_TARGET)
+        return()
+    endif()
+    nivalo_virtual_check_dependencies()
+    file(GLOB sources "${NIVALO_VIRTUAL_MBEDTLS_SOURCE}/library/*.c")
+    add_library(nivalo_virtual_mbedtls STATIC ${sources})
+    target_include_directories(nivalo_virtual_mbedtls PUBLIC "${NIVALO_VIRTUAL_MBEDTLS_SOURCE}/include")
+    if(NOT MSVC)
+        target_compile_options(nivalo_virtual_mbedtls PRIVATE -w)
+    endif()
+endfunction()
+
+function(nivalo_virtual_library target)
+    cmake_parse_arguments(ARG "" "CHIP;ENVIRONMENT;BOARD" "" ${ARGN})
+    nivalo_virtual_check_dependencies()
+    nivalo_virtual_mbedtls()
+    if(NOT ARG_CHIP MATCHES "^(esp32|esp32s2|esp32s3|esp32c3)$")
+        message(FATAL_ERROR "nivalo_virtual_library(${target}): CHIP is esp32, esp32s2, esp32s3 or esp32c3")
+    endif()
+    if(NOT ARG_ENVIRONMENT MATCHES "^(staging|production)$")
+        message(FATAL_ERROR "nivalo_virtual_library(${target}): ENVIRONMENT is staging or production")
+    endif()
+
+    file(GLOB sdk_sources "${NIVALO_VIRTUAL_SDK_SOURCE}/*.cpp")
+    foreach(replaced ${NIVALO_VIRTUAL_REPLACED_SOURCES})
+        list(REMOVE_ITEM sdk_sources "${NIVALO_VIRTUAL_SDK_SOURCE}/${replaced}")
+    endforeach()
+    file(GLOB core_sources "${NIVALO_VIRTUAL_DIR}/core/src/*.cpp" "${NIVALO_VIRTUAL_DIR}/sdk/*.cpp")
+
+    add_library(${target} STATIC ${sdk_sources} ${core_sources} "${NIVALO_VIRTUAL_PUBSUBCLIENT_SOURCE}/PubSubClient.cpp")
+    string(TOUPPER "${ARG_CHIP}" chip)
+    string(TOUPPER "${ARG_ENVIRONMENT}" environment)
+    # The build profile every virtual program shares with its board build: the environment, the identity
+    # file (with the environment and the label only: no product, so no over-the-air update), the stock
+    # boards' plaintext storage, no status pixel. NIVALO_PORTABLE_TARGET marks a chip target's recipe, as
+    # in the SDK's template; a kit's recipe has its board macro instead.
+    target_compile_definitions(${target} PUBLIC
+        NIVALO_VIRTUAL_BOARD=1
+        NIVALO_VIRTUAL_CHIP_${chip}=1
+        NIVALO_ENVIRONMENT_${environment}=1
+        NIVALO_IDENTITY_SOURCE=1
+        NIVALO_ALLOW_PLAINTEXT_NVS=1
+        NIVALO_STATUS_NEOPIXEL_ENABLED=0
+        ARDUINO=10819
+        ARDUINO_ARCH_ESP32=1
+        ESP32=1
+        ARDUINOJSON_USE_LONG_LONG=1
+        ARDUINOJSON_USE_DOUBLE=1)
+    # The PlatformIO board's own macro (its manifest's extra_flags), which the board profiles check, and the
+    # hardware name a virtual device reports in its birth.
+    set(board_macros esp32 ARDUINO_ESP32_DEV esp32s2 ARDUINO_ESP32S2_DEV esp32s3 ARDUINO_ESP32S3_DEV esp32c3 ARDUINO_ESP32C3_DEV)
+    list(FIND board_macros ${ARG_CHIP} at)
+    math(EXPR at "${at} + 1")
+    list(GET board_macros ${at} board_macro)
+    set(names esp32 "ESP32" esp32s2 "ESP32-S2" esp32s3 "ESP32-S3" esp32c3 "ESP32-C3")
+    list(FIND names ${ARG_CHIP} at)
+    math(EXPR at "${at} + 1")
+    list(GET names ${at} chip_name)
+    target_compile_definitions(${target} PUBLIC "NIVALO_IOT_HARDWARE_NAME=\"Nivalo virtual ${chip_name}\"")
+    if(ARG_BOARD)
+        if(ARG_BOARD STREQUAL "NIVALO_BOARD_FEATHER_ESP32" AND ARG_CHIP STREQUAL "esp32")
+            set(board_macro ARDUINO_FEATHER_ESP32)
+        elseif(NOT (ARG_BOARD STREQUAL "NIVALO_BOARD_S3_DEVKITC_1_N8" AND ARG_CHIP STREQUAL "esp32s3") AND
+               NOT (ARG_BOARD STREQUAL "NIVALO_BOARD_C3_DEVKITM_1" AND ARG_CHIP STREQUAL "esp32c3"))
+            message(FATAL_ERROR "nivalo_virtual_library(${target}): BOARD is a reference kit of CHIP")
+        endif()
+        target_compile_definitions(${target} PUBLIC ${ARG_BOARD}=1 ${board_macro}=1)
+    else()
+        target_compile_definitions(${target} PUBLIC NIVALO_PORTABLE_TARGET=1 ${board_macro}=1)
+    endif()
+    target_include_directories(${target} PUBLIC
+        "${NIVALO_VIRTUAL_DIR}/core/include"
+        "${NIVALO_VIRTUAL_SDK_SOURCE}"
+        "${NIVALO_VIRTUAL_DIR}/sdk"
+        "${NIVALO_VIRTUAL_ARDUINOJSON_INCLUDE}"
+        "${NIVALO_VIRTUAL_PUBSUBCLIENT_SOURCE}")
+    # The board builds with -std=gnu++11 (Arduino-ESP32 2.0.17): a sketch that compiles for the board
+    # compiles here, and one that needs a newer standard fails here as it would there.
+    target_compile_features(${target} PUBLIC cxx_std_11)
+    set_target_properties(${target} PROPERTIES CXX_EXTENSIONS ON)
+    if(DEFINED NIVALO_VIRTUAL_MBEDTLS_TARGET)
+        target_link_libraries(${target} PUBLIC ${NIVALO_VIRTUAL_MBEDTLS_TARGET} Threads::Threads)
+    else()
+        target_link_libraries(${target} PUBLIC nivalo_virtual_mbedtls Threads::Threads)
+    endif()
+    if(NOT MSVC)
+        # The SDK's own files are written for the board's GCC 8; they are compiled here as they are. The virtual
+        # board's own files are warning-free, and with NIVALO_VIRTUAL_WERROR (the host tests) must stay so.
+        set_source_files_properties(${sdk_sources} "${NIVALO_VIRTUAL_PUBSUBCLIENT_SOURCE}/PubSubClient.cpp"
+                                    PROPERTIES COMPILE_OPTIONS "-w")
+        set(core_options -Wall -Wextra)
+        if(NIVALO_VIRTUAL_WERROR)
+            list(APPEND core_options -Werror)
+        endif()
+        set_source_files_properties(${core_sources} PROPERTIES COMPILE_OPTIONS "${core_options}")
+    endif()
+endfunction()
+
+function(nivalo_virtual_program target)
+    cmake_parse_arguments(ARG "" "LIBRARY;PRESET" "SOURCES" ${ARGN})
+    if(NOT TARGET ${ARG_LIBRARY})
+        message(FATAL_ERROR "nivalo_virtual_program(${target}): LIBRARY is a nivalo_virtual_library() target")
+    endif()
+    get_target_property(definitions ${ARG_LIBRARY} INTERFACE_COMPILE_DEFINITIONS)
+    if("NIVALO_ENVIRONMENT_PRODUCTION=1" IN_LIST definitions)
+        set(identity_environment PRODUCTION)
+    else()
+        set(identity_environment STAGING)
+    endif()
+    # The build's identity, as Nivalo Build writes it for a virtual program: its environment and the label
+    # "virtual", and no product (README, "Build identity").
+    set(identity "${CMAKE_CURRENT_BINARY_DIR}/${target}_identity/nivalo_build_identity.cpp")
+    file(WRITE "${identity}"
+        "#define NIVALO_IDENTITY_ENVIRONMENT_${identity_environment} 1\n"
+        "#define NIVALO_IOT_FIRMWARE_VERSION \"virtual\"\n"
+        "#include <NivaloBuildIdentity.h>\n")
+    # The sketch's files on their own, so a preset's define reaches them only, never the identity or the SDK
+    # (build_src_flags in the board recipe).
+    add_library(${target}_sketch OBJECT ${ARG_SOURCES})
+    target_link_libraries(${target}_sketch PRIVATE ${ARG_LIBRARY})
+    if(ARG_PRESET)
+        if(NOT ARG_PRESET MATCHES "^NIVALO_PRESET_[A-Z0-9_]+$")
+            message(FATAL_ERROR "nivalo_virtual_program(${target}): PRESET is a NIVALO_PRESET_* macro")
+        endif()
+        target_compile_definitions(${target}_sketch PRIVATE ${ARG_PRESET}=1)
+    endif()
+    add_executable(${target} $<TARGET_OBJECTS:${target}_sketch> "${identity}")
+    target_link_libraries(${target} PRIVATE ${ARG_LIBRARY})
+endfunction()
+
+# nivalo-virtual-init (runs and restarts a program) and nivalo-virtual-gate (starts it only on the run
+# supervisor's go-ahead): the two programs a virtual device's sandbox starts with, C only.
+function(nivalo_virtual_tools)
+    if(TARGET nivalo-virtual-init)
+        return()
+    endif()
+    add_executable(nivalo-virtual-init "${NIVALO_VIRTUAL_DIR}/init/nivalo-virtual-init.c")
+    add_executable(nivalo-virtual-gate "${NIVALO_VIRTUAL_DIR}/init/nivalo-virtual-gate.c")
+endfunction()

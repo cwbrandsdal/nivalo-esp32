@@ -46,7 +46,8 @@ NivaloAppPartition nivaloAppPartition(const esp_partition_t *partition)
 // another chip ID; the browser installer reads the real chip from the ROM before it writes anything.
 const char *nivaloRunningChipTarget()
 {
-#if defined(NIVALO_CHIP_TARGET)
+// A virtual device runs on no chip, so its birth names none (README, "Virtual board").
+#if defined(NIVALO_CHIP_TARGET) && !defined(NIVALO_VIRTUAL_BOARD)
     return NIVALO_CHIP_TARGET;
 #else
     return NULL;

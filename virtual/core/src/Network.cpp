@@ -1,0 +1,270 @@
+// Networking on the virtual board: a connected Wi-Fi station with nothing behind it, plain clients and HTTP
+// refused, and the one way out, the broker connection over the run's MQTT relay (WiFiClientSecure.h).
+#include <HTTPClient.h>
+#include <NivaloVirtualBoard.h>
+#include <WiFi.h>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#include <atomic>
+
+WiFiClass WiFi;
+
+// Board.cpp's: the service's idle wait watches the broker connection and its buffered bytes.
+extern std::atomic<int> nivaloVirtualBrokerSocket;
+std::atomic<bool> nivaloVirtualBrokerBuffered{false};
+
+namespace
+{
+bool plainClientSaid = false;
+bool httpSaid = false;
+
+void sayOnce(bool &said, const char *line)
+{
+    if (said) return;
+    said = true;
+    nivaloVirtualSerialWrite(reinterpret_cast<const uint8_t *>(line), strlen(line));
+}
+} // namespace
+
+// --- WiFi --------------------------------------------------------------------------------------------------------
+
+wl_status_t WiFiClass::begin(const char *, const char *, int32_t, const uint8_t *, bool) { return WL_CONNECTED; }
+wl_status_t WiFiClass::status() { return WL_CONNECTED; }
+bool WiFiClass::disconnect(bool, bool) { return true; }
+bool WiFiClass::reconnect() { return true; }
+bool WiFiClass::mode(wifi_mode_t) { return true; }
+wifi_mode_t WiFiClass::getMode() { return WIFI_MODE_STA; }
+// Synthetic: a good signal, so nothing in a sketch or the SDK reads a virtual device as badly placed.
+int32_t WiFiClass::RSSI() { return -55; }
+IPAddress WiFiClass::localIP() { return IPAddress(10, 254, 0, 2); }
+IPAddress WiFiClass::gatewayIP() { return IPAddress(10, 254, 0, 1); }
+IPAddress WiFiClass::subnetMask() { return IPAddress(255, 255, 255, 0); }
+
+String WiFiClass::macAddress()
+{
+    uint8_t mac[6];
+    (void)esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    char text[18];
+    snprintf(text, sizeof(text), "%02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    return String(text);
+}
+
+int WiFiClass::hostByName(const char *, IPAddress &result)
+{
+    result = INADDR_NONE;
+    return 0;
+}
+
+// --- Plain clients and HTTP: refused -------------------------------------------------------------------------------
+
+int WiFiClient::connect(IPAddress, uint16_t)
+{
+    sayOnce(plainClientSaid, "[virtual device] WiFiClient isn't available on the virtual device; the connection was refused\r\n");
+    return 0;
+}
+
+int WiFiClient::connect(const char *host, uint16_t port)
+{
+    (void)host;
+    return connect(IPAddress(), port);
+}
+
+bool HTTPClient::begin(WiFiClient &, const String &url) { return begin(url); }
+
+bool HTTPClient::begin(const String &)
+{
+    sayOnce(httpSaid, "[virtual device] HTTPClient isn't available on the virtual device; the request was refused\r\n");
+    return false;
+}
+
+int HTTPClient::GET() { return HTTPC_ERROR_CONNECTION_REFUSED; }
+int HTTPClient::POST(const String &) { return HTTPC_ERROR_CONNECTION_REFUSED; }
+int HTTPClient::sendRequest(const char *, const String &) { return HTTPC_ERROR_CONNECTION_REFUSED; }
+
+String HTTPClient::errorToString(int error)
+{
+    switch (error)
+    {
+    case HTTPC_ERROR_CONNECTION_REFUSED: return String("connection refused (no network on the virtual device)");
+    case HTTPC_ERROR_NOT_CONNECTED: return String("not connected");
+    default: return String("error");
+    }
+}
+
+// --- The broker connection over the relay ---------------------------------------------------------------------------
+
+namespace
+{
+// The credential's broker endpoint the program may connect to; set by the virtual provisioning
+// (NivaloProvisioningVirtual.cpp) from the identity file.
+char allowedHost[128] = {0};
+uint16_t allowedPort = 0U;
+} // namespace
+
+void nivaloVirtualAllowBroker(const char *host, uint16_t port)
+{
+    snprintf(allowedHost, sizeof(allowedHost), "%s", host != nullptr ? host : "");
+    allowedPort = port;
+}
+
+WiFiClientSecure::WiFiClientSecure() {}
+WiFiClientSecure::~WiFiClientSecure() { stop(); }
+
+int WiFiClientSecure::connect(IPAddress, uint16_t)
+{
+    snprintf(_lastError, sizeof(_lastError), "connections by address aren't available on the virtual device");
+    return 0;
+}
+
+int WiFiClientSecure::connect(const char *host, uint16_t port)
+{
+    stop();
+    if (host == nullptr || allowedHost[0] == '\0' || strcmp(host, allowedHost) != 0 || port != allowedPort)
+    {
+        snprintf(_lastError, sizeof(_lastError), "only the device's broker is reachable from the virtual device");
+        return 0;
+    }
+    const char *path = getenv("NIVALO_VIRTUAL_MQTT_SOCKET");
+    if (path == nullptr || path[0] == '\0' || strlen(path) >= sizeof(((sockaddr_un *)nullptr)->sun_path))
+    {
+        snprintf(_lastError, sizeof(_lastError), "no MQTT relay (NIVALO_VIRTUAL_MQTT_SOCKET)");
+        return 0;
+    }
+    const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+    {
+        snprintf(_lastError, sizeof(_lastError), "socket: %s", strerror(errno));
+        return 0;
+    }
+    sockaddr_un address = {};
+    address.sun_family = AF_UNIX;
+    memcpy(address.sun_path, path, strlen(path) + 1U);
+    if (::connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0)
+    {
+        snprintf(_lastError, sizeof(_lastError), "the MQTT relay didn't answer: %s", strerror(errno));
+        close(fd);
+        return 0;
+    }
+    _socket = fd;
+    _start = _end = 0U;
+    _lastError[0] = '\0';
+    nivaloVirtualBrokerSocket.store(fd, std::memory_order_release);
+    return 1;
+}
+
+size_t WiFiClientSecure::write(const uint8_t *buf, size_t size)
+{
+    if (_socket < 0) return 0U;
+    size_t sent = 0;
+    while (sent < size)
+    {
+        const ssize_t n = send(_socket, buf + sent, size - sent, MSG_NOSIGNAL);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0)
+        {
+            snprintf(_lastError, sizeof(_lastError), "the MQTT relay closed the connection");
+            stop();
+            break;
+        }
+        sent += (size_t)n;
+    }
+    return sent;
+}
+
+// Reads what has arrived, waiting at most timeoutMs for the first byte; false once the relay closed.
+bool WiFiClientSecure::fill(int timeoutMs)
+{
+    if (_socket < 0) return false;
+    if (_start < _end) return true;
+    pollfd fd = {_socket, POLLIN, 0};
+    const int ready = poll(&fd, 1, timeoutMs);
+    if (ready <= 0) return true;
+    const ssize_t n = recv(_socket, _buffer, sizeof(_buffer), MSG_DONTWAIT);
+    if (n > 0)
+    {
+        _start = 0U;
+        _end = (size_t)n;
+        nivaloVirtualBrokerBuffered.store(true, std::memory_order_release);
+        return true;
+    }
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return true;
+    snprintf(_lastError, sizeof(_lastError), "the MQTT relay closed the connection");
+    stop();
+    return false;
+}
+
+int WiFiClientSecure::available()
+{
+    if (!fill(0)) return 0;
+    const int count = (int)(_end - _start);
+    if (count == 0) nivaloVirtualBrokerBuffered.store(false, std::memory_order_release);
+    return count;
+}
+
+int WiFiClientSecure::read()
+{
+    uint8_t c;
+    return read(&c, 1) == 1 ? c : -1;
+}
+
+int WiFiClientSecure::read(uint8_t *buf, size_t size)
+{
+    if (!fill(0) || _start == _end) return -1;
+    const size_t take = size < _end - _start ? size : _end - _start;
+    memcpy(buf, _buffer + _start, take);
+    _start += take;
+    if (_start == _end) nivaloVirtualBrokerBuffered.store(false, std::memory_order_release);
+    return (int)take;
+}
+
+int WiFiClientSecure::peek()
+{
+    if (!fill(0) || _start == _end) return -1;
+    return _buffer[_start];
+}
+
+void WiFiClientSecure::stop()
+{
+    if (_socket >= 0)
+    {
+        int expected = _socket;
+        (void)nivaloVirtualBrokerSocket.compare_exchange_strong(expected, -1);
+        close(_socket);
+        _socket = -1;
+    }
+    _start = _end = 0U;
+    nivaloVirtualBrokerBuffered.store(false, std::memory_order_release);
+}
+
+uint8_t WiFiClientSecure::connected()
+{
+    if (_socket < 0) return 0;
+    if (_start < _end) return 1;
+    // A closed relay shows as readable with nothing to read.
+    pollfd fd = {_socket, POLLIN, 0};
+    if (poll(&fd, 1, 0) > 0)
+    {
+        char probe;
+        const ssize_t n = recv(_socket, &probe, 1, MSG_PEEK | MSG_DONTWAIT);
+        if (n == 0)
+        {
+            stop();
+            return 0;
+        }
+    }
+    return 1;
+}
+
+int WiFiClientSecure::lastError(char *buf, const size_t size)
+{
+    if (buf != nullptr && size > 0U) snprintf(buf, size, "%s", _lastError);
+    return _lastError[0] == '\0' ? 0 : -1;
+}

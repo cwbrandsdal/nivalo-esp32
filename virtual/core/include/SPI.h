@@ -1,0 +1,53 @@
+// SPI isn't available on the virtual board. Only the SDK's bridge transport (NivaloLinkSpiTransport.h, unused
+// on a virtual device) includes this header for its declarations; a sketch that includes it gets this error,
+// at the include line, while its board build still uses SPI.
+#ifndef _SPI_H_INCLUDED
+#define _SPI_H_INCLUDED
+
+#if !defined(NIVALO_VIRTUAL_SDK_INTERNAL_SPI)
+#error "SPI isn't available on the virtual device; the board build still uses it"
+#endif
+
+#include <Arduino.h>
+
+#define SPI_MODE0 0
+#define SPI_MODE1 1
+#define SPI_MODE2 2
+#define SPI_MODE3 3
+
+class SPISettings
+{
+public:
+    SPISettings() {}
+    SPISettings(uint32_t, uint8_t, uint8_t) {}
+};
+
+class SPIClass
+{
+public:
+    explicit SPIClass(uint8_t = 0) {}
+    void begin(int8_t = -1, int8_t = -1, int8_t = -1, int8_t = -1) {}
+    void end() {}
+    void beginTransaction(SPISettings) {}
+    void endTransaction() {}
+    uint8_t transfer(uint8_t) { return 0; }
+    void transferBytes(const uint8_t *, uint8_t *out, uint32_t size)
+    {
+        for (uint32_t i = 0; out != nullptr && i < size; ++i) out[i] = 0;
+    }
+    void setFrequency(uint32_t) {}
+};
+
+#ifndef FSPI
+#define FSPI 1
+#endif
+#ifndef HSPI
+#define HSPI 2
+#endif
+#ifndef VSPI
+#define VSPI 3
+#endif
+
+extern SPIClass SPI;
+
+#endif

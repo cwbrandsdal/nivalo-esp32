@@ -1,0 +1,45 @@
+// The SoC capabilities sketches test at compile time, per chip target. The numbers are ESP-IDF 4.4.7's
+// (components/soc/<chip>/include/soc/soc_caps.h, Apache License 2.0, Copyright Espressif Systems), as
+// Arduino-ESP32 2.0.17 ships them, so a sketch's pin checks give the same verdict as in the board build.
+#ifndef NIVALO_VIRTUAL_SOC_CAPS_H
+#define NIVALO_VIRTUAL_SOC_CAPS_H
+
+#include <sdkconfig.h>
+
+#define NIVALO_VIRTUAL_BIT(n) (1ULL << (n))
+
+#if defined(CONFIG_IDF_TARGET_ESP32)
+#define SOC_CPU_CORES_NUM 2
+#define SOC_GPIO_PIN_COUNT 40
+#define SOC_GPIO_VALID_GPIO_MASK                                                                                       \
+    (0xFFFFFFFFFFULL & ~(0ULL | NIVALO_VIRTUAL_BIT(24) | NIVALO_VIRTUAL_BIT(28) | NIVALO_VIRTUAL_BIT(29) |               \
+                         NIVALO_VIRTUAL_BIT(30) | NIVALO_VIRTUAL_BIT(31)))
+#define SOC_GPIO_VALID_OUTPUT_GPIO_MASK                                                                                \
+    (SOC_GPIO_VALID_GPIO_MASK & ~(0ULL | NIVALO_VIRTUAL_BIT(34) | NIVALO_VIRTUAL_BIT(35) | NIVALO_VIRTUAL_BIT(36) |      \
+                                  NIVALO_VIRTUAL_BIT(37) | NIVALO_VIRTUAL_BIT(38) | NIVALO_VIRTUAL_BIT(39)))
+#define SOC_ADC_MAX_BITWIDTH 12
+#elif defined(CONFIG_IDF_TARGET_ESP32S2)
+#define SOC_CPU_CORES_NUM 1
+#define SOC_GPIO_PIN_COUNT (47)
+#define SOC_GPIO_VALID_GPIO_MASK                                                                                       \
+    (0x7FFFFFFFFFFFULL & ~(0ULL | NIVALO_VIRTUAL_BIT(22) | NIVALO_VIRTUAL_BIT(23) | NIVALO_VIRTUAL_BIT(24) |             \
+                           NIVALO_VIRTUAL_BIT(25)))
+#define SOC_GPIO_VALID_OUTPUT_GPIO_MASK (SOC_GPIO_VALID_GPIO_MASK & ~(0ULL | NIVALO_VIRTUAL_BIT(46)))
+#define SOC_ADC_MAX_BITWIDTH (13)
+#elif defined(CONFIG_IDF_TARGET_ESP32S3)
+#define SOC_CPU_CORES_NUM 2
+#define SOC_GPIO_PIN_COUNT (49)
+#define SOC_GPIO_VALID_GPIO_MASK                                                                                       \
+    (0x1FFFFFFFFFFFFULL & ~(0ULL | NIVALO_VIRTUAL_BIT(22) | NIVALO_VIRTUAL_BIT(23) | NIVALO_VIRTUAL_BIT(24) |            \
+                            NIVALO_VIRTUAL_BIT(25)))
+#define SOC_GPIO_VALID_OUTPUT_GPIO_MASK (SOC_GPIO_VALID_GPIO_MASK)
+#define SOC_ADC_MAX_BITWIDTH (12)
+#elif defined(CONFIG_IDF_TARGET_ESP32C3)
+#define SOC_CPU_CORES_NUM 1
+#define SOC_GPIO_PIN_COUNT (22)
+#define SOC_GPIO_VALID_GPIO_MASK ((1U << SOC_GPIO_PIN_COUNT) - 1)
+#define SOC_GPIO_VALID_OUTPUT_GPIO_MASK SOC_GPIO_VALID_GPIO_MASK
+#define SOC_ADC_MAX_BITWIDTH (12)
+#endif
+
+#endif
