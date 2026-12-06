@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <string>
 #include <thread>
 
 void setup()
@@ -54,10 +55,9 @@ void setup()
             }
             if (child == 0)
             {
-                char path[512];
-                snprintf(path, sizeof(path), "%s.%d", state, trial);
-                (void)unlink(path);
-                setenv("NIVALO_VIRTUAL_STATE_FILE", path, 1);
+                const std::string path = std::string(state) + "." + std::to_string(trial);
+                (void)unlink(path.c_str());
+                setenv("NIVALO_VIRTUAL_STATE_FILE", path.c_str(), 1);
                 NivaloProvisioning one;
                 NivaloProvisioning two;
                 bool twoReady = false;

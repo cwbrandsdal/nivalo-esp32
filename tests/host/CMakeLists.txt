@@ -734,7 +734,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
     foreach(lose boot both)
         add_test(NAME nivalo_virtual_provisioning_lost_${lose} COMMAND nivalo_virtual_provisioning_partial)
         set_tests_properties(nivalo_virtual_provisioning_lost_${lose} PROPERTIES
-            ENVIRONMENT "NIVALO_TEST_LOSE=${lose};NIVALO_VIRTUAL_STATE_FILE=${CMAKE_CURRENT_BINARY_DIR}/virtual-provisioning-${lose}.bin;NIVALO_VIRTUAL_IDENTITY=${CMAKE_CURRENT_BINARY_DIR}/virtual-provisioning-${lose}.json;NIVALO_VIRTUAL_FIRST_START=1"
+            ENVIRONMENT "NIVALO_VIRTUAL_BOARD_SOCKET=;NIVALO_TEST_LOSE=${lose};NIVALO_VIRTUAL_STATE_FILE=${CMAKE_CURRENT_BINARY_DIR}/virtual-provisioning-${lose}.bin;NIVALO_VIRTUAL_IDENTITY=${CMAKE_CURRENT_BINARY_DIR}/virtual-provisioning-${lose}.json;NIVALO_VIRTUAL_FIRST_START=1"
             PASS_REGULAR_EXPRESSION "enrolled.*stored state is gone"
             FAIL_REGULAR_EXPRESSION "re-seeded"
             TIMEOUT 20)
@@ -742,7 +742,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
     # Two begin() calls at once on a fresh store: one enrols, the other keeps; neither ends the run.
     add_test(NAME nivalo_virtual_provisioning_concurrent COMMAND nivalo_virtual_provisioning_partial)
     set_tests_properties(nivalo_virtual_provisioning_concurrent PROPERTIES
-        ENVIRONMENT "NIVALO_TEST_LOSE=none-concurrent;NIVALO_VIRTUAL_STATE_FILE=${CMAKE_CURRENT_BINARY_DIR}/virtual-provisioning-concurrent.bin;NIVALO_VIRTUAL_IDENTITY=${CMAKE_CURRENT_BINARY_DIR}/virtual-provisioning-concurrent.json;NIVALO_VIRTUAL_FIRST_START=1"
+        ENVIRONMENT "NIVALO_VIRTUAL_BOARD_SOCKET=;NIVALO_TEST_LOSE=none-concurrent;NIVALO_VIRTUAL_STATE_FILE=${CMAKE_CURRENT_BINARY_DIR}/virtual-provisioning-concurrent.bin;NIVALO_VIRTUAL_IDENTITY=${CMAKE_CURRENT_BINARY_DIR}/virtual-provisioning-concurrent.json;NIVALO_VIRTUAL_FIRST_START=1"
         PASS_REGULAR_EXPRESSION "both ready in 20 of 20"
         TIMEOUT 20)
 
