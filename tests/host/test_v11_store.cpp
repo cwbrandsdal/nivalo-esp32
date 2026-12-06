@@ -518,39 +518,59 @@ int seedCases()
 
     context() = "a kept store must still carry the attempt's floors";
     {
-        V11_CHECK(nivaloVirtualSeedHolds(store, seed), "run 2's intact store doesn't hold its seed");
+        // The check only reads: whatever it decides, every record stays as it was (a refusal that rewrote a counter
+        // would let the next start reuse an epoch).
+        const auto holds = [&](const NivaloVirtualSeed &against) {
+            const size_t writes = nvs().writes.size();
+            const size_t entries = nvs().entries.size();
+            const bool held = nivaloVirtualSeedHolds(store, against);
+            V11_CHECK(nvs().writes.size() == writes && nvs().entries.size() == entries, "the floors check wrote to the store");
+            return held;
+        };
+        V11_CHECK(holds(seed), "run 2's intact store doesn't hold its seed");
         const std::map<std::string, FakeNvs::Entry> intact = nvs().entries;
         nvs().entries.erase("nivalo-dev/catalog");
-        V11_CHECK(store.admitManualCredentials(DeviceId) == NIVALO_IDENTITY_KEEP && !nivaloVirtualSeedHolds(store, seed),
+        V11_CHECK(store.admitManualCredentials(DeviceId) == NIVALO_IDENTITY_KEEP && !holds(seed),
                   "a store without its catalog record holds catalog base 1024 (the next catalog would be revision 1)");
         nvs().entries = intact;
         // The boot counter from B to B + 1023 (the next boot at most B + 1024), nothing outside.
-        V11_CHECK(store.writeBoot(1023U) && !nivaloVirtualSeedHolds(store, seed), "a boot counter below the base holds");
-        V11_CHECK(store.writeBoot(2047U) && nivaloVirtualSeedHolds(store, seed), "boot counter B + 1023 doesn't hold");
-        V11_CHECK(store.writeBoot(2048U) && !nivaloVirtualSeedHolds(store, seed),
-                  "boot counter B + 1024 holds (the next boot, B + 1025, is outside the range)");
+        V11_CHECK(store.writeBoot(1023U) && !holds(seed), "a boot counter below the base holds");
+        V11_CHECK(store.writeBoot(2047U) && holds(seed), "boot counter B + 1023 doesn't hold");
+        V11_CHECK(store.writeBoot(2048U) && !holds(seed), "boot counter B + 1024 holds (the next boot, B + 1025, is outside the range)");
+        uint32_t kept = 0U;
+        V11_CHECK(store.loadBoot(&kept) == NIVALO_STORE_OK && kept == 2048U, "the refusal changed the boot counter: " << kept);
         nvs().entries = intact;
         NivaloJournal behind = nivaloVirtualSeedJournal(DeviceId, NivaloVirtualSeed());
-        V11_CHECK(store.writeJournal(behind) && !nivaloVirtualSeedHolds(store, seed), "a journal below the floor holds");
+        V11_CHECK(store.writeJournal(behind) && !holds(seed), "a journal below the floor holds");
         nvs().entries = intact;
         // A readable catalog record from C to C + 1023, nothing outside.
         NivaloCatalogState catalog;
         catalog.revision = 1023U;
-        V11_CHECK(store.writeCatalog(catalog) && !nivaloVirtualSeedHolds(store, seed),
-                  "catalog revision C - 1 holds (the next could be C, outside the range)");
+        V11_CHECK(store.writeCatalog(catalog) && !holds(seed), "catalog revision C - 1 holds (the next could be C, outside the range)");
         catalog.revision = 2047U;
-        V11_CHECK(store.writeCatalog(catalog) && nivaloVirtualSeedHolds(store, seed), "catalog revision C + 1023 doesn't hold");
+        V11_CHECK(store.writeCatalog(catalog) && holds(seed), "catalog revision C + 1023 doesn't hold");
         catalog.revision = 2048U;
-        V11_CHECK(store.writeCatalog(catalog) && !nivaloVirtualSeedHolds(store, seed), "catalog revision C + 1024 holds");
+        V11_CHECK(store.writeCatalog(catalog) && !holds(seed), "catalog revision C + 1024 holds");
+        NivaloCatalogState keptCatalog;
+        V11_CHECK(store.loadCatalog(&keptCatalog) == NIVALO_STORE_OK && keptCatalog.revision == 2048U,
+                  "the refusal changed the catalog record");
         nvs().entries = intact;
         NivaloVirtualSeed noCatalog = seed;
         noCatalog.catalogBase = 0U;
         nvs().entries.erase("nivalo-dev/catalog");
-        V11_CHECK(nivaloVirtualSeedHolds(store, noCatalog), "catalog base 0 needs no catalog record");
+        V11_CHECK(holds(noCatalog), "catalog base 0 needs no catalog record");
         catalog.revision = 1023U;
-        V11_CHECK(store.writeCatalog(catalog) && nivaloVirtualSeedHolds(store, noCatalog), "catalog base 0, revision 1023");
+        V11_CHECK(store.writeCatalog(catalog) && holds(noCatalog), "catalog base 0, revision 1023");
         catalog.revision = 1024U;
-        V11_CHECK(store.writeCatalog(catalog) && !nivaloVirtualSeedHolds(store, noCatalog), "catalog base 0, revision 1024 holds");
+        V11_CHECK(store.writeCatalog(catalog) && !holds(noCatalog), "catalog base 0, revision 1024 holds");
+        // Only a missing record passes for no catalog: one that exists and can't be read, or doesn't decode, doesn't.
+        catalog.revision = 5U;
+        V11_CHECK(store.writeCatalog(catalog), "catalog");
+        nvs().unreadable.insert("nivalo-dev/catalog");
+        V11_CHECK(!holds(noCatalog), "an unreadable catalog record holds catalog base 0");
+        nvs().unreadable.clear();
+        nvs().entries["nivalo-dev/catalog"].bytes.assign(3U, 0xffU);
+        V11_CHECK(!holds(noCatalog), "a catalog record that doesn't decode holds catalog base 0");
         nvs().entries = intact;
     }
     checked++;
