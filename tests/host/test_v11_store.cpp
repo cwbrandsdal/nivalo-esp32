@@ -524,15 +524,33 @@ int seedCases()
         V11_CHECK(store.admitManualCredentials(DeviceId) == NIVALO_IDENTITY_KEEP && !nivaloVirtualSeedHolds(store, seed),
                   "a store without its catalog record holds catalog base 1024 (the next catalog would be revision 1)");
         nvs().entries = intact;
+        // The boot counter from B to B + 1023 (the next boot at most B + 1024), nothing outside.
         V11_CHECK(store.writeBoot(1023U) && !nivaloVirtualSeedHolds(store, seed), "a boot counter below the base holds");
+        V11_CHECK(store.writeBoot(2047U) && nivaloVirtualSeedHolds(store, seed), "boot counter B + 1023 doesn't hold");
+        V11_CHECK(store.writeBoot(2048U) && !nivaloVirtualSeedHolds(store, seed),
+                  "boot counter B + 1024 holds (the next boot, B + 1025, is outside the range)");
         nvs().entries = intact;
         NivaloJournal behind = nivaloVirtualSeedJournal(DeviceId, NivaloVirtualSeed());
         V11_CHECK(store.writeJournal(behind) && !nivaloVirtualSeedHolds(store, seed), "a journal below the floor holds");
+        nvs().entries = intact;
+        // A readable catalog record from C to C + 1023, nothing outside.
+        NivaloCatalogState catalog;
+        catalog.revision = 1023U;
+        V11_CHECK(store.writeCatalog(catalog) && !nivaloVirtualSeedHolds(store, seed),
+                  "catalog revision C - 1 holds (the next could be C, outside the range)");
+        catalog.revision = 2047U;
+        V11_CHECK(store.writeCatalog(catalog) && nivaloVirtualSeedHolds(store, seed), "catalog revision C + 1023 doesn't hold");
+        catalog.revision = 2048U;
+        V11_CHECK(store.writeCatalog(catalog) && !nivaloVirtualSeedHolds(store, seed), "catalog revision C + 1024 holds");
         nvs().entries = intact;
         NivaloVirtualSeed noCatalog = seed;
         noCatalog.catalogBase = 0U;
         nvs().entries.erase("nivalo-dev/catalog");
         V11_CHECK(nivaloVirtualSeedHolds(store, noCatalog), "catalog base 0 needs no catalog record");
+        catalog.revision = 1023U;
+        V11_CHECK(store.writeCatalog(catalog) && nivaloVirtualSeedHolds(store, noCatalog), "catalog base 0, revision 1023");
+        catalog.revision = 1024U;
+        V11_CHECK(store.writeCatalog(catalog) && !nivaloVirtualSeedHolds(store, noCatalog), "catalog base 0, revision 1024 holds");
         nvs().entries = intact;
     }
     checked++;

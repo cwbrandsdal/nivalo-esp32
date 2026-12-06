@@ -42,10 +42,11 @@ NivaloJournal nivaloVirtualSeedJournal(const char *deviceId, const NivaloVirtual
 // the next start refuses (state lost), never a partial seed it would accept.
 bool nivaloVirtualSeedStore(NivaloDeviceStore &store, const char *deviceId, const NivaloVirtualSeed &seed);
 
-// Whether a store that admission keeps still carries the attempt's floors: a readable boot counter at or above B, a
-// readable journal at or above F and, with C above 0, a readable catalog record at or above C. A store that lost or
-// rolled back any of them would publish an epoch, a catalog revision or an operation outside the attempt's ranges,
-// so the run ends as state lost instead (and the store, claims included, stays as it is).
+// Whether a store that admission keeps still fits the attempt: a readable boot counter from B to B + 1023, a readable
+// journal at or above F, and a catalog record from C to C + 1023 (none only when C is 0). Each counter's next value
+// then stays in the attempt's range of 1024. A store that lost, rolled back or ran past any of them would publish an
+// epoch, a catalog revision or an operation outside the attempt's ranges, so the run ends as state lost instead
+// (and the store, claims included, stays as it is).
 bool nivaloVirtualSeedHolds(NivaloDeviceStore &store, const NivaloVirtualSeed &seed);
 
 #endif

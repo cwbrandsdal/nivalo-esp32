@@ -103,14 +103,18 @@ bool nivaloVirtualSeedStore(NivaloDeviceStore &store, const char *deviceId, cons
 
 bool nivaloVirtualSeedHolds(NivaloDeviceStore &store, const NivaloVirtualSeed &seed)
 {
+    // Each counter's next value must stay in the attempt's range of 1024: a boot counter at B to B + 1023 (the next
+    // boot is at most B + 1024), a catalog revision at C to C + 1023. The bases' maxima keep these sums in range.
     uint32_t boot = 0U;
     NivaloJournal journal;
-    if (store.loadBoot(&boot) != NIVALO_STORE_OK || boot < seed.bootBase ||
+    if (store.loadBoot(&boot) != NIVALO_STORE_OK || boot < seed.bootBase || boot - seed.bootBase > 1023U ||
         store.loadJournal(&journal) != NIVALO_STORE_OK || journal.highWater < seed.floorSequence)
     {
         return false;
     }
-    if (seed.catalogBase == 0U) return true;
     NivaloCatalogState catalog;
-    return store.loadCatalog(&catalog) == NIVALO_STORE_OK && catalog.revision >= seed.catalogBase;
+    const NivaloStoreRead read = store.loadCatalog(&catalog);
+    // No record: only a catalog base of 0, as on a fresh board (the first revision is then 1).
+    if (read == NIVALO_STORE_MISSING) return seed.catalogBase == 0U;
+    return read == NIVALO_STORE_OK && catalog.revision >= seed.catalogBase && catalog.revision - seed.catalogBase <= 1023U;
 }

@@ -2,11 +2,12 @@
 // - an identity whose seed only a lenient reader would take (a NUL inside a string, a repeated member) is refused,
 //   and nothing is written;
 // - the sandbox's first start enrols from the identity's seed (boot counter, journal at the floor);
-// - a restart keeps the store as it is: a claim made before it, and the boot counter the device advanced, are still
-//   there;
+// - a restart keeps the store as it is: a claim made before it, the boot counter the device advanced and the catalog it
+//   published are still there;
 // - a restart that finds the catalog record lost, or the whole store removed, ends the run as state lost.
 // Each start is a fresh program (a forked child whose store nobody has opened yet), sharing the state file.
 #include <Arduino.h>
+#include <NivaloCatalog.h>
 #include <NivaloDeviceStore.h>
 #include <NivaloProvisioning.h>
 #include <NivaloVirtualBoard.h>
@@ -16,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -45,16 +47,39 @@ bool writeIdentity(const char *seedMember)
     return fclose(file) == 0;
 }
 
-// A refused identity: begin() fails before admission and writes nothing.
+// A refused identity: begin() fails before admission and writes nothing, so the removed state file stays absent.
 int refusedStart()
 {
     NivaloProvisioningConfig config;
     NivaloProvisioning provisioning;
     if (provisioning.begin(config)) return fail("an identity with a lenient-only seed was taken");
-    NivaloDeviceStore store;
-    uint32_t boot = 0U;
-    if (!store.begin() || store.loadBoot(&boot) != NIVALO_STORE_MISSING) return fail("a refused identity wrote a seed");
+    struct stat status;
+    if (stat(getenv("NIVALO_VIRTUAL_STATE_FILE"), &status) == 0 || errno != ENOENT)
+        return fail("a refused identity wrote to the store");
     return 0;
+}
+
+// The catalog the first start publishes (revision C + 1, with a retired name), which a restart must keep as it is.
+NivaloCatalogState advancedCatalog()
+{
+    NivaloCatalogState catalog;
+    catalog.revision = 1025U;
+    memset(catalog.digest, 0x5a, sizeof(catalog.digest));
+    catalog.liveCount = 1U;
+    catalog.live[0].kind = NIVALO_KIND_FUNCTION;
+    strcpy(catalog.live[0].name, "setLight");
+    catalog.retiredCount = 1U;
+    catalog.retired[0].kind = NIVALO_KIND_FUNCTION;
+    strcpy(catalog.retired[0].name, "setLed");
+    return catalog;
+}
+
+bool sameCatalog(const NivaloCatalogState &a, const NivaloCatalogState &b)
+{
+    return a.revision == b.revision && memcmp(a.digest, b.digest, sizeof(a.digest)) == 0 && a.liveCount == b.liveCount &&
+           a.retiredCount == b.retiredCount && a.live[0].kind == b.live[0].kind &&
+           strcmp(a.live[0].name, b.live[0].name) == 0 && a.retired[0].kind == b.retired[0].kind &&
+           strcmp(a.retired[0].name, b.retired[0].name) == 0;
 }
 
 // The first start: enrols from the seed, then the device advances its boot counter (its first boot, 2049) and
@@ -72,6 +97,7 @@ int firstStart()
     if (store.loadJournal(&journal) != NIVALO_STORE_OK || journal.highWater != 41U || !journal.hasLast)
         return fail("the journal isn't at the seed's floor");
     if (!store.writeBoot(2049U)) return fail("couldn't advance the boot counter");
+    if (!store.writeCatalog(advancedCatalog())) return fail("couldn't publish a catalog");
     journal.highWater = 42U;
     journal.seq = 42U;
     memcpy(journal.commandId, Claimed, sizeof(journal.commandId));
@@ -96,6 +122,9 @@ int restart()
     if (store.loadJournal(&journal) != NIVALO_STORE_OK || journal.highWater != 42U ||
         journal.phase != NIVALO_PHASE_CLAIMED || strcmp(journal.commandId, Claimed) != 0)
         return fail("the restart lost the claim (re-seeded?)");
+    NivaloCatalogState catalog;
+    if (store.loadCatalog(&catalog) != NIVALO_STORE_OK || !sameCatalog(catalog, advancedCatalog()))
+        return fail("the restart changed the published catalog (re-seeded?)");
     return 0;
 }
 
