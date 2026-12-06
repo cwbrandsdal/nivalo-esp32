@@ -168,6 +168,23 @@ int availabilityCases()
     V11_CHECK(emit(topics.availability(), payload, length, NULL, &chipOnly), "birth with a chip and nothing else");
     checked += 3;
 
+    context() = "birth asking for session stamps";
+    // nivalo-protocol#7: one member, last, and only when set; the reference model checks the bytes.
+    NivaloFirmwareInfo stamping = described;
+    stamping.acceptsSessionStamp = true;
+    const size_t stampingLength =
+        nivaloBuildEnvelope(DeviceId, messageId, SentAtMs, NULL, &stamping, payload, length, full, sizeof(full));
+    const std::string withStamps(full, stampingLength);
+    V11_CHECK(stampingLength > 0U &&
+                  withStamps == std::string(withChip).replace(withChip.find("\"securityVersion\":7}"), 20U,
+                                                              "\"securityVersion\":7,\"acceptsSessionStamp\":true}"),
+              "acceptsSessionStamp isn't the only difference: " << withStamps);
+    V11_CHECK(emit(topics.availability(), payload, length, NULL, &stamping), "birth asking for session stamps");
+    NivaloFirmwareInfo stampingOnly = firmware;
+    stampingOnly.acceptsSessionStamp = true;
+    V11_CHECK(emit(topics.availability(), payload, length, NULL, &stampingOnly), "birth asking for stamps and nothing else");
+    checked += 3;
+
     context() = "chip, layout and image refused";
     const struct
     {

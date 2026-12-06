@@ -148,6 +148,11 @@ size_t nivaloBuildEnvelope(const char *deviceId, const char *messageId, int64_t 
             writer.key("securityVersion");
             writer.uint(firmware->securityVersion);
         }
+        if (firmware->acceptsSessionStamp)
+        {
+            writer.key("acceptsSessionStamp");
+            writer.boolean(true);
+        }
         writer.endObject();
     }
     writer.key("payload");

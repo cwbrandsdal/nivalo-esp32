@@ -38,7 +38,10 @@ struct NivaloFunctionMetadata
     // integer, number, string, boolean, object or void; NULL omits it.
     const char *returnType = NULL;
     uint16_t timeoutSeconds = 30U; // 1-600
-    const char *dangerLevel = "safe"; // safe, operational, disruptive or dangerous
+    // safe, operational, disruptive or dangerous: what calling it can do. NULL states no level and
+    // leaves it out of the report, which the cloud never reads as safe (nivalo-protocol#6). A
+    // function that switches an output should state one.
+    const char *dangerLevel = NULL;
     int sortOrder = -1;               // 0-32767; -1 uses the registration order
     // NULL accepts any arguments object.
     NivaloArgumentValidator validateArguments = NULL;
@@ -63,7 +66,7 @@ struct NivaloRegisteredFunction
     String description;
     String argumentExample;
     String returnType;
-    String dangerLevel = "safe";
+    String dangerLevel; // empty: no level stated
     uint16_t timeoutSeconds = 30U;
     int sortOrder = 0;
     NivaloFunctionHandler handler = NULL;

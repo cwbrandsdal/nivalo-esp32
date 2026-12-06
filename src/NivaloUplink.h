@@ -27,6 +27,9 @@ struct NivaloFirmwareInfo
     const char *layoutId = NULL;
     const char *firmwareProductId = NULL;
     uint32_t securityVersion = 0U;
+    // nivalo-protocol#7: firmware.acceptsSessionStamp, sent last and only when true. The image takes the
+    // envelope's session on its downlinks (NivaloDownlink), so the platform stamps them.
+    bool acceptsSessionStamp = false;
 };
 
 bool nivaloValidFirmwareInfo(const NivaloFirmwareInfo &firmware);

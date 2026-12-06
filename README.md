@@ -585,7 +585,12 @@ void loop() { Nivalo.loop(); }
   - an argument example that is a JSON object of at most 256 bytes.
 
   The values are copied, and a copy that can't be allocated refuses the
-  registration. `NivaloDanger` becomes the catalog's danger level.
+  registration. `NivaloDanger` becomes the catalog's danger level: what the
+  firmware states calling the function can do. The default,
+  `NivaloDanger::NotStated`, leaves it out of the catalog, and the cloud shows
+  that the device states no level, never that it is safe
+  (nivalo-protocol#6). A function that switches an output should state one.
+  The product's own level decides how a call is confirmed either way.
   `false` means the definition was refused. `begin()` then names the function
   on the console and returns `false` without starting anything, so the
   application's catalog is never published without a function the sketch
@@ -704,7 +709,7 @@ void onOta(NivaloOtaPhase phase) {
 void setup() {
     digitalWrite(ledPin, LOW);  // safe from the start, after every restart too
     pinMode(ledPin, OUTPUT);
-    Nivalo.function("setLight", setLight);
+    Nivalo.function("setLight", setLight, {"Set light", NivaloDanger::Operational});
     Nivalo.onOta(onOta);
     Nivalo.begin();
 }
@@ -1871,7 +1876,13 @@ one of its OTA slots and would update into the other; an older table, as on the
 r1 packs or the S3 kit's 8 MB layout, reports none); and
 `firmware.firmwareProductId` with `firmware.securityVersion`, the running
 image's descriptor (none for a USB-only image). They too need a platform that
-accepts them before an image that sends them is shipped. While connected it sends
+accepts them before an image that sends them is shipped. Last comes
+`firmware.acceptsSessionStamp: true` (nivalo-protocol#7): the SDK takes the
+envelope's `session` on its downlinks, so the platform stamps them with the
+session they were published for ("Safe actuators", below). Every SDK before it
+drops a downlink with an envelope member it doesn't know, which is why the
+platform stamps only for a birth that asks. It too needs a platform that
+accepts it: every API and gateway instance first, then this SDK. While connected it sends
 a non-retained `heartbeat` every 600 ± 30 s with uptime, heap, RSSI and dropped
 telemetry batches. `device.shutdown()` publishes the retained `end`/`shutdown`
 and then sends DISCONNECT; if that end message could not be published it closes
@@ -1962,6 +1973,11 @@ metadata.validateArguments = validSetLed;
 device.function("setLed", setLed, metadata);
 device.variable("ledState", &ledState);
 ```
+
+`metadata.dangerLevel` is `safe`, `operational`, `disruptive` or `dangerous`.
+It starts as `NULL`, which states no level: the catalog leaves it out and the
+cloud never reads that as `safe`. A function that switches an output should
+state one.
 
 The arguments are the exact bytes received, parsed once into the object that
 the validator and then the handler see; nothing is re-serialized in between, so
@@ -2059,9 +2075,17 @@ ACK message:
   - `issuedAtMs` and `expiresAtMs` (the payload's times);
   - this delivery's envelope `sentAtMs` (when the platform published it);
   - the session epoch the delivery arrived in and `receivedAtMs` (the
-    device's monotonic timer).
+    device's monotonic timer);
+  - the delivery's session stamp, `sessionStamped` with `stampedBoot` and
+    `stampedConnection`: the session the platform published it for, after it
+    had processed that session's birth (nivalo-protocol#7). There is none from a
+    platform that doesn't stamp yet, or for a session whose birth it hasn't
+    processed (once it has seen the session at all). A delivery published before
+    a reconnect the platform hadn't seen yet carries the previous session's
+    stamp, which differs from the epoch it arrived in, or none if the previous
+    session's firmware didn't ask for stamps. The session check refuses both.
 
-  The first three are on the platform's clock. Returns false otherwise. Call
+  The three times are on the platform's clock. Returns false otherwise. Call
   it on the task that runs `loop()`.
 - `device.session()` (`NivaloSession.h`):
   - `established`: this connection's CONNACK arrived, both subscriptions were
@@ -2085,9 +2109,10 @@ ACK message:
     connection.
   - The session's epoch and `establishedAtUtcMs`, the device's clock, for
     display only.
-- `nivaloPublishAgeWithin(context, maxQueuedMs)` and
-  `nivaloArrivedAfterRearm(context, session, rearmDelayMs)`: the filters for
-  switching an output on (below).
+- `nivaloPublishedForSession(context, session)`: the session check, a proof
+  (below). `nivaloPublishAgeWithin(context, maxQueuedMs)`: a filter on how
+  long a command waited at the platform. `nivaloArrivedAfterRearm(context,
+  session, rearmDelayMs)`: the re-arm heuristic for platforms that don't stamp.
 - `device.utcNowMs(&utcMs)`: the device's trusted UTC clock, false while it is
   not valid.
 - `device.onOta(hook, context)`: called with `NIVALO_OTA_PHASE_STARTING` after
@@ -2121,13 +2146,11 @@ ACK message:
   - Set it in the handler, or before `completeFunction()`, on the loop task.
     It is kept in RAM, so an ACK repeated after a restart carries none.
 
-**Switching an output on after a reconnect.** Today a device cannot prove that a
-command was issued after its current session started. The platform sends no
-session marker yet (session-scoped commands, cwbrandsdal/nivalo-protocol#7).
-Nothing bounds how long one publication can take from the gateway to the
-device either (cwbrandsdal/nivalo-platform#455). Device and server clocks are
-not compared, because SNTP gives no bound on their offset. What an application
-can do today is reduce the risk, and limit what a stale command can do:
+**Switching an output on after a reconnect.** A command that arrives now may be
+a leftover: queued at the platform during an outage, or published before the
+device reconnected and delivered to the new session. Device and server clocks
+are not compared, because SNTP gives no bound on their offset. What an
+application does:
 
 1. **Order.** `commandSeq` is allocated per device, increases with every
    command or OTA job, and is never reused (spec 10.1). The device keeps the
@@ -2136,48 +2159,72 @@ can do today is reduce the risk, and limit what a stale command can do:
    never sees a command older than one already executed, and a stale on cannot
    override a newer off command. Record `commandSeq` per output anyway and
    refuse a lower one: that stays true however else the output changes.
-2. **`nivaloPublishAgeWithin(context, maxQueuedMs)`**: the platform published
+2. **The session check, `nivaloPublishedForSession(context, device.session())`**
+   (spec 10.4, nivalo-protocol#7). It is a proof, not a heuristic.
+   - **What passes.** The delivery carries a session stamp, the stamp is the
+     epoch it arrived in, and that session is still established when you call
+     it. The platform stamps a publication only after it processed that
+     session's birth, and the device publishes its birth only after it asked
+     for both subscriptions. So nothing published for an earlier session, or
+     before this session's birth, passes, and no re-arm delay is needed.
+   - **When to call it.** Right before you energize, on the loop task, with a
+     fresh `device.session()`. A pass from before a wait or a hand-off doesn't
+     count, so a `PENDING` handler that switches later checks again then.
+   - **What it needs.** A platform that stamps (nivalo-platform#452). Without a
+     stamp it returns false, so an on is refused until the platform stamps.
+   - **A refusal is final.** The command ends as `failed` / `handler_failed`
+     with your message. A later, correctly stamped publication of the same
+     command is answered from the journal, so the operator sends it again.
+   - **Only on the full `NivaloDevice` API**, which gives handlers
+     `functionContext()`. The starter API (`Nivalo.h`) doesn't expose the
+     command context.
+3. **`nivaloPublishAgeWithin(context, maxQueuedMs)`**: the platform published
    this delivery at most `maxQueuedMs` after issuing the command (`sentAt` minus
-   `issuedAt`, both the platform's clock). It drops commands that waited in the
+   `issuedAt`, both the platform's clock). The session check says nothing about
+   when a command was issued: one issued during a short outage and published
+   after the new birth passes it. This filter drops commands that waited in the
    platform's queue: an outage, a restart, a busy device. The gateway polls
-   every second, so 5000 ms leaves room.
-3. **`nivaloArrivedAfterRearm(context, session, rearmDelayMs)`**: the delivery
-   arrived in the current session at least `rearmDelayMs` after the later of
-   two moments:
-   - the broker granted both subscriptions;
-   - the broker started being heard without a gap (a gap of `confirmWindowMs`
-     restarts it from the next packet; nothing else restores it).
-
-   Clean sessions and non-retained commands (spec sections 1 and 2) mean
-   nothing published before the subscription arrives. **This is a heuristic.**
-   It assumes a publication that left the gateway in time reaches the device
-   within the delay, and nothing in the gateway enforces that. The gateway
-   stamps `sentAt` before sending. MQTTnet's QoS 1 publish has no PUBACK
-   deadline. A 30 s republish gets a fresh stamp while an earlier attempt may
-   still be in flight. 60 s, with `probeBroker(10)` and a 5000 ms queue age,
-   covers ordinary reconnects. It does not cover a publication held up longer
-   than that anywhere between the gateway and the device.
+   every second, so 5000 ms leaves room. It bounds only the time from issuance
+   to publication. The way to the device and the wait for the handler are
+   outside it, so it is no limit on a command's age when it takes effect; the
+   lease below bounds what an on can do.
 4. **A lease of the output's own time.** Switch the output off after a fixed
    time unless a new command renews it. Use the device's monotonic timer,
    from a task or timer that runs even while `loop()` blocks, and do not tie
-   it to the session, which only covers lost contact. This bounds what a stale
-   on that slipped through can do. Whether an output may turn itself off is a
+   it to the session, which only covers lost contact. This bounds what any
+   on can do once contact is lost. Whether an output may turn itself off is a
    product decision: a pump or a heater usually should, a light schedule
    perhaps not.
 
-Turn the broker probe on in `setup()` so contact is judged within 20 s:
+**On a platform that doesn't stamp yet.** Every delivery there is unstamped,
+so the session check refuses every on. Until the platform stamps, an
+application can use the re-arm heuristic instead:
+`nivaloArrivedAfterRearm(context, session, rearmDelayMs)`. It passes when the
+delivery arrived in the current session at least `rearmDelayMs` after the later
+of two moments:
 
-```cpp
-device.probeBroker(10);
-```
+- the broker granted both subscriptions;
+- the broker started being heard without a gap (a gap of `confirmWindowMs`
+  restarts it from the next packet; nothing else restores it).
 
-and in the handler (`now()` is the device's monotonic ms, `esp_timer_get_time() / 1000`). The
+Clean sessions and non-retained commands (spec sections 1 and 2) mean nothing
+published before the subscription arrives. **This is a heuristic.** It assumes
+a publication that left the gateway in time reaches the device within the
+delay. The gateway stamps `sentAt` before sending. It gives each publish 5 s
+for its PUBACK and then drops its connection (nivalo-platform#455), but bytes
+already on their way can still arrive. A 30 s republish gets a fresh `sentAt`
+while an earlier attempt may still be in flight. 60 s, with `probeBroker(10)`
+and a 5000 ms queue age, covers ordinary reconnects. It does not cover a
+publication held up longer than that anywhere between the gateway and the
+device. Never use it as a fallback for an unstamped delivery on a platform
+that stamps: an unstamped publication from an earlier session can pass it.
+
+The handler (`now()` is the device's monotonic ms, `esp_timer_get_time() / 1000`). The
 heater's state and its deadline change together, in one critical section, and the deadline is set
 before the output is energized. That way the lease timer, which runs on another task, never sees
 the heater on with an old deadline:
 
 ```cpp
-static const uint32_t RearmDelayMs = 60000U;      // a heuristic, see above
 static const int64_t OnLeaseMs = 15 * 60000;      // the output's own lease
 uint32_t lastSeq = 0U;                            // the command that last set the output (loop task only)
 
@@ -2214,9 +2261,16 @@ NivaloFunctionOutcome setHeater(JsonObjectConst arguments)
         lastSeq = context.commandSeq;
         return NIVALO_FUNCTION_SUCCEEDED;
     }
-    if (!nivaloPublishAgeWithin(context, 5000U) || !nivaloArrivedAfterRearm(context, device.session(), RearmDelayMs))
+    // Published for the session the device is in now, read right before the effect...
+    if (!nivaloPublishedForSession(context, device.session()))
     {
-        device.setFunctionMessage("refused: the device reconnected less than 60 s ago; send it again");
+        device.setFunctionMessage("refused: not published for this connection; send it again");
+        return NIVALO_FUNCTION_FAILED;
+    }
+    // ...and not held at the platform.
+    if (!nivaloPublishAgeWithin(context, 5000U))
+    {
+        device.setFunctionMessage("refused: waited too long at the platform; send it again");
         return NIVALO_FUNCTION_FAILED;
     }
     driveHeater(true, now() + OnLeaseMs);  // renewed only by another command
@@ -2587,6 +2641,10 @@ read.
   SUBACKs with a refusal or a reserved return code (anything but 0x00-0x02)
   never count;
 - the delivery's `sentAt` read from the envelope;
+- the session check: the protocol's `session-stamp.json` check vectors, a
+  command stamped for the previous connection refused in the new one, an
+  unstamped command refused, a malformed stamp leaving the downlink
+  unidentified, and the old filters unchanged by a stamp;
 - that a handler's context and ACK message belong only to its own invocation
   and its final result (never a `replay_suppressed` or `id_conflict` answer,
   never changed after completion).

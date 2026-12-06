@@ -4,7 +4,8 @@
 
 void NivaloInvocation::prepare(const char *commandId, uint32_t commandSeq, int64_t issuedAtMs, int64_t expiresAtMs,
                                int64_t sentAtMs, uint32_t sessionBoot, uint32_t sessionConnection,
-                               int64_t receivedAtMs)
+                               int64_t receivedAtMs, bool sessionStamped, uint32_t stampedBoot,
+                               uint32_t stampedConnection)
 {
     _context = NivaloFunctionContext();
     if (commandId != NULL)
@@ -20,11 +21,21 @@ void NivaloInvocation::prepare(const char *commandId, uint32_t commandSeq, int64
     _context.sessionBoot = sessionBoot;
     _context.sessionConnection = sessionConnection;
     _context.receivedAtMs = receivedAtMs;
+    _context.sessionStamped = sessionStamped;
+    _context.stampedBoot = sessionStamped ? stampedBoot : 0U;
+    _context.stampedConnection = sessionStamped ? stampedConnection : 0U;
     _token = 0U;
     _prepared = true;
     _completed = false;
     _result = NivaloResult();
     _message[0] = 0;
+}
+
+void NivaloInvocation::prepare(const NivaloOperation &operation, uint32_t arrivalBoot, uint32_t arrivalConnection,
+                               int64_t receivedAtMs)
+{
+    prepare(operation.id, operation.seq, operation.issuedAtMs, operation.expiresAtMs, operation.sentAtMs, arrivalBoot,
+            arrivalConnection, receivedAtMs, operation.sessionStamped, operation.stampBoot, operation.stampConnection);
 }
 
 bool NivaloInvocation::context(uint32_t activeToken, NivaloFunctionContext *out) const
@@ -81,6 +92,15 @@ NivaloResult nivaloFunctionResult(NivaloFunctionOutcome outcome)
         // Anything the handler cannot vouch for may have had an effect.
         return nivaloResult(NIVALO_ACK_INDETERMINATE, NIVALO_CODE_EXECUTION_UNKNOWN);
     }
+}
+
+bool nivaloPublishedForSession(const NivaloFunctionContext &context, const NivaloSession &session)
+{
+    // Stamped for the session it arrived in (a stamp is never 0), and that session is still the
+    // established one now.
+    return context.sessionStamped && context.stampedBoot != 0U && context.stampedConnection != 0U &&
+           context.stampedBoot == context.sessionBoot && context.stampedConnection == context.sessionConnection &&
+           session.established && session.boot == context.sessionBoot && session.connection == context.sessionConnection;
 }
 
 bool nivaloPublishAgeWithin(const NivaloFunctionContext &context, uint32_t maxQueuedMs)
