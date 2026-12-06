@@ -2082,7 +2082,8 @@ ACK message:
     platform that doesn't stamp yet, or for a session whose birth it hasn't
     processed (once it has seen the session at all). A delivery published before
     a reconnect the platform hadn't seen yet carries the previous session's
-    stamp, which differs from the epoch it arrived in.
+    stamp, which differs from the epoch it arrived in, or none if the previous
+    session's firmware didn't ask for stamps. The session check refuses both.
 
   The three times are on the platform's clock. Returns false otherwise. Call
   it on the task that runs `loop()`.
