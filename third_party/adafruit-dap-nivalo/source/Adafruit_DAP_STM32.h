@@ -57,15 +57,32 @@ public:
   bool programFlash(uint32_t addr, const uint8_t *buf, uint32_t count, bool do_verify = true);
   bool verifyFlash(uint32_t addr, const uint8_t *data, uint32_t size);
 
-  // backward compatible
-  void programPrepare(uint32_t addr, uint32_t size) {
-    program_start(addr, size);
-  }
+  // Nivalo: erases the sectors that [addr, addr + size) covers, like
+  // program_start(), and returns false on a failure. Erasing and programming
+  // need a successful select(), whose flash size bounds them; programFlash()
+  // pads an image's final partial word with 0xff. erase(), program_start()
+  // and programBlock() keep upstream's signatures: they stop at the first
+  // failure, which only error_message reports.
+  bool programPrepare(uint32_t addr, uint32_t size);
 
 private:
-  bool flash_busy(void);
-  void flash_unlock(void);
-  void flash_lock(void);
+  // Nivalo: this object's select() is the latest one on the shared SWD port,
+  // which no connect (by any programmer object) followed, it succeeded, and no
+  // deselect() came after it.
+  bool selected(void) const {
+    return target_device.flash_size != 0 &&
+           _selected_generation == _port_generation;
+  }
+  uint32_t _selected_generation;
+  // Nivalo: the port generation this object's last select() started, failed
+  // or not; deselect() touches the target only while it's still current.
+  uint32_t _owner_generation;
+
+  bool flash_wait_idle(void);
+  bool flash_unlock(void);
+  bool flash_lock(void);
+  bool erase_sectors(uint32_t offset, uint32_t size);
+  bool flash_write(uint32_t addr, const uint8_t *buf, uint32_t size);
 };
 
 #endif /* ADAFRUIT_DAP_STM32_H_ */

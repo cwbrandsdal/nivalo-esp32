@@ -159,6 +159,10 @@ enum {
   DAP_TYPEID_STM32
 };
 
+// Nivalo: with Adafruit_DAP_STM32 the handler is only told about each failure
+// and may return; the method that failed reports it through its return value
+// and error_message. The SAM and nRF targets still carry on after calling it,
+// so give them a handler that doesn't return.
 typedef void (*ErrorHandler)(const char *error);
 
 typedef struct {
@@ -172,8 +176,14 @@ typedef struct {
 class Adafruit_DAP {
 public:
   // constructors
-  Adafruit_DAP(void){};
+  Adafruit_DAP(void) : error_message(_error_text), perror_exit(NULL) {
+    _error_text[0] = '\0';
+  };
   virtual ~Adafruit_DAP(void){};
+  // Nivalo: error_message can point into this object, and a programmer drives
+  // one set of pins, so it isn't copied.
+  Adafruit_DAP(const Adafruit_DAP &) = delete;
+  Adafruit_DAP &operator=(const Adafruit_DAP &) = delete;
   bool begin(int swclk, int swdio, int nreset, ErrorHandler perror);
 
   // High level methods
@@ -189,10 +199,17 @@ public:
   bool dap_get_debugger_info(char *debuggername);
   bool dap_reset_target(void);
   bool dap_reset_target_hw(int state);
+  // Nivalo: each transfer returns false when the debugger or the target
+  // reports an error or a short reply, and error_message says what failed.
+  // The one-argument reads can't report it and return 0 instead.
+  bool dap_read_reg(uint8_t reg, uint32_t *value);
   uint32_t dap_read_reg(uint8_t reg);
   bool dap_write_reg(uint8_t reg, uint32_t data);
+  bool dap_read_word(uint32_t addr, uint32_t *value);
   uint32_t dap_read_word(uint32_t addr);
   bool dap_write_word(uint32_t addr, uint32_t data);
+  // Block transfers need a word-aligned address. A read returns exactly size
+  // bytes (a final partial word is read whole); a write takes whole words only.
   bool dap_read_block(uint32_t addr, uint8_t *data, int size);
   bool dap_write_block(uint32_t addr, const uint8_t *data, int size);
   bool dap_reset_link(void);
@@ -221,8 +238,12 @@ public:
   // program to flash with (without erase), same as programBlock with verify option
   virtual bool programFlash(uint32_t addr, const uint8_t *buf, uint32_t count, bool do_verify) = 0;
 
-  // compute flash crc32
+  // compute flash crc32 (Nivalo: 0 when a read fails, which a real sum can
+  // also be; the three-argument form returns false instead. It sums what SWD
+  // reads, for the STM32 and nRF targets; the SAM targets' own two-argument
+  // sum, from their DSU, hides it.)
   virtual uint32_t computeFlashCRC32(uint32_t addr, uint32_t size);
+  bool computeFlashCRC32(uint32_t addr, uint32_t size, uint32_t *crc);
 
   // unlock bootloader
   virtual bool protectBoot(void) = 0;
@@ -234,8 +255,17 @@ protected:
   uint8_t _i2caddr;
   bool dbg_dap_cmd(uint8_t *data, int size, int rsize);
   void check(bool cond, char *fmt);
+  // Nivalo: sets error_message, tells the error handler and returns false.
+  bool dap_error(const char *format, ...) __attribute__((format(printf, 2, 3)));
 
   ErrorHandler perror_exit;
+  char _error_text[96];
+  // Nivalo: moves on with every dap_connect() of the one SWD port every
+  // programmer object shares (begin() leaves it disconnected) and with every
+  // select() by a target that tracks it, so a selection or the right to
+  // release the target belongs only to the latest select() since the latest
+  // connect.
+  static uint32_t _port_generation;
 };
 
 // Simple and low code CRC calculation (copied from arduino-rp2040's PicoOTA)

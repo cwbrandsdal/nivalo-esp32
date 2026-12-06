@@ -10,7 +10,7 @@ on (Publication switch).
 | Package | PlatformIO name | Source metadata version | Release tag |
 |---|---|---|---|
 | Device library | `NivaloDevice` | `1.0.0` | `v1.0.0` |
-| Maintained DAP fork | `Nivalo Adafruit DAP` | `1.8.3-nivalo.1` | `dap-v1.8.3-nivalo.1` |
+| Maintained DAP fork | `Nivalo Adafruit DAP` | `1.8.3-nivalo.2` | `dap-v1.8.3-nivalo.2` |
 
 Tags are immutable release identities. Never move or reuse one. Version changes
 must update `library.json`, `library.properties` and the boot banner's
@@ -74,17 +74,17 @@ Before creating a tag, run locally:
 python tests/validate_registry_release.py
 python scripts/prepare_registry_release.py --package device --tag v1.0.0 --dap-owner <approved-owner> \
   --release-commit "$(git rev-parse HEAD)" --output .release-stage
-python scripts/prepare_registry_release.py --package dap --tag dap-v1.8.3-nivalo.1 \
+python scripts/prepare_registry_release.py --package dap --tag dap-v1.8.3-nivalo.2 \
   --release-commit "$(git rev-parse HEAD)" --output .release-stage
 python scripts/pack_registry_archive.py .release-stage/device --output dist/device-1.0.0.tar.gz
-python scripts/pack_registry_archive.py .release-stage/dap --output dist/dap-1.8.3-nivalo.1.tar.gz
+python scripts/pack_registry_archive.py .release-stage/dap --output dist/dap-1.8.3-nivalo.2.tar.gz
 python scripts/verify_registry_archives.py \
   --device dist/device-1.0.0.tar.gz \
-  --dap dist/dap-1.8.3-nivalo.1.tar.gz \
+  --dap dist/dap-1.8.3-nivalo.2.tar.gz \
   --fresh-core-dir <empty-platformio-core>
 ```
 
-Use `dap` and `dap-v1.8.3-nivalo.1` for the fork. Inspect the archive file list
+Use `dap` and `dap-v1.8.3-nivalo.2` for the fork. Inspect the archive file list
 and SHA-256. The staging script excludes tests, repository metadata, build
 outputs, the vendored DAP tree from the device archive, ignored developer
 configuration, symlinks, and private-key PEM material.
@@ -120,7 +120,7 @@ The staged device package retains the browser-provisioning post-build script and
 its artifact helper at the exact path used by the packaged example. Its bridge
 example is normalized for a registry consumer: workstation upload/monitor ports
 and repository-local DAP paths are removed, and the exact reviewed
-`<approved-owner>/Nivalo Adafruit DAP@1.8.3-nivalo.1` dependency is selected.
+`<approved-owner>/Nivalo Adafruit DAP@1.8.3-nivalo.2` dependency is selected.
 The owner comes from the reviewed `NIVALO_DAP_PLATFORMIO_OWNER` variable, so a
 same-name package under a different namespace cannot satisfy the release. The
 source examples remain optimized for repository-local development. Release
@@ -196,7 +196,7 @@ and Nivalo Build pin it too, never a branch or tag name.
    git checkout --detach 'v1.0.0^{commit}'
    python scripts/prepare_registry_release.py --package device --tag v1.0.0 --dap-owner <approved-owner> `
      --release-commit (git rev-parse 'v1.0.0^{commit}') --output .release-stage
-   python scripts/prepare_registry_release.py --package dap --tag dap-v1.8.3-nivalo.1 `
+   python scripts/prepare_registry_release.py --package dap --tag dap-v1.8.3-nivalo.2 `
      --release-commit (git rev-parse 'v1.0.0^{commit}') --output .release-stage
    ```
 
@@ -240,7 +240,7 @@ submission from this repository. First create an approved dedicated public
 repository such as `Nivalo_Adafruit_DAP`, preserving upstream commit and license
 provenance; put the current `source/` contents at its root; retain
 `upstream-provenance.json` and `fork-manifest.json`; validate root
-`library.properties`; then create an immutable `1.8.3-nivalo.1` release tag and
+`library.properties`; then create an immutable `1.8.3-nivalo.2` release tag and
 submit that repository separately. This runbook does not authorize or perform
 those operations.
 

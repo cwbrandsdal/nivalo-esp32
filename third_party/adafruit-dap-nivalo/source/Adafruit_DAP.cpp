@@ -33,6 +33,8 @@
 #include "Adafruit_DAP.h"
 #include "dap.h"
 #include "dap_config.h"
+#include <stdarg.h>
+#include <stdio.h>
 
 #ifdef USE_TINYUSB
 // For Serial when selecting TinyUSB
@@ -41,6 +43,8 @@
 
 static uint8_t hid_buffer[256];
 #define REPORT_SIZE 64
+
+uint32_t Adafruit_DAP::_port_generation = 0;
 
 bool Adafruit_DAP::begin(int swclk, int swdio, int nreset, ErrorHandler perr) {
   perror_exit = perr;
@@ -66,9 +70,9 @@ bool Adafruit_DAP::dbg_dap_cmd(uint8_t *data, int size, int rsize) {
   (void) rsize;
 
   // TODO: leaving off here, we can only write 64 bytes at a time
-  char cmd = data[0];
+  uint8_t cmd = data[0];
 
-  memset(hid_buffer, 0xff, REPORT_SIZE + 1);
+  memset(hid_buffer, 0xff, sizeof(hid_buffer));
 
   noInterrupts();
   dap_process_request(data, hid_buffer);
@@ -79,9 +83,29 @@ bool Adafruit_DAP::dbg_dap_cmd(uint8_t *data, int size, int rsize) {
     return false;
   }
 
-  memcpy(data, &hid_buffer[1], size);
+  // Nivalo: the reply after the command byte is at most a report long; copy no
+  // more than that, however large the caller's buffer is.
+  int const reply = REPORT_SIZE - 1;
+  int const count = (size < reply) ? size : reply;
+  if (count > 0)
+    memcpy(data, &hid_buffer[1], (size_t)count);
 
   return true;
+}
+
+//-----------------------------------------------------------------------------
+bool Adafruit_DAP::dap_error(const char *format, ...) {
+  va_list args;
+
+  va_start(args, format);
+  vsnprintf(_error_text, sizeof(_error_text), format, args);
+  va_end(args);
+  error_message = _error_text;
+
+  if (perror_exit)
+    perror_exit(error_message);
+
+  return false;
 }
 
 void Adafruit_DAP::check(bool cond, char *fmt) {
@@ -118,6 +142,10 @@ bool Adafruit_DAP::dap_led(int index, int state) {
 //-----------------------------------------------------------------------------
 bool Adafruit_DAP::dap_connect(void) {
   uint8_t buf[2];
+
+  // Nivalo: a target selected before, by any programmer object, doesn't carry
+  // over to this connection.
+  _port_generation++;
 
   buf[0] = ID_DAP_CONNECT;
   buf[1] = DAP_PORT_SWD;
@@ -311,31 +339,29 @@ bool Adafruit_DAP::dap_reset_target_hw(int state) {
 }
 
 //-----------------------------------------------------------------------------
-uint32_t Adafruit_DAP::dap_read_reg(uint8_t reg) {
+bool Adafruit_DAP::dap_read_reg(uint8_t reg, uint32_t *value) {
   uint8_t buf[8];
 
   buf[0] = ID_DAP_TRANSFER;
   buf[1] = 0x00; // DAP index
   buf[2] = 0x01; // Request size
   buf[3] = reg | DAP_TRANSFER_RnW;
-  dbg_dap_cmd(buf, sizeof(buf), 4);
+  if (!dbg_dap_cmd(buf, sizeof(buf), 4))
+    return dap_error("no valid reply reading register 0x%02x", (unsigned)reg);
 
-  if (1 != buf[0] || DAP_TRANSFER_OK != buf[1]) {
-    // error_exit("invalid response while reading the register 0x%02x (count =
-    // %d, value = %d)",
-    //    reg, buf[0], buf[1]);
-    Serial.print("invalid response reading reg ");
-    Serial.print(reg, HEX);
+  if (1 != buf[0] || DAP_TRANSFER_OK != buf[1])
+    return dap_error("reading register 0x%02x failed (count %u, ack 0x%02x)",
+                     (unsigned)reg, (unsigned)buf[0], (unsigned)buf[1]);
 
-    Serial.print(" (count = ");
-    Serial.print(buf[0]);
-    Serial.print(", value = ");
-    Serial.print(buf[1]);
-    perror_exit(")");
-  }
+  *value = ((uint32_t)buf[5] << 24) | ((uint32_t)buf[4] << 16) |
+           ((uint32_t)buf[3] << 8) | (uint32_t)buf[2];
+  return true;
+}
 
-  return ((uint32_t)buf[5] << 24) | ((uint32_t)buf[4] << 16) |
-         ((uint32_t)buf[3] << 8) | (uint32_t)buf[2];
+//-----------------------------------------------------------------------------
+uint32_t Adafruit_DAP::dap_read_reg(uint8_t reg) {
+  uint32_t value = 0;
+  return dap_read_reg(reg, &value) ? value : 0;
 }
 
 //-----------------------------------------------------------------------------
@@ -350,32 +376,30 @@ bool Adafruit_DAP::dap_write_reg(uint8_t reg, uint32_t data) {
   buf[5] = (data >> 8) & 0xff;
   buf[6] = (data >> 16) & 0xff;
   buf[7] = (data >> 24) & 0xff;
-  dbg_dap_cmd(buf, sizeof(buf), 8);
+  if (!dbg_dap_cmd(buf, sizeof(buf), 8))
+    return dap_error("no valid reply writing register 0x%02x", (unsigned)reg);
 
-  if (1 != buf[0] || DAP_TRANSFER_OK != buf[1]) {
-    Serial.print("invalid response writing to reg ");
-    Serial.print(reg, HEX);
+  if (1 != buf[0] || DAP_TRANSFER_OK != buf[1])
+    return dap_error("writing register 0x%02x failed (count %u, ack 0x%02x)",
+                     (unsigned)reg, (unsigned)buf[0], (unsigned)buf[1]);
 
-    Serial.print(" (count = ");
-    Serial.print(buf[0]);
-    Serial.print(", value = ");
-    Serial.print(buf[1]);
-    perror_exit(")");
-  }
   return true;
+}
+
+//-----------------------------------------------------------------------------
+bool Adafruit_DAP::dap_read_word(uint32_t addr, uint32_t *value) {
+  return dap_write_reg(SWD_AP_TAR, addr) && dap_read_reg(SWD_AP_DRW, value);
 }
 
 //-----------------------------------------------------------------------------
 uint32_t Adafruit_DAP::dap_read_word(uint32_t addr) {
-  dap_write_reg(SWD_AP_TAR, addr);
-  return dap_read_reg(SWD_AP_DRW);
+  uint32_t value = 0;
+  return dap_read_word(addr, &value) ? value : 0;
 }
 
 //-----------------------------------------------------------------------------
 bool Adafruit_DAP::dap_write_word(uint32_t addr, uint32_t data) {
-  dap_write_reg(SWD_AP_TAR, addr);
-  dap_write_reg(SWD_AP_DRW, data);
-  return true;
+  return dap_write_reg(SWD_AP_TAR, addr) && dap_write_reg(SWD_AP_DRW, data);
 }
 
 //-----------------------------------------------------------------------------
@@ -383,30 +407,43 @@ bool Adafruit_DAP::dap_read_block(uint32_t addr, uint8_t *data, int size) {
   int const max_size = (32 - 5) & ~3; // max_size is 24
   int offs = 0;
 
+  // Nivalo: the reply's count, status and words must fit one report.
+  static_assert(3 + max_size <= REPORT_SIZE - 1, "block read reply too long");
+
+  if (size < 0 || (size > 0 && (addr & 3)))
+    return dap_error("block read of %d bytes at 0x%08lx isn't word aligned",
+                     size, (unsigned long)addr);
+
   while (size) {
-    int align, sz;
+    int align, sz, words, count;
     uint8_t buf[1024];
 
     align = 0x400 - (addr - (addr & ~0x3ff));
     sz = (size > max_size) ? max_size : size;
     sz = (sz > align) ? align : sz;
+    // Nivalo: a final partial word is read whole and only its leading bytes
+    // are kept.
+    words = (sz + 3) / 4;
 
-    dap_write_reg(SWD_AP_TAR, addr);
+    if (!dap_write_reg(SWD_AP_TAR, addr))
+      return false;
 
     buf[0] = ID_DAP_TRANSFER_BLOCK;
     buf[1] = 0x00; // DAP index
-    buf[2] = (sz / 4) & 0xff;
-    buf[3] = ((sz / 4) >> 8) & 0xff;
+    buf[2] = words & 0xff;
+    buf[3] = (words >> 8) & 0xff;
     buf[4] = SWD_AP_DRW | DAP_TRANSFER_RnW | DAP_TRANSFER_APnDP;
-    dbg_dap_cmd(buf, sizeof(buf), 5);
+    if (!dbg_dap_cmd(buf, sizeof(buf), 5))
+      return dap_error("no valid reply reading the block at 0x%08lx",
+                       (unsigned long)addr);
 
-    if (DAP_TRANSFER_OK != buf[2]) {
-      // error_exit("invalid response while reading the block at 0x%08x (value =
-      // %d)",
-      //    addr, buf[2]);
-      Serial.println("invalid response while reading the block ");
-      Serial.println(buf[2]);
-    }
+    // Nivalo: only a complete, successful reply counts; the target sent no
+    // bytes past the words it acknowledged.
+    count = (int)buf[0] | ((int)buf[1] << 8);
+    if (DAP_TRANSFER_OK != buf[2] || count != words)
+      return dap_error("reading the block at 0x%08lx failed (%d of %d words, "
+                       "ack 0x%02x)",
+                       (unsigned long)addr, count, words, (unsigned)buf[2]);
 
     memcpy(&data[offs], &buf[3], sz);
 
@@ -420,34 +457,44 @@ bool Adafruit_DAP::dap_read_block(uint32_t addr, uint8_t *data, int size) {
 //-----------------------------------------------------------------------------
 bool Adafruit_DAP::dap_write_block(uint32_t addr, const uint8_t *data,
                                    int size) {
-  int const max_size = (512 - 5) & ~3; // max size is 24
+  int const max_size = (512 - 5) & ~3; // max size is 504
   int offs = 0;
 
+  // Nivalo: whole words only, refused before anything is written (upstream
+  // dropped a final partial word; padding it would overwrite the bytes after
+  // it). Adafruit_DAP_STM32::programFlash pads a flash image's last word.
+  if (size < 0 || (size & 3) || (size > 0 && (addr & 3)))
+    return dap_error("block write of %d bytes at 0x%08lx isn't whole aligned "
+                     "words",
+                     size, (unsigned long)addr);
+
   while (size) {
-    int align, sz;
+    int align, sz, words, count;
     uint8_t buf[1024];
 
     align = 0x400 - (addr - (addr & ~0x3ff));
     sz = (size > max_size) ? max_size : size;
     sz = (sz > align) ? align : sz;
+    words = sz / 4;
 
-    dap_write_reg(SWD_AP_TAR, addr);
+    if (!dap_write_reg(SWD_AP_TAR, addr))
+      return false;
 
     buf[0] = ID_DAP_TRANSFER_BLOCK;
     buf[1] = 0x00; // DAP index
-    buf[2] = (sz / 4) & 0xff;
-    buf[3] = ((sz / 4) >> 8) & 0xff;
+    buf[2] = words & 0xff;
+    buf[3] = (words >> 8) & 0xff;
     buf[4] = SWD_AP_DRW | DAP_TRANSFER_APnDP;
     memcpy(&buf[5], &data[offs], sz);
-    dbg_dap_cmd(buf, 5 + sz, 0);
+    if (!dbg_dap_cmd(buf, 5 + sz, 0))
+      return dap_error("no valid reply writing the block at 0x%08lx",
+                       (unsigned long)addr);
 
-    if (DAP_TRANSFER_OK != buf[2]) {
-      // error_exit("invalid response while writing the block at 0x%08x (value =
-      // %d)",
-      //    addr, buf[2]);
-      Serial.println("invalid response while writing the block ");
-      Serial.println(buf[2]);
-    }
+    count = (int)buf[0] | ((int)buf[1] << 8);
+    if (DAP_TRANSFER_OK != buf[2] || count != words)
+      return dap_error("writing the block at 0x%08lx failed (%d of %d words, "
+                       "ack 0x%02x)",
+                       (unsigned long)addr, count, words, (unsigned)buf[2]);
 
     size -= sz;
     addr += sz;
@@ -481,49 +528,61 @@ bool Adafruit_DAP::dap_reset_link(void) {
   buf[17] = 0xff;
   buf[18] = 0x00;
 
-  dbg_dap_cmd(buf, sizeof(buf), 19);
-  check(DAP_OK == buf[0], (char *)"SWJ_SEQUENCE failed");
+  if (!dbg_dap_cmd(buf, sizeof(buf), 19) || DAP_OK != buf[0])
+    return dap_error("SWJ_SEQUENCE failed");
 
   //-------------
+  // Nivalo: the line reset ends with an IDCODE read; a target that doesn't
+  // answer it isn't connected.
   buf[0] = ID_DAP_TRANSFER;
   buf[1] = 0; // DAP index
   buf[2] = 1; // Request size
   buf[3] = SWD_DP_R_IDCODE | DAP_TRANSFER_RnW;
-  dbg_dap_cmd(buf, sizeof(buf), 4);
+  if (!dbg_dap_cmd(buf, sizeof(buf), 4) || 1 != buf[0] ||
+      DAP_TRANSFER_OK != buf[1])
+    return dap_error("no target answered the IDCODE read after the line reset");
 
   return true;
 }
 
 //-----------------------------------------------------------------------------
 bool Adafruit_DAP::dap_read_idcode(uint32_t *v) {
-  *v = dap_read_reg(SWD_DP_R_IDCODE);
-  return true;
+  return dap_read_reg(SWD_DP_R_IDCODE, v);
 }
 
 //-----------------------------------------------------------------------------
 bool Adafruit_DAP::dap_target_prepare(void) {
-  dap_write_reg(SWD_DP_W_ABORT, 0x00000016); // DP_ABORT_STKCMPCLR  = 2| DP_ABORT_STKERRCLR = 4 | DP_ABORT_ORUNERRCLR = 0x10
-  dap_write_reg(SWD_DP_W_SELECT, 0x00000000); // DP_SELECT_APBANKSEL(0) = 0 | DP_SELECT_APSEL(0) = 0
-  dap_write_reg(SWD_DP_W_CTRL_STAT, 0x50000f00); // DP_CST_CDBGPWRUPREQ = 0x10000000 | DP_CST_CSYSPWRUPREQ = 0x40000000| DP_CST_MASKLANE(0xf) = 0x0F00
-  dap_write_reg(SWD_AP_CSW, 0x23000052); // AP_CSW_ADDRINC_SINGLE = 0x10 | AP_CSW_DEVICEEN = 0x40 | AP_CSW_PROT(0x23) = 0x23000000 | AP_CSW_SIZE_WORD = 0x02
-  return true;
+  // Nivalo: clears every sticky flag, the write data error included (upstream
+  // wrote 0x16, which leaves a write parity error blocking the AP).
+  return dap_write_reg(SWD_DP_W_ABORT, 0x0000001e) && // DP_ABORT_STKCMPCLR  = 2| DP_ABORT_STKERRCLR = 4 | DP_ABORT_WDERRCLR = 8 | DP_ABORT_ORUNERRCLR = 0x10
+         dap_write_reg(SWD_DP_W_SELECT, 0x00000000) && // DP_SELECT_APBANKSEL(0) = 0 | DP_SELECT_APSEL(0) = 0
+         dap_write_reg(SWD_DP_W_CTRL_STAT, 0x50000f00) && // DP_CST_CDBGPWRUPREQ = 0x10000000 | DP_CST_CSYSPWRUPREQ = 0x40000000| DP_CST_MASKLANE(0xf) = 0x0F00
+         dap_write_reg(SWD_AP_CSW, 0x23000052); // AP_CSW_ADDRINC_SINGLE = 0x10 | AP_CSW_DEVICEEN = 0x40 | AP_CSW_PROT(0x23) = 0x23000000 | AP_CSW_SIZE_WORD = 0x02
 }
 
 void Adafruit_DAP::dap_set_clock(uint32_t clock) { dap_setup_clock(clock); }
 
 uint32_t Adafruit_DAP::computeFlashCRC32(uint32_t addr, uint32_t size) {
+  uint32_t crc = 0;
+  return computeFlashCRC32(addr, size, &crc) ? crc : 0;
+}
+
+bool Adafruit_DAP::computeFlashCRC32(uint32_t addr, uint32_t size,
+                                     uint32_t *crc) {
   Adafruit_DAP_CRC32 crc32;
   uint8_t buf[512];
 
   while(size) {
     uint32_t count = min(size, (uint32_t) sizeof(buf));
 
-    dap_read_block(addr, buf, (int) count);
+    if (!dap_read_block(addr, buf, (int) count))
+      return false;
     crc32.add(buf, count);
 
     addr += count;
     size -= count;
   }
 
-  return crc32.get();
+  *crc = crc32.get();
+  return true;
 }

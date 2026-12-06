@@ -6,7 +6,11 @@
   "hashNormalization": "CRLF to LF; trailing blank lines collapsed to one final newline",
   "licenseFile": "license.txt",
   "modifiedFiles": [
+    "Adafruit_DAP.cpp",
+    "Adafruit_DAP.h",
     "Adafruit_DAP_STM32.cpp",
+    "Adafruit_DAP_STM32.h",
+    "Adafruit_DAP_nRF5x.cpp",
     "library.properties"
   ],
   "filesSha256": {
