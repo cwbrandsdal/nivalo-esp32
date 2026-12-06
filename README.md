@@ -585,7 +585,12 @@ void loop() { Nivalo.loop(); }
   - an argument example that is a JSON object of at most 256 bytes.
 
   The values are copied, and a copy that can't be allocated refuses the
-  registration. `NivaloDanger` becomes the catalog's danger level.
+  registration. `NivaloDanger` becomes the catalog's danger level: what the
+  firmware states calling the function can do. The default,
+  `NivaloDanger::NotStated`, leaves it out of the catalog, and the cloud shows
+  that the device states no level, never that it is safe
+  (nivalo-protocol#6). A function that switches an output should state one.
+  The product's own level decides how a call is confirmed either way.
   `false` means the definition was refused. `begin()` then names the function
   on the console and returns `false` without starting anything, so the
   application's catalog is never published without a function the sketch
@@ -704,7 +709,7 @@ void onOta(NivaloOtaPhase phase) {
 void setup() {
     digitalWrite(ledPin, LOW);  // safe from the start, after every restart too
     pinMode(ledPin, OUTPUT);
-    Nivalo.function("setLight", setLight);
+    Nivalo.function("setLight", setLight, {"Set light", NivaloDanger::Operational});
     Nivalo.onOta(onOta);
     Nivalo.begin();
 }
@@ -1962,6 +1967,11 @@ metadata.validateArguments = validSetLed;
 device.function("setLed", setLed, metadata);
 device.variable("ledState", &ledState);
 ```
+
+`metadata.dangerLevel` is `safe`, `operational`, `disruptive` or `dangerous`.
+It starts as `NULL`, which states no level: the catalog leaves it out and the
+cloud never reads that as `safe`. A function that switches an output should
+state one.
 
 The arguments are the exact bytes received, parsed once into the object that
 the validator and then the handler see; nothing is re-serialized in between, so

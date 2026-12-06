@@ -79,16 +79,19 @@ private:
     bool _messageOmitted;
 };
 
-enum class NivaloDanger { Safe, Operational, Disruptive, Dangerous };
+// What calling a function can do. NotStated leaves the level out of the catalog, which the cloud
+// never reads as Safe (nivalo-protocol#6); a function that switches an output should state one.
+enum class NivaloDanger { NotStated, Safe, Operational, Disruptive, Dangerous };
 
 struct NivaloFunctionOptions {
     /// Optional catalog hints. The SDK copies valid values on registration.
     NivaloFunctionOptions(const char *displayName = nullptr,
-                          NivaloDanger danger = NivaloDanger::Safe,
+                          NivaloDanger danger = NivaloDanger::NotStated,
                           const char *argumentExample = nullptr);
 
-    // Shown in the console (1-128 bytes of text); how carefully a call is confirmed; a JSON object
-    // the console offers as example arguments (at most 256 bytes).
+    // Shown in the console (1-128 bytes of text); what the firmware states calling it can do (the
+    // product's own level decides how carefully a call is confirmed); a JSON object the console
+    // offers as example arguments (at most 256 bytes).
     const char *displayName;
     NivaloDanger danger;
     const char *argumentExample;

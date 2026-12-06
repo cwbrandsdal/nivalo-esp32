@@ -54,7 +54,8 @@ bool validMetadata(const NivaloFunctionMetadata &metadata)
            validExample(metadata.argumentExample) &&
            (metadata.returnType == NULL || oneOf(metadata.returnType, ReturnTypes, 6U)) &&
            metadata.timeoutSeconds >= 1U && metadata.timeoutSeconds <= 600U &&
-           oneOf(metadata.dangerLevel, DangerLevels, 4U) && metadata.sortOrder >= -1 && metadata.sortOrder <= 32767;
+           (metadata.dangerLevel == NULL || oneOf(metadata.dangerLevel, DangerLevels, 4U)) && metadata.sortOrder >= -1 &&
+           metadata.sortOrder <= 32767;
 }
 } // namespace
 
@@ -293,8 +294,11 @@ void NivaloSdkRegistry::writeDefinition(size_t index, NivaloJsonWriter &writer) 
     }
     writer.key("timeoutSeconds");
     writer.uint(function.timeoutSeconds);
-    writer.key("dangerLevel");
-    writer.string(function.dangerLevel.c_str());
+    if (function.dangerLevel.length() > 0U)
+    {
+        writer.key("dangerLevel");
+        writer.string(function.dangerLevel.c_str());
+    }
     writer.key("sortOrder");
     writer.uint((uint32_t)function.sortOrder);
     writer.endObject();

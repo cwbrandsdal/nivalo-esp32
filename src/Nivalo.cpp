@@ -172,7 +172,7 @@ bool Service::adopt(const NivaloSdkRegistry *registered)
         NivaloFunctionMetadata metadata;
         metadata.displayName = function.displayName.length() > 0U ? function.displayName.c_str() : NULL;
         metadata.argumentExample = function.argumentExample.length() > 0U ? function.argumentExample.c_str() : NULL;
-        metadata.dangerLevel = function.dangerLevel.c_str();
+        metadata.dangerLevel = function.dangerLevel.length() > 0U ? function.dangerLevel.c_str() : NULL;
         metadata.sortOrder = function.sortOrder;
         if (!_device.function(function.name.c_str(), function.adapter, function.sketchHandler, metadata))
         {
@@ -472,8 +472,8 @@ bool NivaloClass::function(const char *name, NivaloHandler handler, NivaloFuncti
     NivaloFunctionMetadata metadata;
     metadata.displayName = options.displayName;
     metadata.argumentExample = options.argumentExample;
-    metadata.dangerLevel = nivaloDangerLevel(options.danger);
-    const bool added = staged != NULL && handler != NULL &&
+    const bool known = nivaloDangerLevel(options.danger, &metadata.dangerLevel);
+    const bool added = known && staged != NULL && handler != NULL &&
                        staged->addSketchFunction(name, nivaloCallSketchHandler, NivaloSketchAccess::opaque(handler),
                                                  metadata);
     if (!added && !registrationRefused)
