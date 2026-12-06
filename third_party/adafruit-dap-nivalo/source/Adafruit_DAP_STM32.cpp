@@ -464,9 +464,13 @@ void Adafruit_DAP_STM32::deselect(void) {
   }
 
   // Each step is tried even after an earlier one failed, and a sticky error
-  // from a failed transfer is cleared first.
+  // from a failed transfer is cleared first. A failed step tells the error
+  // handler, which may call into another programmer whose select() or connect
+  // supersedes this one, so ownership is checked again before every access
+  // to the target and the cleanup stops once it's lost.
   dap_write_reg(SWD_DP_W_ABORT, 0x0000001e);
-  flash_lock();
+  if (owns_target())
+    flash_lock();
 
   // The target is reset with its reset vector caught, so the core stops at
   // the vector of the image now in flash, and it's released only once that
@@ -476,25 +480,28 @@ void Adafruit_DAP_STM32::deselect(void) {
   // retry after an ABORT). Unconfirmed, the core isn't released: it stays
   // halted where it stopped or at the new reset vector, never resuming where
   // it stopped on the new flash contents.
-  for (int attempt = 0; attempt < 2 && !caught; attempt++) {
+  for (int attempt = 0; attempt < 2 && !caught && owns_target(); attempt++) {
     caught = dap_write_word(DEMCR, 0x00000001);
-    if (!caught)
+    if (!caught && owns_target())
       dap_write_reg(SWD_DP_W_ABORT, 0x0000001e);
   }
-  for (int attempt = 0; attempt < 2 && caught && !cleared; attempt++) {
+  for (int attempt = 0; attempt < 2 && caught && !cleared && owns_target();
+       attempt++) {
     cleared = dap_read_word(DHCSR, &dhcsr);
-    if (!cleared)
+    if (!cleared && owns_target())
       dap_write_reg(SWD_DP_W_ABORT, 0x0000001e);
   }
 
-  if (caught && cleared) {
+  if (caught && cleared && owns_target()) {
     dap_write_word(AIRCR, 0x05fa0004);
 
     uint32_t const start = millis();
     do {
       delay(1);
+      if (!owns_target())
+        break;
       dap_write_reg(SWD_DP_W_ABORT, 0x0000001e);
-      if (!dap_read_word(DHCSR, &dhcsr))
+      if (!owns_target() || !dap_read_word(DHCSR, &dhcsr))
         continue;
       if (dhcsr & DHCSR_S_RESET_ST)
         reset_seen = true;
@@ -507,9 +514,13 @@ void Adafruit_DAP_STM32::deselect(void) {
     } while (millis() - start < RESET_WAIT_MS);
   }
 
-  if (confirmed) {
+  if (!owns_target()) {
+    dap_error("deselect() stopped: another select() or connect took the SWD "
+              "port during it");
+  } else if (confirmed) {
     dap_write_word(DEMCR, 0x00000000);
-    dap_write_word(DHCSR, 0xa05f0000);
+    if (owns_target())
+      dap_write_word(DHCSR, 0xa05f0000);
   } else {
     dap_error("STM32 reset not confirmed; the core isn't released");
   }

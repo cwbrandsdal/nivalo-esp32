@@ -2560,11 +2560,12 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   verification and the checked CRC fail when a read fails; a flash that stays
   busy times out after 40 s of sleeping polls; `deselect()` starts the new
   image from its reset (also after a failed transfer, a write data error or
-  a failed `select()`), never resumes the core where it stopped whichever
-  status read, vector catch write or reset request fails or is ignored, keeps
-  it halted and reports it when the reset isn't confirmed, leaves a target
-  another programmer connected or selected since alone, and ends the
-  selection, as any later connect or `select()` on the shared port does; and after a failed write (a write data error too),
+  a failed `select()`), never resumes the core where it stopped when a status
+  read or the vector catch write fails or the reset request fails or is
+  ignored, keeps it halted and reports it when the reset isn't confirmed,
+  leaves a target another programmer connected or selected since alone (also
+  from inside its error handler), and ends the selection, as any later
+  connect or `select()` on the shared port does; and after a failed write (a write data error too),
   both reconnecting (with the reset) and retrying without a reset program and
   verify the known-good image. Built with AddressSanitizer where the compiler has it; MSVC skips it.
 

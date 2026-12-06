@@ -77,6 +77,7 @@ struct Target
     bool stuckBusy = false;
     bool linkDown = false;
     int crWrites = 0;
+    long accesses = 0; // every DP and AP word transfer
     bool oversizeReply = false;
     bool unalignedAccess = false; // a word access at an address that isn't word aligned
     // Faults
@@ -91,12 +92,24 @@ struct Target
 Target target;
 std::vector<std::string> reported;
 
-void onDapError(const char *text) { reported.push_back(text != NULL ? text : ""); }
+std::function<void()> errorHook; // runs once, from inside the next error report
+
+void onDapError(const char *text)
+{
+    reported.push_back(text != NULL ? text : "");
+    if (errorHook)
+    {
+        std::function<void()> const hook = errorHook;
+        errorHook = nullptr;
+        hook();
+    }
+}
 
 void reset()
 {
     target = Target();
     reported.clear();
+    errorHook = nullptr;
     nivaloFakeMillis() = 0U;
 }
 
@@ -248,6 +261,7 @@ int access(uint8_t request, uint32_t &data)
     attempt.tar = target.tar;
     attempt.data = data;
 
+    target.accesses++;
     if (target.linkDown) return AckNone;
     if (target.fault && target.fault(attempt))
     {
@@ -916,14 +930,48 @@ void aLaterSelectSupersedesTheOwner()
     check(second.select(&id), "superseded: a second programmer selects");
     refusesFlashWork(first, "superseded: the first programmer");
     int const resets = target.resets;
+    long const accesses = target.accesses;
     reported.clear();
     first.deselect();
-    check(target.resets == resets && target.coreHalted,
-          "superseded: the first programmer's deselect() leaves the target alone");
+    check(target.accesses == accesses && target.resets == resets && target.coreHalted,
+          "superseded: the first programmer's deselect() doesn't touch the target");
     check(!reported.empty(), "superseded: the skipped deselect() is reported");
     check(second.programPrepare(FlashBase, 64U), "superseded: the second programmer keeps its selection");
     second.deselect();
     check(target.resets == resets + 1 && !target.coreHalted, "superseded: the second programmer releases the target");
+}
+
+void aHandlerThatSelectsElsewhereStopsTheCleanup()
+{
+    // The first programmer's deselect() reports a failed vector catch write; its error handler selects the
+    // target with a second programmer, which resets and halts it. The first must not go on to reset and
+    // release the core the second now owns.
+    reset();
+    fillFlash(28U);
+    Adafruit_DAP_STM32 first;
+    check(connected(first), "handler: the first programmer selects");
+    Adafruit_DAP_STM32 second;
+    bool secondSelected = false;
+    bool once = true;
+    target.fault = [&once](const Access &a) {
+        bool const hit = once && a.ap && !a.read && a.reg == 0x0C && a.tar == Demcr;
+        if (hit) once = false;
+        return hit;
+    };
+    errorHook = [&second, &secondSelected]() {
+        uint32_t id = 0U;
+        secondSelected = second.select(&id);
+    };
+    int const resets = target.resets;
+    reported.clear();
+    first.deselect();
+    check(secondSelected, "handler: the second programmer selected from inside the error handler");
+    check(target.resets == resets + 1 && target.coreHalted,
+          "handler: only the second programmer's select() reset the target; the core stays halted");
+    check(reported.size() == 2U, "handler: the failed write and the stopped cleanup are reported");
+    check(second.programPrepare(FlashBase, 64U), "handler: the second programmer keeps its selection");
+    second.deselect();
+    check(target.resets == resets + 2 && !target.coreHalted, "handler: the second programmer releases the target");
 }
 
 void aStaleProgrammerLeavesTheTargetAlone()
@@ -935,10 +983,11 @@ void aStaleProgrammerLeavesTheTargetAlone()
     Adafruit_DAP_STM32 current;
     check(connected(current), "stale: a second programmer connects and selects");
     int const resets = target.resets;
+    long const accesses = target.accesses;
     reported.clear();
     stale.deselect();
-    check(target.resets == resets && target.coreHalted && target.debugEnabled,
-          "stale: its deselect() doesn't reset or release the target");
+    check(target.accesses == accesses && target.resets == resets && target.coreHalted && target.debugEnabled,
+          "stale: its deselect() doesn't touch the target");
     check(!reported.empty(), "stale: the skipped deselect() is reported");
     check(current.programPrepare(FlashBase, 64U), "stale: the current programmer keeps its selection");
     current.deselect();
@@ -1042,6 +1091,7 @@ int main()
     aStaleProgrammerLeavesTheTargetAlone();
     aFailedVectorCatchWriteAsksForNoReset();
     aLaterSelectSupersedesTheOwner();
+    aHandlerThatSelectsElsewhereStopsTheCleanup();
     recoversAfterAWriteDataError();
     aRefusedWriteLeavesTheControllerLocked();
     crcReportsAFailedRead();
