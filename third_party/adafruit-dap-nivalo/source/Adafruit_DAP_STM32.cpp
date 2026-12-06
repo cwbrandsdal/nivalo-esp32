@@ -144,6 +144,11 @@ enum {
 // Nivalo: the largest flash in the sector map below (two 1 MB banks).
 #define STM32_MAX_FLASH_KB 2048UL
 
+// Nivalo: DHCSR.S_RESET_ST (the core was reset since DHCSR was last read), and
+// how long deselect() waits to see it.
+#define DHCSR_S_RESET_ST (1UL << 25)
+#define RESET_WAIT_MS 100UL
+
 //--------------------------------------------------------------------+
 // Implementation
 //--------------------------------------------------------------------+
@@ -247,7 +252,7 @@ bool Adafruit_DAP_STM32::flash_wait_idle(void) {
 void Adafruit_DAP_STM32::erase(void) {
   // Nivalo: like every other flash operation, only after a successful select().
   if (!selected()) {
-    dap_error("STM32 mass erase needs a successful select()");
+    dap_error("STM32 mass erase needs a select() after the last connect");
     return;
   }
 
@@ -303,7 +308,9 @@ bool Adafruit_DAP_STM32::erase_sectors(uint32_t addr, uint32_t size) {
   // number), and a range past the flash select() found is refused.
   if (size == 0)
     return true;
-  if (!selected() || end > target_device.flash_size)
+  if (!selected())
+    return dap_error("STM32 erase needs a select() after the last connect");
+  if (end > target_device.flash_size)
     return dap_error("erase range 0x%08lx+%lu is outside the %lu byte flash",
                      (unsigned long)addr, (unsigned long)size,
                      (unsigned long)target_device.flash_size);
@@ -366,7 +373,10 @@ bool Adafruit_DAP_STM32::flash_write(uint32_t addr, const uint8_t *buf,
 
   // Nivalo: the arguments are checked before the controller is unlocked, so a
   // refused call leaves it as it was.
-  if (!selected() || (addr & 3) || addr < FLASH_START_ADDR ||
+  if (!selected())
+    return dap_error("STM32 flash write needs a select() after the last "
+                     "connect");
+  if ((addr & 3) || addr < FLASH_START_ADDR ||
       (uint64_t)(addr - FLASH_START_ADDR) + size > target_device.flash_size)
     return dap_error("flash write of %lu bytes at 0x%08lx is unaligned or "
                      "outside the %lu byte flash",
@@ -430,17 +440,37 @@ bool Adafruit_DAP_STM32::programFlash(uint32_t addr, const uint8_t *buf, uint32_
 }
 
 void Adafruit_DAP_STM32::deselect(void) {
+  uint32_t dhcsr = 0;
+  bool reset_seen = false;
+
   // Nivalo: each step is tried even after an earlier one failed, and a sticky
-  // error from a failed transfer is cleared first so the core is released.
-  // Halting debug is switched off (which also drops the halt request select()
-  // made) before the reset, so the target starts its firmware. The selection
-  // ends here.
+  // error from a failed transfer is cleared first. The core stays halted until
+  // the reset, which starts the image now in flash from its reset vector.
+  // Halting debug is switched off only once that reset shows in
+  // DHCSR.S_RESET_ST (read once before, to clear it), so the core never
+  // resumes from where it stopped; if it doesn't show, the core stays halted
+  // and error_message says so. The selection ends here.
   dap_write_reg(SWD_DP_W_ABORT, 0x0000001e);
   flash_lock();
 
   dap_write_word(DEMCR, 0x00000000);
-  dap_write_word(DHCSR, 0xa05f0000);
+  dap_read_word(DHCSR, &dhcsr);
   dap_write_word(AIRCR, 0x05fa0004);
+
+  uint32_t const start = millis();
+  do {
+    delay(1);
+    dap_write_reg(SWD_DP_W_ABORT, 0x0000001e);
+    if (dap_read_word(DHCSR, &dhcsr) && (dhcsr & DHCSR_S_RESET_ST)) {
+      reset_seen = true;
+      break;
+    }
+  } while (millis() - start < RESET_WAIT_MS);
+
+  if (reset_seen)
+    dap_write_word(DHCSR, 0xa05f0000);
+  else
+    dap_error("STM32 reset not seen; the core stays halted");
 
   target_device.name = NULL;
   target_device.flash_size = 0;

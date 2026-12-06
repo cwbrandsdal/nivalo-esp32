@@ -59,12 +59,16 @@ struct Target
     uint32_t tar = 0U;
     bool sticky = false;   // a FAULT holds the AP until the ABORT write clears it (STKERRCLR)
     bool wdataErr = false; // so does a write data parity error (WDERRCLR)
-    // The core's halting debug: DHCSR.C_DEBUGEN and C_HALT, DEMCR.VC_CORERESET. A system reset keeps them
-    // (they're in the debug domain); the core comes out of it halted if debug is on and either is set.
+    // The core's halting debug (ARMv7-M): DHCSR.C_DEBUGEN and C_HALT, DEMCR.VC_CORERESET. A local reset
+    // keeps C_DEBUGEN and the vector catch and clears C_HALT; the core comes out of it halted only if debug
+    // is on and the reset vector is caught. DHCSR.S_RESET_ST reads 1 once after a reset.
     bool debugEnabled = false;
     bool haltRequested = false;
     bool resetVectorCatch = false;
     bool coreHalted = false;
+    bool resetSinceRead = false;
+    bool flashChangedSinceReset = false;
+    bool ranStaleState = false; // the core resumed where it stopped after the flash changed under it
     bool locked = true;    // FLASH_CR.LOCK
     bool lockedUp = false; // keys written to an unlocked controller: FLASH_CR is locked until reset
     int keyStep = 0;
@@ -113,6 +117,7 @@ uint8_t flashByte(uint32_t offset) { return (uint8_t)(target.flash[offset / 4U] 
 void eraseRange(uint32_t offset, uint32_t bytes)
 {
     for (uint32_t at = offset; at < offset + bytes; at += 4U) target.flash[at / 4U] = 0xFFFFFFFFU;
+    target.flashChangedSinceReset = true;
 }
 
 void eraseSector(uint32_t sector)
@@ -141,6 +146,13 @@ uint32_t memRead(uint32_t address)
         return 0U;
     }
     if (address == FlashCr) return (target.locked ? CrLock : 0U) | (target.programming ? CrPg : 0U);
+    if (address == Dhcsr)
+    {
+        uint32_t const value = (target.debugEnabled ? 1U : 0U) | (target.haltRequested ? 2U : 0U) |
+                               (target.coreHalted ? 1U << 17 : 0U) | (target.resetSinceRead ? 1U << 25 : 0U);
+        target.resetSinceRead = false;
+        return value;
+    }
     return 0U;
 }
 
@@ -185,6 +197,7 @@ bool memWrite(uint32_t address, uint32_t data)
         if (target.locked || !target.programming || (address & 3U)) return false;
         target.flash[(address - FlashBase) / 4U] &= data; // programming only clears bits
         target.busyPolls = 1;
+        target.flashChangedSinceReset = true;
         return true;
     }
     if (address >= SramBase && address < SramBase + SramBytes)
@@ -194,9 +207,11 @@ bool memWrite(uint32_t address, uint32_t data)
     }
     if (address == Dhcsr && (data >> 16) == 0xA05FU)
     {
+        bool const wasHalted = target.coreHalted;
         target.debugEnabled = (data & 1U) != 0U;
         target.haltRequested = target.debugEnabled && (data & 2U) != 0U;
         target.coreHalted = target.haltRequested;
+        if (wasHalted && !target.coreHalted && target.flashChangedSinceReset) target.ranStaleState = true;
         return true;
     }
     if (address == Demcr)
@@ -213,7 +228,10 @@ bool memWrite(uint32_t address, uint32_t data)
         target.keyStep = 0;
         target.programming = false;
         target.busyPolls = 0;
-        target.coreHalted = target.debugEnabled && (target.resetVectorCatch || target.haltRequested);
+        target.haltRequested = false;
+        target.coreHalted = target.debugEnabled && target.resetVectorCatch;
+        target.resetSinceRead = true;
+        target.flashChangedSinceReset = false;
         return true;
     }
     return true; // the core's other debug registers
@@ -525,6 +543,10 @@ void programsAnOddLengthImage()
     check(flashHolds(image), "program: the flash holds the image, its final partial word padded with 0xff");
     check(target.locked && !target.lockedUp, "program: the flash is locked again");
     check(!target.unalignedAccess, "program: every word access is aligned");
+    int const resets = target.resets;
+    dap.deselect();
+    check(target.resets == resets + 1 && !target.coreHalted && !target.debugEnabled && !target.ranStaleState,
+          "program: deselect starts the new image from its reset, never from where the core stopped");
     check(reported.empty(), "program: no error reported");
 }
 
@@ -756,6 +778,41 @@ void aReconnectNeedsANewSelect()
     check(dap.select(&id) && dap.programPrepare(FlashBase, 64U), "reconnect: select allows flash work again");
 }
 
+void anyConnectEndsEverySelection()
+{
+    reset();
+    fillFlash(22U);
+    Adafruit_DAP_STM32 first;
+    check(connected(first), "shared port: the first programmer selects");
+    Adafruit_DAP_STM32 second; // the same SWD port, another object
+    check(second.begin(1, 2, 3, onDapError) && second.targetConnect(), "shared port: a second programmer connects");
+    refusesFlashWork(first, "shared port, after another programmer connected");
+
+    reset();
+    Adafruit_DAP_STM32 dap;
+    check(connected(dap), "low-level connect: selects");
+    check(dap.dap_connect(), "low-level connect: connects the port again");
+    refusesFlashWork(dap, "low-level connect without select");
+}
+
+void aResetThatDoesNotShowKeepsTheCoreHalted()
+{
+    reset();
+    fillFlash(23U);
+    Adafruit_DAP_STM32 dap;
+    const std::vector<uint8_t> image = imageOf(512U, 24U);
+    check(connected(dap) && dap.programPrepare(FlashBase, (uint32_t)image.size()) &&
+              dap.programFlash(FlashBase, image.data(), (uint32_t)image.size(), true),
+          "unseen reset: programs");
+    target.fault = [](const Access &a) { return a.ap && !a.read && a.reg == 0x0C && a.tar == Aircr; };
+    reported.clear();
+    int const resets = target.resets;
+    dap.deselect();
+    check(target.resets == resets && target.coreHalted && !target.ranStaleState,
+          "unseen reset: the core stays halted instead of resuming where it stopped");
+    check(!reported.empty(), "unseen reset: it's reported");
+}
+
 void recoversAfterAWriteDataError()
 {
     reset();
@@ -848,6 +905,8 @@ int main()
     offsetsAddressTheFlash();
     deselectReleasesTheCore();
     aReconnectNeedsANewSelect();
+    anyConnectEndsEverySelection();
+    aResetThatDoesNotShowKeepsTheCoreHalted();
     recoversAfterAWriteDataError();
     aRefusedWriteLeavesTheControllerLocked();
     crcReportsAFailedRead();

@@ -44,6 +44,8 @@
 static uint8_t hid_buffer[256];
 #define REPORT_SIZE 64
 
+uint32_t Adafruit_DAP::_connections = 0;
+
 bool Adafruit_DAP::begin(int swclk, int swdio, int nreset, ErrorHandler perr) {
   perror_exit = perr;
   return dap_init(swclk, swdio, nreset);
@@ -53,9 +55,6 @@ bool Adafruit_DAP::begin(int swclk, int swdio, int nreset, ErrorHandler perr) {
 }
 
 bool Adafruit_DAP::targetConnect(uint32_t swj_clock) {
-  // Nivalo: a target selected before doesn't carry over to this connection.
-  _connections++;
-
   // First disconnect, in case this really is e reconnect
   if (!dap_disconnect()) return false;
   if (!dap_connect()) return false;
@@ -143,6 +142,10 @@ bool Adafruit_DAP::dap_led(int index, int state) {
 //-----------------------------------------------------------------------------
 bool Adafruit_DAP::dap_connect(void) {
   uint8_t buf[2];
+
+  // Nivalo: a target selected before, by any programmer object, doesn't carry
+  // over to this connection.
+  _connections++;
 
   buf[0] = ID_DAP_CONNECT;
   buf[1] = DAP_PORT_SWD;

@@ -66,8 +66,8 @@ public:
   bool programPrepare(uint32_t addr, uint32_t size);
 
 private:
-  // Nivalo: select() succeeded on the current connection and no deselect()
-  // came after it.
+  // Nivalo: select() succeeded since the shared SWD port was last connected
+  // (by any programmer object), and no deselect() came after it.
   bool selected(void) const {
     return target_device.flash_size != 0 &&
            _selected_connection == _connections;

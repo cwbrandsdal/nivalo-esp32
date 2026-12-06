@@ -24,9 +24,11 @@ The maintained delta is deliberately small:
    `programPrepare()`, `programFlash()` and `verifyFlash()`. `select()` reads
    the flash size from its aligned word, refuses a blank or zero size, and
    keeps it only for a recognised device; erasing (mass erase too) and
-   programming need a successful `select()` on the current connection (a
-   `targetConnect()` or `deselect()` ends it) and stay inside the flash it
-   found, with arguments checked before the flash controller is unlocked.
+   programming need a successful `select()` since the shared SWD port was
+   last connected, by any programmer object (`dap_connect()`, which
+   `targetConnect()` calls, or `deselect()` ends it), and stay inside the
+   flash it found, with arguments checked before the flash controller is
+   unlocked.
    Addresses below `0x08000000` are offsets into the flash, as
    `program_start()` returns them, for writing and verifying alike.
    `programFlash()` pads an image's final partial word with `0xff`.
@@ -34,9 +36,11 @@ The maintained delta is deliberately small:
    keys go only to a locked controller, and LOCK is read back after them, so
    a retry after a failure can program the known-good image. The sticky
    error clear (`dap_target_prepare()`, `deselect()`) includes the write data
-   error, which upstream's mask left set. `deselect()` clears it first, then
-   switches halting debug off before the reset, so the target runs its
-   firmware even after a failure. With the STM32
+   error, which upstream's mask left set. `deselect()` clears it first and
+   resets the target with the core still halted, so the image now in flash
+   starts from its reset vector; it switches halting debug off only once the
+   reset shows in `DHCSR.S_RESET_ST`, and otherwise leaves the core halted and
+   reports it, so the core never resumes where it stopped. With the STM32
    target the error handler passed to `begin()` is only told about a failure
    and may return; an OTA handler acts on the return values and
    `error_message`. The SAM and nRF targets still carry on after calling the

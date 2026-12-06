@@ -176,8 +176,7 @@ typedef struct {
 class Adafruit_DAP {
 public:
   // constructors
-  Adafruit_DAP(void)
-      : error_message(_error_text), perror_exit(NULL), _connections(0) {
+  Adafruit_DAP(void) : error_message(_error_text), perror_exit(NULL) {
     _error_text[0] = '\0';
   };
   virtual ~Adafruit_DAP(void){};
@@ -261,9 +260,10 @@ protected:
 
   ErrorHandler perror_exit;
   char _error_text[96];
-  // Nivalo: counts targetConnect() calls, so a target knows its selection is
-  // from the current connection.
-  uint32_t _connections;
+  // Nivalo: counts dap_connect() calls on the one SWD port every programmer
+  // object shares (begin() leaves it disconnected), so a target knows its
+  // selection is from the current connection.
+  static uint32_t _connections;
 };
 
 // Simple and low code CRC calculation (copied from arduino-rp2040's PicoOTA)
