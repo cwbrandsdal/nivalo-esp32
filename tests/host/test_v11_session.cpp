@@ -526,7 +526,10 @@ int sessionStampCases()
                       NIVALO_DOWNLINK_IDENTIFIED,
                   "not identified");
         const NivaloFunctionContext stamped = preparedContext(operation, 3U);
-        V11_CHECK(nivaloPublishAgeWithin(stamped, 5000U) && stamped.sentAtMs == Utc + 250, "publish age");
+        // Issued 12:00:00, published 12:00:05.250.
+        V11_CHECK(stamped.sentAtMs == Utc + 250 && nivaloPublishAgeWithin(stamped, 5250U) &&
+                      !nivaloPublishAgeWithin(stamped, 5249U),
+                  "publish age");
         // Arrived at 80 s; the subscriptions were acknowledged at 10.2 s.
         V11_CHECK(nivaloArrivedAfterRearm(stamped, currentSession(3U), 69800U) &&
                       !nivaloArrivedAfterRearm(stamped, currentSession(3U), 69801U),
