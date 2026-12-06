@@ -156,19 +156,27 @@ void nivaloNoteOmittedReplyMessage() { omittedReplyMessage.store(true, std::memo
 
 bool nivaloTakeOmittedReplyMessage() { return omittedReplyMessage.exchange(false, std::memory_order_relaxed); }
 
-const char *nivaloDangerLevel(NivaloDanger danger)
+bool nivaloDangerLevel(NivaloDanger danger, const char **level)
 {
     switch (danger)
     {
-    case NivaloDanger::Operational:
-        return "operational";
-    case NivaloDanger::Disruptive:
-        return "disruptive";
-    case NivaloDanger::Dangerous:
-        return "dangerous";
+    case NivaloDanger::NotStated:
+        *level = NULL;
+        return true;
     case NivaloDanger::Safe:
-        return "safe";
+        *level = "safe";
+        return true;
+    case NivaloDanger::Operational:
+        *level = "operational";
+        return true;
+    case NivaloDanger::Disruptive:
+        *level = "disruptive";
+        return true;
+    case NivaloDanger::Dangerous:
+        *level = "dangerous";
+        return true;
     }
-    // Not a level: never taken for "safe"; the registration is refused.
-    return NULL;
+    // Not a level: never taken for "safe" or for no level; the registration is refused.
+    *level = NULL;
+    return false;
 }

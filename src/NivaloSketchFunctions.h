@@ -31,8 +31,8 @@ NivaloFunctionOutcome nivaloCallSketchHandler(NivaloSketchHandler handler, JsonO
 void nivaloNoteOmittedReplyMessage();
 bool nivaloTakeOmittedReplyMessage();
 
-// The catalog's danger level ("safe", "operational", "disruptive", "dangerous"); NULL for a value
-// that is none of NivaloDanger's.
-const char *nivaloDangerLevel(NivaloDanger danger);
+// The catalog's danger level in *level ("safe", "operational", "disruptive", "dangerous", or NULL
+// for NotStated, which leaves it out). False for a value that is none of NivaloDanger's.
+bool nivaloDangerLevel(NivaloDanger danger, const char **level);
 
 #endif

@@ -41,25 +41,43 @@ struct Entry
     Definition definition;
 };
 
-Definition normalized(const std::string &kind, JsonObjectConst definition)
+// Members as written, compact (a fixture's expected normalized form).
+Definition plain(JsonObjectConst definition)
 {
     Definition result;
-    if (kind == "variable")
-    {
-        result["historyEnabled"] = "true";
-        result["sortOrder"] = "0";
-    }
-    else
-    {
-        result["timeoutSeconds"] = "30";
-        result["dangerLevel"] = "\"safe\"";
-        result["sortOrder"] = "0";
-    }
     for (JsonPairConst member : definition)
     {
         result[member.key().c_str()] = compact(member.value());
     }
     return result;
+}
+
+// dangerLevel has no default (nivalo-protocol#6).
+Definition normalized(const std::string &kind, JsonObjectConst definition)
+{
+    Definition result = plain(definition);
+    if (kind == "variable")
+    {
+        result.insert(std::make_pair("historyEnabled", "true"));
+        result.insert(std::make_pair("sortOrder", "0"));
+    }
+    else
+    {
+        result.insert(std::make_pair("timeoutSeconds", "30"));
+        result.insert(std::make_pair("sortOrder", "0"));
+    }
+    return result;
+}
+
+// tests/protocol_v1_1.py same_at_one_revision: an absent dangerLevel counts as safe.
+bool sameAtOneRevision(const std::string &kind, const Entry &stored, const Entry &incoming)
+{
+    if (stored.live != incoming.live) return false;
+    if (!stored.live || kind == "variable") return stored.definition == incoming.definition;
+    Definition a = stored.definition, b = incoming.definition;
+    a.insert(std::make_pair("dangerLevel", "\"safe\""));
+    b.insert(std::make_pair("dangerLevel", "\"safe\""));
+    return a == b;
 }
 
 bool textOk(JsonVariantConst value, size_t max) { return nivaloIsText(str(value, NULL), max); }
@@ -158,7 +176,7 @@ public:
             if (change.live) change.definition = normalized(key.first, op["definition"].as<JsonObjectConst>());
             std::map<Key, Entry>::const_iterator current = entries.find(key);
             if (current != entries.end() && revision == current->second.revision &&
-                (current->second.live != change.live || current->second.definition != change.definition))
+                !sameAtOneRevision(key.first, current->second, change))
             {
                 return "revision-conflict";
             }
@@ -240,6 +258,14 @@ int mergeVectorCases()
 {
     std::unique_ptr<DynamicJsonDocument> document = loadFixture("fixtures/v1.1/vectors/capability-merge.json");
     int checked = 0;
+    for (JsonObjectConst vector : (*document)["normalization"].as<JsonArrayConst>())
+    {
+        context() = std::string("capability-merge normalization ") + std::to_string(checked);
+        V11_CHECK(normalized(str(vector["kind"]), vector["definition"].as<JsonObjectConst>()) ==
+                      plain(vector["normalized"].as<JsonObjectConst>()),
+                  "normalized form differs");
+        checked++;
+    }
     for (JsonObjectConst testCase : (*document)["cases"].as<JsonArrayConst>())
     {
         ServerCatalog catalog;
@@ -267,6 +293,13 @@ int mergeVectorCases()
                 V11_CHECK(catalog.liveCount() == expect["liveCount"].as<size_t>() &&
                               catalog.entries.size() == expect["totalCount"].as<size_t>(),
                           "counts " << catalog.liveCount() << "/" << catalog.entries.size());
+            }
+            for (JsonObjectConst held : expect["definitions"].as<JsonArrayConst>())
+            {
+                const auto entry = catalog.entries.find(Key(str(held["kind"]), str(held["name"])));
+                V11_CHECK(entry != catalog.entries.end() && entry->second.live &&
+                              entry->second.definition == plain(held["definition"].as<JsonObjectConst>()),
+                          "stored definition of " << str(held["name"]) << " differs");
             }
             checked++;
         }
