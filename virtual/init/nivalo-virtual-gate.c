@@ -117,7 +117,9 @@ static const char *check(const char *program, char *reason, size_t size)
     const char *mqtt = setting("NIVALO_VIRTUAL_MQTT_SOCKET", "/run/nivalo/mqtt.sock");
     struct stat info;
     if (access(NIVALO_VIRTUAL_TIMEOUT, X_OK) != 0) snprintf(reason, size, "%s can't be run", NIVALO_VIRTUAL_TIMEOUT);
-    else if (access(program, X_OK) != 0) snprintf(reason, size, "the program %.120s can't be run", program);
+    // A regular file it may run: a folder (an empty name is ./) passes access() but can't be run.
+    else if (stat(program, &info) != 0 || !S_ISREG(info.st_mode) || access(program, X_OK) != 0)
+        snprintf(reason, size, "the program %.120s can't be run", program);
     else if (access(identity, R_OK) != 0) snprintf(reason, size, "the identity %s can't be read", identity);
     else if (stat(mqtt, &info) != 0 || !S_ISSOCK(info.st_mode)) snprintf(reason, size, "no MQTT relay at %s", mqtt);
     else
