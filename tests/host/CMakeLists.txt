@@ -702,6 +702,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
                            SOURCES ../../templates/platformio/src/main.cpp)
     nivalo_warnings(nivalo-virtual-init)
     nivalo_warnings(nivalo-virtual-gate)
+    # The gate's go-ahead receipt: the real gate against a fake run supervisor. A whole 'A' gets a 'K', then the program
+    # runs; an 'X' or a zero limit gets neither.
+    add_executable(nivalo_virtual_gate_tests test_virtual_gate.cpp)
+    nivalo_warnings(nivalo_virtual_gate_tests)
+    add_test(NAME nivalo_virtual_gate COMMAND nivalo_virtual_gate_tests $<TARGET_FILE:nivalo-virtual-gate>)
+    set_tests_properties(nivalo_virtual_gate PROPERTIES PASS_REGULAR_EXPRESSION "gate: ok" FAIL_REGULAR_EXPRESSION "FAILED" TIMEOUT 60)
     # A preset for another chip fails as in the board build, with the SDK's own message.
     nivalo_virtual_program(nivalo_virtual_preset_mismatch LIBRARY nivalo_virtual_esp32c3_production
                            SOURCES ../../templates/platformio/src/main.cpp PRESET NIVALO_PRESET_FEATHERESP32)

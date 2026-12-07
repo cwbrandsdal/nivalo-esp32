@@ -2491,8 +2491,9 @@ defines them. Writes never block the sketch:
 each unset path its sandbox location (`/run/nivalo/board.sock`, `/run/nivalo/mqtt.sock`, `/state/nvs.bin`,
 `/in/identity.json`) and checks them. Then, before anything else runs, it asks the run supervisor over the board
 channel for a go-ahead (`G`, answered by `A` with a whole-run limit in seconds, or by `X`). Without one within 30 s,
-or when a check fails (said on the board channel), it starts nothing. With one it runs the program under
-`/usr/bin/timeout --signal=KILL <limit>`, the run's hard backstop. `nivalo-virtual-init` needs
+or when a check fails (said on the board channel), it starts nothing. With one it disarms its 30 s, writes the
+receipt `K` (the program starts now; the supervisor counts an end as the program's own only after it) and runs the
+program under `/usr/bin/timeout --signal=KILL <limit>`, the run's hard backstop. A `K` it can't write starts nothing. `nivalo-virtual-init` needs
 `NIVALO_VIRTUAL_STATE_FILE`.
 
 The SDK itself changes only under `NIVALO_VIRTUAL_BOARD`, and board builds are unaffected:

@@ -24,8 +24,11 @@
 //   'X' or anything else, or the socket closing: start nothing.
 // The whole exchange, connect included, has GO_AHEAD_WAIT_S: a supervisor that accepts and never answers (or
 // answers part of a record) ends the gate by its alarm, and nothing starts.
-// On 'A' it execs NIVALO_VIRTUAL_TIMEOUT --signal=KILL <seconds> <program> [arguments...]: coreutils' timeout,
-// the hard backstop for the whole run, at a fixed path (no PATH search).
+// On a whole 'A' it disarms the alarm and checks the limit, then writes the receipt, a 'K' record (empty payload): the
+// program starts now. The supervisor reports a run's end as the program's own only after a 'K', so a gate whose alarm
+// fired before it read the 'A' never counts as a program that ran. A 'K' that can't be written whole starts nothing.
+// Then it execs NIVALO_VIRTUAL_TIMEOUT --signal=KILL <seconds> <program> [arguments...]: coreutils' timeout, the hard
+// backstop for the whole run, at a fixed path (no PATH search), checked before the ask.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <libgen.h>
@@ -166,7 +169,7 @@ int main(int argc, char **argv)
     {
         return 1;
     }
-    close(fd);
+    // Disarmed before the receipt: once the supervisor has a 'K', nothing but the program ends the sandbox.
     alarm(0);
     signal(SIGALRM, SIG_DFL);
     const uint32_t seconds = (uint32_t)payload[0] | ((uint32_t)payload[1] << 8) | ((uint32_t)payload[2] << 16) |
@@ -182,6 +185,10 @@ int main(int argc, char **argv)
     timeoutArgv[2] = limit;
     for (int i = 0; i < commandCount; ++i) timeoutArgv[3 + i] = argv[2 + i];
     timeoutArgv[3 + commandCount] = NULL;
+    // The receipt, right before the program starts: only an exec of the checked backstop can still fail after it.
+    const unsigned char received[3] = {'K', 0, 0};
+    if (send(fd, received, sizeof(received), MSG_NOSIGNAL) != (ssize_t)sizeof(received)) return 1;
+    close(fd);
     execv(NIVALO_VIRTUAL_TIMEOUT, timeoutArgv);
     return 1;
 }
