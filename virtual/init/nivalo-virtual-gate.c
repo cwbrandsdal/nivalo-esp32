@@ -15,7 +15,8 @@
 //   NIVALO_VIRTUAL_STATE_FILE    /state/nvs.bin
 //   NIVALO_VIRTUAL_IDENTITY      /in/identity.json
 // It checks them before it asks: the program and NIVALO_VIRTUAL_TIMEOUT (below) can be run, the identity can be
-// read, the state file's folder can be written and the MQTT socket is a socket. A failed check starts nothing
+// read, the state file's folder can be written and the MQTT socket is a socket. A program named without a slash is the
+// working folder's, as the check reads it: it runs as ./<name>, never as one PATH finds (timeout would search PATH). A failed check starts nothing
 // and says why on the board channel, as serial output.
 //
 // The ask is a 'G' record (empty payload) on the board socket. The answer is one record:
@@ -116,7 +117,7 @@ static const char *check(const char *program, char *reason, size_t size)
     const char *mqtt = setting("NIVALO_VIRTUAL_MQTT_SOCKET", "/run/nivalo/mqtt.sock");
     struct stat info;
     if (access(NIVALO_VIRTUAL_TIMEOUT, X_OK) != 0) snprintf(reason, size, "%s can't be run", NIVALO_VIRTUAL_TIMEOUT);
-    else if (access(program, X_OK) != 0) snprintf(reason, size, "the program %s can't be run", program);
+    else if (access(program, X_OK) != 0) snprintf(reason, size, "the program %.120s can't be run", program);
     else if (access(identity, R_OK) != 0) snprintf(reason, size, "the identity %s can't be read", identity);
     else if (stat(mqtt, &info) != 0 || !S_ISSOCK(info.st_mode)) snprintf(reason, size, "no MQTT relay at %s", mqtt);
     else
@@ -135,6 +136,15 @@ int main(int argc, char **argv)
     {
         fprintf(stderr, "usage: nivalo-virtual-gate -- <program> [arguments...]\n");
         return 2;
+    }
+    // The program exactly as it is checked and run: a bare name is the working folder's.
+    const char *program = argv[2];
+    char local[4096];
+    if (strchr(program, '/') == NULL)
+    {
+        const int length = snprintf(local, sizeof(local), "./%s", program);
+        if (length < 0 || (size_t)length >= sizeof(local)) return refuse(-1, "the program's name is too long");
+        program = local;
     }
     // No answer in time is a refusal: the alarm ends the gate.
     struct sigaction deadline;
@@ -158,7 +168,7 @@ int main(int argc, char **argv)
         return refuse(-1, "no board channel");
     }
     char reason[192];
-    if (check(argv[2], reason, sizeof(reason)) != NULL) return refuse(fd, reason);
+    if (check(program, reason, sizeof(reason)) != NULL) return refuse(fd, reason);
 
     const unsigned char request[3] = {'G', 0, 0};
     if (send(fd, request, sizeof(request), MSG_NOSIGNAL) != (ssize_t)sizeof(request)) return 1;
@@ -183,7 +193,8 @@ int main(int argc, char **argv)
     timeoutArgv[0] = (char *)NIVALO_VIRTUAL_TIMEOUT;
     timeoutArgv[1] = (char *)"--signal=KILL";
     timeoutArgv[2] = limit;
-    for (int i = 0; i < commandCount; ++i) timeoutArgv[3 + i] = argv[2 + i];
+    timeoutArgv[3] = (char *)program;
+    for (int i = 1; i < commandCount; ++i) timeoutArgv[3 + i] = argv[2 + i];
     timeoutArgv[3 + commandCount] = NULL;
     // The receipt, right before the program starts: only an exec of the checked backstop can still fail after it.
     const unsigned char received[3] = {'K', 0, 0};

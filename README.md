@@ -2486,7 +2486,7 @@ defines them. Writes never block the sketch:
   shows its pins (and any pending notice) even if the sketch stays quiet; without a reader it tries again every
   200 ms, whatever the sketch does meanwhile.
 
-**Starting a run.** `nivalo-virtual-gate -- <program> [arguments]` is a sandbox's first process; on Nivalo Build,
+**Starting a run.** `nivalo-virtual-gate -- <program> [arguments]` is a sandbox's first process (a program named without a slash is the working folder's, never one `PATH` finds); on Nivalo Build,
 `/opt/nivalo/virtual/nivalo-virtual-gate -- /opt/nivalo/virtual/nivalo-virtual-init /run/program/program`. It gives
 each unset path its sandbox location (`/run/nivalo/board.sock`, `/run/nivalo/mqtt.sock`, `/state/nvs.bin`,
 `/in/identity.json`) and checks them. Then, before anything else runs, it asks the run supervisor over the board

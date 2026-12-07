@@ -1,8 +1,9 @@
 // The virtual gate's go-ahead receipt (README, "Starting a run"; nivalo-platform#487): the real nivalo-virtual-gate,
 // run against a fake run supervisor on a Unix socket. Nivalo Build's supervisor reports a run's end as the program's
 // own only after the gate's 'K', so the receipt must mean that the program starts. Checked here:
-// - a whole 'A' gets one 'K' (empty payload), and the program runs;
-// - an 'X', or an 'A' with a limit of 0, gets no 'K' and runs nothing.
+// - a whole 'A' gets one 'K' (empty payload), and the program runs, a program named without a slash included (the
+//   working folder's, as the gate checks it, never one PATH finds);
+// - an 'X', or an 'A' with a limit of 0 or past 3,720 s, gets no 'K' and runs nothing.
 //
 //   nivalo_virtual_gate_tests <path to nivalo-virtual-gate>
 //
@@ -82,8 +83,9 @@ struct Outcome
     bool ran = false;
 };
 
-// One run of the gate: the fake supervisor answers its 'G' with ANSWER.
-Outcome run(const char *gate, const std::string &folder, const std::string &answer)
+// One run of the gate: the fake supervisor answers its 'G' with ANSWER. The program is /bin/sh touching the marker, or,
+// with BARE, the folder's own script "touch-marker" named without a slash, run from the folder with PATH not reaching it.
+Outcome run(const char *gate, const std::string &folder, const std::string &answer, bool bare = false)
 {
     Outcome outcome;
     const std::string board = folder + "/board.sock";
@@ -103,6 +105,13 @@ Outcome run(const char *gate, const std::string &folder, const std::string &answ
         setenv("NIVALO_VIRTUAL_MQTT_SOCKET", (folder + "/mqtt.sock").c_str(), 1);
         setenv("NIVALO_VIRTUAL_STATE_FILE", (folder + "/state/nvs.bin").c_str(), 1);
         setenv("NIVALO_VIRTUAL_IDENTITY", (folder + "/identity.json").c_str(), 1);
+        if (bare)
+        {
+            if (chdir(folder.c_str()) != 0) _exit(127);
+            setenv("PATH", "/usr/bin:/bin", 1);
+            execl(gate, gate, "--", "touch-marker", static_cast<char *>(nullptr));
+            _exit(127);
+        }
         const std::string touch = "touch " + marker;
         execl(gate, gate, "--", "/bin/sh", "-c", touch.c_str(), static_cast<char *>(nullptr));
         _exit(127);
@@ -166,6 +175,15 @@ int main(int argc, char **argv)
     mkdir((folder + "/state").c_str(), 0700);
     const int mqtt = listenAt(folder + "/mqtt.sock");
     check(mqtt >= 0, "the MQTT socket can be bound");
+    // A program of the folder's own, for a gate given its bare name.
+    const std::string script = folder + "/touch-marker";
+    FILE *program = fopen(script.c_str(), "w");
+    if (program != nullptr)
+    {
+        fprintf(program, "#!/bin/sh\ntouch '%s/ran'\n", folder.c_str());
+        fclose(program);
+        chmod(script.c_str(), 0700);
+    }
 
     const Outcome started = run(argv[1], folder, goAhead(60));
     check(started.asked, "the gate asks with an empty 'G'");
@@ -181,9 +199,19 @@ int main(int argc, char **argv)
     check(noLimit.after.empty(), "an 'A' with a limit of 0 gets no 'K'");
     check(!noLimit.ran && noLimit.exitCode == 1, "after an 'A' with a limit of 0 nothing runs");
 
+    const Outcome pastLimit = run(argv[1], folder, goAhead(3721));
+    check(pastLimit.asked, "the gate asks before a limit past 3,720 s");
+    check(pastLimit.after.empty(), "an 'A' with a limit past 3,720 s gets no 'K'");
+    check(!pastLimit.ran && pastLimit.exitCode == 1, "after an 'A' with a limit past 3,720 s nothing runs");
+
+    const Outcome bare = run(argv[1], folder, goAhead(60), true);
+    check(bare.after == std::string("K\0\0", 3), "a program named without a slash gets its 'K'");
+    check(bare.ran && bare.exitCode == 0, "the program named without a slash is the one checked and run");
+
     if (mqtt >= 0) close(mqtt);
     unlink((folder + "/mqtt.sock").c_str());
     unlink((folder + "/identity.json").c_str());
+    unlink(script.c_str());
     rmdir((folder + "/state").c_str());
     rmdir(folder.c_str());
     if (failures == 0) puts("gate: ok");
