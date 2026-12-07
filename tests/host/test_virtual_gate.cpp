@@ -79,7 +79,8 @@ std::string drain(int fd)
 struct Outcome
 {
     bool asked = false;
-    std::string after; // what the gate wrote after the answer
+    std::string after;   // what the gate wrote after the answer
+    std::string refusal; // everything it wrote instead of asking
     int exitCode = -1;
     bool ran = false;
 };
@@ -132,6 +133,8 @@ Outcome run(const char *gate, const std::string &folder, const std::string &answ
         outcome.asked = got == sizeof(ask) && ask[0] == 'G' && ask[1] == 0 && ask[2] == 0;
         if (outcome.asked && send(connection, answer.data(), answer.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(answer.size()))
             outcome.after = drain(connection);
+        else if (!outcome.asked && connection >= 0)
+            outcome.refusal = std::string(reinterpret_cast<const char *>(ask), got) + drain(connection);
         if (connection >= 0) close(connection);
     }
     close(listener);
@@ -217,7 +220,11 @@ int main(int argc, char **argv)
     check(bare.ran && bare.exitCode == 0, "the program named without a slash is the one checked and run");
 
     const Outcome empty = run(gate, folder, goAhead(60), "");
-    check(!empty.asked && empty.after.empty(), "a program that is no file gets refused before the ask, with no 'K'");
+    // Exactly one serial record saying why, and nothing else: no ask, no 'K'.
+    const std::string &said = empty.refusal;
+    const size_t saidLength = said.size() >= 3 ? static_cast<unsigned char>(said[1]) | static_cast<size_t>(static_cast<unsigned char>(said[2])) << 8 : 0;
+    check(!empty.asked && said.size() >= 3 && said[0] == 'S' && said.size() == 3 + saidLength,
+          "a program that is no file gets one serial refusal and nothing else: no ask, no 'K'");
     check(!empty.ran && empty.exitCode == 1, "a program that is no file runs nothing");
 
     if (mqtt >= 0) close(mqtt);
