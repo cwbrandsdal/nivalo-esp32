@@ -2486,13 +2486,14 @@ defines them. Writes never block the sketch:
   shows its pins (and any pending notice) even if the sketch stays quiet; without a reader it tries again every
   200 ms, whatever the sketch does meanwhile.
 
-**Starting a run.** `nivalo-virtual-gate -- <program> [arguments]` is a sandbox's first process; on Nivalo Build,
+**Starting a run.** `nivalo-virtual-gate -- <program> [arguments]` is a sandbox's first process (a program named without a slash is the working folder's, never one `PATH` finds); on Nivalo Build,
 `/opt/nivalo/virtual/nivalo-virtual-gate -- /opt/nivalo/virtual/nivalo-virtual-init /run/program/program`. It gives
 each unset path its sandbox location (`/run/nivalo/board.sock`, `/run/nivalo/mqtt.sock`, `/state/nvs.bin`,
 `/in/identity.json`) and checks them. Then, before anything else runs, it asks the run supervisor over the board
 channel for a go-ahead (`G`, answered by `A` with a whole-run limit in seconds, or by `X`). Without one within 30 s,
-or when a check fails (said on the board channel), it starts nothing. With one it runs the program under
-`/usr/bin/timeout --signal=KILL <limit>`, the run's hard backstop. `nivalo-virtual-init` needs
+or when a check fails (said on the board channel), it starts nothing. With one it disarms its 30 s, writes the
+receipt `K` (the program starts now; the supervisor counts an end as the program's own only after it) and runs the
+program under `/usr/bin/timeout --signal=KILL <limit>`, the run's hard backstop. A `K` it can't write starts nothing. `nivalo-virtual-init` needs
 `NIVALO_VIRTUAL_STATE_FILE`.
 
 The SDK itself changes only under `NIVALO_VIRTUAL_BOARD`, and board builds are unaffected:
