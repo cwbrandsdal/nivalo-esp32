@@ -13,7 +13,10 @@
 //   DIO, and nothing in the image or the board's birth says the flash is octal. The bootloader's app
 //   rollback only catches an image that resets before Arduino marks it valid, early in its start, so
 //   an image that fails there later may take a USB reflash;
-// - any other image (no extension: an older SDK's; or a board profile, or none) is a legacy update.
+// - any other image (no extension: an older SDK's; or a board profile, or none) is a legacy update;
+// - v1.2: a device with updates on trial takes only an image whose descriptor trailer says it handles the
+//   trial (section 11.4 step 1). Another image would mark itself valid at its first start, so its boot
+//   loader could never go back.
 // A refused image never gets its first bytes written (NivaloStagedImage.h), so no bootloader fallback
 // starts it. Arduino-free, so the host tests run it on scanned images, for any chip and flash.
 
@@ -29,17 +32,18 @@ enum NivaloUpdateCheck
     NIVALO_UPDATE_INVALID_EXTENSION,
     NIVALO_UPDATE_OTHER_CHIP,
     NIVALO_UPDATE_OCTAL_FLASH,
-    NIVALO_UPDATE_OUTSIDE_LAYOUT
+    NIVALO_UPDATE_OUTSIDE_LAYOUT,
+    NIVALO_UPDATE_NO_TRIAL
 };
 
 // runningChip: the chip target this firmware was built for (nivaloRunningChipTarget()), or NULL.
 // octalFlash: whether this board's flash is octal (nivaloRunningOnOctalFlash()).
 // profile: the extension's board profile field when valid, else empty. portable: whether the image is
-// a chip-target recipe's, for the check activation repeats.
+// a chip-target recipe's, for the check activation repeats. offersTrial: this device offers updates on trial.
 inline NivaloUpdateCheck nivaloCheckUpdate(const NivaloImageDescriptorScanner &scanner, const char *runningChip,
                                            bool octalFlash, const NivaloLayout *measured,
                                            const NivaloAppPartition &running, const NivaloAppPartition &target,
-                                           char (&profile)[33], bool &portable)
+                                           char (&profile)[33], bool &portable, bool offersTrial = false)
 {
     portable = false;
     const NivaloDescriptorExtension extension = scanner.extension(profile);
@@ -48,6 +52,7 @@ inline NivaloUpdateCheck nivaloCheckUpdate(const NivaloImageDescriptorScanner &s
     if (portable && (runningChip == NULL || strcmp(profile, runningChip) != 0)) return NIVALO_UPDATE_OTHER_CHIP;
     if (portable && octalFlash) return NIVALO_UPDATE_OCTAL_FLASH;
     if (!nivaloLayoutAllowsUpdate(measured, portable, running, target)) return NIVALO_UPDATE_OUTSIDE_LAYOUT;
+    if (offersTrial && !scanner.handlesTrial()) return NIVALO_UPDATE_NO_TRIAL;
     return NIVALO_UPDATE_ALLOWED;
 }
 

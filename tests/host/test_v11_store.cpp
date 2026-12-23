@@ -815,6 +815,44 @@ int catalogRecordCases()
         checked++;
     }
 
+    context() = "on trial the catalog isn't stored; once the image is kept it is (protocol 11.5 steps 4 and 5)";
+    {
+        nvs().reset();
+        NivaloDeviceStore store;
+        V11_CHECK(store.initializeIdentity(DeviceId), "claim");
+        // The previous version's catalog, from before v1.2 (it names no identity).
+        StaticJsonDocument<512> record;
+        deserializeJson(record, "{\"revision\":5,\"catalog\":{\"function feedCat\":{\"dangerLevel\":\"operational\"}}}");
+        writeRecordBeforeV12(record.as<JsonObjectConst>());
+        const std::vector<uint8_t> before = nvs().entries["nivalo-dev/catalog"].bytes;
+        store.holdCatalog(true);
+        StaticJsonDocument<512> changed;
+        deserializeJson(changed, "{\"function feedCat\":{\"dangerLevel\":\"operational\"},\"variable level\":{\"dataType\":\"number\"}}");
+        VectorCatalog grown(changed.as<JsonObjectConst>());
+        VectorCatalog same(record["catalog"].as<JsonObjectConst>());
+        NivaloCatalogState stored;
+        NivaloCatalogState next;
+        bool storeFailed = false;
+        // A new revision, and the same catalog that would be stored only to name its identity: neither is.
+        V11_CHECK(store.loadCatalog(DeviceId, &stored) == NIVALO_STORE_OK &&
+                      store.commitCatalog(DeviceId, grown, &stored, &next, &storeFailed) == NIVALO_CATALOG_HELD &&
+                      !storeFailed,
+                  "a new revision on trial");
+        V11_CHECK(store.loadCatalog(DeviceId, &stored) == NIVALO_STORE_OK &&
+                      store.commitCatalog(DeviceId, same, &stored, &next, &storeFailed) == NIVALO_CATALOG_HELD &&
+                      !storeFailed,
+                  "the same catalog on trial");
+        V11_CHECK(nvs().entries["nivalo-dev/catalog"].bytes == before, "the catalog was written while on trial");
+        // Kept: stored as at any start, naming its identity.
+        store.holdCatalog(false);
+        NivaloCatalogState raw;
+        V11_CHECK(store.loadCatalog(DeviceId, &stored) == NIVALO_STORE_OK &&
+                      store.commitCatalog(DeviceId, grown, &stored, &next, &storeFailed) == NIVALO_CATALOG_CHANGED &&
+                      store.loadCatalog(&raw) == NIVALO_STORE_OK && raw.revision == 6U && std::string(raw.owner) == DeviceId,
+                  "stored once kept");
+        checked++;
+    }
+
     context() = "the kept crash belongs to its identity: another reads as none, a claim erases it";
     {
         nvs().reset();

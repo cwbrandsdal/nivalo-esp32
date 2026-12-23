@@ -523,6 +523,8 @@ NivaloReply heldLight(NivaloArgs)
 // Fires the handler timer's callback at each of timerCalls (the timer's clock, ms) while it runs.
 std::vector<uint32_t> timerCalls;
 std::vector<bool> overdueSeen;
+// How often the trial's check ran (runGuarded()).
+int checksRun = 0;
 NivaloReply timedLight(NivaloArgs)
 {
     gpio.write(true);
@@ -1529,6 +1531,30 @@ int otaPhases()
         V11_CHECK(bench->servicePass(&on) && bench->sketchPass() && bench->servicePass() &&
                       bench->acks() == "{43 accepted}{43 succeeded}" && bench->handoff->takeReentryNotice(),
                   bench->acks());
+        checked++;
+    }
+    context() = "updates on trial: Nivalo.loop() inside the sketch's check runs no callback and not the check again, "
+                "and is reported (review of PR 149, round 2)";
+    {
+        reset(setLight, holder);
+        checksRun = 0;
+        OtaWait failedWait;
+        (void)bench->handoff->handOffPhase(NIVALO_OTA_PHASE_FAILED, failedWait);
+        V11_CHECK(bench->handoff->runGuarded(
+                      +[](void *) {
+                          checksRun++;
+                          // The check calls Nivalo.loop(), which would run the queued phase and then the check.
+                          V11_CHECK(!sketchLoop(), "a nested loop ran a callback inside the trial's check");
+                          V11_CHECK(!bench->handoff->runGuarded(+[](void *) { checksRun++; }, nullptr),
+                                    "the check ran inside itself");
+                      },
+                      nullptr),
+                  "the check did not run");
+        V11_CHECK(checksRun == 1 && bench->handoff->takeReentryNotice(), "checks run: " << checksRun);
+        // Outside it, both run as before.
+        V11_CHECK(bench->handoff->runPhase(nullptr), "the queued phase was lost");
+        V11_CHECK(bench->handoff->runGuarded(+[](void *) { checksRun++; }, nullptr) && checksRun == 2,
+                  "checks run: " << checksRun);
         checked++;
     }
     context() = "an OTA callback that does not return is bounded like a handler";

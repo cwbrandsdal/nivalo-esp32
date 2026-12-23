@@ -31,18 +31,38 @@ enum NivaloAckCode
     NIVALO_CODE_OTA_REJECTED,
     NIVALO_CODE_HANDLER_FAILED,
     NIVALO_CODE_EXECUTION_UNKNOWN,
-    NIVALO_CODE_REPLAY_SUPPRESSED
+    NIVALO_CODE_REPLAY_SUPPRESSED,
+    // v1.2, an update only (section 11.5): the new version didn't stay; with a reason.
+    NIVALO_CODE_WENT_BACK
+};
+
+// Why an update went back (section 10.5, v1.2), and the reason the new version writes before it does.
+enum NivaloWentBackReason : uint8_t
+{
+    NIVALO_REASON_NONE = 0,
+    NIVALO_REASON_SELF_CHECK = 1,
+    NIVALO_REASON_NO_SERVER = 2,
+    NIVALO_REASON_RESET = 3,
+    NIVALO_REASON_WATCHDOG = 4,
+    NIVALO_REASON_UNKNOWN = 5
 };
 
 struct NivaloResult
 {
     uint8_t status = 0U;
     uint8_t code = NIVALO_CODE_NONE;
+    // With went_back only.
+    uint8_t reason = NIVALO_REASON_NONE;
+    // With an update's succeeded only: confirmed after its trial.
+    bool confirmed = false;
 };
 
 NivaloResult nivaloResult(NivaloAckStatus status, NivaloAckCode code = NIVALO_CODE_NONE);
+NivaloResult nivaloWentBack(uint8_t reason);
+NivaloResult nivaloConfirmed();
 const char *nivaloAckStatusName(uint8_t status);
 const char *nivaloAckCodeName(uint8_t code);
+const char *nivaloReasonName(uint8_t reason);
 
 enum NivaloJournalPhase
 {
@@ -121,6 +141,8 @@ const char *nivaloCrashCauseName(uint8_t cause);
 // x.crash.task's pattern: 1-16 bytes of letters, digits and _.-
 bool nivaloIsCrashTask(const char *value);
 
+// A journal's blob: format 1 (124 bytes), which every SDK reads, or format 2 (126 bytes: format 1 and the
+// result's reason and confirmed flag) for a went_back or confirmed result, which only SDKs with trial write.
 static const size_t NivaloJournalBlobBytes = 128U;
 static const size_t NivaloPendingBlobBytes = 128U;
 static const size_t NivaloFloorBlobBytes = 64U;

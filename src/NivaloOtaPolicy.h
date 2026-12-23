@@ -46,7 +46,10 @@ enum NivaloOtaPrecheck
     NIVALO_OTA_PRECHECK_SIZE,
     NIVALO_OTA_PRECHECK_ORIGIN,
     // The download is not on the build environment's origin (NivaloOtaDevice::environmentOrigin).
-    NIVALO_OTA_PRECHECK_ENVIRONMENT
+    NIVALO_OTA_PRECHECK_ENVIRONMENT,
+    // Not the job's: the board's boot record doesn't name the running slot, so a failed update couldn't go back
+    // (NivaloExecutorPlatform::bootRecordNamesRunning()). The executor checks it after the others.
+    NIVALO_OTA_PRECHECK_BOOT_RECORD
 };
 
 // Prechecks in the spec's order, then the build environment's origin, before any download.
@@ -131,6 +134,10 @@ public:
     NivaloDescriptorExtension extension(char (&profile)[33]) const;
     // extension() is NIVALO_EXTENSION_VALID; profile is its board profile field.
     bool boardProfile(char (&profile)[33]) const;
+    // v1.2 (section 11.4): a valid extension 1 is followed by the trailer, whose features say the image
+    // handles updates on trial. Fewer than 16 bytes after the extension, another magic, version or check:
+    // it has no such feature (never a reason to refuse the image by itself).
+    bool handlesTrial() const;
     unsigned count() const { return _count; }
     unsigned magicCount() const { return _magicCount; }
 
@@ -138,9 +145,11 @@ private:
     void candidate();
     // The extension after the valid descriptor in _buffer, from the bytes of it collected (up to 48).
     NivaloDescriptorExtension judgeExtension(size_t collected, char (&profile)[33]) const;
+    // The trailer after the extension, from the bytes of it collected (up to 16).
+    bool judgeTrailer(size_t collected) const;
     uint8_t _magic[16];
-    // The descriptor and the 48 bytes of its extension 1 after it.
-    uint8_t _buffer[NivaloImageDescriptorBytes + 48U];
+    // The descriptor, the 48 bytes of its extension 1 and the 16 of the trailer after it.
+    uint8_t _buffer[NivaloImageDescriptorBytes + 48U + 16U];
     // Bytes of the candidate being collected (0: none), and of the magic matched at the current
     // position, which runs independently so a magic inside a candidate is still counted.
     size_t _collected = 0U;
@@ -153,6 +162,8 @@ private:
     bool _awaitingExtension = false;
     NivaloDescriptorExtension _extension = NIVALO_EXTENSION_INVALID;
     char _boardProfile[33] = {0};
+    bool _awaitingTrailer = false;
+    bool _trial = false;
 };
 
 // --- Persistent records ------------------------------------------------------------------------

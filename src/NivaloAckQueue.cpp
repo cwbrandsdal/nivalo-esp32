@@ -9,6 +9,7 @@ bool NivaloAckQueue::holds(const NivaloAck &ack) const
         const NivaloAck &queued = _entries[i].ack;
         if (queued.seq == ack.seq && queued.operationClass == ack.operationClass &&
             queued.result.status == ack.result.status && queued.result.code == ack.result.code &&
+            queued.result.reason == ack.result.reason && queued.result.confirmed == ack.result.confirmed &&
             strcmp(queued.id, ack.id) == 0)
         {
             return true;

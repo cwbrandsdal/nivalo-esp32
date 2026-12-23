@@ -404,11 +404,16 @@ size_t nivaloAckPayload(uint32_t seq, const NivaloResult &result, const char *me
     const char *status = nivaloAckStatusName(result.status);
     const bool needsCode = result.status == NIVALO_ACK_FAILED || result.status == NIVALO_ACK_INDETERMINATE;
     const char *code = nivaloAckCodeName(result.code);
-    const bool failureCode = result.code >= NIVALO_CODE_EXPIRED && result.code <= NIVALO_CODE_HANDLER_FAILED;
+    const bool failureCode = (result.code >= NIVALO_CODE_EXPIRED && result.code <= NIVALO_CODE_HANDLER_FAILED) ||
+                             result.code == NIVALO_CODE_WENT_BACK;
+    // v1.2: reason exactly with went_back, confirmed only on succeeded (section 10.5).
+    const bool wentBack = result.code == NIVALO_CODE_WENT_BACK;
     const bool uncertaintyCode = result.code == NIVALO_CODE_EXECUTION_UNKNOWN || result.code == NIVALO_CODE_REPLAY_SUPPRESSED;
     if (seq == 0U || status == NULL || needsCode != (code != NULL) ||
         (result.status == NIVALO_ACK_FAILED && !failureCode) ||
         (result.status == NIVALO_ACK_INDETERMINATE && !uncertaintyCode) ||
+        wentBack != (nivaloReasonName(result.reason) != NULL) ||
+        (result.confirmed && result.status != NIVALO_ACK_SUCCEEDED) ||
         (message != NULL && !nivaloIsText(message, NivaloV11::MaxAckMessageBytes)) ||
         (progress >= 0 && (result.status != NIVALO_ACK_RUNNING || progress > 100)))
     {
@@ -424,6 +429,16 @@ size_t nivaloAckPayload(uint32_t seq, const NivaloResult &result, const char *me
     {
         writer.key("code");
         writer.string(code);
+    }
+    if (wentBack)
+    {
+        writer.key("reason");
+        writer.string(nivaloReasonName(result.reason));
+    }
+    if (result.confirmed)
+    {
+        writer.key("confirmed");
+        writer.boolean(true);
     }
     if (message != NULL)
     {

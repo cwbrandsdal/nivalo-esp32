@@ -56,6 +56,23 @@ public:
     bool writePending(const NivaloPendingRecord &pending);
     bool clearPending();
 
+    // v1.2 (section 11.5): the reason a version on trial writes beside the pending record before it goes back
+    // (NivaloWentBackReason, NivaloJournal.h), with the commandSeq of the update it counts for, in a key of its own
+    // that a version without trial never reads.
+    NivaloStoreRead loadTrialReason(uint32_t *commandSeq, uint8_t *reason);
+    bool writeTrialReason(uint32_t commandSeq, uint8_t reason);
+    bool clearTrialReason();
+    // Before an image on trial is kept (section 11.5 step 5): a record as large as the journal, under a key of its
+    // own that no version reads, with other bytes than it held, is written, read back and removed. True when all of
+    // it worked. NVS takes a write of the bytes a record holds already without writing anything, so rewriting a
+    // record as it is proves nothing.
+    bool checkWrite();
+    // While the running image is on trial (section 11.5 step 4) the catalog isn't stored: commitCatalog() answers
+    // NIVALO_CATALOG_HELD for one it would store, so the version the board may go back to finds its own catalog.
+    // Off once the image is confirmed.
+    void holdCatalog(bool hold) { _catalogHeld = hold; }
+    bool catalogHeld() const { return _catalogHeld; }
+
     // The committed floor of productId: OK with *floor; MISSING when none was committed for this
     // product (*floor 0); CORRUPT or UNREADABLE when a record may exist but cannot be read. Then
     // OTA must stay disabled and the record is left as it is for recovery.
@@ -130,6 +147,7 @@ private:
 
     nvs_handle_t _handle = 0;
     bool _opened = false;
+    bool _catalogHeld = false;
 };
 
 #endif

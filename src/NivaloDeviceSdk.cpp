@@ -266,6 +266,11 @@ bool NivaloDevice::sealCatalog()
         _log.line(NIVALO_LOG_WARNING, "device: capability catalog revision could not be stored; retrying");
         return false;
     }
+    if (decision == NIVALO_CATALOG_HELD)
+    {
+        // On trial: stored and published once the image is confirmed (NivaloDeviceTrial.cpp).
+        return false;
+    }
     if (decision == NIVALO_CATALOG_NO_MEMORY)
     {
         // The stored revision and the wish to refresh stay; publishCatalog() tries again.
@@ -330,7 +335,9 @@ NivaloRefreshOutcome NivaloDevice::publishCatalog()
 
 void NivaloDevice::serviceCatalogRetry()
 {
-    if (_catalogRefreshPending && _connection.connected() && clockValid() && monotonicUs() >= _catalogRetryAtUs)
+    // Not while the catalog waits for a trial's confirmation.
+    if (_catalogRefreshPending && !_store.catalogHeld() && _connection.connected() && clockValid() &&
+        monotonicUs() >= _catalogRetryAtUs)
     {
         (void)publishCatalog();
     }
