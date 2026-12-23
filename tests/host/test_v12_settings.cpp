@@ -480,6 +480,7 @@ int powerCutCases()
     const std::map<std::string, FakeNvs::Entry> taken = nvs().entries;
     const auto startsWith = [&](const char *expected) {
         NivaloDeviceStore store;
+        (void)store.begin();
         double interval = 30;
         String mode = "eco";
         bool on = false;
@@ -524,6 +525,7 @@ int powerCutCases()
     nvs().entries = taken;
     {
         NivaloDeviceStore store;
+        (void)store.begin();
         double interval = 30;
         String mode = "eco";
         bool on = false;
@@ -561,6 +563,7 @@ int powerCutCases()
     nvs().unreadable.insert(SlotKeys[0]);
     {
         NivaloDeviceStore store;
+        (void)store.begin();
         double interval = 30;
         NivaloSettings settings;
         (void)settings.declare("interval", NIVALO_SETTING_IS_DOUBLE, &interval, 5, 600, "s", NULL);
@@ -728,7 +731,8 @@ int declarationCases()
         (void)settings.apply();
         V11_CHECK(interval == 30 && pollSettings(settings) == "{\"cat\":1,\"rev\":0,\"values\":{\"interval\":30}}",
                   "the new identity started with the earlier owner's: " << pollSettings(settings));
-        // The claim done again erases them.
+        // A whole claim erases them.
+        nvs().entries = earlier;
         V11_CHECK(store.initializeIdentity(DeviceId) && nvs().entries.count("nivalo-dev/settings0") == 0U &&
                       nvs().entries.count("nivalo-dev/settings1") == 0U,
                   "a claim kept the earlier owner's settings");

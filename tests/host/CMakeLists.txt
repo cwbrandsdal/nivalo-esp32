@@ -769,7 +769,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
                            SOURCES virtual_spi_after_sdk.cpp)
     nivalo_virtual_program(nivalo_virtual_spi_hidden LIBRARY nivalo_virtual_esp32c3_production
                            SOURCES virtual_spi_hidden.cpp)
-    foreach(refused nivalo_virtual_preset_header_first nivalo_virtual_spi_after_sdk nivalo_virtual_spi_hidden)
+    # Settings as a sketch writes them compile (designated options, onSettings, reports); one of a type Nivalo.setting()
+    # doesn't take fails in the SDK's words.
+    nivalo_virtual_program(nivalo_virtual_settings LIBRARY nivalo_virtual_esp32c3_production SOURCES virtual_settings.cpp)
+    nivalo_virtual_program(nivalo_virtual_setting_type LIBRARY nivalo_virtual_esp32c3_production
+                           SOURCES virtual_setting_type.cpp)
+    foreach(refused nivalo_virtual_preset_header_first nivalo_virtual_spi_after_sdk nivalo_virtual_spi_hidden
+                    nivalo_virtual_setting_type)
         set_target_properties(${refused} ${refused}_sketch PROPERTIES EXCLUDE_FROM_ALL ON)
         add_test(NAME ${refused} COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}" --target ${refused}_sketch)
     endforeach()
@@ -779,6 +785,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
         PASS_REGULAR_EXPRESSION "SPI isn't available on the virtual device")
     # GCC quotes the name with ' or with typographic quotes, by locale.
     set_tests_properties(nivalo_virtual_spi_hidden PROPERTIES PASS_REGULAR_EXPRESSION "SPI[^ ]* was not declared")
+    set_tests_properties(nivalo_virtual_setting_type PROPERTIES
+        PASS_REGULAR_EXPRESSION "takes a variable of the sketch's own of type float, double, int, long, bool or String")
 
     # The virtual provisioning never re-seeds a store that held this device's history: after enrolment the boot
     # counter is lost, or the boot counter and the journal, and a second begin() must end as state lost.

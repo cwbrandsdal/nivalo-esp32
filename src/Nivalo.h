@@ -1,5 +1,6 @@
 #pragma once
 #include <Arduino.h>
+#include <math.h>                           // NAN
 #include "NivaloBoard.h"                    // NIVALO_BOARD_SETUP_BUTTON_PIN
 #include "NivaloExecutor.h"                 // NivaloOtaPhase
 

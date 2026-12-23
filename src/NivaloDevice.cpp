@@ -368,7 +368,7 @@ void NivaloDevice::publishVariablesAfterWelcome()
     }
 }
 
-bool NivaloDevice::takesSettings(const NivaloEpoch &session) const
+bool NivaloDevice::takesSettings(const NivaloEpoch &session)
 {
     // Only in a welcomed present connection with settings agreed: that welcome's session and features (section 20.4
     // step 1). Not while a poll is open: its repeats are the same bytes, so the settings it reports stay as they are

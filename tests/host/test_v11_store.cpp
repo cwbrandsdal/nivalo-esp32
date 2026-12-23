@@ -683,10 +683,14 @@ std::vector<std::string> expectedPackets(JsonVariantConst packets)
     return result;
 }
 
-// A record as a release before v1.2 wrote it: format 1, which names no identity.
+// A record as a release before v1.2 wrote it: format 1, which names no identity. Such a release had no settings:
+// from v1.2 on their names are kept beside the record, under an identity, so a vector's setting there is left out.
 void writeRecordBeforeV12(JsonObjectConst record)
 {
     VectorCatalog catalog(record["catalog"].as<JsonObjectConst>());
+    catalog.entries.erase(std::remove_if(catalog.entries.begin(), catalog.entries.end(),
+                                         [](const VectorCatalog::Entry &entry) { return entry.kind == NIVALO_KIND_SETTING; }),
+                          catalog.entries.end());
     NivaloCatalogState state;
     V11_CHECK(nivaloPlanCatalog(catalog, NULL, &state) == NIVALO_CATALOG_CHANGED, "the record's catalog");
     state.revision = record["revision"].as<uint32_t>();

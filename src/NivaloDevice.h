@@ -320,7 +320,7 @@ private:
     void publishVariablesAfterWelcome();
     // v1.2: settings (section 20.4). A set of the MQTT callback is checked there; serviceSettings() writes what it
     // took on the next pass.
-    bool takesSettings(const NivaloEpoch &session) const;
+    bool takesSettings(const NivaloEpoch &session);
     void receiveSettings(const NivaloSettingsSet &set);
     void serviceSettings();
 
