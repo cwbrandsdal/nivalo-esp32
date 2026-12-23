@@ -1022,8 +1022,8 @@ keeps what a person asks for "when it wakes" until then. Readings kept in
 flash go first, batch after batch while Nivalo confirms them, for at most a
 minute after the welcome; the rest waits for the next start. A board that
 can't reach Nivalo (no Wi-Fi, no network time, Nivalo away) still sleeps, a
-minute after the call or after its last message from Nivalo, so a router that
-is off doesn't empty a battery; what it measured is written to flash before it
+minute after the call, after its last message from Nivalo or after the end of
+a function or an update, so a router that is off doesn't empty a battery; what it measured is written to flash before it
 goes, and so are readings still waiting to be sent. Events and states still
 waiting are not kept (only readings have a store): one console line says how
 many. A board without a claim, or with setup open, doesn't sleep. The virtual

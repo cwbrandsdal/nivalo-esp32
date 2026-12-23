@@ -7,6 +7,8 @@ to Arduino-ESP32 4.0.0, was a step on the way).
 
 - **Arduino-ESP32 4.0.0** (pioarduino 61.04.00): the SDK, its board profiles and the starter template build with this
   core.
+- **ESP32-C6:** a fifth chip, with its chip pack `esp32c6-min4m-r1`, a preset for the ESP32-C6-DevKitC-1 and the
+  virtual board.
 - **Why the board restarted, and crashes:** every start tells Nivalo why the board restarted, and a crash arrives
   with the task and the code addresses it happened in, also when the network was down at the time.
 - **Updates on trial:** after an update the new version is kept only once, within five minutes, it has reached Nivalo
@@ -18,14 +20,23 @@ to Arduino-ESP32 4.0.0, was a step on the way).
 - **What a function changed:** `.reports("light")` on a function's options shows that variable as the control's
   position in the console.
 - **Readings kept while offline:** readings taken without a network go to flash with their own time and arrive later,
-  in order, once; `Nivalo.keepReadings()` sets how many.
+  in order, once; `Nivalo.keepReadings()` sets how many. A reading taken offline right after `Nivalo.begin()` waits
+  for the store to open, at most three seconds, once per start.
 - **Sleep:** `Nivalo.sleepFor(seconds)` lets a board on a battery measure, report and sleep between measurements;
-  Nivalo shows it as asleep until it is due back, and keeps what you ask for "when it wakes".
+  Nivalo shows it as asleep until it is due back, and keeps what you ask for "when it wakes". Every wait for Nivalo
+  ends a minute after the latest of the call, the start, Nivalo's last message and the end of a function or an
+  update, so a board that can't reach Nivalo still sleeps. Once the board has decided to go, `telemetry()`,
+  `publish()`, `state()` and `reportChanges()` return `false`: nothing reported then would be sent.
 - **Check mode for virtual boards:** a `checks.txt` drives a virtual board's inputs, sensors and clock and answers
   one result per line, so a sketch can be tested without a board.
 - **Every `Nivalo.log()` line** is printed, also one that repeats the line before.
-- **Removed names:** removing functions, variables or settings never gets stuck: when the board's room for removed
-  names is full, the oldest go, never one of the change you just made.
+- **Retired names:** removing functions, variables or settings never gets stuck. A board keeps 16 retired variables
+  and functions and 16 retired settings; when that is full the oldest go, never one the change you just made removes.
+  Before, a board whose list was full refused every further change.
+- **Updates over the air:** the download runs alone, on every chip. The board ends its connection to Nivalo for it,
+  which gives an original ESP32 the memory TLS needs, and connects again after. A download that fails for want of a
+  connection or memory, or on a server error, is tried again up to three more times, and the result says why it
+  failed.
 
 ### Coming from 1.x
 
@@ -40,3 +51,4 @@ A sketch written for 1.x builds and runs unchanged: nothing in `Nivalo.h` or `Ni
   longer links; a USB-only build may keep it.
 - After an update, `loop()` has to call `Nivalo.loop()` regularly: without a check of your own, the new version is
   kept once `loop()` has run for 10 s of a connection Nivalo welcomed.
+- While an update downloads, the board is offline to Nivalo, and the console shows it so.
