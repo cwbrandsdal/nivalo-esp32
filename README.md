@@ -2732,7 +2732,7 @@ and line 10 is `notChecked`, "line 7 failed".
   `/in/checks.txt`). The whole file is checked before the sketch starts: one that can't run is a single answer with
   its line and column. Results are `C` records on the board channel (`check <JSON>` lines on stderr without one),
   ending with `{"done":true,"atMs":…}`; the program ends once they have left, within the run's 120 seconds (else with
-  status 3). The device has the check's own identity and an empty store, every time.
+  status 3), and `nivalo-virtual-init` ends with it: a check is never started again. The device has the check's own identity and an empty store, every time.
 - **One thread, the check's clock.** `setup()`, `loop()` and the SDK's task take turns, and the clock jumps to what
   is due next: `delay(300000)` ends at once, 300 s later, and a `loop()` that polls without waiting gets 10 ms a
   round. `millis()`, `micros()`, `esp_timer_get_time()`, the time of day (from 2026-01-01 00:00 UTC) and the sensors'
