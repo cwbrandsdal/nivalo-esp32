@@ -28,6 +28,7 @@
 #include "NivaloSdkRegistry.h"
 #include "NivaloSession.h"
 #include "NivaloSleep.h"
+#include "NivaloSpool.h"
 #include "NivaloStatusPixel.h"
 #include "NivaloAckQueue.h"
 #include "NivaloReporter.h"
@@ -239,6 +240,15 @@ public:
     // answered, over every connection since begin(). After each one the device publishes the present
     // value of every variable (section 12.6): the starter API's from the sketch's task (NivaloReporter).
     uint32_t welcomes() const { return _welcomes; }
+    // v1.2 (section 19): the readings kept while offline (NivaloSpool.h), for Nivalo.h's service, which calls
+    // keepReadings() every pass: a sketch that drives this class itself doesn't use it. Its offer() is the sketch's
+    // task's; the rest is this task's.
+    NivaloSpool &spool() { return _spool; }
+    // Live messages wait (the starter API's outbox): stored batches go only when none does (19.2 step 5).
+    void setLiveWaiting(bool waiting) { _liveWaiting = waiting; }
+    // Every pass of the service, whether the device runs or not: readings offered while offline go to flash, and
+    // the clock dates them (section 19.2). Begins the spool for identity when it hasn't begun (NULL: as it is).
+    void keepReadings(const char *identity);
     // Sends an MQTT PINGREQ whenever the broker has been silent for intervalSeconds (5-55), so a
     // silent broker ends session().confirmed within intervalSeconds + 10 s instead of about 70 s.
     // 0 (the default) turns it off. False for any other value.
@@ -368,6 +378,12 @@ private:
     void processWelcome();
     void takeCrash(uint32_t lastBoot);
     void publishVariablesAfterWelcome();
+    // v1.2 (section 19): the features the birth offers, the stored batches and their receipts.
+    uint8_t offeredFeatures() const;
+    void serviceStored();
+    void processSaved();
+    bool publishStored(size_t length);
+    static void saySpool(void *context, const char *line);
 
     int64_t monotonicUs() const;
     bool nextMessageId(char output[37]);
@@ -510,6 +526,14 @@ private:
     // A welcome copied out of PubSubClient's buffer, handled on the next loop pass.
     NivaloWelcome _welcomeInbox;
     bool _welcomeInboxFull = false;
+    // The readings kept while offline; a receipt (saved) copied out like a welcome; the batch on the way's envelope
+    // in this connection (a repeat is the same bytes).
+    NivaloSpool _spool;
+    NivaloWelcome _savedInbox;
+    bool _savedInboxFull = false;
+    bool _liveWaiting = false;
+    char _storedMessageId[37] = {0};
+    int64_t _storedSentAtMs = 0;
     // A welcome asked for the catalog: the next poll goes once the refresh is out.
     bool _pollAfterCatalog = false;
     uint32_t _welcomes = 0U;

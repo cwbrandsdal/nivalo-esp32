@@ -82,6 +82,10 @@ private:
     NivaloMailbox<NivaloLogLine, Capacity> _lines;
 };
 
+// Where a reading goes that can't go live (protocol v1.2, section 19): true when it is kept (NivaloSpool::offer()).
+typedef bool (*NivaloOfflineStore)(void *context, const char *name, const double *value, const char *raw,
+                                   const char *unit, bool clockValid, int64_t utcMs);
+
 // The sketch's view of the service when a helper runs (Nivalo.cpp fills it).
 struct NivaloReporterSession
 {
@@ -96,6 +100,9 @@ struct NivaloReporterSession
     bool clockValid = false;
     int64_t utcMs = 0;
     uint32_t nowMs = 0U;
+    // Offline (not usable): a valid reading of telemetry() or a changed variable goes here instead of being refused.
+    NivaloOfflineStore offline = nullptr;
+    void *offlineContext = nullptr;
 };
 
 class NivaloReporter
@@ -137,6 +144,8 @@ public:
     // one admitted for another generation (identity) than the current one. A message the publisher
     // refuses stays first, for the next call.
     void deliver(uint32_t generation, bool connected, Publish publish, void *context);
+    // The service's task: a message waits in the outbox.
+    bool waiting() const { return _outbox.front() != NULL; }
     // What holds the sleep poll (section 8.5): the outbox as the request's first call left it isn't delivered yet,
     // or the snapshot after the connection's first welcome (firstWelcome: its count of welcomes, 0 before it)
     // isn't taken or delivered yet.
@@ -156,6 +165,8 @@ private:
     // A new generation drops what the old one left.
     void follow(const NivaloReporterSession &session);
     Snapshot snapshot(const NivaloSdkRegistry &variables, const NivaloReporterSession &session);
+    // Offline: every changed variable to session.offline; each one kept becomes its baseline. True when all were.
+    bool storeChanges(const NivaloSdkRegistry &variables, const NivaloReporterSession &session);
     bool postBatch();
     bool addReading(const char *name, const double *value, const char *raw, const char *unit,
                     const NivaloReporterSession &session);

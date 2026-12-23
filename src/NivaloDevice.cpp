@@ -80,6 +80,8 @@ void NivaloDevice::loop()
     drainNivaloLink();
 #endif
     serviceUart();
+    // Stored readings last, after everything live (section 19.2 step 5).
+    serviceStored();
     // The device used directly sleeps here, after the rest of the pass; the starter API's service delivers the
     // sketch's messages first (sleepDue()).
     if (sleepDue() && !_sleepExternal)
@@ -243,7 +245,7 @@ void NivaloDevice::prepareBirth()
     // Fixed for the connection: each repeat before its first welcome is this birth, byte for byte
     // (section 18.2), so it names the journal's highWater and the crash as they are now.
     _birthX = NivaloBirthExtension();
-    _birthX.features = _offeredFeatures;
+    _birthX.features = offeredFeatures();
     // On trial for this update (section 11.5 step 4); left out otherwise.
     _birthX.trial = _executor.trialSeq();
     // Left out when the journal can't be read (section 3).
@@ -305,6 +307,17 @@ void NivaloDevice::servicePoll()
         }
         _poll = NivaloPoll();
         _poll.q = _poller.nextQ();
+        // Once its stream exists, a device with store puts its spool in every poll (19.2 step 8).
+        {
+            const NivaloLogSpool spool = _spool.spool();
+            if (spool.exists && (_birthX.features & NIVALO_FEATURE_STORE) != 0U)
+            {
+                _poll.hasSpool = true;
+                memcpy(_poll.spoolStream, spool.stream, sizeof(_poll.spoolStream));
+                _poll.spoolErased = spool.erased;
+                _poll.spoolTotal = spool.total;
+            }
+        }
         // The sleep it asks for, if NivaloSleep asked for this poll (section 8.5).
         _poll.backByMs = _sleep.pollBackByMs();
         nextMessageId(_pollMessageId);
@@ -393,6 +406,118 @@ void NivaloDevice::processWelcome()
     publishVariablesAfterWelcome();
 }
 
+uint8_t NivaloDevice::offeredFeatures() const
+{
+    return (uint8_t)(_offeredFeatures | (_spool.offered() ? NIVALO_FEATURE_STORE : 0U));
+}
+
+void NivaloDevice::saySpool(void *context, const char *line)
+{
+    static_cast<NivaloDevice *>(context)->_log.line(strncmp(line, "readings: kept", 14) == 0 ? NIVALO_LOG_INFO : NIVALO_LOG_WARNING,
+                                                    "%s", line);
+}
+
+void NivaloDevice::keepReadings(const char *identity)
+{
+    if (!SpeaksV12)
+    {
+        return;
+    }
+    if (identity != NULL)
+    {
+        _spool.begin(identity, &NivaloDevice::saySpool, this);
+    }
+    const NivaloClockReading now = nivaloReadSystemClock();
+    _spool.service(now.valid, now.utcMs, monotonicUs() / 1000LL);
+}
+
+// Stored readings (section 19.2): the batch on the way only after a welcome of this connection agreed store, and
+// while no live message waits.
+void NivaloDevice::serviceStored()
+{
+    if (!SpeaksV12)
+    {
+        return;
+    }
+    const NivaloClockReading now = nivaloReadSystemClock();
+    const int64_t nowMs = monotonicUs() / 1000LL;
+    processSaved();
+    NivaloStoredSchedule &schedule = _spool.schedule();
+    if (!_connection.connected() || !_poller.welcomed() || (_poller.features() & NIVALO_FEATURE_STORE) == 0U)
+    {
+        schedule.stop();
+        return;
+    }
+    if (!schedule.active())
+    {
+        schedule.start();
+    }
+    // Live messages first: the sketch's readings, acknowledgements and buffered telemetry.
+    const bool liveWaiting = _liveWaiting || _acks.count() > 0U || _telemetryBufferCount > 0U;
+    NivaloLogBatch batch;
+    switch (schedule.due(nowMs, liveWaiting))
+    {
+    case NivaloStoredSchedule::SEND_NEW:
+        // A new envelope (messageId, sentAt, session) around the batch on the way.
+        if (!now.valid || !_spool.batch(&batch))
+        {
+            // Nothing can go now (nothing waits, the clock, memory): looked at again a second later.
+            schedule.waited(nowMs);
+            return;
+        }
+        nextMessageId(_storedMessageId);
+        _storedSentAtMs = now.utcMs;
+        (void)publishStored(batch.length);
+        schedule.sent(nowMs);
+        break;
+    case NivaloStoredSchedule::REPEAT:
+        if (_spool.batch(&batch))
+        {
+            (void)publishStored(batch.length);
+        }
+        schedule.repeated(nowMs);
+        break;
+    case NivaloStoredSchedule::NOTHING:
+        break;
+    }
+}
+
+bool NivaloDevice::publishStored(size_t length)
+{
+    NivaloEnvelopeExtras extras;
+    const NivaloEpoch session = _poller.epoch();
+    extras.session = &session;
+    return length > 0U && publishFixedEnvelope(_topics.xStored(), _storedMessageId, _storedSentAtMs, _spool.body(),
+                                               length, NULL, extras, NivaloV11::MaxUplinkBytes, false);
+}
+
+// A receipt counts only in the present connection, once its welcome agreed store (19.2 step 6).
+void NivaloDevice::processSaved()
+{
+    if (!_savedInboxFull)
+    {
+        return;
+    }
+    _savedInboxFull = false;
+    if (!_connection.connected() || !_poller.welcomed() || (_poller.features() & NIVALO_FEATURE_STORE) == 0U ||
+        _savedInbox.session != _poller.epoch())
+    {
+        return;
+    }
+    switch (_spool.receipt(_savedInbox.savedStream, _savedInbox.savedThrough))
+    {
+    case NIVALO_LOG_RECEIPT_ERASED:
+        _spool.schedule().erased();
+        break;
+    case NIVALO_LOG_RECEIPT_POLL:
+        // The server knows less than the device erased (18.4): it polls at once.
+        _poller.ask();
+        break;
+    default:
+        break;
+    }
+}
+
 void NivaloDevice::publishVariablesAfterWelcome()
 {
     // Section 12.6: the present value of every variable, so a control's position is fresh. The starter
@@ -442,7 +567,7 @@ void NivaloDevice::onConnected()
     {
         // Birth, refresh, then the connection's first poll (sections 8.1, 18.2).
         _welcomeInboxFull = false;
-        _poller.start(_epoch, _offeredFeatures);
+        _poller.start(_epoch, _birthX.features);
         servicePoll();
     }
     _executor.republishResult();

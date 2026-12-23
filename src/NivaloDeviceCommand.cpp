@@ -8,14 +8,21 @@ void NivaloDevice::mqttCallback(char *topic, byte *message, unsigned int length)
     // A message from the server (section 8.5): after wait the next sleep poll waits for 5 s without one, and every
     // wait for Nivalo counts from the last one.
     _sleep.downlink(monotonicUs() / 1000LL);
-    // v1.2's x/down: a welcome is copied out the same way and handled by processWelcome().
+    // v1.2's x/down: a welcome is copied out the same way and handled by processWelcome(), a receipt for stored
+    // readings by processSaved().
     if (topic != NULL && strcmp(topic, _topics.xDown()) == 0)
     {
         NivaloWelcome welcome;
-        if (!_welcomeInboxFull && nivaloParseXDown(_topics, topic, message, length, &welcome) == NIVALO_XDOWN_WELCOME)
+        const NivaloXDownOutcome outcome = nivaloParseXDown(_topics, topic, message, length, &welcome);
+        if (outcome == NIVALO_XDOWN_WELCOME && !_welcomeInboxFull)
         {
             _welcomeInbox = welcome;
             _welcomeInboxFull = true;
+        }
+        else if (outcome == NIVALO_XDOWN_SAVED && !_savedInboxFull)
+        {
+            _savedInbox = welcome;
+            _savedInboxFull = true;
         }
         return;
     }
