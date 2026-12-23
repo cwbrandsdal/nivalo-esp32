@@ -75,7 +75,7 @@ public:
     {
         // STARTING: the session, presence and duplicate answers, as a download keeps them.
         // RESTARTING: only the watchdog, since a reconnect could hold the restart. Then the sketch's
-        // task gets the CPU (the C3 has one core).
+        // task gets the CPU (the C3 and C6 have one core).
         if (millis() - _lastServiceMs >= ServiceIntervalMs)
         {
             _serve(_context, phase == NIVALO_OTA_PHASE_STARTING);

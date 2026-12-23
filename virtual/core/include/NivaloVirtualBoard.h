@@ -23,7 +23,7 @@
 // the board is idle.
 //
 // Only GPIOs the chip has exist (ESP-IDF 6.1.1's masks); records always carry a physical GPIO. The kits' RGB LED,
-// which the S2, S3 and C3 variants number SOC_GPIO_PIN_COUNT + its GPIO (LED_BUILTIN), shows as an output on its
+// which the S2, S3, C3 and C6 variants number SOC_GPIO_PIN_COUNT + its GPIO (LED_BUILTIN), shows as an output on its
 // data GPIO, on while lit. A call on another pin has no effect and one serial line says so, once per pin, as the
 // board's HAL logs.
 #ifndef NIVALO_VIRTUAL_BOARD_H

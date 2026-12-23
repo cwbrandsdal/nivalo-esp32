@@ -26,6 +26,7 @@ TEMPLATE_KITS = (
     ("esp32s2", "esp32s2"),
     ("esp32s3", "esp32s3"),
     ("esp32c3", "esp32c3"),
+    ("esp32c6", "esp32c6"),
     ("featheresp32", "esp32"),
     ("esp32-s3-devkitc-1", "esp32s3"),
     ("esp32-c3-devkitm-1", "esp32c3"),

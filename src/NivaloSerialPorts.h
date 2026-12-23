@@ -6,7 +6,7 @@
 //
 //   Chip and flags                                       Serial                   UART0    The chip's USB
 //   ESP32, or CDC on boot off                            UART0 (HardwareSerial)   Serial   not served
-//   S3 or C3, ARDUINO_USB_MODE=1, CDC on boot            USB Serial/JTAG (HWCDC)  Serial0  Serial
+//   S3, C3 or C6, ARDUINO_USB_MODE=1, CDC on boot        USB Serial/JTAG (HWCDC)  Serial0  Serial
 //   S2, ARDUINO_USB_MODE=0, CDC, MSC and DFU on boot
 //     off, NIVALO_SDK_USB_CDC=1 (esp32s2 chip target)    UART0 (HardwareSerial)   Serial   the SDK's TinyUSB CDC
 //   S2 (or S3), ARDUINO_USB_MODE=0, CDC on boot          TinyUSB CDC (USBCDC)     Serial0  Serial

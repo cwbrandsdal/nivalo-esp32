@@ -328,7 +328,7 @@ int availabilityCases()
         const char *what;
     } refused[] = {
         {NULL, "min4m-v1", NULL, 0U, "a layout without a chip"},
-        {"esp32c6", NULL, NULL, 0U, "a chip outside the four"},
+        {"esp32c5", NULL, NULL, 0U, "a chip outside the five"},
         {"ESP32S3", NULL, NULL, 0U, "a chip in upper case"},
         {"esp32s3", "Min4m-v1", NULL, 0U, "a layout in upper case"},
         {"esp32s3", "min4m-", NULL, 0U, "a layout ending in a hyphen"},

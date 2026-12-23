@@ -106,7 +106,7 @@ directory it staged for the same package, which it recognizes by its
 refuses a symlinked `--output` or destination, and any other existing
 destination: move it away and stage again.
 
-The device package carries the starter template for the four chip targets and
+The device package carries the starter template for the chip targets and
 the three reference kits (`templates/platformio`) with `scripts/render_template.py` and
 `scripts/inspect_firmware_image.py`. Staging **stamps the release commit** into
 the archived template: its `sdk` is

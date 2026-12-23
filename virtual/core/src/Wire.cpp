@@ -3,6 +3,10 @@
 
 #include "../../check/CheckWire.h"
 
+#include <NivaloVirtualBoard.h>
+#include <pins_arduino.h>
+
+#include <stdio.h>
 #include <string.h>
 
 TwoWire Wire(0);
@@ -10,8 +14,37 @@ TwoWire Wire(0);
 TwoWire Wire1(1);
 #endif
 
-bool TwoWire::begin(int, int, uint32_t frequency)
+// The C6's second bus is its LP I2C, whose pins are fixed: it starts only on GPIO6 and GPIO7 (SDA1, SCL1), as
+// ESP-IDF's driver allows, and says so once otherwise. Its pins resolve as Arduino's initPins() does: the ones given,
+// else the ones set before, else SDA1 and SCL1. Every other bus starts on any pins, as before.
+bool TwoWire::begin(int sda, int scl, uint32_t frequency)
 {
+#if defined(CONFIG_IDF_TARGET_ESP32C6)
+    if (_bus == 1U)
+    {
+        if (sda < 0) sda = _sda >= 0 ? _sda : SDA1;
+        if (scl < 0) scl = _scl >= 0 ? _scl : SCL1;
+        _sda = sda;
+        _scl = scl;
+        if (sda != SDA1 || scl != SCL1)
+        {
+            static bool said = false;
+            if (!said)
+            {
+                said = true;
+                char line[128];
+                snprintf(line, sizeof(line),
+                         "[virtual board] Wire1: the ESP32-C6's LP I2C is on SDA %d and SCL %d only, not %d and %d\r\n",
+                         SDA1, SCL1, sda, scl);
+                nivaloVirtualSerialWrite(reinterpret_cast<const uint8_t *>(line), strlen(line));
+            }
+            return false;
+        }
+    }
+#else
+    (void)sda;
+    (void)scl;
+#endif
     if (frequency > 0U) _clock = frequency;
     return true;
 }

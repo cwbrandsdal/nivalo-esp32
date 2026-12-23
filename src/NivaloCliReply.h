@@ -196,7 +196,7 @@ struct NivaloCliInfo
     // image: the running image's descriptor; productId NULL for an image that installs over USB only.
     const char *productId = NULL;
     uint32_t securityVersion = 0U;
-    // hardware: the chip target the image was built for (esp32, esp32s2, esp32s3 or esp32c3) and the
+    // hardware: the chip target the image was built for (NIVALO_CHIP_TARGET) and the
     // flash layout measured at boot (NULL until measured).
     const char *chipTarget = NULL;
     const char *layoutId = NULL;

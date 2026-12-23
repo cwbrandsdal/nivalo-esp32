@@ -20,11 +20,11 @@
 // Nivalo.loop().
 
 // The board's BOOT button, for Nivalo.setupButton(): under a board profile its setup button (none
-// on the Feather), otherwise the chip's BOOT pin, GPIO9 on the ESP32-C3 and GPIO0 on the ESP32,
-// ESP32-S2 and ESP32-S3, active low.
+// on the Feather), otherwise the chip's BOOT pin, GPIO9 on the ESP32-C3 and ESP32-C6 and GPIO0 on the
+// ESP32, ESP32-S2 and ESP32-S3, active low.
 #if NIVALO_BOARD_PROFILE_SELECTED
 #define NIVALO_BOOT_BUTTON NIVALO_BOARD_SETUP_BUTTON_PIN
-#elif defined(CONFIG_IDF_TARGET_ESP32C3)
+#elif defined(CONFIG_IDF_TARGET_ESP32C3) || defined(CONFIG_IDF_TARGET_ESP32C6)
 #define NIVALO_BOOT_BUTTON 9
 #else
 #define NIVALO_BOOT_BUTTON 0

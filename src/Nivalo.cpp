@@ -50,7 +50,7 @@ namespace
 // Claiming and TLS need about as much as a sketch that runs NivaloDevice on its loop task is given
 // there (the examples' 24 KB). The console reports what was never used once the session is online.
 const uint32_t ServiceStackBytes = 24U * 1024U;
-// The Arduino loop task's priority. On the single-core C3 the two take turns of one tick (1 ms) while
+// The Arduino loop task's priority. On the single-core C3 and C6 the two take turns of one tick (1 ms) while
 // both have work; on the ESP32 and S3 the unpinned service mostly runs on the other core.
 const UBaseType_t ServicePriority = 1U;
 // The task watchdog of the service task from its first pass on, and its device's
@@ -398,7 +398,7 @@ void Service::run()
         deliverReports();
         // A sleep decided in this pass: the sketch's messages went out just now, then the end, then the sleep.
         if (_device.sleepDue()) _device.sleepNow();
-        // Blocks until the next tick, so the idle task (watched on the ESP32 and S3) and, on the C3,
+        // Blocks until the next tick, so the idle task (watched on the ESP32 and S3) and, on the C3 and C6,
         // the sketch's task run in between. On the virtual board: until there is work, at most 50 ms.
 #if defined(NIVALO_VIRTUAL_BOARD)
         nivaloServiceIdle();

@@ -4,6 +4,7 @@
 #include "NivaloClaimKey.h"
 #include "NivaloClaimResponse.h"
 #include "NivaloCliClaimRecoveryPolicy.h"
+#include "NivaloHardwareId.h"
 #include "NivaloConnection.h"
 #include "NivaloJsonStrict.h"
 #include "NivaloManualProvision.h"
@@ -28,7 +29,6 @@
 #include <stddef.h>
 #include <esp_attr.h>
 #include <esp_flash_encrypt.h>
-#include <esp_mac.h>
 #include <esp_partition.h>
 #include <esp_system.h>
 #include <lwip/dns.h>
@@ -326,8 +326,8 @@ static bool nivaloStationConfiguredFor(const String &ssid, const String &passwor
     return same;
 }
 
-// Why the chip reset, as the guard's restart budget counts it. On the ESP32-C3 and ESP32-S3 a chip-level
-// brown-out and a super watchdog reset read as ESP_RST_POWERON (NivaloGuardRestarts).
+// Why the chip reset, as the guard's restart budget counts it. On the ESP32-C3, C6 and S3 a chip-level
+// brown-out reads as ESP_RST_POWERON, on the C3 and S3 a super watchdog reset too (NivaloGuardRestarts).
 static NivaloGuardReset guardReset()
 {
     switch (esp_reset_reason())
@@ -1935,26 +1935,21 @@ void NivaloProvisioning::sendCliResponse(size_t stream, const char *schema, cons
     StaticJsonDocument<384> response;
     nivaloCliReplyHead(response.to<JsonObject>(), schema, requestId, ok);
     // Referenced by the reply until it is written (NivaloCliReply.h).
-    char macAddress[18];
+    NivaloHardwareIdentity chip;
     char guard[NivaloClaimGuard::DescribeCapacity];
     char journalId[sizeof(NivaloJournal::deviceId)];
-    String hardware;
     if (ok && includeIdentity)
     {
-        uint8_t mac[6] = {0};
-        if (esp_efuse_mac_get_default(mac) != ESP_OK)
+        if (!nivaloReadHardwareIdentity(chip))
         {
             response["ok"] = false;
         }
         else
         {
-            snprintf(macAddress, sizeof(macAddress), "%02X:%02X:%02X:%02X:%02X:%02X",
-                     mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-            hardware = hardwareId();
             const char *build = buildEnvironment();
             NivaloCliIdentity identity;
-            identity.macAddress = macAddress;
-            identity.hardwareId = hardware.c_str();
+            identity.macAddress = chip.macAddress;
+            identity.hardwareId = chip.hardwareId;
             identity.environment = build == NULL ? "developer" : build;
             identity.session = _credentials.valid() ? "ok"
                                : _storedSession == NivaloSessionEnvironment::REFUSE_OTHER_ENVIRONMENT
@@ -2480,9 +2475,11 @@ void NivaloProvisioning::handleNotFound()
     if (!fromSetupNetwork()) { refuseOffSetupNetwork(); return; }
     _web.sendHeader("Location", String("http://") + WiFi.softAPIP().toString(), true); _web.send(302, "text/plain", ""); }
 
+// Empty when the eFuse can't be read: no claim, setup code or provisioning matches it then (isHardwareId()).
 String NivaloProvisioning::hardwareId() const
 {
-    uint64_t mac = ESP.getEfuseMac(); char value[32]; snprintf(value, sizeof(value), "esp32-%04lx%08lx", (unsigned long)(mac >> 32U), (unsigned long)mac); return value;
+    NivaloHardwareIdentity chip;
+    return nivaloReadHardwareIdentity(chip) ? String(chip.hardwareId) : String();
 }
 
 bool NivaloProvisioning::claimServiceAllowed()

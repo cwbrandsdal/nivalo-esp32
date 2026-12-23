@@ -48,10 +48,12 @@ static_assert(sensorPin == kitSensorPin, "Temperature's sensor pin is its kit's"
 static_assert(NIVALO_BOARD_PROFILE_SELECTED == 0, "a preset selects no board profile");
 static_assert(NIVALO_BOARD_SETUP_BUTTON_PIN == -1, "a preset brings no setup button");
 #else
-// No preset: no kit, so no profile flag. Such a sketch still takes its #else pins here.
+// No preset, or the C6 kit's, which has no profile: no profile flag. Such a sketch takes its #else pins here,
+// the C3 kit's.
 #if defined(NIVALO_BOARD_FEATHER_ESP32) || defined(NIVALO_BOARD_S3_DEVKITC_1_N8) || defined(NIVALO_BOARD_C3_DEVKITM_1)
-#error "a chip-target build without a preset defines a board profile flag"
+#error "a chip-target build without a kit's profile defines a board profile flag"
 #endif
+static_assert(NIVALO_BOARD_PROFILE_SELECTED == 0 && NIVALO_BOARD_SETUP_BUTTON_PIN == -1, "no kit, no profile");
 #endif
 
 int main()
