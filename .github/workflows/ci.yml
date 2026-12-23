@@ -73,32 +73,44 @@ jobs:
           echo "181671ca174988f2601e1cdf2b40a552682db8eaa047de33117e67e70338b63e  $lint_dir/arduino-lint.tar.gz" | sha256sum --check --strict
           tar -xzf "$lint_dir/arduino-lint.tar.gz" -C "$lint_dir" arduino-lint
           "$lint_dir/arduino-lint" --compliance specification --library-manager=false --project-type library --recursive=false
-      # The cache also holds PlatformIO's build cache: objects whose sources and flags are unchanged
-      # (the Arduino core, mostly) are reused instead of compiled again. Left out: what a build never reads again
-      # (the downloaded archives in dist/, the tool installer's copies in tools/, the download cache) and the core
-      # libraries of chips nothing here builds, about 7 of the installed 12 GB.
-      # PlatformIO's whole folder (the platform, its packages and the build cache), saved right after the builds every
-      # run makes (below), so a run whose board pack checks fail or are cancelled still leaves it for the next one. The
-      # board pack checks' own objects are a second entry, saved after them. (actions/cache doesn't look inside a
-      # directory it is given, so a "!" path below one would exclude nothing.)
-      - name: Restore PlatformIO platform, toolchains and compiled objects
+      # Three cache entries, each saved only by a run on main that missed it: a branch reads main's entries, main never
+      # reads a branch's, and the repository holds 10 GB, the least recently used going first.
+      # - PlatformIO's folder: the platform and the packages the builds use, keyed by the platformio.ini files. Left
+      #   out: what no build reads again (the downloaded archives in dist/, the tool installer's copies in tools/, the
+      #   download cache) and the core libraries of chips nothing here builds, about 7 of its 13 GB.
+      # - The compiled objects of the builds every run makes, and those of the board pack checks (PlatformIO's build
+      #   cache, one folder each). Their key covers what the builds compile, so a commit that changes the SDK leaves
+      #   its objects for every run after it. A run starts from the newest entry, and each object's access time is set
+      #   to 0 there, so a save keeps only the objects that run's builds read or wrote.
+      # Each entry is saved as soon as its builds are done, so a later failure or cancellation still leaves it. (Paths
+      # are part of an entry's identity, and actions/cache doesn't look inside a directory it is given, so a "!" path
+      # below one would exclude nothing: what is left out is deleted before the save.)
+      - name: Restore PlatformIO platform and toolchains
         id: pio-cache
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: ~/.platformio
-          key: platformio-6.2.0-${{ runner.os }}-${{ hashFiles('examples/*/platformio.ini', 'templates/*/platformio.ini') }}
+          key: platformio-6.2.0-packages-${{ runner.os }}-${{ hashFiles('examples/*/platformio.ini', 'templates/*/platformio.ini') }}
+          # The second finds an entry that also holds the build cache, which moves to its own folder below.
           restore-keys: |
+            platformio-6.2.0-packages-${{ runner.os }}-
             platformio-6.2.0-${{ runner.os }}-
-      - name: Restore the board pack checks' compiled objects
-        id: pack-objects
+      - name: Restore the board builds' compiled objects
+        id: objects
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
-          path: ~/.platformio/build-cache
-          key: platformio-6.2.0-pack-objects-${{ runner.os }}-${{ hashFiles('examples/*/platformio.ini', 'templates/*/platformio.ini') }}
+          path: ~/.platformio-objects
+          key: platformio-6.2.0-objects-${{ runner.os }}-${{ hashFiles('src/**', 'templates/**', 'examples/**', 'scripts/**', 'library.json', '.github/workflows/ci.yml') }}
           restore-keys: |
-            platformio-6.2.0-pack-objects-${{ runner.os }}-
+            platformio-6.2.0-objects-${{ runner.os }}-
       - name: Share compiled objects between PlatformIO builds
-        run: echo "PLATFORMIO_BUILD_CACHE_DIR=$HOME/.platformio/build-cache" >> "$GITHUB_ENV"
+        run: |
+          objects="$HOME/.platformio-objects"
+          if [ ! -d "$objects" ] && [ -d "$HOME/.platformio/build-cache" ]; then mv "$HOME/.platformio/build-cache" "$objects"; fi
+          rm -rf "$HOME/.platformio/build-cache"
+          mkdir -p "$objects"
+          find "$objects" -type f -exec touch -a -d @0 {} +
+          echo "PLATFORMIO_BUILD_CACHE_DIR=$objects" >> "$GITHUB_ENV"
       # Hello on the Feather kit, and the advanced sketch on the ESP32-S3 with USB CDC on boot. The advanced sketch's
       # Feather production build is made where the board-pack checks need it, below.
       - name: Build standalone example (Hello on the Feather, the advanced sketch on the ESP32-S3)
@@ -134,12 +146,36 @@ jobs:
             [ "$started" = "$expected" ] ||
               { echo "::error::$target: the core's PSRAM start is linked: $started (expected $expected)"; exit 1; }
           done
-      - name: Save PlatformIO platform, toolchains and compiled objects
-        if: steps.pio-cache.outputs.cache-hit != 'true'
+      - name: Leave out of PlatformIO's folder what no build reads again
+        if: github.ref == 'refs/heads/main' && steps.pio-cache.outputs.cache-hit != 'true'
+        run: |
+          rm -rf ~/.platformio/dist ~/.platformio/tools ~/.platformio/.cache
+          for chip in ~/.platformio/packages/framework-arduinoespressif32-libs/esp32*/; do
+            case "$(basename "$chip")" in esp32 | esp32s2 | esp32s3 | esp32c3) ;; *) rm -rf "$chip" ;; esac
+          done
+          du -sh ~/.platformio
+      - name: Save PlatformIO platform and toolchains
+        if: github.ref == 'refs/heads/main' && steps.pio-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: ~/.platformio
           key: ${{ steps.pio-cache.outputs.cache-primary-key }}
+      # On a file system that doesn't record reads every object is kept.
+      - name: Keep the compiled objects these builds read or wrote
+        if: github.ref == 'refs/heads/main' && steps.objects.outputs.cache-hit != 'true'
+        run: |
+          objects="$HOME/.platformio-objects"
+          probe="$objects/.read-probe"
+          echo read > "$probe" && touch -a -d @0 "$probe" && cat "$probe" > /dev/null
+          if [ "$(stat -c %X "$probe")" != 0 ]; then find "$objects" -type f ! -newerat @1 -delete; else echo "::warning::reads aren't recorded: every object is kept"; fi
+          rm -f "$probe"
+          echo "objects kept: $(find "$objects" -type f | wc -l) files, $(du -sh "$objects" | cut -f1)"
+      - name: Save the board builds' compiled objects
+        if: github.ref == 'refs/heads/main' && steps.objects.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.platformio-objects
+          key: ${{ steps.objects.outputs.cache-primary-key }}
       # Composing the template's images into the board packs, and the starter template's own checks, take a dozen more
       # PlatformIO builds, and their result changes only with their inputs. So they run only when the inputs differ
       # from the base: the pull request's base, the previous head of a push to main, or main for a manual run. The
@@ -177,6 +213,15 @@ jobs:
             echo "compose=true" >> "$GITHUB_OUTPUT"
             echo "Board packs: their inputs differ from ${base:0:7}."
           fi
+      - name: Restore the board pack checks' compiled objects
+        id: pack-objects
+        if: steps.packs.outputs.compose == 'true'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.platformio-pack-objects
+          key: platformio-6.2.0-pack-objects-${{ runner.os }}-${{ hashFiles('src/**', 'templates/**', 'examples/**', 'scripts/**', 'library.json', '.github/workflows/ci.yml') }}
+          restore-keys: |
+            platformio-6.2.0-pack-objects-${{ runner.os }}-
       # docs/board-packs.md: the committed packs don't change with the toolchain. New boards keep their boot loaders and
       # partition tables, so every application the template makes has to compose into its pack, start on that loader
       # and fit its slots; only the partition table is the template's own build (checked above, on every run). The
@@ -193,6 +238,9 @@ jobs:
       - name: Compose the template's images into the board packs, and the starter template's own checks
         if: steps.packs.outputs.compose == 'true'
         run: |
+          export PLATFORMIO_BUILD_CACHE_DIR="$HOME/.platformio-pack-objects"
+          mkdir -p "$PLATFORMIO_BUILD_CACHE_DIR"
+          find "$PLATFORMIO_BUILD_CACHE_DIR" -type f -exec touch -a -d @0 {} +
           product_id=00000000-0000-4000-8000-000000000001
           # refused <pack> <--app|--build> <path> <environment> <reason>: the pack must refuse it, for that reason.
           refused() {
@@ -275,9 +323,18 @@ jobs:
           done
           refused board-packs/esp32-min4m-r1 --app "$RUNNER_TEMP/template-esp32s3/.pio/build/esp32s3/firmware.bin" production "chip ID 0x0009, not esp32"
           refused board-packs/esp32-min4m-r1 --app "$advanced/firmware.bin" production "board profile (none), not esp32"
+      - name: Keep the compiled objects the board pack checks read or wrote
+        if: github.ref == 'refs/heads/main' && steps.packs.outputs.compose == 'true' && steps.pack-objects.outputs.cache-hit != 'true'
+        run: |
+          objects="$HOME/.platformio-pack-objects"
+          probe="$objects/.read-probe"
+          echo read > "$probe" && touch -a -d @0 "$probe" && cat "$probe" > /dev/null
+          if [ "$(stat -c %X "$probe")" != 0 ]; then find "$objects" -type f ! -newerat @1 -delete; else echo "::warning::reads aren't recorded: every object is kept"; fi
+          rm -f "$probe"
+          echo "objects kept: $(find "$objects" -type f | wc -l) files, $(du -sh "$objects" | cut -f1)"
       - name: Save the board pack checks' compiled objects
-        if: steps.packs.outputs.compose == 'true' && steps.pack-objects.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.packs.outputs.compose == 'true' && steps.pack-objects.outputs.cache-hit != 'true'
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
-          path: ~/.platformio/build-cache
+          path: ~/.platformio-pack-objects
           key: ${{ steps.pack-objects.outputs.cache-primary-key }}
