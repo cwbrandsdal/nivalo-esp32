@@ -833,7 +833,23 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
         URL_HASH SHA256=463624fe54d80b19a96a12d694487c53e8780ddaa152ab332baadd736e8a3e1d
         PATCH_COMMAND ${CMAKE_COMMAND} -E remove_directory examples
         SOURCE_SUBDIR do-not-add DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
-    FetchContent_MakeAvailable(adafruit_busio adafruit_sensor adafruit_bme280 adafruit_bmp280 adafruit_ina219)
+    FetchContent_Declare(adafruit_si7021
+        URL https://github.com/adafruit/Adafruit_Si7021/archive/refs/tags/1.5.3.tar.gz
+        URL_HASH SHA256=b94c52b4bbdd1af86f80ab5ba7692e001dcbbf38a5b49f92f8a0724432949541
+        PATCH_COMMAND ${CMAKE_COMMAND} -E remove_directory examples
+        SOURCE_SUBDIR do-not-add DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_Declare(adafruit_sht31
+        URL https://github.com/adafruit/Adafruit_SHT31/archive/refs/tags/2.2.2.tar.gz
+        URL_HASH SHA256=fd32c2eaa484e391627d83594e104727d9f09d4da289d895a65533afaa5ebab8
+        PATCH_COMMAND ${CMAKE_COMMAND} -E remove_directory examples
+        SOURCE_SUBDIR do-not-add DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_Declare(bh1750
+        URL https://github.com/claws/BH1750/archive/refs/tags/1.3.0.tar.gz
+        URL_HASH SHA256=007e5e63c46ad4867c1994ba4ec3c9179220cb59cce59b790310932836eb77de
+        PATCH_COMMAND ${CMAKE_COMMAND} -E remove_directory examples
+        SOURCE_SUBDIR do-not-add DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_MakeAvailable(adafruit_busio adafruit_sensor adafruit_bme280 adafruit_bmp280 adafruit_ina219
+        adafruit_si7021 adafruit_sht31 bh1750)
     add_library(nivalo_virtual_sensor_libraries OBJECT
         "${adafruit_busio_SOURCE_DIR}/Adafruit_BusIO_Register.cpp"
         "${adafruit_busio_SOURCE_DIR}/Adafruit_GenericDevice.cpp"
@@ -842,10 +858,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
         "${adafruit_sensor_SOURCE_DIR}/Adafruit_Sensor.cpp"
         "${adafruit_bme280_SOURCE_DIR}/Adafruit_BME280.cpp"
         "${adafruit_bmp280_SOURCE_DIR}/Adafruit_BMP280.cpp"
-        "${adafruit_ina219_SOURCE_DIR}/Adafruit_INA219.cpp")
+        "${adafruit_ina219_SOURCE_DIR}/Adafruit_INA219.cpp"
+        "${adafruit_si7021_SOURCE_DIR}/Adafruit_Si7021.cpp"
+        "${adafruit_sht31_SOURCE_DIR}/Adafruit_SHT31.cpp"
+        "${bh1750_SOURCE_DIR}/src/BH1750.cpp")
     target_include_directories(nivalo_virtual_sensor_libraries PUBLIC "${adafruit_busio_SOURCE_DIR}"
         "${adafruit_sensor_SOURCE_DIR}" "${adafruit_bme280_SOURCE_DIR}" "${adafruit_bmp280_SOURCE_DIR}"
-        "${adafruit_ina219_SOURCE_DIR}")
+        "${adafruit_ina219_SOURCE_DIR}" "${adafruit_si7021_SOURCE_DIR}" "${adafruit_sht31_SOURCE_DIR}" "${bh1750_SOURCE_DIR}/src")
     target_link_libraries(nivalo_virtual_sensor_libraries PRIVATE nivalo_virtual_esp32c3_production)
     target_compile_options(nivalo_virtual_sensor_libraries PRIVATE -w)
     nivalo_virtual_dialect(nivalo_virtual_sensor_libraries)
@@ -886,7 +905,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
                            SOURCES checks_filter_sketch.cpp LINK nivalo_virtual_sensor_libraries)
     # Each other sensor through its library's own example: the file's values over its ranges, a change that comes
     # while the sketch reads, and a sensor the file places elsewhere.
-    foreach(part ina219)
+    foreach(part ina219 si7021 sht31 bh1750)
         nivalo_virtual_program(nivalo_checks_${part} LIBRARY nivalo_virtual_esp32c3_production
                                SOURCES checks_${part}_sketch.cpp LINK nivalo_virtual_sensor_libraries)
     endforeach()
@@ -898,7 +917,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
             PASS_REGULAR_EXPRESSION "checks examples: ok" FAIL_REGULAR_EXPRESSION "FAILED")
         foreach(run fan fan_broken_1 fan_broken_2 fan_broken_3 temperature temperature_threshold temperature_pin
                     temperature_never_read socket bosch call rounds no_sensor setup advance spin driven released fade
-                    exact report_time filter long_word ina219 ina219_early ina219_address)
+                    exact report_time filter long_word ina219 ina219_early ina219_address
+                    si7021 si7021_heater sht31 sht31_heater bh1750 bh1750_early)
             add_test(NAME nivalo_checks_${run}
                 COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/verify_check_run.py"
                     $<TARGET_FILE_DIR:nivalo_checks_fan> "${CMAKE_CURRENT_SOURCE_DIR}/checks_runs.json" ${run})

@@ -261,5 +261,70 @@
       {"line": 4, "state": "notChecked", "seen": "nothing answers at 0x40. Add: sensor <name> <part> at 0x40"},
       {"done": true, "atMs": 0}
     ]
+  },
+  "si7021": {
+    "program": "nivalo_checks_si7021",
+    "checks": "checks_si7021.txt",
+    "results": [
+      {"line": 5, "state": "passed", "atMs": 76},
+      {"line": 8, "state": "passed", "atMs": 1142},
+      {"line": 7, "state": "passed", "atMs": 1142},
+      {"line": 6, "state": "passed", "atMs": 1142},
+      {"line": 12, "state": "passed", "atMs": 2188},
+      {"line": 11, "state": "passed", "atMs": 2188},
+      {"line": 16, "state": "passed", "atMs": 3234},
+      {"line": 15, "state": "passed", "atMs": 3234},
+      {"done": true, "atMs": 3234}
+    ]
+  },
+  "si7021_heater": {
+    "program": "nivalo_checks_si7021",
+    "checks": "checks_si7021_heater.txt",
+    "results": [
+      {"line": 4, "state": "notChecked", "seen": "the sketch turns on the Si7021's heater, which checks don't simulate"},
+      {"done": true, "atMs": 31430}
+    ]
+  },
+  "sht31": {
+    "program": "nivalo_checks_sht31",
+    "checks": "checks_sht31.txt",
+    "results": [
+      {"line": 5, "state": "passed", "atMs": 30},
+      {"line": 7, "state": "passed", "atMs": 1090},
+      {"line": 8, "state": "passed", "atMs": 1090},
+      {"line": 6, "state": "passed", "atMs": 1090},
+      {"line": 11, "state": "passed", "atMs": 2130},
+      {"line": 12, "state": "passed", "atMs": 2130},
+      {"line": 15, "state": "passed", "atMs": 3170},
+      {"line": 16, "state": "passed", "atMs": 3170},
+      {"done": true, "atMs": 3170}
+    ]
+  },
+  "sht31_heater": {
+    "program": "nivalo_checks_sht31",
+    "checks": "checks_sht31_heater.txt",
+    "results": [
+      {"line": 4, "state": "notChecked", "seen": "the sketch turns on the SHT31's heater, which checks don't simulate"},
+      {"done": true, "atMs": 32250}
+    ]
+  },
+  "bh1750": {
+    "program": "nivalo_checks_bh1750",
+    "checks": "checks_bh1750.txt",
+    "results": [
+      {"line": 4, "state": "passed", "atMs": 20},
+      {"line": 5, "state": "passed", "atMs": 1020},
+      {"line": 7, "state": "passed", "atMs": 2020},
+      {"line": 9, "state": "passed", "atMs": 3020},
+      {"done": true, "atMs": 3020}
+    ]
+  },
+  "bh1750_early": {
+    "program": "nivalo_checks_bh1750",
+    "checks": "checks_bh1750_early.txt",
+    "results": [
+      {"line": 6, "state": "failed", "atMs": 1100, "seen": "light was 0 after 0.1 s"},
+      {"done": true, "atMs": 1100}
+    ]
   }
 }

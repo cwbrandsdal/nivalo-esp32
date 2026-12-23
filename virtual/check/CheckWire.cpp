@@ -394,6 +394,9 @@ void nivaloCheckWireAttach(const std::string &sensor, const std::string &part, i
     nivalo_check::Chip *chip = nullptr;
     if (part == "bme280" || part == "bmp280") chip = new Bosch(sensor, part);
     else if (part == "ina219") chip = nivalo_check::makeIna219(sensor);
+    else if (part == "si7021") chip = nivalo_check::makeSi7021(sensor);
+    else if (part == "sht31") chip = nivalo_check::makeSht31(sensor);
+    else if (part == "bh1750") chip = nivalo_check::makeBh1750(sensor);
     if (chip == nullptr) return;
     chips()[address].reset(chip);
     addresses()[sensor] = address;

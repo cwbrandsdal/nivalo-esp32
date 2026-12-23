@@ -2669,9 +2669,10 @@ and line 10 is `notChecked`, "line 7 failed".
 - **No network.** Nivalo is answered inside the program: the device is connected a second after `Nivalo.begin()`,
   its values, states and events go to the checker (a reading as the sketch makes it, though the SDK sends it in a
   batch), and `call` runs a function through the SDK's dispatcher, with its checks. The program can't open a socket: a try ends the check, and a host that can't forbid them runs none.
-- **Inputs:** pins with the sketch's pulls, analog pins in millivolts, and BME280, BMP280 and INA219 chips on `Wire`
-  at register level (the BME280's filter, the INA219's calibration and conversion bits), read by their unchanged
-  libraries. A pin the file drives is never the sketch's output.
+- **Inputs:** pins with the sketch's pulls, analog pins in millivolts, and chips on `Wire` as their datasheets
+  describe them: BME280, BMP280 and INA219 register by register (the BME280's filter, the INA219's calibration and
+  conversion bits), Si7021, SHT31 and BH1750 command by command (with their CRCs and conversion times), read by their
+  unchanged libraries. A pin the file drives is never the sketch's output.
 - **Said by name, never guessed:** the sketch's own tasks, timers or interrupts, SPI, `Wire1`, an address no sensor
   answers, the GPIO registers and a restart end the check as `notChecked`; 120 real seconds or a million rounds of
   `loop()` end it as `notFinished`. Wiring, power and timing need a real board.

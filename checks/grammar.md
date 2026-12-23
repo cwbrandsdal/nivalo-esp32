@@ -76,10 +76,13 @@ Parts, fields and units:
 | `bme280` | at `0x76` or `0x77` | `temperature` in `C` (-40 to 85), `humidity` in `%RH` (0 to 100), `pressure` in `hPa` (300 to 1100) |
 | `bmp280` | at `0x76` or `0x77` | `temperature` in `C` (-40 to 85), `pressure` in `hPa` (300 to 1100) |
 | `ina219` | at `0x40` to `0x4f` | `current` in `mA` (-2000 to 2000), `voltage` in `V` (0 to 26, the bus voltage) |
-| `si7021`, `sht31`, `bh1750`, `ds18b20`, `dht22`, `bme680` | | Known names, not simulated yet: refused with "`<part>` isn't simulated yet". |
+| `si7021` | at `0x40` | `temperature` in `C` (-40 to 125), `humidity` in `%RH` (0 to 100) |
+| `sht31` | at `0x44` or `0x45` | `temperature` in `C` (-40 to 125), `humidity` in `%RH` (0 to 100) |
+| `bh1750` | at `0x23` or `0x5c` | `light` in `lx` (0 to 54612) |
+| `ds18b20`, `dht22`, `bme680` | | Known names, not simulated yet: refused with "`<part>` isn't simulated yet". |
 
 A file has at most 8 sensors, each name and address once. Each pin, analog pin and sensor field may be given one
-`start`. Sensors start at 20 C, 50 %RH, 1013.25 hPa, 0 mA and 0 V unless the file says otherwise.
+`start`. Sensors start at 20 C, 50 %RH, 1013.25 hPa, 0 mA, 0 V and 0 lx unless the file says otherwise.
 
 ## When things happen
 
