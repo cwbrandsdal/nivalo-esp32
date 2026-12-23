@@ -172,6 +172,17 @@ public:
     // the other environment or to none it can tell (NivaloSessionEnvironment.h). The session is
     // kept, unused, until a claim replaces it or the board is erased.
     NivaloSessionEnvironment::Decision storedSession() const { return _storedSession; }
+    // Whose board this is, by its stored credentials: their device ID only when they are valid, the ID is canonical
+    // and the session is this build's (storedSession()); NULL otherwise, as on an unclaimed board, or one whose
+    // record was refused after its ID was read. What the board kept for an identity (readings, settings) is read
+    // for this one only.
+    const char *storedIdentity() const
+    {
+        return _credentials.valid() && NivaloCredentialRecords::isCanonicalUuid(_credentials.deviceId) &&
+                       _storedSession == NivaloSessionEnvironment::USE
+                   ? _credentials.deviceId.c_str()
+                   : NULL;
+    }
     // USB provisioning wrote, or tried to write, the stored credentials since begin(), finished or
     // not. The stored ones may then differ from credentials() until a restart, which finishes or
     // retries an unfinished one (its stage is the recovery marker).

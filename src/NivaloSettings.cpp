@@ -4,6 +4,7 @@
 #include <math.h>
 #include <new>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "NivaloDeviceStore.h"
@@ -81,22 +82,22 @@ bool toMicro(double value, int64_t *micro)
     return true;
 }
 
-// A float as its shortest decimal of at most six places that reads back as the same float (100.1f is 100.1, not
-// the 100.099998 its double is), in millionths; the nearest millionth when it has none. Read back, the millionths
-// give the same float (Nivalo.h).
+// A float as its shortest decimal, of 1 to 9 significant digits, that reads back as the same float (100.1f is 100.1,
+// not the 100.099998 its double is; 868100000.0f is 868100000, not 868099968), in millionths: the nearest one, which
+// is exact for a decimal of at most six places. Read back, those millionths give the same float (Nivalo.h).
 bool floatToMicro(float value, int64_t *micro)
 {
     if (!toMicro((double)value, micro))
     {
         return false;
     }
-    char text[48];
-    for (int places = 0; places <= 6; places++)
+    char text[32];
+    for (int digits = 0; digits < 9; digits++)
     {
-        const int length = snprintf(text, sizeof(text), "%.*f", places, (double)value);
+        const int length = snprintf(text, sizeof(text), "%.*e", digits, (double)value);
         if (length > 0 && (size_t)length < sizeof(text) && strtof(text, nullptr) == value)
         {
-            return nivaloParseMicro(text, (size_t)length, micro);
+            return toMicro(strtod(text, nullptr), micro);
         }
     }
     return true;
@@ -681,9 +682,12 @@ void NivaloSettings::start(NivaloDeviceStore &store, const char *deviceId)
                        : complete[1]              ? 1
                                                   : -1;
     // When the sketch has the present values and they are this start's too (the device's start after the service's
-    // read, say), nothing is offered again: polls go on reporting them.
+    // read, say), nothing is offered again: polls go on reporting them. Never the first values of a boot: until the
+    // sketch has copied a set (0 is none), its variables hold their initializers, which a default finer than a
+    // millionth doesn't equal.
     const uint32_t generation = _generation.load(std::memory_order_relaxed);
-    bool same = _reported == generation && _seen.load(std::memory_order_acquire) == generation;
+    const uint32_t seen = _seen.load(std::memory_order_acquire);
+    bool same = seen != 0U && _reported == generation && seen == generation;
     lockValues();
     bool read = newest == 1;
     if (newest == 0)

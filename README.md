@@ -933,7 +933,9 @@ void loop() {
   value Nivalo takes replaces yours. A number keeps the exact decimal it was
   given: a `float` holds the nearest value it can (0.1 is 0.1f), and the board
   reports 0.1. A `float`'s default is its shortest decimal (`100.1f` is 100.1,
-  so `.min = 100.1` takes it). An `int` or `long` takes whole numbers only.
+  so `.min = 100.1` takes it). A number has at most six decimals: a finer
+  default is rounded to them, and the variable holds that rounded value from
+  the start. An `int` or `long` takes whole numbers only.
 - **`onSettings(callback)`** is called from `Nivalo.loop()` right after values
   changed, to configure the sketch from them (also in the first
   `Nivalo.loop()` when `begin()` put the values the board kept into the
@@ -943,7 +945,8 @@ void loop() {
 - **Where the values come from.** After a restart the variables hold the
   values the board kept on the line after `Nivalo.begin()`, also without Wi-Fi
   or network time: the service reads them first, and `begin()` waits for that
-  up to a second (a sketch without settings doesn't wait). Online, the server
+  up to a second (a sketch without settings doesn't wait); when the hand-over
+  takes longer, they come with the first `Nivalo.loop()`. Online, the server
   sends its values as one set; the board takes it whole, writes it, and only
   then does the sketch see it; Nivalo shows it as taken once the sketch has
   copied it. A set that comes before the sketch has copied the one before

@@ -501,12 +501,19 @@ int numberCases()
         NivaloJsonWriter thirds(text, sizeof(text));
         settings.writeDefinition(1U, thirds);
         V11_CHECK(std::strcmp(text, "{\"type\":\"number\",\"default\":0.333333}") == 0, text);
+        // A whole float above 2^24: 868100000.0f is 868099968 as a double, 868100000 as its shortest decimal.
+        float hz = 868100000.0f;
+        V11_CHECK(settings.declare("hz", NIVALO_SETTING_IS_FLOAT, &hz, 868100000.0, NAN, NULL, NULL) == NIVALO_SETTING_DECLARED,
+                  "868100000.0f with min 868100000 was refused");
+        NivaloJsonWriter hertz(text, sizeof(text));
+        settings.writeDefinition(2U, hertz);
+        V11_CHECK(std::strcmp(text, "{\"type\":\"number\",\"min\":868100000,\"default\":868100000}") == 0, text);
     }
     {
         // Decimals of up to six places, as a sketch writes them (a float with no such decimal, 1.0f / 3, takes the
         // nearest millionth, 0.333333, as a double does).
         std::vector<float> floats = {0.1f, 0.3f, 100.1f, 3.14159f, 0.000001f, 2.5f, -2.5f, 123456.7f, 16777217.0f,
-                                     4.0e9f, -4294967040.0f, 0.0f, 0.7f, 0.000007f};
+                                     4.0e9f, -4294967040.0f, 0.0f, 0.7f, 0.000007f, 868100000.0f};
         uint32_t seed = 12345U;
         for (int i = 0; i < 400; i++)
         {
@@ -1046,8 +1053,9 @@ int takenCases()
         (void)settings.prepare();
         settings.start(store, DeviceId);
         settings.catalog(3U);
-        // Nothing stored: the sketch has the defaults, which polls report at once.
-        V11_CHECK(settings.reportable(), "the defaults weren't reportable");
+        // Nothing stored: the first values of a boot go to the sketch all the same, and polls report them once it has
+        // them.
+        V11_CHECK(!settings.reportable() && !settings.apply() && settings.reportable(), "the defaults at the start");
         const auto receive = [&](const std::string &values, uint32_t rev) {
             static std::vector<uint8_t> buffer;
             static NivaloSettingsSet set;
@@ -1083,6 +1091,37 @@ int takenCases()
         V11_CHECK(settings.apply() && settings.taken() &&
                       pollSettings(settings) == "{\"cat\":3,\"rev\":5,\"values\":{\"interval\":120}}",
                   "revision 5: " << pollSettings(settings));
+    }
+    checked++;
+
+    // A default finer than a millionth is rounded (0.0000004 is 0): the sketch gets the rounded value at the start, so
+    // what it holds is what polls report, also after a restart with a stored 0.
+    context() = "the first values of a boot reach the sketch, also equal to the defaults";
+    {
+        NivaloDeviceStore deadbandStore;
+        (void)deadbandStore.begin();
+        for (int start = 0; start < 2; start++)
+        {
+            float deadband = 0.0000004f;
+            NivaloSettings settings;
+            V11_CHECK(settings.declare("deadband", NIVALO_SETTING_IS_FLOAT, &deadband, NAN, NAN, NULL, NULL) ==
+                              NIVALO_SETTING_DECLARED &&
+                          settings.prepare(),
+                      "declared");
+            settings.start(deadbandStore, OtherDeviceId);
+            settings.catalog(1U);
+            V11_CHECK(!settings.reportable() && settings.apply() && deadband == 0.0f && settings.reportable(),
+                      "start " << start << ": the sketch kept " << deadband);
+            if (start == 0)
+            {
+                // 0 chosen and confirmed: the next start reads it stored.
+                std::vector<uint8_t> buffer;
+                NivaloSettingsSet set;
+                V11_CHECK(parseSet("{\"kind\":\"settings\",\"cat\":1,\"rev\":1,\"values\":{\"deadband\":0}}", buffer, &set) &&
+                              settings.check(set) == NIVALO_SETTINGS_WRITE && writeAndTake(settings),
+                          "0 taken");
+            }
+        }
     }
     checked++;
 

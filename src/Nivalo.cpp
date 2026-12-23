@@ -308,18 +308,18 @@ void Service::run()
     // what isn't as it should be of the serial ports it serves. The loop still answers the CLI over
     // USB, so the board can be identified.
     const bool provisioned = _provisioning.begin(config);
-    // Readings are kept from the start, before Wi-Fi and the clock (section 19): the stored identity's log, once
-    // storage has decided what this board is. A claimed board begins here without a network (its saved
-    // credentials: begin() is true as Wi-Fi starts); a start that failed (an unreadable claim record, a claim that
-    // couldn't be finished) begins the log only at the device's start.
-    _device.keepReadings(provisioned ? _provisioning.credentials().deviceId.c_str() : NULL);
+    // Whose board this is, once storage has decided it: the stored credentials' identity, if they are valid and this
+    // build's (NivaloProvisioning::storedIdentity()). A claimed board knows it here, without a network (begin() is
+    // true as Wi-Fi starts); a start that failed (an unreadable claim record, a claim that couldn't be finished), an
+    // unclaimed board and one whose session is the other environment's know none yet.
+    const char *identity = provisioned ? _provisioning.storedIdentity() : NULL;
+    // Readings are kept from the start, before Wi-Fi and the clock (section 19): this identity's log, else from the
+    // device's start.
+    _device.keepReadings(identity);
     // Settings (README, "Settings"): the values this identity's board kept, for the sketch before Wi-Fi and the clock
-    // (section 20.4 step 4), at the same moment, and only when its saved session is this build's (one of the other
-    // environment's is kept unused). Only read: the device's start reads them again and writes what it must, and on
-    // trial nothing until the image is kept. Nivalo.begin() waits for this.
-    _device.readSettings(provisioned && _provisioning.storedSession() == NivaloSessionEnvironment::USE
-                             ? _provisioning.credentials().deviceId.c_str()
-                             : NULL);
+    // (section 20.4 step 4). Only read: the device's start reads them again and writes what it must, and on trial
+    // nothing until the image is kept. Nivalo.begin() waits for this.
+    _device.readSettings(identity);
     _settingsRead.store(true, std::memory_order_release);
 #if CONFIG_IDF_TARGET_ESP32S2
     // An ESP32-S2 has too little internal RAM for TLS once Wi-Fi runs: the core's Mbed TLS takes two
