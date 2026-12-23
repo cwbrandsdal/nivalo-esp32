@@ -95,12 +95,18 @@ size_t nivaloEndPayload(const NivaloEpoch &epoch, bool shutdown, char *output, s
 // --- Poll (section 18, v1.2) --------------------------------------------------------------------
 
 // A poll as the device sends it on x/up: q numbers the connection's polls from 1. Later parts add
-// the settings, the spool and backBy.
+// the settings and backBy. spool: where the stored readings are (19.2 step 8), once a stream exists.
 struct NivaloPoll
 {
     uint32_t q = 0U;
+    bool hasSpool = false;
+    char spoolStream[37] = {0};
+    uint32_t spoolErased = 0U;
+    uint64_t spoolTotal = 0U;
 };
 
+// The largest poll this SDK builds, with its NUL: q 4294967295 and a spool with the largest erased and total.
+static const size_t NivaloPollPayloadCapacity = 134U;
 size_t nivaloPollPayload(const NivaloPoll &poll, char *output, size_t capacity);
 
 // --- ACK (section 10.5) ------------------------------------------------------------------------

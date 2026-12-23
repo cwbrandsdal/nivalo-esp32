@@ -46,14 +46,12 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
+      # Which machine this run had: runs are compared on the same CPU model.
+      - name: The runner
+        run: |
+          echo "::notice title=Runner::$(nproc) × $(grep -m1 '^model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ *//'), $(free -g | awk '/^Mem:/ {print $2}') GB"
       - name: Install Python tools
         run: python -m pip install --disable-pip-version-check platformio==6.2.0 cryptography==46.0.7 jsonschema==4.25.1 rfc3339-validator==0.1.4
-      # Built outside the checkout, so nothing it downloads is ever part of the library arduino-lint checks.
-      - name: Host behavior tests
-        run: |
-          cmake -S tests/host -B "$RUNNER_TEMP/host" -DCMAKE_BUILD_TYPE=Release -DNIVALO_PROTOCOL_DIR="$NIVALO_PROTOCOL_DIR"
-          cmake --build "$RUNNER_TEMP/host" --parallel
-          ctest --test-dir "$RUNNER_TEMP/host" --output-on-failure
       - name: Claim and provenance checks
         run: |
           python tests/validate_provisioning.py
@@ -111,25 +109,55 @@ jobs:
           mkdir -p "$objects"
           find "$objects" -type f -exec touch -a -d @0 {} +
           echo "PLATFORMIO_BUILD_CACHE_DIR=$objects" >> "$GITHUB_ENV"
-      # Hello on the Feather kit, and the advanced sketch on the ESP32-S3 with USB CDC on boot. The advanced sketch's
-      # Feather production build is made where the board-pack checks need it, below.
-      - name: Build standalone example (Hello on the Feather, the advanced sketch on the ESP32-S3)
+      # The host behavior tests run beside the steps below (.github/ci/host-tests.sh), at a lower priority than the board
+      # builds, which have most to do. They start once the restores are done (unpacking PlatformIO's folder beside a
+      # build takes three times as long); "Host behavior tests" at the end waits for them and shows what they printed.
+      # Their compiles go through ccache, whose entry is saved as the board builds' objects are (below). Built outside
+      # the checkout, so nothing it downloads is ever part of the library arduino-lint checks.
+      - name: Restore the host tests' compiler cache
+        id: host-ccache
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.ccache-host
+          key: host-ccache-${{ runner.os }}-${{ hashFiles('src/**', 'tests/host/**', 'virtual/**', 'third_party/**', 'templates/**', '.github/ci/**', '.github/workflows/ci.yml') }}
+          restore-keys: |
+            host-ccache-${{ runner.os }}-
+      - name: Start the host behavior tests
+        id: host
         run: |
-          pio run --project-dir examples/Esp32Only --environment featheresp32 --environment esp32-s3-devkitc-1-staging
-          python scripts/inspect_firmware_image.py examples/Esp32Only/.pio/build/featheresp32 --chip esp32
-      # The four chip targets as a user's project builds them (one render, Hello, this checkout as the SDK), on every
-      # run: each image is for its chip and fits both OTA slots, and its partition table is byte for byte its chip
-      # pack's (the OTA selector is the framework's). The browser installs the pack's boot loader, so the build's own
-      # isn't compared; a PlatformIO upload writes the build's own. A recipe
-      # or toolchain change that moves a layout fails here. Composing product images into the packs is below.
-      - name: Build the four chip targets and pair them with their chip packs
+          ccache_dir="$RUNNER_TEMP/ccache-4.14.3"
+          mkdir -p "$ccache_dir"
+          curl --fail --silent --show-error --location --output "$ccache_dir/ccache.tar.xz" \
+            https://github.com/ccache/ccache/releases/download/v4.14.3/ccache-4.14.3-linux-x86_64-musl-static.tar.xz
+          # ccache's static musl build, the archive nivalo-platform's toolchain image pins: its minisign signature was
+          # checked against ccache's published key when this hash was pinned.
+          echo "d553fac006ed93a37342cee9228cf4e13dd66690fa1a8075c54c7bace9b72ae6  $ccache_dir/ccache.tar.xz" | sha256sum --check --strict
+          tar -xJf "$ccache_dir/ccache.tar.xz" -C "$ccache_dir" --strip-components=1 ccache-4.14.3-linux-x86_64-musl-static/ccache
+          date +%s > "$RUNNER_TEMP/host.started"
+          # A session of its own and none of this step's output, so the step ends now and the tests go on.
+          PATH="$ccache_dir:$PATH" CCACHE_DIR="$HOME/.ccache-host" CCACHE_MAXSIZE=1G \
+            setsid bash .github/ci/host-tests.sh "$RUNNER_TEMP/host" "$RUNNER_TEMP/host.log" < /dev/null > /dev/null 2>&1 &
+      # Hello on the Feather kit, and the advanced sketch on the ESP32-S3 with USB CDC on boot (the advanced sketch's
+      # Feather production build is made where the board-pack checks need it, below). And the four chip targets as a
+      # user's project builds them (one render, Hello, this checkout as the SDK), on every run: each image is for its
+      # chip and fits both OTA slots, and its partition table is byte for byte its chip pack's (the OTA selector is the
+      # framework's). The browser installs the pack's boot loader, so the build's own isn't compared; a PlatformIO
+      # upload writes the build's own. A recipe or toolchain change that moves a layout fails here. Composing product
+      # images into the packs is below. The builds run side by side (.github/ci/pio-builds.sh): the examples, and the
+      # render and a copy of it with two chip targets each.
+      - name: Build Hello on the Feather, the advanced sketch on the ESP32-S3 and the four chip targets
         run: |
           targets="$RUNNER_TEMP/template-targets"
           framework="$HOME/.platformio/packages/framework-arduinoespressif32"
           python scripts/render_template.py --output "$targets" --sdk-path "$GITHUB_WORKSPACE"
-          pio run --project-dir "$targets" --environment esp32 --environment esp32s2 --environment esp32s3 --environment esp32c3
+          cp -r "$targets" "$targets-2"
+          project() { case "$1" in esp32 | esp32s2) echo "$targets" ;; *) echo "$targets-2" ;; esac; }
+          bash .github/ci/pio-builds.sh 3 "$RUNNER_TEMP/builds" \
+            "examples=examples/Esp32Only:featheresp32,esp32-s3-devkitc-1-staging" \
+            "esp32-and-esp32s2=$targets:esp32,esp32s2" "esp32s3-and-esp32c3=$targets-2:esp32s3,esp32c3"
+          python scripts/inspect_firmware_image.py examples/Esp32Only/.pio/build/featheresp32 --chip esp32
           for target in esp32 esp32s2 esp32s3 esp32c3; do
-            build="$targets/.pio/build/$target"
+            build="$(project "$target")/.pio/build/$target"
             pack="board-packs/$target-min4m-r1"
             python scripts/inspect_firmware_image.py "$build" --chip "$target"
             python scripts/board_pack.py verify "$pack" --pack-id "$target-min4m-r1"
@@ -140,7 +168,7 @@ jobs:
           # otherwise). The S2 needs it for TLS; on the original ESP32 the probe would touch GPIO16 and GPIO17 before setup().
           bin="$HOME/.platformio/packages/toolchain-xtensa-esp-elf/bin"
           for target in esp32 esp32s2 esp32s3; do
-            symbols="$("$bin/xtensa-$target-elf-nm" "$targets/.pio/build/$target/firmware.elf")"
+            symbols="$("$bin/xtensa-$target-elf-nm" "$(project "$target")/.pio/build/$target/firmware.elf")"
             started=no; grep -q ' esp_sys_init_fn_init_psram_new$' <<<"$symbols" && started=yes
             expected=no; [ "$target" = esp32s2 ] && expected=yes
             [ "$started" = "$expected" ] ||
@@ -258,39 +286,53 @@ jobs:
           for pack in board-packs/*/; do
             python scripts/board_pack.py verify "$pack" --pack-id "$(basename "$pack")"
           done
-          pio run --project-dir examples/Esp32Only --environment featheresp32-production
-          advanced=examples/Esp32Only/.pio/build/featheresp32-production
-          python scripts/inspect_firmware_image.py "$advanced" --chip esp32 \
-            --product-id 66f13a6e-6d3c-48ef-845c-86f18297e55b --security-version 2
+          # Every project first, then their builds side by side (.github/ci/pio-builds.sh), then the checks.
           bound="$RUNNER_TEMP/template-bound"
           usb="$RUNNER_TEMP/template-usb"
+          unlinked="$RUNNER_TEMP/template-unlinked"
+          staging_project="$RUNNER_TEMP/template-staging"
           python scripts/render_template.py --output "$bound" --sdk-path "$GITHUB_WORKSPACE" --board featheresp32 \
             --environment production --product-id "$product_id" --security-version 1 --firmware-version 1.0.0
           python scripts/render_template.py --output "$usb" --sdk-path "$GITHUB_WORKSPACE"
           printf 'void setup() {}\nvoid loop() {}\n' > "$usb/src/main.cpp"
-          pio run --project-dir "$bound"
-          pio run --project-dir "$usb" --environment esp32-s3-devkitc-1 --environment esp32-c3-devkitm-1
-          python scripts/inspect_firmware_image.py "$bound/.pio/build/featheresp32" --chip esp32 --product-id "$product_id" --security-version 1
-          python scripts/inspect_firmware_image.py "$usb/.pio/build/esp32-s3-devkitc-1" --chip esp32s3
-          python scripts/inspect_firmware_image.py "$usb/.pio/build/esp32-c3-devkitm-1" --chip esp32c3
           # Without its identity file (left out by a build_src_filter) the same project must not link:
           # the template requires nivalo_build_identity (--require-defined), so no image without a descriptor.
-          unlinked="$RUNNER_TEMP/template-unlinked"
           mkdir -p "$unlinked"
           cp -r "$usb/platformio.ini" "$usb/nivalo.json" "$usb/src" "$unlinked/"
           sed -i '/^\[env:esp32-c3-devkitm-1\]$/a build_src_filter = +<main.cpp>' "$unlinked/platformio.ini"
-          if pio run --project-dir "$unlinked" --environment esp32-c3-devkitm-1 > "$RUNNER_TEMP/template-unlinked.log" 2>&1; then
-            echo "::error::a build without src/nivalo_build_identity.cpp linked"; exit 1
-          fi
-          grep -q "nivalo_build_identity' not defined" "$RUNNER_TEMP/template-unlinked.log" ||
-            { tail -40 "$RUNNER_TEMP/template-unlinked.log"; echo "::error::it failed for another reason"; exit 1; }
-          pack=board-packs/featheresp32-r2
-          production="$bound/.pio/build/featheresp32"
-          staging_project="$RUNNER_TEMP/template-staging"
-          staging="$staging_project/.pio/build/featheresp32"
           python scripts/render_template.py --output "$staging_project" --sdk-path "$GITHUB_WORKSPACE" --board featheresp32 \
             --environment staging --product-id 00000000-0000-4000-8000-000000000002 --security-version 1 --firmware-version 1.0.0
-          pio run --project-dir "$staging_project"
+          builds=("advanced=examples/Esp32Only:featheresp32-production" "bound=$bound"
+            "usb=$usb:esp32-s3-devkitc-1,esp32-c3-devkitm-1" "!unlinked=$unlinked:esp32-c3-devkitm-1" "staging=$staging_project")
+          for board in esp32-s3-devkitc-1 esp32-c3-devkitm-1; do
+            python scripts/render_template.py --output "$RUNNER_TEMP/template-$board-production" --sdk-path "$GITHUB_WORKSPACE" \
+              --board "$board" --environment production --product-id 00000000-0000-4000-8000-000000000003 --security-version 1 \
+              --firmware-version 1.0.0
+            builds+=("$board=$RUNNER_TEMP/template-$board-production")
+          done
+          # The chip packs, from each target's own product-bound production render, as Nivalo Build makes it.
+          for target in esp32 esp32s2 esp32s3 esp32c3; do
+            python scripts/render_template.py --output "$RUNNER_TEMP/template-$target" --sdk-path "$GITHUB_WORKSPACE" \
+              --board "$target" --environment production --product-id "$product_id" --security-version 1 --firmware-version 1.0.0
+            builds+=("$target=$RUNNER_TEMP/template-$target")
+          done
+          bash .github/ci/pio-builds.sh 3 "$RUNNER_TEMP/pack-builds" "${builds[@]}"
+
+          advanced=examples/Esp32Only/.pio/build/featheresp32-production
+          python scripts/inspect_firmware_image.py "$advanced" --chip esp32 \
+            --product-id 66f13a6e-6d3c-48ef-845c-86f18297e55b --security-version 2
+          python scripts/inspect_firmware_image.py "$bound/.pio/build/featheresp32" --chip esp32 --product-id "$product_id" --security-version 1
+          python scripts/inspect_firmware_image.py "$usb/.pio/build/esp32-s3-devkitc-1" --chip esp32s3
+          python scripts/inspect_firmware_image.py "$usb/.pio/build/esp32-c3-devkitm-1" --chip esp32c3
+          read -r code _ < "$RUNNER_TEMP/pack-builds/unlinked.exit"
+          if [ "$code" = 0 ]; then
+            echo "::error::a build without src/nivalo_build_identity.cpp linked"; exit 1
+          fi
+          grep -q "nivalo_build_identity' not defined" "$RUNNER_TEMP/pack-builds/unlinked.log" ||
+            { tail -40 "$RUNNER_TEMP/pack-builds/unlinked.log"; echo "::error::it failed for another reason"; exit 1; }
+          pack=board-packs/featheresp32-r2
+          production="$bound/.pio/build/featheresp32"
+          staging="$staging_project/.pio/build/featheresp32"
           python scripts/board_pack.py verify "$pack" --pack-id featheresp32-r2 --build "$production" --environment production
           python scripts/board_pack.py verify "$pack" --pack-id featheresp32-r2 --build "$staging" --environment staging
           refused "$pack" --build "$production" staging "was built for production, not staging"
@@ -301,22 +343,14 @@ jobs:
             board="${kit%:*}"
             pack="board-packs/$board-${kit#*:}"
             project="$RUNNER_TEMP/template-$board-production"
-            python scripts/render_template.py --output "$project" --sdk-path "$GITHUB_WORKSPACE" --board "$board" \
-              --environment production --product-id 00000000-0000-4000-8000-000000000003 --security-version 1 --firmware-version 1.0.0
-            pio run --project-dir "$project"
             python scripts/board_pack.py verify "$pack" --pack-id "$(basename "$pack")" --build "$project/.pio/build/$board" --environment production
             refused "$pack" --build "$project/.pio/build/$board" staging "was built for production, not staging"
           done
           refused board-packs/esp32-c3-devkitm-1-r1 \
             --app "$RUNNER_TEMP/template-esp32-c3-devkitm-1-production/.pio/build/esp32-c3-devkitm-1/firmware.bin" production "does not fit an OTA slot"
-          # The chip packs, from each target's own product-bound production render, as Nivalo Build makes it.
           for target in esp32 esp32s2 esp32s3 esp32c3; do
             pack="board-packs/$target-min4m-r1"
-            project="$RUNNER_TEMP/template-$target"
-            build="$project/.pio/build/$target"
-            python scripts/render_template.py --output "$project" --sdk-path "$GITHUB_WORKSPACE" --board "$target" \
-              --environment production --product-id "$product_id" --security-version 1 --firmware-version 1.0.0
-            pio run --project-dir "$project"
+            build="$RUNNER_TEMP/template-$target/.pio/build/$target"
             python scripts/inspect_firmware_image.py "$build" --chip "$target" --product-id "$product_id" --security-version 1
             python scripts/board_pack.py verify "$pack" --pack-id "$target-min4m-r1" --build "$build" --environment production
             refused "$pack" --build "$build" staging "was built for production, not staging"
@@ -338,3 +372,24 @@ jobs:
         with:
           path: ~/.platformio-pack-objects
           key: ${{ steps.pack-objects.outputs.cache-primary-key }}
+      # Also after a failed step, so a run always says how the host tests went.
+      - name: Host behavior tests
+        if: ${{ !cancelled() && steps.host.outcome == 'success' }}
+        run: |
+          until [ -s "$RUNNER_TEMP/host.log.exit" ]; do sleep 2; done
+          cat "$RUNNER_TEMP/host.log"
+          exit "$(cat "$RUNNER_TEMP/host.log.exit")"
+      # ccache marks an entry as used whenever a compile finds it, so what this run didn't use is older than its start.
+      - name: Keep the compiler cache entries the host tests used
+        if: github.ref == 'refs/heads/main' && steps.host-ccache.outputs.cache-hit != 'true'
+        run: |
+          export CCACHE_DIR="$HOME/.ccache-host"
+          ccache="$RUNNER_TEMP/ccache-4.14.3/ccache"
+          "$ccache" --evict-older-than "$(( $(date +%s) - $(cat "$RUNNER_TEMP/host.started") + 60 ))s"
+          "$ccache" --show-stats
+      - name: Save the host tests' compiler cache
+        if: github.ref == 'refs/heads/main' && steps.host-ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.ccache-host
+          key: ${{ steps.host-ccache.outputs.cache-primary-key }}

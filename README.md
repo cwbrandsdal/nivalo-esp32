@@ -1972,12 +1972,50 @@ or a GitHub download added to the Arduino IDE) has it written into
 `src/NivaloSdkCommit.h` by `git archive`. Any build may set
 `-DNIVALO_SDK_COMMIT=\"<40 hex digits>\"`. Otherwise the birth leaves it out.
 
-**A new owner.** The catalog's record and the crash belong to the device
-identity they were made under. A claim writes the new identity first and then
-erases them, so a reset in between leaves nothing of the earlier owner usable:
-the new device starts at catalog revision 1 with nothing retired. A record made
-by an SDK before v1.2 names no identity and counts as the present one's; the
-first start names it.
+**A new owner.** The catalog's record, the crash and the stored readings belong
+to the device identity they were made under. A claim writes the new identity
+first and then erases them, so a reset in between leaves nothing of the earlier
+owner usable: the new device starts at catalog revision 1 with nothing retired
+and with no stored readings. A record made by an SDK before v1.2 names no
+identity and counts as the present one's; the first start names it.
+
+### Readings kept while offline (protocol v1.2)
+
+A reading that `Nivalo.telemetry()` (or a changed `Nivalo.variable()`) can't
+send because the board is offline goes to flash with its own time, and arrives
+afterwards, in order, once. This starts with `Nivalo.begin()`, also on a board
+that starts without a network. `telemetry()` returns true for it. While offline
+at most one reading per name is kept every 60 s; a thinned one returns false.
+`Nivalo.keepReadings(seconds)` changes that, and `Nivalo.keepReadings(0)` keeps
+none. Raw text over 64 bytes isn't kept while offline: `telemetry()` returns
+false for it.
+
+- **Where:** the partition named `spiffs`, which every layout has. 128 KiB holds
+  about 3,800 readings: 2.6 days at one value a minute, 6 hours at ten. When it
+  is full the oldest readings stay and the new ones are counted, so the chart
+  shows the gap and why. A reading taken before the clock was valid gets its
+  time once the clock is valid in the same start; otherwise it is counted too.
+  One taken after the clock stopped being valid (six hours without network
+  time) is dated from the last valid time.
+- **A sketch with its own files** (SPIFFS, LittleFS, FAT) calls its file
+  system's `begin()` before `Nivalo.begin()`. A partition that holds its files is
+  never touched, and the serial console then says once that readings aren't
+  kept. A partition that held stored readings loses them once the sketch formats
+  it.
+- **Power cuts:** a cut at any moment loses nothing that was stored and repeats
+  nothing that the server received. A reading taken within about a second
+  before the cut may be lost without being counted: it hadn't reached the flash.
+  When the flash is full, a cut can also leave uncounted some of the readings
+  lost in the minute before it.
+- **What it costs:** writing to flash never holds up the sketch, but erasing a
+  4 KiB sector stops code that runs from flash on both cores for about 45 ms.
+  That happens once per sector of new readings: every 13 minutes offline at ten
+  values a minute, every two hours at one. At ten values a minute, offline half
+  the time, a sector of readings wears less than 1 % of its rated life a year;
+  a connection lost every two minutes, day and night, wears the two sectors
+  that keep the log's state about 2 % a year.
+- Nivalo sends the kept readings only to a platform that agrees in its welcome.
+  The format is described at the head of `src/NivaloReadingsLog.h`.
 
 ## Telemetry, events and state
 
@@ -2805,6 +2843,22 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   by Python's `cryptography`: each key is P-256, its private key is its public
   key's, its signature of a claim text verifies with ECDSA and SHA-256 as the
   platform checks it, and two keys differ;
+- the readings log ("Readings kept while offline"), on a model of NOR flash
+  that cuts the power at any write or erase (`tests/host/flash_model.h`):
+  `nivalo_v12_stored_tests` runs the protocol's device vectors for stored
+  readings; `nivalo_v12_stored_cuts_tests` runs a day of outages that fills
+  the ring twice with a gap open, once with the power cut at every one of its
+  writes and erases, again with a second cut at every write and erase of the
+  repair after it, and with the sketch formatting the partition at many points,
+  loses every third receipt, and compares what a model of the server got with
+  what was measured, every reading accounted for;
+  `nivalo_v12_stored_log_tests` checks the log's rules one by one (whose the
+  partition is, torn first headers, a sketch's data inside a sector, restarts
+  in one sector, damaged records in closed sectors and in the head, the clock
+  record's room and its retry, a new run's first reading, short wakes with the
+  log full, a start-over cut at every step and again in its repair, one
+  whose writes or reads fail, torn swap intents, a take cut short, reads and
+  allocations that fail, the run number behind a receipt, the send schedule);
 - the virtual board ("Virtual board", Linux only): `nivalo_virtual_hello` builds the SDK and Hello for the
   ESP32-C3 chip target (production); `nivalo_virtual_preset_mismatch` and `nivalo_virtual_preset_header_first`
   check that a preset of another chip fails with the SDK's own message, whatever the include order;
@@ -2983,11 +3037,15 @@ their production images (too large for the 1,280 KiB slots), and each chip
 target's product-bound production image composed into its chip pack and
 refused for staging (`docs/board-packs.md`, "Validation").
 CI caches PlatformIO's folder (the platform and the packages the builds use, keyed by
-the `platformio.ini` files) and PlatformIO's build cache, so unchanged objects are not
-compiled again: one entry for the builds every run makes and one for the pack checks,
-keyed by the sources the builds compile. Only runs on `main` save an entry, right after
-its builds, and an objects entry keeps only what its builds read or wrote. So every
-branch starts from main's newest objects, and the cache stays within GitHub's 10 GB.
+the `platformio.ini` files), PlatformIO's build cache, and the host tests' ccache, so
+unchanged objects are not compiled again: one entry for the builds every run makes, one
+for the pack checks and one for the host tests, keyed by the sources they compile. Only
+runs on `main` save an entry, right after its builds, and an objects or ccache entry
+keeps only what that run read or wrote. So every branch starts from main's newest
+objects, and the cache stays within GitHub's 10 GB. The host tests run beside the board
+builds, once the caches are restored and at a lower priority, with their tests side by
+side; the board builds, and the pack checks' builds, run three at a time, each in a
+project folder of its own (`.github/ci/`).
 The bridge example
 (`examples/Esp32Stm32Bridge`) doesn't build with this core, and CI doesn't build it. Every other example environment
 (the staging and NodeMCU builds), the Arduino-sketch build and the clean-cache
