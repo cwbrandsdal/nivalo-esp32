@@ -27,6 +27,7 @@
 #include "NivaloBuildProfile.h"
 #include "NivaloHandoff.h"
 #include "NivaloReporter.h"
+#include "NivaloWatchdog.h"
 #include "NivaloSerialPorts.h"
 #include "NivaloServicePolicy.h"
 #include "NivaloSketchFunctions.h"
@@ -240,7 +241,7 @@ void Service::watch()
 void Service::run()
 {
     _log.configure(NivaloLogConfig());
-    (void)esp_task_wdt_init(ServiceWatchdogSeconds, true);
+    (void)nivaloConfigureTaskWatchdog(ServiceWatchdogSeconds);
     watch();
     NivaloProvisioningConfig config;
     nivaloApplyBuildProfile(config);

@@ -49,7 +49,8 @@ bool p256PublicKey(const char *pem)
     if (ok)
     {
         const mbedtls_ecp_keypair *ec = mbedtls_pk_ec(key);
-        ok = ec->grp.id == MBEDTLS_ECP_DP_SECP256R1 && mbedtls_ecp_check_pubkey(&ec->grp, &ec->Q) == 0;
+        ok = mbedtls_ecp_keypair_get_group_id(ec) == MBEDTLS_ECP_DP_SECP256R1 &&
+             mbedtls_ecp_check_pubkey(&ec->MBEDTLS_PRIVATE(grp), &ec->MBEDTLS_PRIVATE(Q)) == 0;
     }
     mbedtls_pk_free(&key);
     return ok;
