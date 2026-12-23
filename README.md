@@ -1917,7 +1917,9 @@ ESP32-S2. It gets what the watchdog leaves after those 35 s, up to 30 s: 25 s
 at the default watchdog, 15 s at the minimum. The loop
 registers/resets the ESP task watchdog by default (60 seconds, at least 50,
 configurable through `NivaloDeviceConfig`) and feeds it before each blocking
-write; a `begin()` that fails unsubscribes the task again.
+write; a `begin()` that fails unsubscribes the task again. Below 90 seconds, a
+board whose network hands it several name servers that don't answer can
+restart before it connects: DNS alone can then take about 40 s.
 
 ## Telemetry, events and state
 

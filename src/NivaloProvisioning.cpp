@@ -2369,7 +2369,9 @@ bool NivaloProvisioning::claimServiceAllowed()
 
 // The claim's key, nonce and MQTT credential come from esp_fill_random(), which ESP-IDF makes a true random source
 // only while the radio runs. A USB claim can come before any radio started (no setup Wi-Fi on a fresh board): the
-// station starts first, joining a network comes later, and without a running radio nothing is made.
+// station starts first, joining a network comes later, and without a running radio nothing is made. A station that
+// isn't connected turns its radio off while idle (CONFIG_ESP_WIFI_STA_DISCONNECTED_PM_ENABLE), so the attempt also
+// keeps it awake until the last secret is made.
 bool NivaloProvisioning::radioRunsForSecrets()
 {
     if (WiFi.getMode() == WIFI_MODE_NULL) (void)WiFi.mode(WIFI_STA);
@@ -2387,6 +2389,18 @@ bool NivaloProvisioning::createPendingAttempt(const String &claimCode, const Str
     if (!NivaloBuild::claimUrlAllowed(_config.claimUrl) ||
         !NivaloCredentialRecords::claimOrigin(_config.claimUrl, claimOrigin)) return false;
     if (!radioRunsForSecrets()) return false;
+    if (esp_wifi_force_wakeup_acquire() != ESP_OK)
+    {
+        _log.line(NIVALO_LOG_ERROR, "claim: the radio couldn't be kept awake, and without it the board has no true "
+                                    "random source for the claim's keys; nothing was made or stored");
+        return false;
+    }
+    // Held until this function returns, on every way out, after the signature.
+    struct RadioAwake
+    {
+        ~RadioAwake() { (void)esp_wifi_force_wakeup_release(); }
+    } radioAwake;
+    (void)radioAwake;
     NivaloClaimKey key;
     unsigned char publicPem[512], privatePem[512];
     int result = key.generate() && key.publicPem(publicPem, sizeof(publicPem)) &&

@@ -31,8 +31,6 @@ TickType_t xTaskGetTickCount(void);
 TickType_t xTaskGetTickCountFromISR(void);
 TaskHandle_t xTaskGetCurrentTaskHandle(void);
 TaskHandle_t xTaskGetHandle(const char *name);
-// The idle tasks aren't modelled: NULL for every core.
-TaskHandle_t xTaskGetIdleTaskHandleForCore(BaseType_t core);
 char *pcTaskGetName(TaskHandle_t task);
 UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t task);
 UBaseType_t uxTaskPriorityGet(TaskHandle_t task);
