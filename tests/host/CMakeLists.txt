@@ -190,6 +190,7 @@ add_library(nivalo_v11 STATIC
     ../../src/NivaloSession.cpp
     ../../src/NivaloInvocation.cpp
     ../../src/NivaloUrlHost.cpp
+    ../../src/NivaloReadingsLog.cpp
 )
 target_include_directories(nivalo_v11 PUBLIC ../../src "${NIVALO_HOST_INCLUDE}")
 target_compile_features(nivalo_v11 PUBLIC cxx_std_11)
@@ -209,6 +210,16 @@ foreach(name wire execution ota catalog uplink claim session)
     target_compile_definitions(nivalo_v11_${name}_tests PRIVATE NIVALO_PROTOCOL_DIR="${NIVALO_PROTOCOL_DIR}")
     nivalo_warnings(nivalo_v11_${name}_tests)
     add_test(NAME nivalo_v11_${name}_tests COMMAND nivalo_v11_${name}_tests)
+endforeach()
+
+# Stored readings (section 19): the protocol's device vectors on the readings log, on a model of NOR flash, and
+# a day of outages with the power cut at every write and erase.
+foreach(name stored stored_cuts)
+    add_executable(nivalo_v12_${name}_tests test_v12_${name}.cpp)
+    target_link_libraries(nivalo_v12_${name}_tests PRIVATE nivalo_v11)
+    target_compile_definitions(nivalo_v12_${name}_tests PRIVATE NIVALO_PROTOCOL_DIR="${NIVALO_PROTOCOL_DIR}")
+    nivalo_warnings(nivalo_v12_${name}_tests)
+    add_test(NAME nivalo_v12_${name}_tests COMMAND nivalo_v12_${name}_tests)
 endforeach()
 
 # The durable protocol state (NivaloDeviceStore) against a map-backed stand-in for the native NVS
