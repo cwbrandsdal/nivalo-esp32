@@ -71,8 +71,8 @@ struct NivaloCatalogState
 static_assert(std::is_trivially_copyable<NivaloCatalogState>::value, "a catalog state is cleared with memset");
 
 // The settings' names of a catalog record (v1.2): live and retired, beside the record. It names its identity; one
-// of another identity counts as none. The retired ones oldest first: past 16, the oldest is dropped. Every member
-// defaults to zero.
+// of another identity counts as none. The retired ones oldest first, 16 at most, as in the record (section 12.4: when
+// the room is full the oldest go, never one the present change retires). Every member defaults to zero.
 struct NivaloCatalogSettingName
 {
     char name[25] = {0};
@@ -95,9 +95,10 @@ enum NivaloCatalogDecision
     NIVALO_CATALOG_CHANGED = 1,
     // Too many entries, or the revision cannot advance.
     NIVALO_CATALOG_INVALID = 2,
-    // The transition cannot be represented: the retired names would exceed the tombstone budget,
-    // or a live name would have more than one retired case twin of its kind (an ambiguous
-    // case-rename chain). Nothing is stored; the stored history stays as it is.
+    // The transition cannot be represented: the change by itself retires more than 16 variables and
+    // functions (the oldest retired names go to make room, never one the change retires; section 12.4),
+    // or a live name would have more than one retired case twin of its kind (an ambiguous case-rename
+    // chain, section 12.1). Nothing is stored; the stored history stays as it is.
     NIVALO_CATALOG_REFUSED = 3,
     // No memory for the planner's buffer: nothing was decided or stored; try again.
     NIVALO_CATALOG_NO_MEMORY = 4,

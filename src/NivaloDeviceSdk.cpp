@@ -310,8 +310,8 @@ bool NivaloDevice::sealCatalog()
     }
     if (decision == NIVALO_CATALOG_REFUSED)
     {
-        _log.line(NIVALO_LOG_ERROR, "device: capability catalog change refused: more than 16 retired names, or a name with two "
-                       "retired case twins; the reported catalog stays as it is");
+        _log.line(NIVALO_LOG_ERROR, "device: capability catalog change refused: it removes more than 16 variables and functions "
+                       "at once, or a name has two retired case twins; the reported catalog stays as it is");
         _catalogUnreportable = true;
         return false;
     }
