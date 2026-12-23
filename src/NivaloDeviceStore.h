@@ -61,6 +61,12 @@ public:
     NivaloStoreRead loadCatalog(NivaloCatalogState *state);
     NivaloStoreRead loadCatalog(const char *deviceId, NivaloCatalogState *state);
     bool writeCatalog(const NivaloCatalogState &state);
+    // The catalog of deviceId's identity for the current registrations (sections 12.1, 15): planned
+    // against stored (NULL when none was read, or another identity's), and durable before any packet
+    // carries it when it is a new revision or names its identity for the first time. Leaves *next
+    // owned by deviceId. NIVALO_CATALOG_INVALID with *storeFailed set when the write failed.
+    NivaloCatalogDecision commitCatalog(const char *deviceId, const NivaloCatalogSource &source,
+                                        const NivaloCatalogState *stored, NivaloCatalogState *next, bool *storeFailed);
 
     // The kept crash of deviceId's identity: a record of another identity reads as MISSING.
     NivaloStoreRead loadCrash(const char *deviceId, NivaloCrashRecord *crash);

@@ -438,20 +438,21 @@ bool nivaloRefreshCatalog(const NivaloCatalogSource &source, const NivaloCatalog
     size_t lengths[2] = {0U, 0U};
     for (size_t i = 0U; ok && i < count; i++)
     {
-        // A live entry and the tombstone of its case twin form a case-only rename: one packet.
-        size_t groupSize = 0U;
+        // A live entry and the tombstone of its case twin form a case-only rename: one packet, the
+        // upsert first.
+        size_t groupSize = 1U;
         const uint8_t kind = (uint8_t)source.capabilityKind(i);
-        for (size_t r = 0U; ok && groupSize == 0U && r < state.retiredCount; r++)
+        ok = writeUpsert(source, i, ops[0], OpCapacity, &lengths[0]);
+        for (size_t r = 0U; ok && groupSize == 1U && r < state.retiredCount; r++)
         {
             if (!used[r] && state.retired[r].kind == kind && nivaloAsciiCaseEqual(state.retired[r].name, source.capabilityName(i)))
             {
-                ok = writeRemove(state.retired[r], ops[0], OpCapacity, &lengths[0]);
+                ok = writeRemove(state.retired[r], ops[1], OpCapacity, &lengths[1]);
                 used[r] = true;
-                groupSize = 1U;
+                groupSize = 2U;
             }
         }
-        ok = ok && writeUpsert(source, i, ops[groupSize], OpCapacity, &lengths[groupSize]);
-        ok = ok && packer.group(ops, lengths, groupSize + 1U);
+        ok = ok && packer.group(ops, lengths, groupSize);
     }
     for (size_t r = 0U; ok && r < state.retiredCount; r++)
     {

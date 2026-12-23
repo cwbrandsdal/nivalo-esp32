@@ -57,6 +57,8 @@ struct FakeNvs
     std::map<std::string, esp_err_t> openErrors;
     // Keys whose write (nvs_set_str, nvs_set_blob, nvs_set_u32) fails with this error, writing nothing.
     std::map<std::string, esp_err_t> writeErrors;
+    // Keys whose erase fails with this error, erasing nothing: a power cut just before it.
+    std::map<std::string, esp_err_t> eraseErrors;
     // Keys whose next string reads fail at the lookup (ESP_FAIL), this many of them: a read that
     // fails now and then. Each failed read counts one down.
     std::map<std::string, int> failingReads;
@@ -320,6 +322,11 @@ inline esp_err_t fakeNvsEraseKey(nvs_handle_t handle, const char *key)
     if (!nvs.path(handle, key, &where))
     {
         return ESP_ERR_NVS_INVALID_HANDLE;
+    }
+    std::map<std::string, esp_err_t>::const_iterator error = nvs.eraseErrors.find(where);
+    if (error != nvs.eraseErrors.end())
+    {
+        return error->second;
     }
     nvs.writes.push_back(where);
     return nvs.entries.erase(where) > 0U ? ESP_OK : ESP_ERR_NVS_NOT_FOUND;

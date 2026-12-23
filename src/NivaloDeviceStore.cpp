@@ -250,6 +250,27 @@ NivaloStoreRead NivaloDeviceStore::loadCatalog(const char *deviceId, NivaloCatal
     return NIVALO_STORE_OK;
 }
 
+NivaloCatalogDecision NivaloDeviceStore::commitCatalog(const char *deviceId, const NivaloCatalogSource &source,
+                                                      const NivaloCatalogState *stored, NivaloCatalogState *next,
+                                                      bool *storeFailed)
+{
+    *storeFailed = false;
+    const NivaloCatalogDecision decision = nivaloPlanCatalog(source, stored, next);
+    if (decision != NIVALO_CATALOG_CHANGED && decision != NIVALO_CATALOG_UNCHANGED)
+    {
+        return decision;
+    }
+    // A record from before v1.2 names no identity: its first start names it.
+    const bool named = strcmp(next->owner, deviceId) == 0;
+    memcpy(next->owner, deviceId, sizeof(next->owner));
+    if ((decision == NIVALO_CATALOG_CHANGED || !named) && !writeCatalog(*next))
+    {
+        *storeFailed = true;
+        return NIVALO_CATALOG_INVALID;
+    }
+    return decision;
+}
+
 NivaloStoreRead NivaloDeviceStore::loadCrash(const char *deviceId, NivaloCrashRecord *crash)
 {
     uint8_t blob[NivaloCrashBlobBytes];

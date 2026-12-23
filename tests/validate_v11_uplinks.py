@@ -4,7 +4,8 @@
 tests/host/test_v11_uplink.cpp writes every message it builds (availability, ACKs, telemetry
 batches, events, state, capability packets) to a samples file. Each one must pass
 validate_message() of nivalo-protocol tests/protocol_v1_1.py exactly as the gateway would
-receive it: topic, size, encoding, complexity, envelope and payload schemas and route rules.
+receive it: topic, size, encoding, complexity, envelope and payload schemas and route rules, v1.2's
+birth x and poll included.
 """
 
 from __future__ import annotations
@@ -42,7 +43,7 @@ def main() -> int:
             failures += 1
             print(f"birth advertises {envelope['firmware']['targets']}: only esp32 is executable in v1.1", file=sys.stderr)
 
-    expected = {"availability", "commands/ack", "ota/ack", "telemetry", "events", "state", "definitions"}
+    expected = {"availability", "commands/ack", "ota/ack", "telemetry", "events", "state", "definitions", "x/up"}
     missing = expected - routes.keys()
     if missing:
         failures += 1

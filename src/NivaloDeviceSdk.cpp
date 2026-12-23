@@ -197,9 +197,16 @@ bool NivaloDevice::sealCatalog()
             return false;
         }
     }
+    // A new revision is durable before any packet carries it; the record names this identity (section 15).
     NivaloCatalogState next;
-    const NivaloCatalogDecision decision =
-        nivaloPlanCatalog(_sdkRegistry, _catalogRead == NIVALO_STORE_OK ? &_catalog : NULL, &next);
+    bool storeFailed = false;
+    const NivaloCatalogDecision decision = _store.commitCatalog(
+        _deviceId.c_str(), _sdkRegistry, _catalogRead == NIVALO_STORE_OK ? &_catalog : NULL, &next, &storeFailed);
+    if (storeFailed)
+    {
+        _log.line(NIVALO_LOG_WARNING, "device: capability catalog revision could not be stored; retrying");
+        return false;
+    }
     if (decision == NIVALO_CATALOG_INVALID)
     {
         _log.line(NIVALO_LOG_ERROR, "device: capability catalog cannot be reported (revision exhausted or too many entries)");
@@ -211,15 +218,6 @@ bool NivaloDevice::sealCatalog()
         _log.line(NIVALO_LOG_ERROR, "device: capability catalog change refused: more than 16 retired names, or a name with two "
                        "retired case twins; the reported catalog stays as it is");
         _catalogUnreportable = true;
-        return false;
-    }
-    // A new revision is durable before any packet carries it; the record names this identity (section
-    // 15), and one from before v1.2, which names none, is named at its first start.
-    const bool untagged = strcmp(next.owner, _deviceId.c_str()) != 0;
-    memcpy(next.owner, _deviceId.c_str(), sizeof(next.owner));
-    if ((decision == NIVALO_CATALOG_CHANGED || untagged) && !_store.writeCatalog(next))
-    {
-        _log.line(NIVALO_LOG_WARNING, "device: capability catalog revision could not be stored; retrying");
         return false;
     }
     _catalog = next;
