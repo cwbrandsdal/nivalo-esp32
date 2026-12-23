@@ -26,13 +26,18 @@ static const char *resetReasonToken()
     {
     case ESP_RST_POWERON: return "power-on";
     case ESP_RST_SW: return "software";
-    case ESP_RST_PANIC: return "panic";
+    case ESP_RST_PANIC:
+    case ESP_RST_CPU_LOCKUP: return "panic";
     case ESP_RST_INT_WDT:
     case ESP_RST_TASK_WDT:
     case ESP_RST_WDT: return "watchdog";
-    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_BROWNOUT:
+    case ESP_RST_PWR_GLITCH: return "brownout";
     case ESP_RST_DEEPSLEEP: return "deep-sleep";
-    case ESP_RST_EXT: return "external";
+    // The reset pin, or a host through the chip's USB or JTAG.
+    case ESP_RST_EXT:
+    case ESP_RST_USB:
+    case ESP_RST_JTAG: return "external";
     default: return "unknown";
     }
 }
