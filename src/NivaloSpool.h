@@ -111,8 +111,12 @@ public:
     bool startOverFor(const char *deviceId);
     NivaloStoredSchedule &schedule() { return _schedule; }
 
+    ~NivaloSpool();
+
     struct Slot
     {
+        // The identity's generation when offer() began.
+        uint32_t generation;
         int64_t atMs;
         uint8_t dated;
         uint8_t raw;
@@ -134,6 +138,8 @@ private:
     NivaloMailbox<Slot, 4> _queue;
     std::atomic<uint32_t> _keepSeconds{DefaultKeepSeconds};
     std::atomic<bool> _usable{false};
+    // One higher at every change of identity (after _usable is false, before the log changes).
+    std::atomic<uint32_t> _generation{0U};
     bool _begun = false;
     char _deviceId[37] = {0};
     char *_body = nullptr;

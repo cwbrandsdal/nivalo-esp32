@@ -237,8 +237,9 @@ public:
     // answered, over every connection since begin(). After each one the device publishes the present
     // value of every variable (section 12.6): the starter API's from the sketch's task (NivaloReporter).
     uint32_t welcomes() const { return _welcomes; }
-    // v1.2 (section 19): the readings kept while offline (NivaloSpool.h). Its offer() is the sketch's task's; the
-    // rest is this task's.
+    // v1.2 (section 19): the readings kept while offline (NivaloSpool.h), for Nivalo.h's service, which calls
+    // keepReadings() every pass: a sketch that drives this class itself doesn't use it. Its offer() is the sketch's
+    // task's; the rest is this task's.
     NivaloSpool &spool() { return _spool; }
     // Live messages wait (the starter API's outbox): stored batches go only when none does (19.2 step 5).
     void setLiveWaiting(bool waiting) { _liveWaiting = waiting; }

@@ -2768,8 +2768,9 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   partition is, torn first headers, a sketch's data inside a sector, restarts
   in one sector, damaged records in closed sectors and in the head, the clock
   record's room and its retry, a new run's first reading, short wakes with the
-  log full, a start-over cut at every step, torn swap intents, a take cut
-  short, reads and allocations that fail, the send schedule);
+  log full, a start-over cut at every step and again in its repair, one
+  whose writes or reads fail, torn swap intents, a take cut short, reads and
+  allocations that fail, the run number behind a receipt, the send schedule);
 - the virtual board ("Virtual board", Linux only): `nivalo_virtual_hello` builds the SDK and Hello for the
   ESP32-C3 chip target (production); `nivalo_virtual_preset_mismatch` and `nivalo_virtual_preset_header_first`
   check that a preset of another chip fails with the SDK's own message, whatever the include order;

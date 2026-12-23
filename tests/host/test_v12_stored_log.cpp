@@ -5,7 +5,8 @@
 // - a board that restarts often (sleeping) goes on in the same sector;
 // - a record of a closed sector that doesn't check becomes a gap `storage` with the right count;
 // - a full ring still takes the clock record, so its undated readings get their time;
-// - a start-over with the power cut at every write and erase leaves nothing of the old identity;
+// - a start-over with the power cut at every write and erase, and again at every write and erase of its repair,
+//   leaves nothing of the old identity, and a start-over that fails leaves the log the old identity's (unused);
 // - a sealed batch whose entries no longer check goes out as a gap `storage` with the same number and total;
 // - the batch on the way goes again on session.json's schedule (schedules.stored), waits while a live message does,
 //   and a new batch goes no sooner than a second after the last.
@@ -340,37 +341,63 @@ int main()
             probe.startOver(NewDevice);
             steps = copy.ops - before;
         }
+        // The next start's repair: open, and the start-over again while the log is still the old identity's; the
+        // second cut, when armed, comes in it, and the start after that repairs again.
+        auto recover = [&](FlashModel &flash, NivaloReadingsLog &after, long secondCut, long *ops) {
+            for (int attempt = 0; attempt < 2; ++attempt)
+            {
+                flash.cutAt = (attempt == 0 && secondCut > 0) ? flash.ops + secondCut : -1;
+                const long before = flash.ops;
+                try
+                {
+                    const NivaloLogStatus status = after.open(NewDevice);
+                    if (status == NIVALO_LOG_READY && after.otherIdentity()) (void)after.startOver(NewDevice);
+                    if (ops != nullptr) *ops = flash.ops - before;
+                    flash.cutAt = -1;
+                    return;
+                }
+                catch (const FlashModel::Cut &)
+                {
+                }
+            }
+        };
         for (long k = 1; k <= steps; ++k)
         {
-            storedtest::context() = "a start-over cut at its write or erase " + std::to_string(k);
-            FlashModel flash = base;
-            NivaloReadingsLog cut(flash, randomBytes);
-            cut.open(OldDevice);
-            flash.cutAt = flash.ops + k;
-            try
+            long recoveryOps = 0;
+            for (long j = 0; j <= recoveryOps; ++j)
             {
-                cut.startOver(NewDevice);
+                storedtest::context() = "a start-over cut at its write or erase " + std::to_string(k) +
+                                        (j == 0 ? std::string() : ", again at the " + std::to_string(j) + ". of its repair");
+                FlashModel flash = base;
+                NivaloReadingsLog cut(flash, randomBytes);
+                cut.open(OldDevice);
+                flash.cutAt = flash.ops + k;
+                try
+                {
+                    cut.startOver(NewDevice);
+                }
+                catch (const FlashModel::Cut &)
+                {
+                }
+                flash.cutAt = -1;
+                // The claim went on: the new identity is the present one from now on.
+                NivaloReadingsLog after(flash, randomBytes);
+                recover(flash, after, j, j == 0 ? &recoveryOps : nullptr);
+                const NivaloLogStatus status = after.status();
+                STORED_CHECK((status == NIVALO_LOG_READY || status == NIVALO_LOG_BLANK) && !after.otherIdentity(),
+                             "the log after the repair: " << (int)status);
+                STORED_CHECK(!after.spool().exists || after.spool().stream != oldStream, "nothing of the old stream");
+                STORED_CHECK(store(after, 1000, true, Base + 1000000) == NIVALO_LOG_STORED, "stores for the new identity");
+                STORED_CHECK(after.spool().exists && after.spool().stream != oldStream && after.spool().erased == 0U,
+                             "a new stream");
+                for (uint32_t s = 0U; s < flash.sectors(); ++s)
+                    STORED_CHECK(memcmp(flash.raw() + s * FlashModel::SectorBytes + 8, oldLogId, 8) != 0 ||
+                                     flash.raw()[s * FlashModel::SectorBytes] != 'N',
+                                 "sector " << s << " still holds the old log");
+                const Drained drained = drain(after);
+                STORED_CHECK(drained.values.size() == 1U && drained.values[0] == 1000, "only the new identity's reading");
+                ++checked;
             }
-            catch (const FlashModel::Cut &)
-            {
-            }
-            flash.cutAt = -1;
-            // The claim went on: the new identity is the present one from now on.
-            NivaloReadingsLog after(flash, randomBytes);
-            const NivaloLogStatus status = after.open(NewDevice);
-            STORED_CHECK(status == NIVALO_LOG_READY || status == NIVALO_LOG_BLANK, "the log after the cut");
-            if (status == NIVALO_LOG_READY && after.otherIdentity()) STORED_CHECK(after.startOver(NewDevice), "starts over");
-            STORED_CHECK(!after.spool().exists || after.spool().stream != oldStream, "nothing of the old stream");
-            STORED_CHECK(store(after, 1000, true, Base + 1000000) == NIVALO_LOG_STORED, "stores for the new identity");
-            STORED_CHECK(after.spool().exists && after.spool().stream != oldStream && after.spool().erased == 0U,
-                         "a new stream");
-            for (uint32_t s = 0U; s < flash.sectors(); ++s)
-                STORED_CHECK(memcmp(flash.raw() + s * FlashModel::SectorBytes + 8, oldLogId, 8) != 0 ||
-                                 flash.raw()[s * FlashModel::SectorBytes] != 'N',
-                             "sector " << s << " still holds the old log");
-            const Drained drained = drain(after);
-            STORED_CHECK(drained.values.size() == 1U && drained.values[0] == 1000, "only the new identity's reading");
-            ++checked;
         }
     }
 
@@ -702,6 +729,186 @@ int main()
                                                       << " gaps, each at its time");
             ++checked;
         }
+    }
+
+    // --- what the second review found --------------------------------------------------------------------------------
+    {
+        storedtest::context() = "a receipt covers the only boot record of a run";
+        FlashModel flash(8U);
+        NivaloReadingsLog log(flash, randomBytes);
+        log.open(OldDevice);
+        store(log, 0, true, Base);
+        log.open(OldDevice);
+        store(log, 1, true, Base + 1000);
+        const Drained first = drain(log);
+        STORED_CHECK(first.values.size() == 2U, "the first two arrive");
+        // Run 3: an undated reading, then the power goes before the clock does.
+        log.open(OldDevice);
+        store(log, 2, false, 5000);
+        // Run 4: an undated reading, and the clock.
+        log.open(OldDevice);
+        store(log, 3, false, 7000);
+        log.clock(Base + 100000, 100000);
+        const Drained drained = drain(log);
+        STORED_CHECK(drained.values.size() == 1U && drained.values[0] == 3 && drained.times[0] == Base + 7000 &&
+                         gapCount(drained, "clock") == 1U,
+                     drained.values.size() << " rows, " << gapCount(drained, "clock") << " in a gap clock");
+        ++checked;
+    }
+    {
+        // A's log; B's start-over with each of its writes and erases failing once, then each of its reads.
+        FlashModel base(6U);
+        {
+            NivaloReadingsLog log(base, randomBytes);
+            log.open(OldDevice);
+            for (long i = 0; i < 150; ++i) store(log, i, true, Base + i * 1000);
+        }
+        std::string oldStream;
+        long ops = 0;
+        long reads = 0;
+        {
+            FlashModel copy = base;
+            NivaloReadingsLog probe(copy, randomBytes);
+            probe.open(OldDevice);
+            oldStream = probe.spool().stream;
+            const long before = copy.ops;
+            copy.failRead = [&](uint32_t, size_t) {
+                ++reads;
+                return false;
+            };
+            probe.startOver(NewDevice);
+            copy.failRead = nullptr;
+            ops = copy.ops - before;
+        }
+        static char body[3072];
+        for (long k = 1; k <= ops + reads; ++k)
+        {
+            storedtest::context() = k <= ops ? "a start-over whose write or erase " + std::to_string(k) + " fails"
+                                             : "a start-over whose read " + std::to_string(k - ops) + " fails";
+            FlashModel flash = base;
+            NivaloReadingsLog log(flash, randomBytes);
+            log.open(OldDevice);
+            long n = 0;
+            if (k <= ops) flash.failAt = flash.ops + k;
+            else
+                flash.failRead = [&](uint32_t, size_t) { return ++n == k - ops; };
+            const bool done = log.startOver(NewDevice);
+            flash.failAt = -1;
+            flash.failRead = nullptr;
+            // Nothing of A is offered, sent or named as B's, whether the start-over stood or not.
+            STORED_CHECK(!log.spool().exists || log.spool().stream != oldStream, "A's stream named (done " << done << ")");
+            NivaloLogBatch batch;
+            if (log.batch(body, sizeof(body), &batch))
+                STORED_CHECK(std::string(body, batch.length).find(oldStream) == std::string::npos, "A's batch sent");
+            STORED_CHECK(log.receipt(oldStream.c_str(), 1000U) == NIVALO_LOG_RECEIPT_IGNORED, "A's receipt counted");
+            // A reading of B goes only into a stream of B's, or nowhere while the log is still A's.
+            const NivaloLogCapture taken = store(log, 5000, true, Base + 5000000);
+            STORED_CHECK(taken != NIVALO_LOG_STORED || (log.spool().exists && log.spool().stream != oldStream),
+                         "B's reading stored in A's stream");
+            STORED_CHECK(done || taken != NIVALO_LOG_STORED || !log.otherIdentity(), "stored while still A's");
+            // The next start finishes it.
+            NivaloReadingsLog next(flash, randomBytes);
+            NivaloLogStatus status = next.open(NewDevice);
+            if (status == NIVALO_LOG_READY && next.otherIdentity()) STORED_CHECK(next.startOver(NewDevice), "starts over");
+            status = next.status();
+            STORED_CHECK(status == NIVALO_LOG_READY || status == NIVALO_LOG_BLANK, "usable: " << (int)status);
+            STORED_CHECK(store(next, 6000, true, Base + 6000000) == NIVALO_LOG_STORED, "stores for B");
+            const Drained drained = drain(next);
+            STORED_CHECK(next.spool().stream != oldStream && !drained.values.empty() && drained.values.back() == 6000 &&
+                             drained.values.front() >= 5000,
+                         "only B's readings: " << drained.values.size());
+            ++checked;
+        }
+    }
+    {
+        storedtest::context() = "a start-over cut after its intent, then a sketch writes two sectors";
+        FlashModel flash(8U);
+        NivaloReadingsLog log(flash, randomBytes);
+        log.open(OldDevice);
+        store(log, 0, true, Base);
+        // The intent written whole, then the cut.
+        flash.cutBytes = 24;
+        flash.cutWrite = [&](uint32_t, const uint8_t *data, size_t length) {
+            return length == 24U && data[2] == 20U && data[3] == 3U;
+        };
+        bool cut = false;
+        try
+        {
+            log.startOver(NewDevice);
+        }
+        catch (const FlashModel::Cut &)
+        {
+            cut = true;
+        }
+        flash.cutWrite = nullptr;
+        STORED_CHECK(cut, "cut after the intent");
+        const uint8_t data[] = {0x12, 0x34, 0x56};
+        flash.scribble(2U * FlashModel::SectorBytes, data, sizeof(data));
+        flash.scribble(3U * FlashModel::SectorBytes + 100U, data, sizeof(data));
+        NivaloReadingsLog after(flash, randomBytes);
+        const long before = flash.ops;
+        STORED_CHECK(after.open(NewDevice) == NIVALO_LOG_NOT_OURS, "not ours");
+        STORED_CHECK(flash.ops == before && flash.raw()[2U * FlashModel::SectorBytes] == 0x12U, "nothing erased");
+        ++checked;
+    }
+    {
+        // Run 1: undated readings and the clock; the next run builds the batch with the clock record's read failing.
+        FlashModel base(8U);
+        {
+            NivaloReadingsLog log(base, randomBytes);
+            log.open(OldDevice);
+            for (long i = 1; i <= 3; ++i) store(log, i, false, 1000 * i);
+            log.clock(Base + 100000, 100000);
+        }
+        // The clock record: type 4 in the first ring sector.
+        uint32_t clockAt = 0U;
+        const uint8_t *sector = base.raw() + 2U * FlashModel::SectorBytes;
+        for (uint32_t offset = 32U; offset < FlashModel::SectorBytes && sector[offset] != 0xFFU;
+             offset += (uint32_t)((sector[offset] | (sector[offset + 1U] << 8)) + 3U) & ~3U)
+        {
+            if (sector[offset + 2U] == 4U) clockAt = 2U * FlashModel::SectorBytes + offset;
+        }
+        storedtest::context() = "the clock record's read fails once while a batch is built";
+        STORED_CHECK(clockAt != 0U, "a clock record");
+        FlashModel flash = base;
+        NivaloReadingsLog log(flash, randomBytes);
+        log.open(OldDevice);
+        bool failed = false;
+        flash.failRead = [&](uint32_t address, size_t) {
+            if (failed || address != clockAt) return false;
+            failed = true;
+            return true;
+        };
+        static char body[3072];
+        NivaloLogBatch batch;
+        const bool sent = log.batch(body, sizeof(body), &batch);
+        STORED_CHECK(failed && !sent, "the batch waits");
+        flash.failRead = nullptr;
+        const Drained drained = drain(log);
+        STORED_CHECK(drained.values.size() == 3U && drained.gaps.empty() && drained.times[0] == Base + 1000,
+                     drained.values.size() << " rows, " << drained.gaps.size() << " gaps");
+        ++checked;
+    }
+    {
+        storedtest::context() = "the control header's read fails once while a batch is sealed";
+        FlashModel flash(8U);
+        NivaloReadingsLog log(flash, randomBytes);
+        log.open(OldDevice);
+        for (long i = 0; i < 3; ++i) store(log, i, true, Base + i * 1000);
+        bool failed = false;
+        flash.failRead = [&](uint32_t address, size_t length) {
+            if (failed || address != 0U || length != 32U) return false;
+            failed = true;
+            return true;
+        };
+        static char body[3072];
+        NivaloLogBatch batch;
+        const bool sent = log.batch(body, sizeof(body), &batch);
+        flash.failRead = nullptr;
+        STORED_CHECK(failed && !sent && log.status() == NIVALO_LOG_READY, "the batch waits, the log stays");
+        const Drained drained = drain(log);
+        STORED_CHECK(drained.values.size() == 3U, drained.values.size() << " rows");
+        ++checked;
     }
 
     // --- the largest poll fits the poll's buffer (a stored stream puts spool in every poll) ---------------------------

@@ -64,6 +64,12 @@ public:
 void randomBytes(uint8_t *data, size_t length) { memset(data, 0x5A, length); }
 #endif
 
+void copyDeviceId(char (&to)[37], const char *from)
+{
+    memcpy(to, from, sizeof(to) - 1U);
+    to[sizeof(to) - 1U] = '\0';
+}
+
 uint32_t nameHash(const char *name)
 {
     uint32_t hash = 2166136261U;
@@ -103,10 +109,11 @@ void NivaloSpool::begin(const char *deviceId, Say say, void *context)
 {
     if (deviceId == nullptr || !nivaloIsUuid(deviceId)) return;
     if (_begun && strcmp(deviceId, _deviceId) == 0) return;
-    memcpy(_deviceId, deviceId, sizeof(_deviceId) - 1U);
-    _deviceId[sizeof(_deviceId) - 1U] = '\0';
+    // Another identity: nothing queued before is written for it (offer() tags each reading with the generation).
     _usable.store(false, std::memory_order_release);
+    _generation.fetch_add(1U, std::memory_order_acq_rel);
     _schedule.stop();
+    _deviceId[0] = '\0';
     if (_log == nullptr)
     {
         PartitionFlash *flash = new (std::nothrow) PartitionFlash();
@@ -124,11 +131,12 @@ void NivaloSpool::begin(const char *deviceId, Say say, void *context)
     const int64_t startedUs = esp_timer_get_time();
 #endif
     NivaloLogStatus status = _log->open(deviceId);
+    bool startOverFailed = false;
     if (status == NIVALO_LOG_READY && _log->otherIdentity())
     {
         // A claim or reset a restart cut short: nothing of the earlier identity is ever sent.
-        if (!_log->startOver(deviceId)) status = NIVALO_LOG_UNUSABLE;
-        else status = _log->status();
+        startOverFailed = !_log->startOver(deviceId);
+        status = startOverFailed ? NIVALO_LOG_UNUSABLE : _log->status();
     }
     if (status == NIVALO_LOG_NOT_OURS && say != nullptr)
         say(context, "readings: the partition 'spiffs' holds other data (the sketch's files?), so readings taken "
@@ -144,20 +152,33 @@ void NivaloSpool::begin(const char *deviceId, Say say, void *context)
     }
 #endif
     _usable.store(status == NIVALO_LOG_BLANK || status == NIVALO_LOG_READY, std::memory_order_release);
+    // The log is this identity's once its owner is: a start-over that failed is tried again at the next begin().
+    if (!startOverFailed) copyDeviceId(_deviceId, deviceId);
     _begun = true;
     activeSpool = this;
+}
+
+NivaloSpool::~NivaloSpool()
+{
+    if (activeSpool == this) activeSpool = nullptr;
+    delete _log;
+    delete _flash;
+    delete[] _body;
 }
 
 bool NivaloSpool::startOverFor(const char *deviceId)
 {
     if (_log == nullptr || deviceId == nullptr || !nivaloIsUuid(deviceId)) return true;
-    memcpy(_deviceId, deviceId, sizeof(_deviceId) - 1U);
-    _deviceId[sizeof(_deviceId) - 1U] = '\0';
+    _usable.store(false, std::memory_order_release);
+    _generation.fetch_add(1U, std::memory_order_acq_rel);
     _schedule.stop();
+    _deviceId[0] = '\0';
     const NivaloLogStatus status = _log->status();
-    if (status == NIVALO_LOG_READY || status == NIVALO_LOG_BLANK) (void)_log->startOver(deviceId);
+    const bool done = (status == NIVALO_LOG_READY || status == NIVALO_LOG_BLANK) && _log->startOver(deviceId);
     const NivaloLogStatus after = _log->status();
-    _usable.store(after == NIVALO_LOG_BLANK || after == NIVALO_LOG_READY, std::memory_order_release);
+    _usable.store(done && (after == NIVALO_LOG_BLANK || after == NIVALO_LOG_READY), std::memory_order_release);
+    // deviceId's only once the start-over stood; else the next begin() (the device's start) tries it again.
+    if (done) copyDeviceId(_deviceId, deviceId);
     // A start-over that couldn't finish is done at the next start (begin()); the claim goes on.
     return true;
 }
@@ -184,6 +205,8 @@ bool NivaloSpool::thinned(const char *name, int64_t monotonicMs)
 bool NivaloSpool::offer(const char *name, const double *value, const char *raw, const char *unit, bool clockValid,
                         int64_t utcMs, int64_t monotonicMs)
 {
+    // Read before anything else: a change of identity after this makes service() drop the reading.
+    const uint32_t generation = _generation.load(std::memory_order_acquire);
     if (!offered() || name == nullptr) return false;
     const size_t nameLength = strlen(name);
     const size_t unitLength = unit != nullptr ? strlen(unit) : 0U;
@@ -206,6 +229,7 @@ bool NivaloSpool::offer(const char *name, const double *value, const char *raw, 
     Slot *slot = _queue.reserve();
     if (slot == nullptr) return false;
     if (thinned(name, monotonicMs)) return false;
+    slot->generation = generation;
     slot->dated = clockValid ? 1U : 0U;
     slot->atMs = clockValid ? utcMs : monotonicMs;
     slot->raw = value == nullptr ? 1U : 0U;
@@ -226,9 +250,12 @@ void NivaloSpool::service(bool clockValid, int64_t utcMs, int64_t monotonicMs)
     if (_log == nullptr || !_begun) return;
     // Every pass while the clock is valid: a reading taken after it stops being valid is dated by the last one.
     if (clockValid) _log->clock(utcMs, monotonicMs);
+    const uint32_t generation = _generation.load(std::memory_order_acquire);
     Slot slot;
     for (int taken = 0; taken < 4 && _queue.take(slot); ++taken)
     {
+        // Queued for an earlier identity: never written for this one.
+        if (slot.generation != generation) continue;
         NivaloLogReading reading;
         reading.dated = slot.dated != 0U;
         reading.atMs = slot.atMs;

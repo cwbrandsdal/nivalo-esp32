@@ -261,9 +261,12 @@ void Service::run()
     // A refusal (credentials need encrypted NVS, an unreadable record) is on the console, and so is
     // what isn't as it should be of the serial ports it serves. The loop still answers the CLI over
     // USB, so the board can be identified.
-    (void)_provisioning.begin(config);
-    // Readings are kept from the start, before Wi-Fi and the clock (section 19): the stored identity's log.
-    _device.keepReadings(_provisioning.credentials().deviceId.c_str());
+    const bool provisioned = _provisioning.begin(config);
+    // Readings are kept from the start, before Wi-Fi and the clock (section 19): the stored identity's log, once
+    // storage has decided what this board is. A claimed board begins here without a network (its saved
+    // credentials: begin() is true as Wi-Fi starts); a start that failed (an unreadable claim record, a claim that
+    // couldn't be finished) begins the log only at the device's start.
+    _device.keepReadings(provisioned ? _provisioning.credentials().deviceId.c_str() : NULL);
 #if CONFIG_IDF_TARGET_ESP32S2
     // An ESP32-S2 has too little internal RAM for TLS once Wi-Fi runs: the core's Mbed TLS takes two
     // 16 KiB record buffers from internal RAM. Its PSRAM takes Wi-Fi, lwIP and allocations above 4 KiB,

@@ -89,10 +89,11 @@
 // is erased at the next start (and before a swap) unless it reads blank, so no later intent has to explain it. So
 // after a cut the current control sector's last intent, if not done, is the only thing to finish: an unfinished swap,
 // start-over or wipe is finished at the next start (a start-over erases in sector order and checks each sector first:
-// blank, ours, or the first that is neither with only blank ones before it, the one its cut came in). The open gap is
-// written when it opens, at the first loss of every run (a board that wakes for less than a minute), and whenever its
-// count has doubled, at least a minute after the last time; within a minute a burst of losses can go uncounted by a
-// power cut.
+// blank, ours, or the first that is neither with only blank ones before it, the one its cut came in; a pass that only
+// reads comes first, and a second such sector, or one behind a sector that isn't blank, erases nothing). The open gap
+// is written when it opens, at the first loss of every run (a board that wakes for less than a minute), and whenever
+// its count has doubled, at least a minute after the last time; within a minute a burst of losses can go uncounted by
+// a power cut.
 //
 // SIZES. A ring sector takes 4,064 bytes of records: about 3,800 readings of 32 bytes in 128 KiB (2.6 days at one
 // value a minute, 6.3 hours at ten). Each batch puts a seal and a checkpoint in the control sector, 68 bytes. Times in
@@ -238,7 +239,9 @@ public:
     NivaloLogSpool spool() const;
 
     // A new identity: the old one's readings and stream are erased before it sends anything, and the new one starts
-    // without a stream (chosen at its first stored reading; stream, when given, is used instead).
+    // without a stream (chosen at its first stored reading; stream, when given, is used instead). Until the new
+    // log's checkpoint stands the log is the other identity's (otherIdentity()), also when this returns false:
+    // nothing is stored, sent or named, and the next start finishes it.
     bool startOver(const char *deviceId, const char *stream = nullptr);
 
     // Test hooks: a ring that holds at most this many readings (0: no limit beyond its bytes); a stream, erased number

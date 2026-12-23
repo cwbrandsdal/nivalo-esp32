@@ -63,7 +63,7 @@ public:
             if (done < length) program(address + (uint32_t)done, (uint8_t)(source[done] | (uint8_t)_random()), weak);
             throw Cut();
         }
-        if (failWrites) return false;
+        if (failWrites || ops == failAt) return false;
         for (size_t i = 0U; i < length; ++i) program(address + (uint32_t)i, source[i], weak);
         if (afterOp) afterOp(ops);
         return true;
@@ -91,7 +91,7 @@ public:
             }
             throw Cut();
         }
-        if (failErases) return false;
+        if (failErases || ops == failAt) return false;
         memset(bytes, 0xFF, SectorBytes);
         _weak[sector] = false;
         if (afterOp) afterOp(ops);
@@ -104,6 +104,8 @@ public:
 
     long ops = 0;
     long cutAt = -1;
+    // The write or erase with this number fails without a cut (nothing is changed).
+    long failAt = -1;
     long writes = 0;
     long erases = 0;
     // A cut write leaves nothing written (the cut came just before it), or exactly this many bytes (-1: random).
