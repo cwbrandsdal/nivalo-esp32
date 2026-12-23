@@ -41,8 +41,8 @@ struct ShareSilencedPorts
 } shareSilencedPorts;
 #endif
 
-// FNV-1a of the last queued line: the same line straight after it is not queued again, so a step
-// that is retried and fails the same way prints once.
+// FNV-1a of the last queued line: the same line of the SDK's straight after it is not queued again, so
+// a step that is retried and fails the same way prints once. The sketch's lines are always queued.
 uint32_t lastLineHash = 0U;
 bool bannerPrinted = false;
 char bannerLines[2][NivaloConsole::LineCapacity] = {{0}};
@@ -137,13 +137,26 @@ void NivaloConsole::line(NivaloLogLevel level, const char *format, ...)
 
 void NivaloConsole::vline(NivaloLogLevel level, const char *format, va_list arguments)
 {
+    queueLine(level, false, format, arguments);
+}
+
+void NivaloConsole::sketchLine(NivaloLogLevel level, const char *format, ...)
+{
+    va_list arguments;
+    va_start(arguments, format);
+    queueLine(level, true, format, arguments);
+    va_end(arguments);
+}
+
+void NivaloConsole::queueLine(NivaloLogLevel level, bool repeat, const char *format, va_list arguments)
+{
     if (!enabled(level))
     {
         return;
     }
     char text[LineCapacity];
     nivaloFormatLine(text, sizeof(text), format, arguments);
-    enqueue(level, text, false);
+    enqueue(level, text, repeat);
 }
 
 void NivaloConsole::state(NivaloLogLevel level, const char *format, ...)

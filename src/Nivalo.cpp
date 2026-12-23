@@ -403,7 +403,7 @@ void Service::deliverReports()
     }
     NivaloLogLine line;
     for (int printed = 0; printed < LogLinesPerPass && _logLines.take(&line); ++printed)
-        _log.line(NIVALO_LOG_INFO, "sketch: %s", line.text);
+        _log.sketchLine(NIVALO_LOG_INFO, "sketch: %s", line.text);
 }
 
 // The sketch's task: the reporter, made now if it isn't yet (after begin() only). NULL when it
