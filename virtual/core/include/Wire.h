@@ -22,7 +22,13 @@ public:
 
     bool begin(int sda = -1, int scl = -1, uint32_t frequency = 0U);
     bool end();
-    bool setPins(int, int) { return true; }
+    // The pins begin() takes when it is given none (Arduino's initPins()).
+    bool setPins(int sda, int scl)
+    {
+        _sda = sda;
+        _scl = scl;
+        return true;
+    }
     bool setClock(uint32_t frequency)
     {
         _clock = frequency;
@@ -62,6 +68,8 @@ public:
 
 private:
     uint8_t _bus;
+    int _sda = -1;
+    int _scl = -1;
     uint32_t _clock = 100000U;
     uint16_t _timeOut = 50U;
     bool _transmitting = false;

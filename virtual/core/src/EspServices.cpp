@@ -377,6 +377,8 @@ void esp_chip_info(esp_chip_info_t *out)
     out->model = CHIP_ESP32S2;
 #elif defined(CONFIG_IDF_TARGET_ESP32S3)
     out->model = CHIP_ESP32S3;
+#elif defined(CONFIG_IDF_TARGET_ESP32C6)
+    out->model = CHIP_ESP32C6;
 #else
     out->model = CHIP_ESP32C3;
 #endif
@@ -405,11 +407,12 @@ const char *esp_err_to_name(esp_err_t code)
     }
 }
 
-// A stable, locally administered MAC: from NIVALO_VIRTUAL_MAC (Nivalo Build derives it from the device ID),
-// otherwise a fixed one.
-esp_err_t esp_efuse_mac_get_default(uint8_t *mac)
+namespace
 {
-    if (mac == nullptr) return ESP_ERR_INVALID_ARG;
+// The virtual board's factory MAC, six bytes, stable and locally administered: from NIVALO_VIRTUAL_MAC (Nivalo Build
+// derives it from the device ID), otherwise a fixed one.
+void factoryMac(uint8_t mac[6])
+{
     static const uint8_t fallback[6] = {0x02, 0x4e, 0x56, 0x00, 0x00, 0x01};
     memcpy(mac, fallback, sizeof(fallback));
     const char *configured = getenv("NIVALO_VIRTUAL_MAC");
@@ -420,14 +423,55 @@ esp_err_t esp_efuse_mac_get_default(uint8_t *mac)
         for (int i = 0; i < 6; ++i) mac[i] = (uint8_t)parts[i];
         mac[0] = (uint8_t)((mac[0] | 0x02U) & 0xfeU);
     }
+}
+
+// The 802.15.4 form: the factory MAC with ff:fe after its third byte, eight bytes.
+void extendedMac(uint8_t mac[8])
+{
+    uint8_t factory[6];
+    factoryMac(factory);
+    const uint8_t extended[8] = {factory[0], factory[1], factory[2], 0xffU, 0xfeU, factory[3], factory[4], factory[5]};
+    memcpy(mac, extended, sizeof(extended));
+}
+} // namespace
+
+esp_err_t esp_efuse_mac_get_default(uint8_t *mac)
+{
+    if (mac == nullptr) return ESP_ERR_INVALID_ARG;
+#if defined(CONFIG_IDF_TARGET_ESP32C6)
+    extendedMac(mac);
+#else
+    factoryMac(mac);
+#endif
     return ESP_OK;
 }
 
+// The factory and base MAC as they are; the interfaces' as ESP-IDF derives them from the base (station, access
+// point, Bluetooth and Ethernet: plus 0 to 3 on the last byte), and the C6's 802.15.4 address in its eight bytes.
 esp_err_t esp_read_mac(uint8_t *mac, esp_mac_type_t type)
 {
-    const esp_err_t result = esp_efuse_mac_get_default(mac);
-    if (result == ESP_OK) mac[5] = (uint8_t)(mac[5] + (uint8_t)type);
-    return result;
+    if (mac == nullptr) return ESP_ERR_INVALID_ARG;
+    switch (type)
+    {
+    case ESP_MAC_WIFI_STA:
+    case ESP_MAC_WIFI_SOFTAP:
+    case ESP_MAC_BT:
+    case ESP_MAC_ETH:
+        factoryMac(mac);
+        mac[5] = (uint8_t)(mac[5] + (uint8_t)type);
+        return ESP_OK;
+    case ESP_MAC_BASE:
+    case ESP_MAC_EFUSE_FACTORY:
+        factoryMac(mac);
+        return ESP_OK;
+#if defined(CONFIG_IDF_TARGET_ESP32C6)
+    case ESP_MAC_IEEE802154:
+        extendedMac(mac);
+        return ESP_OK;
+#endif
+    default:
+        return ESP_ERR_NOT_SUPPORTED;
+    }
 }
 
 // --- Hardware the virtual board doesn't have ------------------------------------------------------------------

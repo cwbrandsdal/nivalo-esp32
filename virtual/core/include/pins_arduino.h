@@ -1,6 +1,6 @@
 // The board variant's pin names: the same numbers as the Arduino-ESP32 4.0.0 variant the board recipe
 // builds with (esp32 for esp32dev, esp32s2 for esp32-s2-saola-1, esp32s3 for esp32-s3-devkitc-1, esp32c3 for
-// esp32-c3-devkitm-1, feather_esp32 for the Feather kit's recipe).
+// esp32-c3-devkitm-1, esp32c6 for esp32-c6-devkitc-1, feather_esp32 for the Feather kit's recipe).
 #ifndef Pins_Arduino_h
 #define Pins_Arduino_h
 
@@ -136,6 +136,31 @@ static const uint8_t A2 = 2;
 static const uint8_t A3 = 3;
 static const uint8_t A4 = 4;
 static const uint8_t A5 = 5;
+#elif defined(CONFIG_IDF_TARGET_ESP32C6)
+#define PIN_RGB_LED 8
+static const uint8_t LED_BUILTIN = SOC_GPIO_PIN_COUNT + PIN_RGB_LED;
+#define BUILTIN_LED LED_BUILTIN
+#define LED_BUILTIN LED_BUILTIN
+#define RGB_BUILTIN LED_BUILTIN
+#define RGB_BRIGHTNESS 64
+static const uint8_t TX = 16;
+static const uint8_t RX = 17;
+static const uint8_t SDA = 23;
+static const uint8_t SCL = 22;
+static const uint8_t SS = 18;
+static const uint8_t MOSI = 19;
+static const uint8_t MISO = 20;
+static const uint8_t SCK = 21;
+static const uint8_t A0 = 0;
+static const uint8_t A1 = 1;
+static const uint8_t A2 = 2;
+static const uint8_t A3 = 3;
+static const uint8_t A4 = 4;
+static const uint8_t A5 = 5;
+static const uint8_t A6 = 6;
+#define WIRE1_PIN_DEFINED
+static const uint8_t SDA1 = 6;
+static const uint8_t SCL1 = 7;
 #endif
 
 #endif

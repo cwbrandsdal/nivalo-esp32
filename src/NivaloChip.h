@@ -9,13 +9,13 @@
 
 #include "NivaloLayout.h"
 
-// The image's chip target (esp32, esp32s2, esp32s3 or esp32c3), which is the chip it runs on: the ROM
+// The image's chip target (NIVALO_CHIP_TARGET, NivaloBoard.h), which is the chip it runs on: the ROM
 // and the bootloader refuse an image for another chip ID.
 const char *nivaloRunningChipTarget();
 
 // Whether the board's flash is octal (eight data lines): the running image was built for octal flash
 // (CONFIG_ESPTOOLPY_OCT_FLASH), or the chip's eFuse flash type (FLASH_TYPE, on the ESP32-S2 and
-// ESP32-S3) says so. The ESP32 and the ESP32-C3 have no octal flash interface. A chip-target recipe's
+// ESP32-S3) says so. The ESP32, C3 and C6 have no octal flash interface. A chip-target recipe's
 // image drives flash in DIO, so the device takes no update to one on octal flash (NivaloUpdateCheck.h).
 bool nivaloRunningOnOctalFlash();
 
