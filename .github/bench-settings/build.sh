@@ -17,12 +17,15 @@ base=$(git -C "$sdk" merge-base HEAD origin/main)
 mkdir -p "$work/before"
 git -C "$sdk" archive "$base" | tar -xf - -C "$work/before"
 echo "before $base, after $(git -C "$sdk" rev-parse HEAD)" > "$out/commits.txt"
-export PLATFORMIO_BUILD_CACHE_DIR="${PLATFORMIO_BUILD_CACHE_DIR:-$work/objects}"
-mkdir -p "$PLATFORMIO_BUILD_CACHE_DIR"
 roots=(_Z5setupv _Z4loopv _ZN12_GLOBAL__N_1L10runServiceEPv _ZN12NivaloDevice12mqttCallbackEPcPhj
-       _ZN12NivaloDevice15serviceSettingsEv _ZN12NivaloDevice11sealCatalogEv _ZN12NivaloDevice11publishPollEv)
+       _ZN12NivaloDevice15serviceSettingsEv _ZN12NivaloDevice11sealCatalogEv _ZN12NivaloDevice11publishPollEv
+       _ZN14NivaloSettings5checkERK17NivaloSettingsSet _ZN14NivaloSettings5applyEv _ZN14NivaloSettings5writeEv
+       _ZN14NivaloSettings5startER17NivaloDeviceStorePKc)
 build() {  # $1: tag, $2: sdk folder, $3: sketch file
   local tag=$1 tree=$2 sketch=$3 project="$work/$1"
+  # A build cache of its own: an object taken from the cache has no call-graph file in the build.
+  export PLATFORMIO_BUILD_CACHE_DIR="$work/objects-$tag"
+  mkdir -p "$PLATFORMIO_BUILD_CACHE_DIR"
   python "$tree/scripts/render_template.py" --output "$project" --sdk-path "$tree" --environment production > /dev/null
   cp "$sketch" "$project/src/main.cpp"
   sed -i 's#^    -DNIVALO_STATUS_NEOPIXEL_ENABLED=0#    -DNIVALO_STATUS_NEOPIXEL_ENABLED=0\n    -fstack-usage\n    -fcallgraph-info=su#' \

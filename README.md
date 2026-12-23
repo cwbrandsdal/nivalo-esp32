@@ -931,8 +931,8 @@ void loop() {
   back to the version before. A new claim starts from the sketch's defaults:
   values belong to the device identity, never to the next owner.
 
-Each declaration takes about 300 bytes of heap, and `begin()` adds 2 KB for
-writing a set; nothing is allocated for settings after that, and a `String`
+Each declaration takes about 300 bytes of heap, and `begin()` adds 2.5 KB for
+reading and writing a set; nothing is allocated for settings after that, and a `String`
 setting's buffer is reserved for 64 bytes, so a new value never allocates
 either. A sketch without settings makes none, offers
 none, and writes nothing for them. The virtual board speaks protocol v1.1,
