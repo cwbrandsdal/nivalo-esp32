@@ -72,7 +72,10 @@ enum NivaloCatalogDecision
     // case-rename chain). Nothing is stored; the stored history stays as it is.
     NIVALO_CATALOG_REFUSED = 3,
     // No memory for the planner's buffer: nothing was decided or stored; try again.
-    NIVALO_CATALOG_NO_MEMORY = 4
+    NIVALO_CATALOG_NO_MEMORY = 4,
+    // An image on trial (NivaloDeviceStore::holdCatalog()): the catalog would have to be stored, so nothing is
+    // stored or published until the image is confirmed.
+    NIVALO_CATALOG_HELD = 5
 };
 
 // Decides the revision for the current registrations. stored is NULL when nothing was persisted
@@ -82,9 +85,7 @@ enum NivaloCatalogDecision
 NivaloCatalogDecision nivaloPlanCatalog(const NivaloCatalogSource &source, const NivaloCatalogState *stored,
                                         NivaloCatalogState *next);
 
-// Version 2 names the state's identity (owner); version 1, the format from before v1.2, names none, and is what
-// an image on trial writes (NivaloDeviceStore::keepEarlierFormats()).
-size_t nivaloEncodeCatalog(const NivaloCatalogState &state, uint8_t *output, size_t capacity, uint8_t version = 2U);
+size_t nivaloEncodeCatalog(const NivaloCatalogState &state, uint8_t *output, size_t capacity);
 // Decodes in place: on false, *state holds no catalog.
 bool nivaloDecodeCatalog(const uint8_t *data, size_t length, NivaloCatalogState *state);
 

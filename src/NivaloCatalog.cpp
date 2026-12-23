@@ -283,10 +283,9 @@ NivaloCatalogDecision nivaloPlanCatalog(const NivaloCatalogSource &source, const
     return NIVALO_CATALOG_CHANGED;
 }
 
-size_t nivaloEncodeCatalog(const NivaloCatalogState &state, uint8_t *output, size_t capacity, uint8_t version)
+size_t nivaloEncodeCatalog(const NivaloCatalogState &state, uint8_t *output, size_t capacity)
 {
-    if (output == NULL || (version != 1U && version != 2U) || state.liveCount > NivaloCatalogMaxLive ||
-        state.retiredCount > NivaloCatalogMaxRetired)
+    if (output == NULL || state.liveCount > NivaloCatalogMaxLive || state.retiredCount > NivaloCatalogMaxRetired)
     {
         return 0U;
     }
@@ -312,9 +311,9 @@ size_t nivaloEncodeCatalog(const NivaloCatalogState &state, uint8_t *output, siz
     // Version 2 names its identity after the header (36 zero bytes when it has none); version 1 didn't.
     put('N');
     put('C');
-    put(version);
+    put(2U);
     const size_t ownerLength = strnlen(state.owner, 36U);
-    for (size_t i = 0U; version == 2U && i < 36U; i++)
+    for (size_t i = 0U; i < 36U; i++)
     {
         put(i < ownerLength ? (uint8_t)state.owner[i] : 0U);
     }
