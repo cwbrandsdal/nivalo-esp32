@@ -1,6 +1,6 @@
 # TEMPORARY (#144): builds the updates-on-trial bench sketches (.github/bench-trial) for the ESP32-S3 and the ESP32-C3
-# as the starter template builds them, production, USB-only identity, with this checkout as the SDK. The images are
-# one artifact. This file and .github/bench-trial are removed before the merge.
+# as the starter template builds them, production, USB-only, with this checkout as the SDK: one artifact, with the
+# README and the commit to build product images from. This file and .github/bench-trial are removed before the merge.
 name: Bench trial images
 
 on:
@@ -33,25 +33,9 @@ jobs:
           restore-keys: |
             platformio-6.2.0-packages-${{ runner.os }}-
       - name: Build the bench sketches
-        run: |
-          project="$RUNNER_TEMP/bench"
-          images="$RUNNER_TEMP/images"
-          export PLATFORMIO_BUILD_CACHE_DIR="$RUNNER_TEMP/objects"
-          mkdir -p "$images" "$PLATFORMIO_BUILD_CACHE_DIR"
-          python scripts/render_template.py --output "$project" --sdk-path "$GITHUB_WORKSPACE" --environment production
-          for sketch in .github/bench-trial/*.cpp; do
-            name="$(basename "$sketch" .cpp)"
-            cp "$sketch" "$project/src/main.cpp"
-            pio run --project-dir "$project" --environment esp32s3 --environment esp32c3
-            for target in esp32s3 esp32c3; do
-              build="$project/.pio/build/$target"
-              mkdir -p "$images/$name-$target"
-              cp "$build/firmware.bin" "$build/bootloader.bin" "$build/partitions.bin" "$images/$name-$target/"
-              cp "$sketch" "$images/$name-$target/main.cpp"
-            done
-          done
-          git rev-parse HEAD > "$images/sdk-commit.txt"
-          ls -l "$images"/*/firmware.bin
+        env:
+          TARGETS: esp32s3 esp32c3
+        run: bash .github/bench-trial/build.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/images"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bench-trial-images
