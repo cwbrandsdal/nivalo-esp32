@@ -1,7 +1,7 @@
 """PlatformIO build script of the SDK library (library.json, build.extraScript): defines NIVALO_SDK_COMMIT
 for the SDK's own sources from the git checkout it is built from, when that checkout has no changes, so
-the board's birth names the commit (src/NivaloSdkCommit.h). A build without git, or from an archive, is
-left as it is."""
+the board's birth names the commit (src/NivaloSdkCommit.h). A checkout with any change, an untracked file
+included, gets none. A build without git, or from an archive, is left as it is."""
 
 import os
 import re
@@ -16,7 +16,8 @@ def checkout_commit(directory):
     try:
         head = subprocess.run(["git", "-C", directory, "rev-parse", "HEAD"], capture_output=True, text=True,
                               timeout=10, check=True).stdout.strip()
-        changes = subprocess.run(["git", "-C", directory, "status", "--porcelain", "--untracked-files=no"],
+        # Untracked files count too: PlatformIO compiles a new file under src/ the commit doesn't hold.
+        changes = subprocess.run(["git", "-C", directory, "status", "--porcelain", "--untracked-files=normal"],
                                  capture_output=True, text=True, timeout=10, check=True).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return None

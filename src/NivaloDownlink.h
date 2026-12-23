@@ -103,9 +103,10 @@ enum NivaloXDownOutcome
     NIVALO_XDOWN_WELCOME
 };
 
-// Parses one message on x/down without modifying payload (sections 1, 3, 4.4, 18.1).
-NivaloXDownOutcome nivaloParseXDown(const NivaloTopics &topics, const char *topic, const uint8_t *payload,
-                                    size_t length, NivaloWelcome *welcome);
+// Parses one message on x/down (sections 1, 3, 4.4, 18.1) in place: payload's bytes are changed (strings are
+// cut in it), so it is called on the MQTT buffer once, and everything it finds is copied into *welcome.
+NivaloXDownOutcome nivaloParseXDown(const NivaloTopics &topics, const char *topic, uint8_t *payload, size_t length,
+                                    NivaloWelcome *welcome);
 bool nivaloValidWelcomePayload(JsonVariantConst payload);
 
 // Schema checks, exposed for the conformance tests.

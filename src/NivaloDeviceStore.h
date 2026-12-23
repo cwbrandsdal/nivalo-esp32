@@ -19,6 +19,11 @@
 #include <Arduino.h>
 #include <nvs.h>
 
+#if !defined(ESP_PLATFORM) || defined(NIVALO_VIRTUAL_BOARD)
+// Host tests and the virtual board: what erasing the core's crash dump does (true: erased). NULL: nothing to erase.
+extern bool (*nivaloTestEraseRawCrashDump)();
+#endif
+
 #include "NivaloCatalog.h"
 #include "NivaloJournal.h"
 #include "NivaloOtaPolicy.h"
@@ -91,9 +96,10 @@ public:
     NivaloIdentityAdmission admitDeveloperFixture(const char *deviceId);
     // After a claim of deviceId or an admitted fixture enrollment: a journal of deviceId that reads
     // back is kept, anything else is replaced by a fresh one (highWater 0); a readable boot
-    // counter is kept, otherwise it starts at 0. A new identity's journal is written first, then the
-    // earlier identity's catalog, crash and pending update are erased. Idempotent, so an interrupted
-    // commit repeats it.
+    // counter is kept, otherwise it starts at 0. The core's crash dump is erased first, every time; for a
+    // new identity the pending update record goes too, then its journal is written, then the earlier
+    // identity's catalog and crash are erased. False (the claim fails) when any of it can't be done.
+    // Idempotent, so an interrupted commit repeats it.
     bool initializeIdentity(const char *deviceId);
     // The journal of deviceId and the boot counter both read back.
     bool identityReady(const char *deviceId);

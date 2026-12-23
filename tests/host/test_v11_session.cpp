@@ -683,8 +683,8 @@ bool parsedWelcome(JsonObjectConst step, NivaloWelcome *welcome)
         std::to_string(step["session"][1].as<uint32_t>()) + "},\"payload\":" + payload + "}";
     NivaloTopics topics;
     topics.configure(DeviceId);
-    return nivaloParseXDown(topics, topics.xDown(), reinterpret_cast<const uint8_t *>(envelope.data()), envelope.size(),
-                            welcome) == NIVALO_XDOWN_WELCOME;
+    std::vector<uint8_t> writable(envelope.begin(), envelope.end());
+    return nivaloParseXDown(topics, topics.xDown(), writable.data(), writable.size(), welcome) == NIVALO_XDOWN_WELCOME;
 }
 
 // What the device publishes now: the poll the poller says is due, after the birth before its first welcome.

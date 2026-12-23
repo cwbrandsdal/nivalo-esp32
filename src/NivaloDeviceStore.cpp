@@ -3,9 +3,34 @@
 #include <new>
 #include <string.h>
 
+#if defined(ESP_PLATFORM) && !defined(NIVALO_VIRTUAL_BOARD)
+#include <esp_core_dump.h>
+#endif
+
+#if !defined(ESP_PLATFORM) || defined(NIVALO_VIRTUAL_BOARD)
+bool (*nivaloTestEraseRawCrashDump)() = NULL;
+#endif
+
 namespace
 {
 const char Namespace[] = "nivalo-dev";
+
+// The core's crash dump in flash (none on the virtual board and the host, where a test may watch it).
+bool eraseRawCrashDump()
+{
+#if defined(ESP_PLATFORM) && !defined(NIVALO_VIRTUAL_BOARD)
+    size_t address = 0U, size = 0U;
+    // A blank or missing partition reads as not found: nothing to erase.
+    const esp_err_t found = esp_core_dump_image_get(&address, &size);
+    if (found == ESP_ERR_NOT_FOUND)
+    {
+        return true;
+    }
+    return esp_core_dump_image_erase() == ESP_OK;
+#else
+    return nivaloTestEraseRawCrashDump == NULL || nivaloTestEraseRawCrashDump();
+#endif
+}
 const char BootKey[] = "boot";
 const char JournalKey[] = "journal";
 const char PendingKey[] = "otaPending";
@@ -235,18 +260,27 @@ NivaloStoreRead NivaloDeviceStore::loadCatalog(NivaloCatalogState *state)
 
 NivaloStoreRead NivaloDeviceStore::loadCatalog(const char *deviceId, NivaloCatalogState *state)
 {
-    NivaloCatalogState stored;
-    const NivaloStoreRead read = loadCatalog(&stored);
+    // Read into the caller's object: one copy of the state in the whole chain.
+    const NivaloStoreRead read = loadCatalog(state);
     if (read != NIVALO_STORE_OK)
     {
         return read;
     }
-    if (stored.owner[0] != '\0' && (deviceId == NULL || strcmp(stored.owner, deviceId) != 0))
+    if (deviceId == NULL || (state->owner[0] != '\0' && strcmp(state->owner, deviceId) != 0))
     {
         // Another identity's catalog counts as none (section 15).
         return NIVALO_STORE_MISSING;
     }
-    *state = stored;
+    if (state->owner[0] == '\0')
+    {
+        // A record from before v1.2 is this identity's only when the journal is: else it counts as none, and
+        // nothing of it is ever sent.
+        NivaloJournal journal;
+        if (loadJournal(&journal) != NIVALO_STORE_OK || strcmp(journal.deviceId, deviceId) != 0)
+        {
+            return NIVALO_STORE_MISSING;
+        }
+    }
     return NIVALO_STORE_OK;
 }
 
@@ -391,31 +425,44 @@ bool NivaloDeviceStore::initializeIdentity(const char *deviceId)
         return false;
     }
     const bool keep = journalRead == NIVALO_STORE_OK && strcmp(journal.deviceId, deviceId) == 0;
+    // The core dump of a crash the earlier owner never reported, which the next start would otherwise record
+    // under this identity. Also when a claim cut short is done again.
+    if (!eraseRawCrashDump())
+    {
+        return false;
+    }
     if (!keep)
     {
-        // Before the new identity, what would otherwise outlive a reset between the two steps below: a
-        // catalog from before v1.2 names no identity and would count as the new one's, so it is named
-        // for the journal it was written under; a damaged one, or one whose identity can't be read, no
-        // identity can use, so it goes now.
-        NivaloCatalogState catalog;
-        const NivaloStoreRead catalogRead = loadCatalog(&catalog);
-        const bool earlierIdentity = journalRead == NIVALO_STORE_OK && nivaloIsUuid(journal.deviceId);
-        if (catalogRead == NIVALO_STORE_UNREADABLE)
+        // Before the new identity, what would otherwise outlive a reset between the two steps below: the
+        // pending update record (its format stays: a version that went back reads it); a catalog from before
+        // v1.2, which names no identity and would count as the new one's, so it is named for the journal it
+        // was written under; and a damaged catalog, or one whose identity can't be read, which no identity can
+        // use. The state is 2.4 KB: on the heap, not on the claim's stack.
+        if (!clearPending())
         {
             return false;
         }
-        if (catalogRead == NIVALO_STORE_OK && catalog.owner[0] == '\0' && earlierIdentity)
+        NivaloCatalogState *catalog = new (std::nothrow) NivaloCatalogState;
+        if (catalog == NULL)
         {
-            memcpy(catalog.owner, journal.deviceId, sizeof(catalog.owner));
-            if (!writeCatalog(catalog)) return false;
+            return false;
         }
-        else if ((catalogRead == NIVALO_STORE_OK && catalog.owner[0] == '\0') || catalogRead == NIVALO_STORE_CORRUPT)
+        const NivaloStoreRead catalogRead = loadCatalog(catalog);
+        const bool earlierIdentity = journalRead == NIVALO_STORE_OK && nivaloIsUuid(journal.deviceId);
+        bool cleared = catalogRead != NIVALO_STORE_UNREADABLE;
+        if (cleared && catalogRead == NIVALO_STORE_OK && catalog->owner[0] == '\0' && earlierIdentity)
         {
-            if (!eraseKey(CatalogKey)) return false;
+            memcpy(catalog->owner, journal.deviceId, sizeof(catalog->owner));
+            cleared = writeCatalog(*catalog);
         }
+        else if (cleared && ((catalogRead == NIVALO_STORE_OK && catalog->owner[0] == '\0') ||
+                             catalogRead == NIVALO_STORE_CORRUPT))
+        {
+            cleared = eraseKey(CatalogKey);
+        }
+        delete catalog;
         // The new identity first (the record that decides), then what belonged to the earlier one.
-        if (!writeJournal(nivaloFreshJournal(deviceId)) || !eraseKey(CatalogKey) || !eraseKey(CrashKey) ||
-            !clearPending())
+        if (!cleared || !writeJournal(nivaloFreshJournal(deviceId)) || !eraseKey(CatalogKey) || !eraseKey(CrashKey))
         {
             return false;
         }

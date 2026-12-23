@@ -246,7 +246,10 @@ NivaloCatalogDecision nivaloPlanCatalog(const NivaloCatalogSource &source, const
     {
         return NIVALO_CATALOG_INVALID;
     }
-    NivaloCatalogState state;
+    // Built in place: next is the only copy (it is never stored; NivaloCatalog.h).
+    NivaloCatalogState &state = *next;
+    // Every member's default is zero; a temporary would put a second state on the stack.
+    memset(static_cast<void *>(&state), 0, sizeof(state));
     state.revision = stored == NULL ? 1U : stored->revision + 1U;
     memcpy(state.digest, digest, sizeof(digest));
     for (size_t i = 0U; i < count; i++)
@@ -277,7 +280,6 @@ NivaloCatalogDecision nivaloPlanCatalog(const NivaloCatalogSource &source, const
     {
         return NIVALO_CATALOG_REFUSED;
     }
-    *next = state;
     return NIVALO_CATALOG_CHANGED;
 }
 
@@ -356,7 +358,9 @@ bool nivaloDecodeCatalog(const uint8_t *data, size_t length, NivaloCatalogState 
     }
     const size_t end = length - 4U;
     size_t position = 3U;
-    NivaloCatalogState decoded;
+    // Decoded in place, so the caller's object is the only copy; on false it holds no catalog.
+    NivaloCatalogState &decoded = *state;
+    memset(static_cast<void *>(&decoded), 0, sizeof(decoded));
     if (data[2] == 2U)
     {
         memcpy(decoded.owner, data + position, 36U);
@@ -411,7 +415,6 @@ bool nivaloDecodeCatalog(const uint8_t *data, size_t length, NivaloCatalogState 
     {
         return false;
     }
-    *state = decoded;
     return true;
 }
 

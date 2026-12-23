@@ -119,8 +119,10 @@ int messageCasesV12()
         const std::string expect = str(message["expect"]);
         const std::string rule = str(message["rule"]);
         const uint8_t *data = reinterpret_cast<const uint8_t *>(bytes.data());
+        // The x/down parser cuts strings in its buffer, as it does in the MQTT one: a copy of its own.
+        std::vector<uint8_t> writable(bytes.begin(), bytes.end());
         NivaloWelcome welcome;
-        const NivaloXDownOutcome xdown = nivaloParseXDown(topics, topic.c_str(), data, bytes.size(), &welcome);
+        const NivaloXDownOutcome xdown = nivaloParseXDown(topics, topic.c_str(), writable.data(), writable.size(), &welcome);
         NivaloOperation operation;
         const NivaloDownlinkOutcome outcome = nivaloParseDownlink(topics, topic.c_str(), data, bytes.size(), &operation);
         const bool operationRoute = !endsWith(topic, "/ack") && (topic.find("/commands/") != std::string::npos ||

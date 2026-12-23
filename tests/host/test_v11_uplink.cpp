@@ -5,6 +5,7 @@
 
 #include "NivaloCatalog.h"
 #include "NivaloJournal.h"
+#include "NivaloOtaPolicy.h"
 #include "NivaloUplink.h"
 #include "NivaloWire.h"
 #include "v11_test_support.h"
@@ -128,6 +129,28 @@ int v12Cases()
     // Far below 3072: the birth always fits, also with the longest version and hardware texts.
     V11_CHECK(size < 1536U, "largest birth takes " << size);
     checked++;
+
+    context() = "v1.2 birth: image is the app description's 32 bytes as hex, the SHA-256 of the program's ELF";
+    {
+        // A real build (Hello, ESP32-S3, Arduino-ESP32 4.0.0): the app description's app_elf_sha256, at offset 144
+        // of the description at byte 32 of firmware.bin, and sha256sum of the same build's firmware.elf.
+        static const uint8_t AppElfSha256[32] = {0x74, 0xca, 0x18, 0x13, 0x63, 0x66, 0xc9, 0x5e, 0x81, 0x3a, 0xcc,
+                                                 0x03, 0xab, 0xca, 0xc1, 0xd4, 0xc2, 0xfb, 0xe5, 0x32, 0xa4, 0x1f,
+                                                 0x68, 0x83, 0xd1, 0x0a, 0xa9, 0xeb, 0x7c, 0x9f, 0x08, 0x29};
+        static const char ElfSha256[] = "74ca18136366c95e813acc03abcac1d4c2fbe532a41f6883d10aa9eb7c9f0829";
+        char image[65];
+        nivaloHexEncode(AppElfSha256, sizeof(AppElfSha256), image);
+        V11_CHECK(std::string(image) == ElfSha256, image);
+        NivaloBirthExtension real;
+        real.image = image;
+        NivaloEnvelopeExtras withImage;
+        withImage.x = &real;
+        length = nivaloBirthPayload(epoch, payload, sizeof(payload));
+        V11_CHECK(length > 0 && emitExtras(topics.availability(), payload, length, &firmware, withImage,
+                                           NivaloV11::MaxUplinkBytes),
+                  "birth with the real image");
+        checked++;
+    }
 
     context() = "v1.2 birth with nothing known but its features";
     NivaloBirthExtension none;

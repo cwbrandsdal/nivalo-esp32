@@ -63,6 +63,9 @@ public:
     bool endpointRefused() const { return _endpointRefused; }
     bool connected();
     bool publish(const char *topic, const char *payload, bool retained = false);
+    // SUBSCRIBE to x/down again (QoS 1), for a connection that has had no welcome yet: a refusal of the
+    // first one then doesn't last the connection. False when nothing was written.
+    bool subscribeXDown();
     // Graceful: DISCONNECT, so the broker discards the Will.
     void disconnect();
     // Closes the transport without DISCONNECT, so the broker publishes the Will.

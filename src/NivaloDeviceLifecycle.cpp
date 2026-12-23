@@ -449,10 +449,8 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     _resetReason = resetReasonToken();
     _flashFamily = nivaloRunningOnOctalFlash() ? "octal" : "quad";
 #if !defined(NIVALO_VIRTUAL_BOARD)
-    if (esp_app_get_elf_sha256(_imageSha256, sizeof(_imageSha256)) != 64 || !nivaloIsLowerHex(_imageSha256, 64U))
-    {
-        _imageSha256[0] = '\0';
-    }
+    // The 32 bytes of the application description, as hex (esp_app_get_elf_sha256() counts its NUL).
+    nivaloHexEncode(esp_app_get_description()->app_elf_sha256, 32U, _imageSha256);
 #endif
     // A crash since the last start, from the core dump, before anything else of this start.
     if (SpeaksV12)
@@ -527,13 +525,9 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     // Results journaled before now (republished after every birth) were reported already.
     _otaReportedSeq = _executor.journal().hasLast ? _executor.journal().seq : 0U;
     _otaAcceptedSeq = _otaReportedSeq;
-    NivaloCatalogState catalog;
+    // Straight into the device's own copy (2.4 KB: never on the caller's stack); it is used only when it read OK.
     _catalogReady = false;
-    _catalogRead = _store.loadCatalog(_deviceId.c_str(), &catalog);
-    if (_catalogRead == NIVALO_STORE_OK)
-    {
-        _catalog = catalog;
-    }
+    _catalogRead = _store.loadCatalog(_deviceId.c_str(), &_catalog);
 
     _connection.client().setCallback([this](char *topic, byte *payload, unsigned int length)
                                      { this->mqttCallback(topic, payload, length); });
@@ -554,9 +548,16 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
 
 void NivaloDevice::takeCrash(uint32_t lastBoot)
 {
-    // The kept crash of this identity, until a welcome names it (section 8.2); one of another identity
-    // counts as none (section 15).
-    _hasCrash = _store.loadCrash(_deviceId.c_str(), &_crash) == NIVALO_STORE_OK;
+    // The kept crash of this identity, until a welcome names it (section 8.2); one of another identity, or a
+    // damaged one, counts as none (section 15). One that can't be read now stays, and so does any dump: both
+    // are tried again at the next start, so a later crash never takes the kept one's place.
+    const NivaloStoreRead kept = _store.loadCrash(_deviceId.c_str(), &_crash);
+    _hasCrash = kept == NIVALO_STORE_OK;
+    if (kept == NIVALO_STORE_UNREADABLE)
+    {
+        _log.line(NIVALO_LOG_WARNING, "device: the kept crash record can't be read now; trying again at the next start");
+        return;
+    }
 #if !defined(NIVALO_VIRTUAL_BOARD)
     // A dump the core wrote when the program crashed (on by default: every layout has its partition). A
     // blank or missing partition reads as not found; a damaged dump still says that a crash happened.
