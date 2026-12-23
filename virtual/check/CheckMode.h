@@ -29,7 +29,7 @@ bool nivaloCheckMode();
 // The sketch's time, in microseconds.
 uint64_t nivaloCheckNow();
 // The same for a model that reads it on the sketch's behalf (a pin's level): a read that is never a wait, which
-// nivaloCheckNow()'s reads become after a thousand in a turn.
+// nivaloCheckNow()'s reads become after a thousand while the clock stands still.
 uint64_t nivaloCheckTime();
 // The time of day of the sketch's time 0, Unix microseconds (2026-01-01T00:00:00Z): the same in every run.
 static const int64_t NivaloCheckEpochUs = 1767225600LL * 1000000LL;

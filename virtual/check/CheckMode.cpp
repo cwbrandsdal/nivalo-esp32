@@ -58,8 +58,9 @@ const uint64_t RealLimitMs = 120000U;
 const uint64_t RoundLimit = 1000000U;
 // A round of loop() that took none of the sketch's time: the next comes this much later.
 const uint64_t PollQuantumUs = 10000U;
-// Reads of the clock in one turn without a wait, after which each read waits 1 ms: a sketch that waits for time in a
-// loop of its own (while (millis() < t) {}) still gets there, and the file acts at each of its moments in between.
+// Reads of the clock by one task while the clock stands still, after which each read waits 1 ms: a sketch that waits
+// for time in a loop of its own (while (millis() < t) {}, also with yield() or delay(0) in it) still gets there, and the
+// file acts at each of its moments in between.
 const uint32_t SpinReads = 1000U;
 const size_t StackBytes = 1024U * 1024U;
 
@@ -76,11 +77,12 @@ struct Coroutine
     bool ended = false;
     bool timers = false; // esp_timer's task
     bool parked = false; // esp_timer's task, between rounds: it waits for the next timer due
+    uint32_t reads = 0U;     // reads of the clock since readsFrom
+    uint64_t readsFrom = 0U; // the clock when the count began
 };
 
 int modeKnown = -1;
 std::atomic<uint64_t> clockUs{0U};
-uint32_t readsThisTurn = 0U;
 std::vector<Coroutine *> coroutines;
 Coroutine *running = nullptr;
 Coroutine *starting = nullptr;
@@ -186,7 +188,13 @@ Coroutine *makeCoroutine(NivaloVirtualTask *task, void (*code)(void *), void *pa
 void switchTo(Coroutine *next)
 {
     running = next;
-    readsThisTurn = 0U;
+    // The task's reads count again only once the clock has moved: a wait that gives its turn away at each read
+    // (yield(), delay(0)) adds up as one that doesn't.
+    if (next->readsFrom != clockUs.load())
+    {
+        next->reads = 0U;
+        next->readsFrom = clockUs.load();
+    }
     nivaloVirtualTaskEnter(next->task);
     swapcontext(&schedulerContext, &next->context);
     running = nullptr;
@@ -454,7 +462,7 @@ bool nivaloCheckMode()
 
 uint64_t nivaloCheckNow()
 {
-    if (running != nullptr && ++readsThisTurn > SpinReads)
+    if (running != nullptr && ++running->reads > SpinReads)
     {
         // A wait lets the scheduler stop at whatever the file has due first. Inside a critical section the task
         // can't give way: the clock moves on there.

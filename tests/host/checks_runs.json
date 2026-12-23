@@ -395,9 +395,9 @@
       {"done": true, "atMs": 2202}
     ]
   },
-  "bh1750_onetime": {
-    "program": "nivalo_checks_bh1750_onetime",
-    "checks": "checks_bh1750_onetime.txt",
+  "bh1750_typical": {
+    "program": "nivalo_checks_bh1750_typical",
+    "checks": "checks_bh1750_typical.txt",
     "results": [
       {"line": 5, "state": "passed", "atMs": 1040},
       {"line": 7, "state": "passed", "atMs": 1170},
@@ -410,6 +410,15 @@
     "results": [
       {"line": 4, "state": "notChecked", "seen": "the sketch reads pin 3 as an analog input, where the file has the sensor \"probe\""},
       {"done": true, "atMs": 1000}
+    ]
+  },
+  "bh1750_onetime": {
+    "program": "nivalo_checks_bh1750_onetime",
+    "checks": "checks_bh1750_onetime.txt",
+    "results": [
+      {"line": 5, "state": "passed", "atMs": 1140},
+      {"line": 7, "state": "passed", "atMs": 1330},
+      {"done": true, "atMs": 1330}
     ]
   }
 }
