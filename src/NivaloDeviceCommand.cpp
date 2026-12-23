@@ -69,7 +69,8 @@ void NivaloDevice::processInbox()
     _executorBusyLoop = true;
     _executor.deliver(_working);
     _executorBusyLoop = false;
-    // An update's download runs inside deliver(), where the sleep isn't decided: a sleep's minute counts from here.
+    // What ran inside deliver() (a function, an update's claim), where the sleep isn't decided: a sleep's minute counts
+    // from here. An update's download goes on in later passes and says its own (NivaloOtaDownload::Host::worked()).
     _sleep.workSeen(monotonicUs() / 1000LL);
     drainAcks();
 }
@@ -86,6 +87,8 @@ void NivaloDevice::serviceWhileBusy()
     processInbox();
     drainAcks();
     serviceHeartbeat();
+    // Readings the sketch takes meanwhile go to flash, as while offline.
+    keepReadings(NULL);
 }
 
 bool NivaloDevice::Platform::writeJournal(const NivaloJournal &journal)
@@ -139,7 +142,8 @@ void NivaloDevice::Platform::publishAck(const NivaloAck &ack)
 {
     _device.reportOtaAck(ack);
     // The handler's message is decided now, with the result, and travels with a queued ACK.
-    const char *message = _device._invocation.messageFor(ack);
+    const char *message = _device.otaMessageFor(ack);
+    if (message == NULL) message = _device._invocation.messageFor(ack);
     // One already queued (a result republished, as after every birth, before the drain sent it)
     // is sent once, by the drain: checked before the drain, which would empty the queue.
     if (_device._acks.holds(ack))

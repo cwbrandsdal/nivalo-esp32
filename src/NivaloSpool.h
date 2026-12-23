@@ -119,6 +119,8 @@ public:
                int64_t monotonicMs);
     // Something waits to be sent (known in RAM).
     bool pending() const;
+    // The batch buffer is given back while nothing can be sent (an update's download); batch() makes it again.
+    void idle() { release(); }
     // The batch on the way, into the spool's body buffer (made when something waits, freed when the log is empty):
     // false when none can go now.
     bool batch(NivaloLogBatch *out);
