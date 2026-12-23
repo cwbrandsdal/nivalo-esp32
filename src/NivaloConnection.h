@@ -123,8 +123,9 @@ private:
     NivaloWillBuilder _willBuilder = NULL;
     void *_willContext = NULL;
     uint16_t _port = 8883;
-    // The packet buffer reserve() made, made again before a connect after a hold.
+    // The packet buffer reserve() made, made again before a connect after a hold, and its size while held.
     uint16_t _bufferBytes = 0U;
+    static const uint16_t HeldBufferBytes = 16U;
     bool _plaintext = false;
     bool _justConnected = false;
     bool _endpointRefused = false;

@@ -37,6 +37,44 @@ inline bool nivaloDownloadRetryable(NivaloDownloadFailure why)
            why == NIVALO_DOWNLOAD_FAILURE_SERVER || why == NIVALO_DOWNLOAD_FAILURE_MEMORY;
 }
 
+// One try's transfer of the image body, Arduino-free (NivaloDevice::downloadFirmware() gives it the stream, the
+// update slot and the clock): each failure is set where it happens, which decides whether the download is tried
+// again. A stream that stalls, closes or ends short may be; a write into the slot that fails is the slot's, for good.
+class NivaloImageTransfer
+{
+public:
+    class Port
+    {
+    public:
+        virtual ~Port() {}
+        // Bytes ready now: 0 none yet, below 0 the connection has closed.
+        virtual int available() = 0;
+        virtual int read(uint8_t *data, size_t length) = 0;
+        // Into the digest, the descriptor scanner and the update slot: false when one of them failed.
+        virtual bool write(const uint8_t *data, size_t length) = 0;
+        // The image header's first 16 bytes: false when they name another chip.
+        virtual bool forThisChip(const uint8_t header[16]) = 0;
+        // Every serviceMs: the board's own service, then false when the update could no longer be activated.
+        virtual bool service() = 0;
+        virtual uint32_t nowMs() = 0;
+        // Nothing to read yet: a moment for the rest of the board.
+        virtual void idle() = 0;
+        virtual void progress(uint32_t received) { (void)received; }
+    };
+    struct Result
+    {
+        NivaloDownloadFailure why = NIVALO_DOWNLOAD_FAILURE_NONE;
+        // The deadline or the clock stopped it.
+        bool aborted = false;
+        bool otherChip = false;
+        uint32_t received = 0U;
+        // Every byte arrived and went into the slot; the digest and identity are checked after.
+        bool complete() const { return !aborted && why == NIVALO_DOWNLOAD_FAILURE_NONE; }
+    };
+    static Result run(Port &port, uint32_t sizeBytes, uint8_t *chunk, size_t chunkBytes, uint32_t idleTimeoutMs,
+                      uint32_t serviceMs);
+};
+
 class NivaloOtaDownload
 {
 public:

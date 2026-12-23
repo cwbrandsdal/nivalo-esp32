@@ -2531,10 +2531,11 @@ about half a minute and more on a slow line, nobody can call a function and the
 console shows the board offline; what the sketch reports meanwhile goes to flash
 as while offline (Readings kept while offline). A try that couldn't start or
 broke off (no connection, a transfer that broke off or stalled, HTTP 5xx, no
-memory for it) is tried again from the start, up to three more times, 5, 15
+memory for it or for preparing the update slot) is tried again from the start, up to three more times, 5, 15
 and 45 s apart, while the update's deadline allows it (the console says
 "download failed (…), trying again in 15 s"); a wrong image (size, digest,
-signature, chip, layout) or HTTP 4xx never. A verified image restarts the board
+signature, chip, layout), HTTP 4xx or a write into the update slot that fails
+never. A verified image restarts the board
 as before; any other result connects again and is reported on that connection,
 still `failed` / `ota_rejected`, with a message that says what happened ("The
 download failed 4 times: no connection to the server").
@@ -2887,8 +2888,11 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
 - `nivalo_ota_download_tests`: an update's download alone (`NivaloOtaDownload.h`):
   a failed first try followed by a good one, a wrong image or an HTTP 4xx never
   tried again, the tries stopping at the deadline (also in a wait), four tries
-  at most with their waits, one result for every download, and the connection
-  ending only once the acceptance has reached the broker or after 10 s;
+  at most with their waits, one result for every download, the connection
+  ending only once the acceptance has reached the broker or after 10 s, and a
+  try's transfer (`NivaloImageTransfer`) on a fake stream and slot: a write into
+  the slot that fails is one opening of the slot and one result, a stream that
+  closes, ends short or stalls is tried again;
 - `nivalo_v11_catalog_tests`: a port of the reference merge proven against
   `vectors/capability-merge.json`, then fed the firmware's own refresh packets
   across releases (unchanged, changed, removed, renamed);

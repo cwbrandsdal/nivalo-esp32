@@ -109,8 +109,9 @@ bool NivaloConnection::reserve(uint16_t bufferBytes)
 void NivaloConnection::hold(bool held)
 {
     _held = held;
-    // PubSubClient can't free its buffer, but it can shrink it to a byte.
-    if (held && !_mqtt.connected() && _bufferBytes > 1U) (void)_mqtt.setBufferSize(1U);
+    // PubSubClient can't free its buffer, but it can shrink it: to 16 bytes, more than the four it writes there on its
+    // own (DISCONNECT, PINGREQ, PUBACK), so an old reference to the client can't write past its end.
+    if (held && !_mqtt.connected() && _bufferBytes > HeldBufferBytes) (void)_mqtt.setBufferSize(HeldBufferBytes);
 }
 
 bool NivaloConnection::configure(const char *host, uint16_t port, const char *clientId,

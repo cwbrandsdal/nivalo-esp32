@@ -5,6 +5,8 @@
 // - Four tries at most, 5, 15 and 45 s apart; then the result says what failed.
 // - Every download ends in exactly one COMPLETE, so its result is always reported; the connection ends only after the
 //   acceptance has reached the broker, or after ConfirmMs.
+// - A try's transfer (NivaloImageTransfer) says where it failed: a write into the slot that fails ends the download
+//   with one opening of the slot and one result; a stream that closes, ends short or stalls is tried again.
 #include <NivaloOtaDownload.h>
 
 #include <cstdio>
@@ -38,6 +40,81 @@ void toFirstTry(NivaloOtaDownload &download, uint32_t &now)
     CHECK(download.next(now, true, now, true) == NivaloOtaDownload::END_CONNECTION, "the answer: the connection ends");
     download.ended();
     CHECK(download.away(), "away for the download");
+}
+
+// A try's transfer on a fake stream and slot: the body arrives in 4 KB chunks; the slot's write fails at writeFailsAt
+// (0: never), the stream closes at closesAt or stalls from stallsAt (0: never); service() says false from abortAt on.
+struct FakePort : NivaloImageTransfer::Port
+{
+    uint32_t size = 40960U;
+    uint32_t sent = 0U;
+    uint32_t now = 0U;
+    int writes = 0;
+    int writeFailsAt = 0;
+    int closesAt = 0;
+    int stallsAt = 0;
+    int services = 0;
+    int abortAt = 0;
+    bool otherChip = false;
+    uint32_t extra = 0U;
+    int chunks() const { return (int)(sent / 4096U); }
+    int available() override
+    {
+        if (closesAt != 0 && chunks() + 1 >= closesAt) return -1;
+        if (stallsAt != 0 && chunks() + 1 >= stallsAt) return 0;
+        const uint32_t left = size + extra - sent;
+        return left == 0U ? (sent >= size ? 0 : -1) : (int)(left < 4096U ? left : 4096U);
+    }
+    int read(uint8_t *data, size_t length) override
+    {
+        for (size_t i = 0; i < length; ++i) data[i] = (uint8_t)(sent + i);
+        if (sent == 0U && length >= 16U) data[0] = otherChip ? 0x00U : 0xE9U;
+        sent += (uint32_t)length;
+        now += 10U;
+        return (int)length;
+    }
+    bool write(const uint8_t *, size_t) override { return ++writes != writeFailsAt; }
+    bool forThisChip(const uint8_t header[16]) override { return header[0] == 0xE9U; }
+    bool service() override { return abortAt == 0 || ++services < abortAt; }
+    uint32_t nowMs() override { return now; }
+    void idle() override { now += 5U; }
+};
+
+NivaloImageTransfer::Result transferOn(FakePort &port)
+{
+    static uint8_t chunk[4096];
+    return NivaloImageTransfer::run(port, port.size, chunk, sizeof(chunk), 15000U, 250U);
+}
+
+// The device's tries (NivaloDevice::serviceDownload()): each try opens the slot once and runs a transfer on a fresh
+// port made by make(try number); passes until COMPLETE. The slot's openings, and the outcome.
+template <typename Make>
+NivaloDownloadOutcome download(Make make, int &openings, int &completes)
+{
+    NivaloOtaDownload download;
+    uint32_t now = 1000U;
+    toFirstTry(download, now);
+    openings = 0;
+    completes = 0;
+    for (int pass = 0; pass < 100000 && (download.active() || completes == 0); ++pass, now += 100U)
+    {
+        const NivaloOtaDownload::Action action = download.next(now, true, 0U, true);
+        if (action == NivaloOtaDownload::TRY_NOW)
+        {
+            openings++;
+            FakePort port = make(openings);
+            const NivaloImageTransfer::Result result = transferOn(port);
+            download.tried(now, result.complete() ? NIVALO_DOWNLOAD_VERIFIED
+                                : result.aborted  ? NIVALO_DOWNLOAD_ABORTED
+                                                  : NIVALO_DOWNLOAD_REJECTED,
+                           result.why);
+        }
+        else if (action == NivaloOtaDownload::COMPLETE)
+        {
+            completes++;
+        }
+    }
+    return download.outcome();
 }
 
 // Runs passes until the next action that isn't NOTHING, at most maxMs on.
@@ -155,6 +232,72 @@ int main()
         download.tried(now, NIVALO_DOWNLOAD_UNCERTAIN, NIVALO_DOWNLOAD_FAILURE_SLOT);
         CHECK(until(download, now, 120000U) == NivaloOtaDownload::COMPLETE && download.outcome() ==
                   NIVALO_DOWNLOAD_UNCERTAIN, "complete, uncertain");
+        ++checked;
+    }
+    {
+        context = "the slot's write fails before the last chunk";
+        FakePort port;
+        port.writeFailsAt = 3;
+        const NivaloImageTransfer::Result result = transferOn(port);
+        CHECK(result.why == NIVALO_DOWNLOAD_FAILURE_SLOT && !result.aborted, "the slot's failure, not the transfer's");
+        int openings = 0;
+        int completes = 0;
+        const NivaloDownloadOutcome outcome = download(
+            [](int) {
+                FakePort each;
+                each.writeFailsAt = 3;
+                return each;
+            },
+            openings, completes);
+        CHECK(outcome == NIVALO_DOWNLOAD_REJECTED && openings == 1 && completes == 1,
+              "one opening of the slot, one result");
+        ++checked;
+    }
+    {
+        context = "the stream closes before the end, then a good try";
+        FakePort port;
+        port.closesAt = 4;
+        CHECK(transferOn(port).why == NIVALO_DOWNLOAD_FAILURE_TRANSFER, "the transfer broke off");
+        int openings = 0;
+        int completes = 0;
+        const NivaloDownloadOutcome outcome = download(
+            [](int attempt) {
+                FakePort each;
+                if (attempt == 1) each.closesAt = 4;
+                return each;
+            },
+            openings, completes);
+        CHECK(outcome == NIVALO_DOWNLOAD_VERIFIED && openings == 2 && completes == 1, "tried again, installed");
+        ++checked;
+    }
+    {
+        context = "the stream stalls";
+        FakePort port;
+        port.stallsAt = 2;
+        const NivaloImageTransfer::Result result = transferOn(port);
+        CHECK(result.why == NIVALO_DOWNLOAD_FAILURE_TRANSFER && port.now > 15000U, "a stall past the idle time");
+        ++checked;
+    }
+    {
+        context = "the deadline stops a transfer";
+        FakePort port;
+        port.abortAt = 2;
+        port.size = 4096U * 400U;
+        const NivaloImageTransfer::Result result = transferOn(port);
+        CHECK(result.aborted && !result.complete(), "aborted");
+        ++checked;
+    }
+    {
+        context = "the wrong bytes";
+        FakePort other;
+        other.otherChip = true;
+        const NivaloImageTransfer::Result chip = transferOn(other);
+        CHECK(chip.why == NIVALO_DOWNLOAD_FAILURE_IMAGE && chip.otherChip, "another chip's image");
+        FakePort longer;
+        longer.extra = 100U;
+        CHECK(transferOn(longer).why == NIVALO_DOWNLOAD_FAILURE_IMAGE, "bytes after the image");
+        FakePort exact;
+        CHECK(transferOn(exact).complete() && exact.writes == 10, "the whole image, in its chunks");
         ++checked;
     }
     if (failures == 0)
