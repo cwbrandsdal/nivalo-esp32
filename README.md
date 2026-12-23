@@ -3159,7 +3159,7 @@ builds against one immutable ESP32 commit, avoiding a circular CI dependency.
 ## Registry metadata
 
 `library.json` (PlatformIO) and `library.properties` (Arduino Library Manager)
-describe release 1.1.0 and its dependencies; the boot banner's
+describe release 2.0.0 and its dependencies; the boot banner's
 `NIVALO_LIBRARY_VERSION` (`src/NivaloConsole.h`) must match them. They are ready
 for a later reviewed publication workflow; this repository change does not
 publish externally, and until then a release is taken from GitHub at its commit
