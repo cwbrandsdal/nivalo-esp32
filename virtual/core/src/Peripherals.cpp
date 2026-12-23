@@ -3,6 +3,8 @@
 #include <Arduino.h>
 #include <NivaloVirtualBoard.h>
 
+#include "../../check/CheckMode.h"
+
 #define NIVALO_VIRTUAL_SDK_INTERNAL_SERVERS 1
 #include <DNSServer.h>
 #include <WebServer.h>
@@ -20,6 +22,11 @@ HardwareSerial Serial0(0);
 HardwareSerial Serial1(1);
 EspClass ESP;
 SPIClass SPI;
+
+void nivaloVirtualSpiUsed()
+{
+    if (nivaloCheckMode()) nivaloCheckCannot("the sketch uses SPI, which checks don't simulate");
+}
 const IPAddress INADDR_NONE(0, 0, 0, 0);
 
 void HardwareSerial::begin(unsigned long baud, uint32_t, int8_t, int8_t, bool, unsigned long, uint8_t) { _baud = baud; }

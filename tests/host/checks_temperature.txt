@@ -1,0 +1,6 @@
+checks 1
+# The TMP36 gives 500 mV at 0 C and 10 mV more per degree.
+start analog 3 750 mV
+within 10s temperature is 25 +- 0.1
+set analog 3 780 mV
+within 301s temperature is 28 +- 0.1

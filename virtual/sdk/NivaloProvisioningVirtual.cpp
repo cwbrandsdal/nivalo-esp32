@@ -24,6 +24,9 @@
 #include <ArduinoJson.h>
 #include <NivaloVirtualBoard.h>
 
+#include "../check/CheckMode.h"
+#include "../check/CheckNivalo.h"
+
 #include "NivaloCliProvisioningPolicy.h"
 #include "NivaloCredentials.h"
 #include "NivaloDeviceStore.h"
@@ -119,7 +122,9 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &)
     StaticJsonDocument<2048> document;
     // Strict first (NivaloJsonStrict.h): ArduinoJson would take a duplicate member or a NUL inside a string, and a
     // C-string comparison after it would read "command\u0000x" as "command".
-    if (!readFile(path, text) || nivaloScanJson(text.c_str(), text.length(), 4U, 48U, NULL) != NIVALO_JSON_OK ||
+    // In check mode the device is the program's own (CheckNivalo.h), the same every run.
+    const bool identityRead = nivaloCheckMode() ? (text = NivaloCheckIdentity, true) : readFile(path, text);
+    if (!identityRead || nivaloScanJson(text.c_str(), text.length(), 4U, 48U, NULL) != NIVALO_JSON_OK ||
         deserializeJson(document, text) != DeserializationError::Ok || !document.is<JsonObject>())
     {
         _lastError = "the virtual device's identity file is missing or unreadable";

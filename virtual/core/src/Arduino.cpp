@@ -3,11 +3,16 @@
 // refuses has no effect here either, and one serial line says so (once per pin).
 #include <Arduino.h>
 #include <NivaloVirtualBoard.h>
+
+#include "../../check/CheckMode.h"
+
 #include <driver/gpio.h>
 #include <esp_sntp.h>
 #include <esp_task_wdt.h>
 
+#include <math.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <sys/time.h>
 #include <time.h>
@@ -279,8 +284,16 @@ unsigned long micros(void) { return (unsigned long)nivaloVirtualMicros(); }
 
 // As the board's: a FreeRTOS delay, so a task deleted while it waits here ends.
 void delay(uint32_t ms) { vTaskDelay(ms / portTICK_PERIOD_MS); }
-void delayMicroseconds(uint32_t us) { std::this_thread::sleep_for(std::chrono::microseconds(us)); }
-void yield(void) { std::this_thread::yield(); }
+void delayMicroseconds(uint32_t us)
+{
+    if (nivaloCheckMode()) nivaloCheckSleep(us);
+    else std::this_thread::sleep_for(std::chrono::microseconds(us));
+}
+void yield(void)
+{
+    if (nivaloCheckMode()) nivaloCheckSleep(0U);
+    else std::this_thread::yield();
+}
 
 void pinMode(uint8_t pin, uint8_t mode)
 {
@@ -360,7 +373,11 @@ uint16_t analogRead(uint8_t pin)
         nivaloVirtualPinRefused(pin, "analogRead", "this GPIO has no ADC channel");
         return 0U;
     }
-    // The fixed reading is mid-scale at the returned resolution (2048 at 12 bits) until the editor sets one.
+    // In check mode the file's voltage, ideally converted (round(mV x (2^bits - 1) / 3300)); otherwise a fixed reading,
+    // mid-scale at the returned resolution (2048 at 12 bits), until the editor sets one.
+    uint16_t millivolts = 0U;
+    if (nivaloCheckMode() && nivaloCheckMillivolts(pin, &millivolts))
+        return (uint16_t)lround((double)millivolts * (double)((1UL << analogReadBits) - 1UL) / 3300.0);
     return (uint16_t)(1U << (analogReadBits - 1U));
 }
 
@@ -529,6 +546,13 @@ bool ledcFadeWithInterrupt(uint8_t pin, uint32_t start_duty, uint32_t target_dut
 // panel can make happen (it comes with input pins).
 void attachInterruptArg(uint8_t pin, voidFuncPtrArg handler, void *arg, int mode)
 {
+    if (nivaloCheckMode())
+    {
+        char words[120];
+        snprintf(words, sizeof(words), "the sketch starts its own interrupt on GPIO %u; checks run only setup() and loop()",
+                 (unsigned)pin);
+        nivaloCheckCannot(words);
+    }
     if (pin >= SOC_GPIO_PIN_COUNT) return;
     interrupts[pin].handler = handler;
     interrupts[pin].arg = arg;
@@ -638,6 +662,8 @@ int main()
     // signal and the next start reports it (NivaloVirtualBoard.h, 'R').
     signal(SIGPIPE, SIG_IGN);
     nivaloVirtualBoardStart();
+    // Check mode (virtual/check/CheckMode.h) runs setup() and loop() on its own clock, and ends the program itself.
+    if (nivaloCheckMode()) nivaloCheckMain();
     (void)xTaskGetCurrentTaskHandle();
     setup();
     // Arduino calls loop() back to back. A loop() that returns at once is limited to 100 calls a second
@@ -659,3 +685,5 @@ int main()
         }
     }
 }
+
+bool nivaloVirtualPinHasAdc(int pin) { return pin >= 0 && pin < 256 && hasAdc((uint8_t)pin); }

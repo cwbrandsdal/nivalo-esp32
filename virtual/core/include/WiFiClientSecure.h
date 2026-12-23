@@ -40,6 +40,8 @@ public:
 
 private:
     bool fill(int timeoutMs);
+    // In check mode the connection is check mode's stand-in for Nivalo (virtual/check/CheckNivalo.h): no socket.
+    bool _check = false;
     int _socket = -1;
     uint8_t _buffer[1024];
     size_t _start = 0U;

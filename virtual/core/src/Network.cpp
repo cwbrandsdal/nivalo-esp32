@@ -4,6 +4,9 @@
 #include <NivaloVirtualBoard.h>
 #include <WiFi.h>
 
+#include "../../check/CheckMode.h"
+#include "../../check/CheckNivalo.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -152,6 +155,13 @@ int WiFiClientSecure::connect(const char *host, uint16_t port)
         snprintf(_lastError, sizeof(_lastError), "only the device's broker is reachable from the virtual device");
         return 0;
     }
+    if (nivaloCheckMode())
+    {
+        nivaloCheckNivaloConnect();
+        _check = true;
+        _lastError[0] = '\0';
+        return 1;
+    }
     const char *path = getenv("NIVALO_VIRTUAL_MQTT_SOCKET");
     if (path == nullptr || path[0] == '\0' || strlen(path) >= sizeof(((sockaddr_un *)nullptr)->sun_path))
     {
@@ -210,6 +220,12 @@ int WiFiClientSecure::connect(const char *host, uint16_t port)
 
 size_t WiFiClientSecure::write(const uint8_t *buf, size_t size)
 {
+    if (_check)
+    {
+        if (!nivaloCheckNivaloOpen() || buf == nullptr) return 0U;
+        nivaloCheckNivaloFromDevice(buf, size);
+        return size;
+    }
     if (_socket < 0 || buf == nullptr) return 0U;
     // Every byte by the deadline, or the connection closes: a packet cut short leaves the stream unusable, so the
     // caller (PubSubClient) sees fewer bytes than it wrote and connects again.
@@ -262,6 +278,7 @@ bool WiFiClientSecure::fill(int timeoutMs)
 
 int WiFiClientSecure::available()
 {
+    if (_check) return (int)nivaloCheckNivaloAvailable();
     if (!fill(0)) return 0;
     const int count = (int)(_end - _start);
     if (count == 0) nivaloVirtualBrokerBuffered.store(false, std::memory_order_release);
@@ -276,6 +293,11 @@ int WiFiClientSecure::read()
 
 int WiFiClientSecure::read(uint8_t *buf, size_t size)
 {
+    if (_check)
+    {
+        const size_t taken = buf != nullptr ? nivaloCheckNivaloToDevice(buf, size) : 0U;
+        return taken == 0U ? -1 : (int)taken;
+    }
     if (!fill(0) || _start == _end) return -1;
     const size_t take = size < _end - _start ? size : _end - _start;
     memcpy(buf, _buffer + _start, take);
@@ -286,12 +308,18 @@ int WiFiClientSecure::read(uint8_t *buf, size_t size)
 
 int WiFiClientSecure::peek()
 {
+    if (_check) return nivaloCheckNivaloPeek();
     if (!fill(0) || _start == _end) return -1;
     return _buffer[_start];
 }
 
 void WiFiClientSecure::stop()
 {
+    if (_check)
+    {
+        nivaloCheckNivaloClose();
+        _check = false;
+    }
     if (_socket >= 0)
     {
         int expected = _socket;
@@ -305,6 +333,7 @@ void WiFiClientSecure::stop()
 
 uint8_t WiFiClientSecure::connected()
 {
+    if (_check) return nivaloCheckNivaloOpen() || nivaloCheckNivaloAvailable() > 0U ? 1 : 0;
     if (_socket < 0) return 0;
     if (_start < _end) return 1;
     // A closed relay shows as readable with nothing to read, a broken one as an error.

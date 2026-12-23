@@ -79,7 +79,8 @@ function(nivalo_virtual_library target)
     foreach(replaced ${NIVALO_VIRTUAL_REPLACED_SOURCES})
         list(REMOVE_ITEM sdk_sources "${NIVALO_VIRTUAL_SDK_SOURCE}/${replaced}")
     endforeach()
-    file(GLOB core_sources "${NIVALO_VIRTUAL_DIR}/core/src/*.cpp" "${NIVALO_VIRTUAL_DIR}/sdk/*.cpp")
+    file(GLOB core_sources "${NIVALO_VIRTUAL_DIR}/core/src/*.cpp" "${NIVALO_VIRTUAL_DIR}/sdk/*.cpp"
+        "${NIVALO_VIRTUAL_DIR}/check/*.cpp")
 
     # What every part of the library and every program built on it compiles with; the library's parts are object
     # libraries, so each gets its own warning options (a source property would reach every target in the folder).
@@ -140,6 +141,9 @@ function(nivalo_virtual_library target)
     if(ARG_COMPILE_ONLY)
         target_compile_options(${target}_settings INTERFACE -O0)
     endif()
+    # The time of day a program's own code reads (time(), gettimeofday()) is the virtual board's: in check mode it
+    # follows the sketch's clock (virtual/check/CheckMode.h). The host's libraries keep the host's.
+    target_link_options(${target}_settings INTERFACE "LINKER:--wrap=time,--wrap=gettimeofday")
 
     # The SDK's own files (and PubSubClient) are written for the board's GCC 8 and compiled here as they are. The
     # virtual board's own files are warning-free, and with NIVALO_VIRTUAL_WERROR (the host tests) must stay so.
@@ -158,7 +162,7 @@ function(nivalo_virtual_library target)
 endfunction()
 
 function(nivalo_virtual_program target)
-    cmake_parse_arguments(ARG "" "LIBRARY;PRESET" "SOURCES" ${ARGN})
+    cmake_parse_arguments(ARG "" "LIBRARY;PRESET" "SOURCES;DEFINES;LINK" ${ARGN})
     if(NOT TARGET ${ARG_LIBRARY})
         message(FATAL_ERROR "nivalo_virtual_program(${target}): LIBRARY is a nivalo_virtual_library() target")
     endif()
@@ -180,7 +184,17 @@ function(nivalo_virtual_program target)
         endif()
         target_compile_definitions(${target}_sketch PRIVATE ${ARG_PRESET}=1)
     endif()
+    # The sketch's own build flags, and libraries it uses besides the SDK (object libraries built on LIBRARY).
+    if(ARG_DEFINES)
+        target_compile_definitions(${target}_sketch PRIVATE ${ARG_DEFINES})
+    endif()
+    foreach(linked ${ARG_LINK})
+        target_link_libraries(${target}_sketch PRIVATE ${linked})
+    endforeach()
     add_executable(${target} $<TARGET_OBJECTS:${target}_sketch> "${identity}")
+    foreach(linked ${ARG_LINK})
+        target_sources(${target} PRIVATE $<TARGET_OBJECTS:${linked}>)
+    endforeach()
     target_link_libraries(${target} PRIVATE ${ARG_LIBRARY})
     nivalo_virtual_dialect(${target}_sketch ${target})
 endfunction()

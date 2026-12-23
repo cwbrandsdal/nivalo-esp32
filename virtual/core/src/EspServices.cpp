@@ -11,6 +11,8 @@
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
 #include <esp_sntp.h>
+
+#include "../../check/CheckMode.h"
 #include <esp_system.h>
 #include <esp_task_wdt.h>
 #include <esp_timer.h>
@@ -86,9 +88,49 @@ void timerTask()
 
 void startTimerTask()
 {
+    // In check mode the scheduler runs the callbacks at the sketch's time (CheckMode.cpp): no thread.
+    if (nivaloCheckMode()) return;
     std::call_once(timerTaskOnce, []() { std::thread(timerTask).detach(); });
 }
+
+// A timer the virtual board makes for itself (SNTP's resync in check mode), which check mode doesn't refuse.
+bool creatingOwnTimer = false;
 } // namespace
+
+// Check mode's timers: when the next one is due (UINT64_MAX: none), and the callbacks due at now, in deadline order.
+uint64_t nivaloVirtualTimersNextDue()
+{
+    std::lock_guard<std::mutex> guard(timersLock);
+    uint64_t next = UINT64_MAX;
+    for (NivaloVirtualTimer *timer : timers())
+    {
+        if (timer->active && timer->dueUs < next) next = timer->dueUs;
+    }
+    return next;
+}
+
+void nivaloVirtualTimersRunDue(uint64_t now)
+{
+    for (;;)
+    {
+        esp_timer_cb_t callback = nullptr;
+        void *arg = nullptr;
+        {
+            std::lock_guard<std::mutex> guard(timersLock);
+            NivaloVirtualTimer *next = nullptr;
+            for (NivaloVirtualTimer *timer : timers())
+            {
+                if (timer->active && timer->dueUs <= now && (next == nullptr || timer->dueUs < next->dueUs)) next = timer;
+            }
+            if (next == nullptr) return;
+            if (next->periodUs > 0U) next->dueUs += next->periodUs;
+            else next->active = false;
+            callback = next->callback;
+            arg = next->arg;
+        }
+        callback(arg);
+    }
+}
 
 extern "C" {
 esp_err_t esp_timer_init(void) { return ESP_OK; }
@@ -96,6 +138,14 @@ esp_err_t esp_timer_init(void) { return ESP_OK; }
 esp_err_t esp_timer_create(const esp_timer_create_args_t *args, esp_timer_handle_t *out)
 {
     if (args == nullptr || args->callback == nullptr || out == nullptr) return ESP_ERR_INVALID_ARG;
+    // Check mode runs the SDK's handler timer, and refuses a timer of the sketch's own (CheckMode.h).
+    if (nivaloCheckMode() && !creatingOwnTimer && (args->name == nullptr || strcmp(args->name, "nivalo-handler") != 0))
+    {
+        char words[160];
+        snprintf(words, sizeof(words), "the sketch starts its own timer \"%s\"; checks run only setup() and loop()",
+                 args->name != nullptr ? args->name : "(no name)");
+        nivaloCheckCannot(words);
+    }
     NivaloVirtualTimer *timer = new (std::nothrow) NivaloVirtualTimer();
     if (timer == nullptr) return ESP_ERR_NO_MEM;
     timer->callback = args->callback;
@@ -204,6 +254,21 @@ void watchdogTask()
 }
 } // namespace
 
+// Check mode's watchdog, at the sketch's time: a watched task that didn't reset it within the timeout restarts the board.
+void nivaloVirtualWatchdogCheck(uint64_t now)
+{
+    std::lock_guard<std::mutex> guard(watchdogLock);
+    if (!watchdogPanics) return;
+    for (const auto &entry : watched())
+    {
+        if (now - entry.second <= (uint64_t)watchdogTimeoutS * 1000000ULL) continue;
+        char reason[96];
+        snprintf(reason, sizeof(reason), "task watchdog: %s didn't reset it within %u s", pcTaskGetName(entry.first),
+                 (unsigned)watchdogTimeoutS);
+        nivaloVirtualRestart(reason);
+    }
+}
+
 extern "C" {
 esp_err_t esp_task_wdt_reconfigure(const esp_task_wdt_config_t *config)
 {
@@ -211,7 +276,8 @@ esp_err_t esp_task_wdt_reconfigure(const esp_task_wdt_config_t *config)
     std::lock_guard<std::mutex> guard(watchdogLock);
     watchdogTimeoutS = config->timeout_ms >= 1000U ? config->timeout_ms / 1000U : 1U;
     watchdogPanics = config->trigger_panic;
-    std::call_once(watchdogOnce, []() { std::thread(watchdogTask).detach(); });
+    // In check mode the scheduler looks at the watchdog at the sketch's time (nivaloVirtualWatchdogCheck()).
+    if (!nivaloCheckMode()) std::call_once(watchdogOnce, []() { std::thread(watchdogTask).detach(); });
     return ESP_OK;
 }
 
@@ -267,6 +333,19 @@ esp_reset_reason_t esp_reset_reason(void) { return nivaloVirtualFirstStart() ? E
 void esp_fill_random(void *buf, size_t len)
 {
     uint8_t *out = static_cast<uint8_t *>(buf);
+    if (nivaloCheckMode())
+    {
+        // The same numbers every run (splitmix64 from a fixed seed): a check gives the same answer every time.
+        static uint64_t state = 0x4e4956414c4f4348ULL;
+        for (size_t i = 0U; i < len; ++i)
+        {
+            uint64_t z = (state += 0x9e3779b97f4a7c15ULL);
+            z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+            z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+            out[i] = (uint8_t)(z ^ (z >> 31));
+        }
+        return;
+    }
     while (len > 0U)
     {
         const ssize_t n = getrandom(out, len, 0);
@@ -446,6 +525,19 @@ void sntp_init(void)
         sntpRunning = true;
     }
     reportSync();
+    if (nivaloCheckMode())
+    {
+        std::call_once(resync, []() {
+            esp_timer_create_args_t args = {};
+            args.callback = [](void *) { reportSync(); };
+            args.name = "sntp";
+            esp_timer_handle_t timer = nullptr;
+            creatingOwnTimer = true;
+            if (esp_timer_create(&args, &timer) == ESP_OK) (void)esp_timer_start_periodic(timer, 15ULL * 60ULL * 1000000ULL);
+            creatingOwnTimer = false;
+        });
+        return;
+    }
     std::call_once(resync, []() {
         std::thread([]() {
             for (;;)

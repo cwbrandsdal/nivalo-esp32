@@ -12,6 +12,8 @@
 #include <Arduino.h>
 #include <NivaloVirtualBoard.h>
 
+#include "../../check/CheckMode.h"
+
 #include <pthread.h>
 #include <time.h>
 
@@ -118,6 +120,8 @@ bool live(TaskHandle_t task)
         currentTask = nullptr;
         if (adopted.task == task) adopted.task = nullptr;
     }
+    // In check mode a task is a coroutine on the one thread: it ends there.
+    if (nivaloCheckMode()) nivaloCheckEndTask();
     pthread_exit(nullptr);
 }
 
@@ -134,10 +138,26 @@ std::chrono::steady_clock::time_point deadlineAfter(TickType_t ticks)
     return std::chrono::steady_clock::now() + std::chrono::milliseconds(pdTICKS_TO_MS(ticks));
 }
 
+// Check mode's wait (CheckMode.h): the task looks again every millisecond of the sketch's time, letting the others run.
+template <typename Ready> bool checkWait(std::unique_lock<std::mutex> &lock, TickType_t ticks, Ready ready)
+{
+    const uint64_t deadline = nivaloCheckNow() + (uint64_t)pdTICKS_TO_MS(ticks) * 1000U;
+    while (!ready())
+    {
+        if (deleted()) return false;
+        if (ticks != portMAX_DELAY && nivaloCheckNow() >= deadline) return false;
+        lock.unlock();
+        nivaloCheckSleep(1000U);
+        lock.lock();
+    }
+    return !deleted();
+}
+
 // Waits on condition until ready() or the ticks pass; portMAX_DELAY waits for ever.
 template <typename Ready>
 bool waitFor(std::unique_lock<std::mutex> &lock, std::condition_variable &condition, TickType_t ticks, Ready ready)
 {
+    if (nivaloCheckMode()) return checkWait(lock, ticks, ready);
     if (ticks == portMAX_DELAY)
     {
         condition.wait(lock, ready);
@@ -152,6 +172,7 @@ bool waitFor(std::unique_lock<std::mutex> &lock, std::condition_variable &condit
 template <typename Ready>
 bool waitTaking(std::unique_lock<std::mutex> &lock, std::condition_variable &condition, TickType_t ticks, Ready ready)
 {
+    if (nivaloCheckMode()) return checkWait(lock, ticks, ready);
     const bool forever = ticks == portMAX_DELAY;
     const std::chrono::steady_clock::time_point deadline = deadlineAfter(forever ? 0U : ticks);
     for (;;)
@@ -223,6 +244,22 @@ BaseType_t xTaskCreatePinnedToCore(TaskFunction_t code, const char *name, uint32
     task->name = name != nullptr ? name : "";
     task->stackDepth = stackDepth;
     task->priority = priority;
+    if (nivaloCheckMode())
+    {
+        // A coroutine on check mode's one thread; a task check mode doesn't run ends the check (CheckMode.h).
+        delete start;
+        {
+            std::lock_guard<std::mutex> guard(tasksLock);
+            tasks().push_back(task);
+            if (createdTask != nullptr) *createdTask = task;
+        }
+        if (nivaloCheckSpawn(task, code, parameters)) return pdPASS;
+        std::lock_guard<std::mutex> guard(tasksLock);
+        (void)unregister(task);
+        if (createdTask != nullptr) *createdTask = nullptr;
+        delete task;
+        return errCOULD_NOT_ALLOCATE_REQUIRED_MEMORY;
+    }
     start->task = task;
     start->code = code;
     start->parameters = parameters;
@@ -277,6 +314,12 @@ void vTaskDelay(TickType_t ticks)
 {
     NivaloVirtualTask *task = adoptCurrentThread();
     endIfDeleted();
+    if (nivaloCheckMode())
+    {
+        nivaloCheckSleep((uint64_t)pdTICKS_TO_MS(ticks) * 1000U);
+        endIfDeleted();
+        return;
+    }
     if (ticks == 0U)
     {
         std::this_thread::yield();
@@ -642,3 +685,20 @@ UBaseType_t uxSemaphoreGetCount(SemaphoreHandle_t s)
     return s->count;
 }
 } // extern "C"
+
+// Check mode's task records (virtual/check/CheckMode.cpp): one made for a coroutine that isn't created through
+// xTaskCreate (the loop task, esp_timer's), the record of the coroutine that runs now, and a record's name.
+NivaloVirtualTask *nivaloVirtualTaskMake(const char *name, uint32_t stackDepth)
+{
+    NivaloVirtualTask *task = new NivaloVirtualTask();
+    task->name = name;
+    task->stackDepth = stackDepth;
+    task->priority = 1U;
+    std::lock_guard<std::mutex> guard(tasksLock);
+    tasks().push_back(task);
+    return task;
+}
+
+void nivaloVirtualTaskEnter(NivaloVirtualTask *task) { currentTask = task; }
+
+const char *nivaloVirtualTaskName(const NivaloVirtualTask *task) { return task->name.c_str(); }
