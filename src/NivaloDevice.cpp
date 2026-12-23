@@ -299,7 +299,9 @@ void NivaloDevice::servicePoll()
         break;
     }
     case NivaloPoller::REPEAT_WITH_BIRTH:
-        // Until the connection's first welcome a lost birth would never be noticed: it goes again first.
+        // Until the connection's first welcome a lost birth would never be noticed: it goes again first. So does
+        // the x/down subscription, in case the broker refused it (subscribing again is harmless).
+        (void)_connection.subscribeXDown();
         (void)publishBirth();
         (void)publishPoll();
         _poller.repeated(nowMs);

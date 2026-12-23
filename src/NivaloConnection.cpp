@@ -208,6 +208,7 @@ const char *NivaloConnection::describeState(int state)
     }
 }
 
+bool NivaloConnection::subscribeXDown() { return _xDownTopic.length() > 0U && _mqtt.connected() && _mqtt.subscribe(_xDownTopic.c_str(), 1); }
 bool NivaloConnection::connected() { return _mqtt.connected(); }
 bool NivaloConnection::publish(const char *topic, const char *payload, bool retained) { return _mqtt.connected() && _mqtt.publish(topic, payload, retained); }
 void NivaloConnection::disconnect() { if (_mqtt.connected()) { _mqtt.disconnect(); } }

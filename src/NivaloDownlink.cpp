@@ -544,8 +544,8 @@ bool nivaloValidWelcomePayload(JsonVariantConst value)
     return strcmp(work, "sleep") != 0 || has(payload, "backBy");
 }
 
-NivaloXDownOutcome nivaloParseXDown(const NivaloTopics &topics, const char *topic, const uint8_t *payload,
-                                    size_t length, NivaloWelcome *welcome)
+NivaloXDownOutcome nivaloParseXDown(const NivaloTopics &topics, const char *topic, uint8_t *payload, size_t length,
+                                    NivaloWelcome *welcome)
 {
     if (welcome == NULL || payload == NULL || topic == NULL || topics.deviceId()[0] == '\0' ||
         strcmp(topic, topics.xDown()) != 0 || length > NivaloV11::MaxXDownBytes)
@@ -560,9 +560,11 @@ NivaloXDownOutcome nivaloParseXDown(const NivaloTopics &topics, const char *topi
     {
         return NIVALO_XDOWN_DROPPED;
     }
-    // Read-only input: ArduinoJson copies strings instead of moving bytes inside the buffer.
-    DynamicJsonDocument document(JSON_OBJECT_SIZE(NivaloV11::MaxValues) + length + 64U);
-    if (deserializeJson(document, bytes, length) != DeserializationError::Ok)
+    // Parsed in place (the strings stay in the buffer, which is the caller's to change), in one slot per value
+    // the scan counted: at most 192 slots, 3 KB on the board, whatever the payload's size.
+    DynamicJsonDocument document(JSON_OBJECT_SIZE(scan.values + 1U));
+    if (document.capacity() == 0U ||
+        deserializeJson(document, reinterpret_cast<char *>(payload), length) != DeserializationError::Ok)
     {
         return NIVALO_XDOWN_DROPPED;
     }

@@ -3,7 +3,8 @@
 
 // The SDK's source commit, which every v1.2 birth reports as x.commit (README, "What a board reports"):
 //   - a git checkout (PlatformIO's git install, a local symlink): scripts/nivalo_sdk_commit.py, the
-//     library's build script, defines NIVALO_SDK_COMMIT from it when the checkout has no changes;
+//     library's build script, defines NIVALO_SDK_COMMIT from it when the checkout has no changes, untracked
+//     files included;
 //   - an archive (the registry's, a GitHub download for the Arduino IDE): git archive writes the commit
 //     into the line below (.gitattributes, export-subst);
 //   - any build may define NIVALO_SDK_COMMIT itself.

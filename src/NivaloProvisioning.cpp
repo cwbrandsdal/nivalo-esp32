@@ -1117,7 +1117,9 @@ void NivaloProvisioning::loop()
             const bool prepared = prepareClaimedState(_credentials.deviceId);
             if (!prepared || !_store.clearPending())
             {
-                _lastError = prepared ? "Committed claim cleanup failed" : "Device state could not be initialized";
+                _lastError = prepared ? "Committed claim cleanup failed"
+                                    : "Device state could not be initialized (the earlier owner's update record or "
+                                      "crash dump couldn't be erased, or a write failed)";
                 failClaim(NivaloClaimFailureStorage);
                 _state = NIVALO_PROVISIONING_ERROR;
                 _log.state(NIVALO_LOG_ERROR, "claim: claimed as device %s, but: %s; restart the board to finish",
@@ -2374,7 +2376,16 @@ bool NivaloProvisioning::createPendingAttempt(const String &claimCode, const Str
     if (!NivaloBuild::claimUrlAllowed(_config.claimUrl) ||
         !NivaloCredentialRecords::claimOrigin(_config.claimUrl, claimOrigin)) return false;
     // A P-256 key made by PSA, copied into a PK context for its PEM text and the manifest's signature.
-    mbedtls_pk_context key; mbedtls_pk_init(&key);
+    // The key and the texts (about 1.5 KB) live in one heap block: this runs on the sketch's task.
+    struct Scratch {
+        mbedtls_pk_context key;
+        unsigned char publicPem[512], privatePem[512], credentialBase64[64], base64[128];
+        uint8_t nonceBytes[16], credentialBytes[32], credentialHash[32], hash[32], der[80];
+    };
+    Scratch *scratch = new (std::nothrow) Scratch;
+    if (scratch == NULL) return false;
+    memset(static_cast<void *>(scratch), 0, sizeof(*scratch));
+    mbedtls_pk_context &key = scratch->key; mbedtls_pk_init(&key);
     psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
     psa_set_key_type(&attributes, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1));
     psa_set_key_bits(&attributes, 256U);
@@ -2383,28 +2394,28 @@ bool NivaloProvisioning::createPendingAttempt(const String &claimCode, const Str
     mbedtls_svc_key_id_t keyId = MBEDTLS_SVC_KEY_ID_INIT;
     int result = psa_crypto_init() == PSA_SUCCESS && psa_generate_key(&attributes, &keyId) == PSA_SUCCESS ? 0 : -1;
     if (result == 0) result = mbedtls_pk_copy_from_psa(keyId, &key);
-    unsigned char publicPem[512], privatePem[512];
-    if (result == 0) result = mbedtls_pk_write_pubkey_pem(&key, publicPem, sizeof(publicPem));
-    if (result == 0) result = mbedtls_pk_write_key_pem(&key, privatePem, sizeof(privatePem));
-    uint8_t nonceBytes[16] = {0}, credentialBytes[32] = {0};
-    if (result == 0) result = psa_generate_random(nonceBytes, sizeof(nonceBytes)) == PSA_SUCCESS ? 0 : -1;
-    if (result == 0) result = psa_generate_random(credentialBytes, sizeof(credentialBytes)) == PSA_SUCCESS ? 0 : -1;
+    unsigned char *publicPem = scratch->publicPem, *privatePem = scratch->privatePem;
+    if (result == 0) result = mbedtls_pk_write_pubkey_pem(&key, publicPem, sizeof(scratch->publicPem));
+    if (result == 0) result = mbedtls_pk_write_key_pem(&key, privatePem, sizeof(scratch->privatePem));
+    uint8_t *nonceBytes = scratch->nonceBytes, *credentialBytes = scratch->credentialBytes;
+    if (result == 0) result = psa_generate_random(nonceBytes, sizeof(scratch->nonceBytes)) == PSA_SUCCESS ? 0 : -1;
+    if (result == 0) result = psa_generate_random(credentialBytes, sizeof(scratch->credentialBytes)) == PSA_SUCCESS ? 0 : -1;
     char nonceText[33]; for (size_t i=0;i<16;i++) snprintf(nonceText+i*2,3,"%02x",nonceBytes[i]);
-    unsigned char credentialBase64[64]; size_t credentialLength=0;
-    if(result==0) result=mbedtls_base64_encode(credentialBase64,sizeof(credentialBase64),&credentialLength,credentialBytes,sizeof(credentialBytes));
+    unsigned char *credentialBase64 = scratch->credentialBase64; size_t credentialLength=0;
+    if(result==0) result=mbedtls_base64_encode(credentialBase64,sizeof(scratch->credentialBase64),&credentialLength,credentialBytes,sizeof(scratch->credentialBytes));
     if(result==0) credentialBase64[credentialLength]='\0';
     String credential=(char*)credentialBase64; credential.replace("+","-"); credential.replace("/","_"); credential.replace("=","");
-    uint8_t credentialHash[32] = {0}; char credentialHashText[65] = {0};
+    uint8_t *credentialHash = scratch->credentialHash; char credentialHashText[65] = {0};
     if(result==0) result = nivaloSha256((const unsigned char*)credential.c_str(),credential.length(),credentialHash) ? 0 : -1;
     for(size_t i=0;i<32;i++) snprintf(credentialHashText+i*2,3,"%02x",credentialHash[i]);
     uint32_t a=esp_random(),b=esp_random(),c=esp_random(),d=esp_random(); char attempt[37];
     snprintf(attempt,sizeof(attempt),"%08lx-%04lx-%04lx-%04lx-%04lx%08lx",(unsigned long)a,(unsigned long)(b>>16),
         (unsigned long)((b&0x0fff)|0x4000),(unsigned long)(((c>>16)&0x3fff)|0x8000),(unsigned long)(c&0xffff),(unsigned long)d);
     String manifest = String("NIVALO-DEVICE-CLAIM-V1\n") + attempt + "\n" + claimCode + "\n" + hardwareId() + "\n" + nonceText + "\n" + credentialHashText + "\n";
-    uint8_t hash[32], der[80]; size_t derLength=0, base64Length=0; unsigned char base64[128];
+    uint8_t *hash = scratch->hash, *der = scratch->der; size_t derLength=0, base64Length=0; unsigned char *base64 = scratch->base64;
     if (result == 0) result = nivaloSha256((const unsigned char *)manifest.c_str(), manifest.length(), hash) ? 0 : -1;
-    if (result == 0) result = mbedtls_pk_sign(&key, MBEDTLS_MD_SHA256, hash, sizeof(hash), der, sizeof(der), &derLength);
-    if (result == 0) result = mbedtls_base64_encode(base64, sizeof(base64), &base64Length, der, derLength);
+    if (result == 0) result = mbedtls_pk_sign(&key, MBEDTLS_MD_SHA256, hash, sizeof(scratch->hash), der, sizeof(scratch->der), &derLength);
+    if (result == 0) result = mbedtls_base64_encode(base64, sizeof(scratch->base64), &base64Length, der, derLength);
     if (result == 0) {
         base64[base64Length]='\0'; _claimAttempt.wifiSsid=ssidValue; _claimAttempt.wifiPassword=wifiPasswordValue;
         _claimAttempt.claimCode=claimCode; _claimAttempt.attemptId=attempt; _claimAttempt.nonce=nonceText;
@@ -2413,6 +2424,7 @@ bool NivaloProvisioning::createPendingAttempt(const String &claimCode, const Str
         _claimAttempt.claimOrigin=claimOrigin;
     }
     mbedtls_pk_free(&key); (void)psa_destroy_key(keyId); psa_reset_key_attributes(&attributes);
+    nivaloWipe(scratch, sizeof(*scratch)); delete scratch;
     return result == 0 && _claimAttempt.valid();
 }
 

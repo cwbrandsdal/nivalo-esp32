@@ -307,6 +307,33 @@ uint32_t nivaloWritableOtaSlot(bool hasNextPartition, bool nextIsRunning, uint32
     return hasNextPartition && !nextIsRunning ? nextPartitionBytes : 0U;
 }
 
+namespace
+{
+// The precheck's three buffer-heavy checks, each in a frame of its own (never inlined), so no frame on the task
+// that runs the executor (the sketch's, for NivaloDevice used directly) passes 1 KB, and they never add up.
+__attribute__((noinline)) bool signedByKey(const NivaloFirmwareSigningKey &key, const NivaloOperation &operation)
+{
+    char canonical[192];
+    const size_t canonicalLength = nivaloCanonicalManifest(operation.manifest, canonical, sizeof(canonical));
+    return canonicalLength > 0U && nivaloVerifySignature(key.publicKeyPem, reinterpret_cast<const uint8_t *>(canonical),
+                                                         canonicalLength, operation.signature);
+}
+
+__attribute__((noinline)) bool sameOrigin(const char *downloadUrl, const char *apiOrigin)
+{
+    NivaloOrigin download, configured;
+    return nivaloParseHttpsOrigin(downloadUrl, true, &download) && nivaloParseHttpsOrigin(apiOrigin, false, &configured) &&
+           download.port == configured.port && strcmp(download.host, configured.host) == 0;
+}
+
+__attribute__((noinline)) bool sameUrlOrigin(const char *origin, const char *url)
+{
+    char wanted[NivaloUrlOriginCapacity], actual[NivaloUrlOriginCapacity];
+    return nivaloUrlOrigin(origin, wanted, sizeof(wanted)) && nivaloUrlOrigin(url, actual, sizeof(actual)) &&
+           strcmp(wanted, actual) == 0;
+}
+} // namespace
+
 NivaloOtaPrecheck nivaloOtaPrecheck(const NivaloOtaDevice &device, const NivaloOperation &operation)
 {
     const NivaloFirmwareSigningKey *key = NULL;
@@ -322,11 +349,7 @@ NivaloOtaPrecheck nivaloOtaPrecheck(const NivaloOtaDevice &device, const NivaloO
     {
         return NIVALO_OTA_PRECHECK_KEY;
     }
-    char canonical[192];
-    const size_t canonicalLength = nivaloCanonicalManifest(operation.manifest, canonical, sizeof(canonical));
-    if (canonicalLength == 0U ||
-        !nivaloVerifySignature(key->publicKeyPem, reinterpret_cast<const uint8_t *>(canonical), canonicalLength,
-                               operation.signature))
+    if (!signedByKey(*key, operation))
     {
         return NIVALO_OTA_PRECHECK_SIGNATURE;
     }
@@ -345,21 +368,13 @@ NivaloOtaPrecheck nivaloOtaPrecheck(const NivaloOtaDevice &device, const NivaloO
     {
         return NIVALO_OTA_PRECHECK_SIZE;
     }
-    NivaloOrigin download, configured;
-    if (!nivaloParseHttpsOrigin(operation.url, true, &download) ||
-        !nivaloParseHttpsOrigin(device.apiOrigin, false, &configured) || download.port != configured.port ||
-        strcmp(download.host, configured.host) != 0)
+    if (!sameOrigin(operation.url, device.apiOrigin))
     {
         return NIVALO_OTA_PRECHECK_ORIGIN;
     }
-    if (device.environmentOrigin != NULL)
+    if (device.environmentOrigin != NULL && !sameUrlOrigin(device.environmentOrigin, operation.url))
     {
-        char wanted[NivaloUrlOriginCapacity], actual[NivaloUrlOriginCapacity];
-        if (!nivaloUrlOrigin(device.environmentOrigin, wanted, sizeof(wanted)) ||
-            !nivaloUrlOrigin(operation.url, actual, sizeof(actual)) || strcmp(wanted, actual) != 0)
-        {
-            return NIVALO_OTA_PRECHECK_ENVIRONMENT;
-        }
+        return NIVALO_OTA_PRECHECK_ENVIRONMENT;
     }
     return NIVALO_OTA_PRECHECK_OK;
 }

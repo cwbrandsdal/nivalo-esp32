@@ -855,11 +855,107 @@ int catalogRecordCases()
     return checked;
 }
 
+// The core's crash dump, as the claim sees it: whether one is there, and when it was erased.
+bool rawDump = false;
+size_t rawDumpErasedAt = 0U;
+bool rawDumpErasable = true;
+bool eraseRawDump()
+{
+    if (!rawDumpErasable) return false;
+    rawDump = false;
+    rawDumpErasedAt = nvs().writes.size();
+    return true;
+}
+
+// Review of PR 143: what a claim must take away before the new identity, and what an untagged catalog needs.
+int claimOrderCases()
+{
+    int checked = 0;
+    nivaloTestEraseRawCrashDump = eraseRawDump;
+    NivaloPendingRecord pending;
+    pending.commandSeq = 43U;
+    std::memcpy(pending.productId, ProductId, sizeof(pending.productId));
+    pending.securityVersion = 8U;
+    pending.sizeBytes = 3U;
+    std::memcpy(pending.sha256, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", 65U);
+
+    context() = "a claim erases the raw crash dump and the pending update before it writes the new identity";
+    {
+        nvs().reset();
+        NivaloDeviceStore store;
+        V11_CHECK(store.initializeIdentity(DeviceId) && store.writePending(pending), "A's state");
+        rawDump = true;
+        nvs().writes.clear();
+        V11_CHECK(store.initializeIdentity(OtherDeviceId), "claim for B");
+        size_t journalAt = 0U, pendingAt = 0U;
+        for (size_t i = 0U; i < nvs().writes.size(); i++)
+        {
+            if (nvs().writes[i] == "nivalo-dev/journal" && journalAt == 0U) journalAt = i + 1U;
+            if (nvs().writes[i] == "nivalo-dev/otaPending" && pendingAt == 0U) pendingAt = i + 1U;
+        }
+        V11_CHECK(!rawDump && journalAt > 0U && rawDumpErasedAt < journalAt, "the dump outlived B's journal");
+        V11_CHECK(pendingAt > 0U && pendingAt < journalAt, "the pending update outlived B's journal");
+        checked++;
+    }
+
+    context() = "a claim cut short and done again erases a dump left meanwhile";
+    {
+        nvs().reset();
+        NivaloDeviceStore store;
+        V11_CHECK(store.initializeIdentity(DeviceId), "A");
+        nvs().eraseErrors["nivalo-dev/catalog"] = ESP_FAIL;
+        V11_CHECK(!store.initializeIdentity(OtherDeviceId), "the cut claim finished");
+        nvs().eraseErrors.clear();
+        rawDump = true;
+        V11_CHECK(store.initializeIdentity(OtherDeviceId) && !rawDump, "the repeated claim left the dump");
+        checked++;
+    }
+
+    context() = "a claim that can't erase the dump or the pending update fails before the new identity";
+    {
+        nvs().reset();
+        NivaloDeviceStore store;
+        V11_CHECK(store.initializeIdentity(DeviceId) && store.writePending(pending), "A");
+        rawDump = true;
+        rawDumpErasable = false;
+        V11_CHECK(!store.initializeIdentity(OtherDeviceId), "a claim over a dump it couldn't erase");
+        rawDumpErasable = true;
+        nvs().eraseErrors["nivalo-dev/otaPending"] = ESP_FAIL;
+        V11_CHECK(!store.initializeIdentity(OtherDeviceId), "a claim over a pending update it couldn't erase");
+        nvs().eraseErrors.clear();
+        NivaloJournal journal;
+        V11_CHECK(store.loadJournal(&journal) == NIVALO_STORE_OK && std::strcmp(journal.deviceId, DeviceId) == 0,
+                  "the new identity was written all the same");
+        checked++;
+    }
+
+    context() = "an untagged catalog is adopted only with the present identity's journal";
+    {
+        nvs().reset();
+        NivaloDeviceStore store;
+        V11_CHECK(store.initializeIdentity(DeviceId), "A");
+        StaticJsonDocument<512> record;
+        deserializeJson(record, "{\"revision\":5,\"catalog\":{\"function feedCat\":{\"dangerLevel\":\"operational\"}}}");
+        writeRecordBeforeV12(record.as<JsonObjectConst>());
+        NivaloCatalogState read;
+        V11_CHECK(store.loadCatalog(DeviceId, &read) == NIVALO_STORE_OK, "A's own record from before v1.2");
+        // B's configuration on A's board: the journal stays A's.
+        V11_CHECK(store.loadCatalog(OtherDeviceId, &read) == NIVALO_STORE_MISSING, "adopted under another identity");
+        nvs().unreadable.insert("nivalo-dev/journal");
+        V11_CHECK(store.loadCatalog(DeviceId, &read) == NIVALO_STORE_MISSING, "adopted without a journal that reads");
+        nvs().unreadable.clear();
+        checked++;
+    }
+    nivaloTestEraseRawCrashDump = NULL;
+    return checked;
+}
+
 int main()
 {
     int checked = identityCases();
     checked += floorCases();
     checked += seedCases();
     checked += catalogRecordCases();
+    checked += claimOrderCases();
     return finish("protocol state store", checked);
 }
