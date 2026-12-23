@@ -148,8 +148,9 @@ public:
     bool handlerOverdue();
 
     // --- The sketch's task ------------------------------------------------------------------------
-    // Both do nothing (false) when called from inside a callback either of them runs (a handler or
-    // an OTA callback that calls Nivalo.loop()), so one callback never replaces another's budget.
+    // Both do nothing (false) when called from inside a callback either of them or runGuarded() runs (a
+    // handler, an OTA callback or the trial's check that calls Nivalo.loop()), so one callback never replaces
+    // another's budget.
     // Runs the oldest OTA phase not yet run, if any, through callback (NULL: none registered),
     // under the handler budget. Never waits. True when it ran one.
     bool runPhase(void (*callback)(NivaloOtaPhase phase));
@@ -161,6 +162,9 @@ public:
     uint32_t callToken() const { return _inCall ? _callToken : 0U; }
     // A handler or OTA callback is running (a nested Nivalo.loop() does nothing).
     bool insideCallback() const { return _inCallback; }
+    // Runs run(context), the sketch's other code that Nivalo.loop() calls (the check of updates on trial), as a
+    // callback: Nivalo.loop() inside it does nothing. False, and run isn't called, from inside a callback.
+    bool runGuarded(void (*run)(void *context), void *context);
     // The terminal outcome of invocation token, whose handler is returning or has returned PENDING:
     // once, and only for the last invocation this task ran. message is NULL or 1-95 bytes of text
     // (anything else is left out). False for 0, a stale or repeated token, PENDING, or a full

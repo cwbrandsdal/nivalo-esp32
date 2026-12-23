@@ -31,6 +31,7 @@
 #include "NivaloAckQueue.h"
 #include "NivaloReporter.h"
 #include "NivaloSystemClock.h"
+#include "NivaloTrialGuard.h"
 #include "NivaloUplink.h"
 #include "NivaloWire.h"
 
@@ -251,6 +252,27 @@ public:
     // OTA decision. NULL removes it.
     void onOta(NivaloOtaHook hook, void *context);
 
+    // --- Updates on trial (v1.2, specs/cloud-mqtt-v1.1.md section 11.5; README "Updates on trial") -----------
+    // After an update the new version runs on trial: it is kept once, within 5 minutes of its start and in one
+    // connection, it has been welcomed by Nivalo and the sketch's check said yes (without a check: loop() ran
+    // over 10 s of that connection); otherwise the board goes back to the previous version by itself, also when
+    // the sketch hangs. Before begin(): check is called from loop() while a question is open, once per connection
+    // until it answers NIVALO_TRIAL_GOOD or NIVALO_TRIAL_GO_BACK (NIVALO_TRIAL_NOT_YET: asked again on the next
+    // loop()). It must return within milliseconds. NULL removes it.
+    void onTrial(NivaloTrialAnswer (*check)(void *context), void *context);
+    // This version is on trial now.
+    bool onTrial() const { return _trialGuard.active(); }
+    // The starter API (Nivalo.cpp) runs the check and sees the sketch's loop on the sketch's task, and loop()
+    // here on its own: these carry them over. Before begin().
+    void trialFromSketchTask(bool hasCheck);
+    uint32_t trialQuestion() const { return _trialGuard.active() ? _trialGuard.question() : 0U; }
+    void trialAnswer(uint32_t question, NivaloTrialAnswer answer) { _trialGuard.answer(question, answer); }
+    void trialLoopSeen(int64_t atMs) { _trialGuard.loopSeen(atMs); }
+    // The trial's turn, which loop() takes too: also before begin() has started the device, or when its start
+    // failed, so that the five minutes end the same way without a network (the starter API calls it while the
+    // device isn't running).
+    void serviceTrial();
+
     void loop();
 
 private:
@@ -280,12 +302,26 @@ private:
         bool discardImage() override;
         bool hashRunningSlot(uint32_t sizeBytes, char sha256Hex[65]) override;
         void restart() override;
+        NivaloImageState runningImageState() override;
+        bool markRunningValid() override;
+        void goBack() override;
+        bool trialStillOpen() override;
+        bool checkStorage() override;
+        NivaloStoreRead readJournal(NivaloJournal *journal) override;
+        bool bootRecordNamesRunning() override;
+        bool otherSlotRejected(const NivaloPendingRecord &pending) override;
+        NivaloStoreRead readTrialReason(uint32_t *commandSeq, uint8_t *reason) override;
+        bool writeTrialReason(uint32_t commandSeq, uint8_t reason) override;
+        bool clearTrialReason() override;
+        uint8_t lastResetReason() override;
         bool otaPhase(NivaloOtaPhase phase) override;
         void lockClock() override;
         void unlockClock() override;
         void recordInvocation(NivaloFunctionOutcome outcome) override;
 
     private:
+        // The SHA-256 of slot's first sizeBytes bytes, feeding the task watchdog on the way.
+        bool hashSlot(const esp_partition_t *slot, uint32_t sizeBytes, char sha256Hex[65]);
         NivaloDevice &_device;
     };
     friend class Platform;
@@ -418,6 +454,18 @@ private:
     // repeat before the first welcome is the same bytes; the poll, its open q and the welcome counted for
     // it; the crash the device keeps (8.2), of this identity, until a welcome names its id.
     NivaloPoller _poller;
+    // The features the birth offers: trial on a boot loader that goes back (NivaloTrial.h).
+    uint8_t _offeredFeatures = 0U;
+    bool _offersTrial = false;
+    // v1.2 (section 11.5): the trial of an image the boot loader holds unconfirmed.
+    NivaloTrialGuard _trialGuard;
+    bool _trialStarted = false;
+    bool _trialExternal = false;
+    bool _trialExternalCheck = false;
+    NivaloTrialAnswer (*_trialCheck)(void *context) = NULL;
+    void *_trialCheckContext = NULL;
+    void startTrial();
+    void goBackUnstarted();
     NivaloBirthExtension _birthX;
     NivaloCrashRecord _birthCrash;
     char _birthMessageId[37] = {0};

@@ -72,7 +72,10 @@ enum NivaloCatalogDecision
     // case-rename chain). Nothing is stored; the stored history stays as it is.
     NIVALO_CATALOG_REFUSED = 3,
     // No memory for the planner's buffer: nothing was decided or stored; try again.
-    NIVALO_CATALOG_NO_MEMORY = 4
+    NIVALO_CATALOG_NO_MEMORY = 4,
+    // An image on trial (NivaloDeviceStore::holdCatalog()): the catalog would have to be stored, so nothing is
+    // stored or published until the image is confirmed.
+    NIVALO_CATALOG_HELD = 5
 };
 
 // Decides the revision for the current registrations. stored is NULL when nothing was persisted

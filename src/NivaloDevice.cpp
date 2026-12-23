@@ -14,8 +14,6 @@ namespace
 static constexpr size_t UartMessageJsonCapacity = 2048;
 // A connect attempt while the station is down; reported in place of the MQTT reason.
 static constexpr int WifiDownReason = -100;
-// The features this SDK offers in its birth: none yet.
-static constexpr uint8_t OfferedFeatures = 0U;
 } // namespace
 
 int64_t NivaloDevice::monotonicUs() const
@@ -69,6 +67,7 @@ void NivaloDevice::loop()
     }
     processWelcome();
     servicePoll();
+    serviceTrial();
     serviceCompletion();
     serviceReconciliation();
     processInbox();
@@ -126,6 +125,13 @@ void NivaloDevice::serviceConnection()
     {
         return;
     }
+    // The connection's poll and what its welcome agreed end with it (section 18.2), and so does what it showed a
+    // trial (section 11.5 step 5): at every disconnect seen, also one no reconnect follows yet.
+    if (!_connection.connected())
+    {
+        _poller.stop();
+        _trialGuard.disconnected();
+    }
     // Without a valid clock the device opens no TLS/MQTT connection (section 9).
     if (!_connection.connected() && !clockValid())
     {
@@ -135,8 +141,8 @@ void NivaloDevice::serviceConnection()
     _connection.service(millis());
     if (!_connection.connected())
     {
-        // The connection's poll and what its welcome agreed end with it (section 18.2).
         _poller.stop();
+        _trialGuard.disconnected();
     }
     notePowerOutcome();
     if (_connection.takeJustConnected())
@@ -232,7 +238,9 @@ void NivaloDevice::prepareBirth()
     // Fixed for the connection: each repeat before its first welcome is this birth, byte for byte
     // (section 18.2), so it names the journal's highWater and the crash as they are now.
     _birthX = NivaloBirthExtension();
-    _birthX.features = OfferedFeatures;
+    _birthX.features = _offeredFeatures;
+    // On trial for this update (section 11.5 step 4); left out otherwise.
+    _birthX.trial = _executor.trialSeq();
     // Left out when the journal can't be read (section 3).
     _birthX.hasCmd = !_executor.blocked();
     _birthX.cmd = _executor.journal().highWater;
@@ -333,6 +341,7 @@ void NivaloDevice::processWelcome()
         return;
     }
     _welcomes++;
+    _trialGuard.welcomed();
     if (_welcomes == 1U || _poller.q() == 1U)
     {
         _log.line(NIVALO_LOG_INFO, "MQTT: welcomed by Nivalo (poll %lu)", (unsigned long)_poller.q());
@@ -381,6 +390,11 @@ void NivaloDevice::onConnected()
     _mqttOnline = true;
     _mqttReportedFailure = 0;
     _mqttReportedAtMaximum = false;
+    // The birth is out: a new connection for the trial, whose check is asked again (section 11.5 step 5).
+    if (_trialGuard.active())
+    {
+        _trialGuard.connected(monotonicUs() / 1000LL);
+    }
     const unsigned functions = (unsigned)_sdkRegistry.functionCount();
     const unsigned variables = (unsigned)_sdkRegistry.variableCount();
     _log.state(NIVALO_LOG_INFO, "MQTT: online as device %s (%u function%s, %u variable%s)", _deviceId.c_str(),
@@ -391,7 +405,7 @@ void NivaloDevice::onConnected()
     {
         // Birth, refresh, then the connection's first poll (sections 8.1, 18.2).
         _welcomeInboxFull = false;
-        _poller.start(_epoch, OfferedFeatures);
+        _poller.start(_epoch, _offeredFeatures);
         servicePoll();
     }
     _executor.republishResult();
