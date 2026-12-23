@@ -596,8 +596,8 @@ int seedCases()
 
 // --- The catalog record and the crash belong to the identity (protocol v1.2 sections 12.1, 15) --------------
 
-// A catalog as a vector writes it ("kind name": definition), in its order. Settings come with the part that
-// brings them: until then a vector's setting entries, and the names and operations they make, are left out.
+// A catalog as a vector writes it ("kind name": definition), in the reference model's order: by kind name, then
+// name (its refresh sends them so).
 class VectorCatalog : public NivaloCatalogSource
 {
 public:
@@ -606,6 +606,7 @@ public:
         NivaloCapabilityKind kind;
         std::string name;
         std::string definition;
+        std::string key;
     };
     std::vector<Entry> entries;
     explicit VectorCatalog(JsonObjectConst catalog)
@@ -615,12 +616,14 @@ public:
             const std::string key = member.key().c_str();
             const size_t space = key.find(' ');
             const std::string kind = key.substr(0, space);
-            if (kind == "setting") continue;
             std::string definition;
             serializeJson(member.value(), definition);
-            entries.push_back(Entry{kind == "function" ? NIVALO_KIND_FUNCTION : NIVALO_KIND_VARIABLE,
-                                    key.substr(space + 1U), definition});
+            entries.push_back(Entry{kind == "function"  ? NIVALO_KIND_FUNCTION
+                                    : kind == "setting" ? NIVALO_KIND_SETTING
+                                                        : NIVALO_KIND_VARIABLE,
+                                    key.substr(space + 1U), definition, key});
         }
+        std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) { return a.key < b.key; });
     }
     size_t capabilityCount() const override { return entries.size(); }
     NivaloCapabilityKind capabilityKind(size_t index) const override { return entries[index].kind; }
@@ -642,12 +645,15 @@ public:
     }
 };
 
-std::string retiredNames(const NivaloCatalogState &state)
+// The retired names of the record and of its settings' names beside it.
+std::string retiredNames(const NivaloCatalogState &state, const NivaloCatalogSettings *settings)
 {
     std::vector<std::string> names;
     for (size_t i = 0U; i < state.retiredCount; i++)
         names.push_back(std::string(state.retired[i].kind == NIVALO_KIND_FUNCTION ? "function " : "variable ") +
                         state.retired[i].name);
+    for (size_t i = 0U; settings != NULL && i < settings->retiredCount; i++)
+        names.push_back(std::string("setting ") + settings->retired[i].name);
     std::sort(names.begin(), names.end());
     std::string text;
     for (const std::string &name : names) text += (text.empty() ? "" : ",") + name;
@@ -657,38 +663,34 @@ std::string retiredNames(const NivaloCatalogState &state)
 std::string expectedNames(JsonVariantConst names)
 {
     std::vector<std::string> kept;
-    for (JsonVariantConst name : names.as<JsonArrayConst>())
-        if (std::string(str(name)).rfind("setting ", 0) != 0) kept.push_back(str(name));
+    for (JsonVariantConst name : names.as<JsonArrayConst>()) kept.push_back(str(name));
     std::sort(kept.begin(), kept.end());
     std::string text;
     for (const std::string &name : kept) text += (text.empty() ? "" : ",") + name;
     return text;
 }
 
-// The packets a vector expects, without setting operations, compact as the device writes them.
+// The packets a vector expects, compact as the device writes them.
 std::vector<std::string> expectedPackets(JsonVariantConst packets)
 {
     std::vector<std::string> result;
     for (JsonObjectConst packet : packets.as<JsonArrayConst>())
     {
-        DynamicJsonDocument copy(8192);
-        copy["source"] = packet["source"];
-        copy["revision"] = packet["revision"];
-        JsonArray ops = copy.createNestedArray("ops");
-        for (JsonObjectConst op : packet["ops"].as<JsonArrayConst>())
-            if (std::string(str(op["kind"])) != "setting") ops.add(op);
-        if (ops.size() == 0U) continue;
         std::string text;
-        serializeJson(copy, text);
+        serializeJson(packet, text);
         result.push_back(text);
     }
     return result;
 }
 
-// A record as a release before v1.2 wrote it: format 1, which names no identity.
+// A record as a release before v1.2 wrote it: format 1, which names no identity. Such a release had no settings:
+// from v1.2 on their names are kept beside the record, under an identity, so a vector's setting there is left out.
 void writeRecordBeforeV12(JsonObjectConst record)
 {
     VectorCatalog catalog(record["catalog"].as<JsonObjectConst>());
+    catalog.entries.erase(std::remove_if(catalog.entries.begin(), catalog.entries.end(),
+                                         [](const VectorCatalog::Entry &entry) { return entry.kind == NIVALO_KIND_SETTING; }),
+                          catalog.entries.end());
     NivaloCatalogState state;
     V11_CHECK(nivaloPlanCatalog(catalog, NULL, &state) == NIVALO_CATALOG_CHANGED, "the record's catalog");
     state.revision = record["revision"].as<uint32_t>();
@@ -720,6 +722,7 @@ int catalogRecordCases()
         if (testCase.containsKey("record")) writeRecordBeforeV12(testCase["record"]);
         std::unique_ptr<VectorCatalog> running;
         NivaloCatalogState state;
+        NivaloCatalogSettings settings;
         int stepIndex = 0;
         bool ran = false;
         bool refused = false;
@@ -730,18 +733,17 @@ int catalogRecordCases()
             if (action == "boot")
             {
                 running.reset(new VectorCatalog(step["catalog"].as<JsonObjectConst>()));
-                if (running->capabilityCount() == 0U)
-                {
-                    // Only settings: the part that brings them runs this case.
-                    running.reset();
-                    break;
-                }
                 ran = true;
+                // As NivaloDevice::sealCatalog(): the settings' names beside the record count only with it.
                 NivaloCatalogState stored;
+                NivaloCatalogSettings storedSettings;
                 const NivaloStoreRead read = store.loadCatalog(identity.c_str(), &stored);
+                const bool settingsStored = read == NIVALO_STORE_OK &&
+                                            store.loadCatalogSettings(identity.c_str(), &storedSettings) == NIVALO_STORE_OK;
                 bool storeFailed = false;
-                const NivaloCatalogDecision decision = store.commitCatalog(
-                    identity.c_str(), *running, read == NIVALO_STORE_OK ? &stored : NULL, &state, &storeFailed);
+                const NivaloCatalogDecision decision =
+                    store.commitCatalog(identity.c_str(), *running, read == NIVALO_STORE_OK ? &stored : NULL, &state,
+                                        &storeFailed, settingsStored ? &storedSettings : NULL, &settings);
                 const std::string result = str(expect["result"]);
                 refused = decision == NIVALO_CATALOG_REFUSED;
                 V11_CHECK(!storeFailed && (decision == NIVALO_CATALOG_CHANGED) == (result == "changed") &&
@@ -752,7 +754,8 @@ int catalogRecordCases()
             {
                 // A refused catalog is never sent (NivaloDevice::publishCatalog()).
                 Packets packets;
-                V11_CHECK(refused || nivaloRefreshCatalog(*running, state, NivaloTelemetryBatch::PayloadCapacity, packets),
+                V11_CHECK(refused || nivaloRefreshCatalog(*running, state, NivaloTelemetryBatch::PayloadCapacity, packets,
+                                                          &settings),
                           "refresh");
                 const std::vector<std::string> expected = expectedPackets(expect["packets"]);
                 V11_CHECK(packets.packets == expected, "step " << stepIndex << ": " << packets.packets.size() << " packets, first "
@@ -782,9 +785,11 @@ int catalogRecordCases()
                 V11_CHECK(read == NIVALO_STORE_OK && raw.revision == expect["revision"].as<uint32_t>(),
                           "step " << stepIndex << ": revision " << raw.revision);
                 V11_CHECK(std::string(raw.owner) == str(expect["owner"]), "step " << stepIndex << ": owner " << raw.owner);
+                NivaloCatalogSettings rawSettings;
+                const bool besides = store.loadCatalogSettings(raw.owner, &rawSettings) == NIVALO_STORE_OK;
                 if (expect.containsKey("retired"))
-                    V11_CHECK(retiredNames(raw) == expectedNames(expect["retired"]),
-                              "step " << stepIndex << ": retired " << retiredNames(raw));
+                    V11_CHECK(retiredNames(raw, besides ? &rawSettings : NULL) == expectedNames(expect["retired"]),
+                              "step " << stepIndex << ": retired " << retiredNames(raw, besides ? &rawSettings : NULL));
             }
             stepIndex++;
         }

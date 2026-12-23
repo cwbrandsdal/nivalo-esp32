@@ -101,8 +101,8 @@ int messageCases()
 }
 
 // v1.2's messages through the device's receivers: its own commands/{id}, ota/{id} and x/down. Uplink
-// routes are never taken as downlinks. On x/down this part takes the welcome; settings and saved come with
-// the parts that bring settings and stored readings, so until then they never count as a welcome.
+// routes are never taken as downlinks. On x/down the device takes the welcome and the settings set; saved comes
+// with the part that brings stored readings, so until then it is never taken as either.
 int messageCasesV12()
 {
     std::unique_ptr<DynamicJsonDocument> document = loadFixture("fixtures/v1.2/messages.json");
@@ -122,7 +122,9 @@ int messageCasesV12()
         // The x/down parser cuts strings in its buffer, as it does in the MQTT one: a copy of its own.
         std::vector<uint8_t> writable(bytes.begin(), bytes.end());
         NivaloWelcome welcome;
-        const NivaloXDownOutcome xdown = nivaloParseXDown(topics, topic.c_str(), writable.data(), writable.size(), &welcome);
+        NivaloSettingsSet set;
+        const NivaloXDownOutcome xdown =
+            nivaloParseXDown(topics, topic.c_str(), writable.data(), writable.size(), &welcome, &set);
         NivaloOperation operation;
         const NivaloDownlinkOutcome outcome = nivaloParseDownlink(topics, topic.c_str(), data, bytes.size(), &operation);
         const bool operationRoute = !endsWith(topic, "/ack") && (topic.find("/commands/") != std::string::npos ||
@@ -131,14 +133,18 @@ int messageCasesV12()
         {
             V11_CHECK(outcome == NIVALO_DOWNLINK_DROPPED, "x/down taken as an operation");
             const bool welcomeKind = bytes.find("\"kind\":\"welcome\"") != std::string::npos;
+            const bool settingsKind = bytes.find("\"kind\":\"settings\"") != std::string::npos;
             if (expect == "accept" && welcomeKind)
                 V11_CHECK(xdown == NIVALO_XDOWN_WELCOME, "welcome not taken (" << xdown << ")");
+            else if (expect == "accept" && settingsKind)
+                V11_CHECK(xdown == NIVALO_XDOWN_SETTINGS, "set not taken (" << xdown << ")");
             else if (expect == "ignore")
                 V11_CHECK(xdown == NIVALO_XDOWN_IGNORED, "an unknown kind was not ignored (" << xdown << ")");
-            else if (expect == "reject" && (welcomeKind || rule == "size" || rule == "session-placement"))
+            else if (expect == "reject" && (welcomeKind || settingsKind || rule == "size" || rule == "session-placement"))
                 V11_CHECK(xdown == NIVALO_XDOWN_DROPPED, "a " << rule << " violation was taken (" << xdown << ")");
             else
-                V11_CHECK(xdown != NIVALO_XDOWN_WELCOME, "a set or a receipt was taken as a welcome");
+                V11_CHECK(xdown != NIVALO_XDOWN_WELCOME && xdown != NIVALO_XDOWN_SETTINGS,
+                          "a receipt was taken as a welcome or a set");
         }
         else
         {
@@ -190,6 +196,7 @@ int schemaCases()
         {"v1.2/schemas/common.json", "#/$defs/kind", kindValue},
         {"v1.2/schemas/mqtt-envelope.json", "mqtt-envelope.schema.json", nivaloValidEnvelope},
         {"v1.2/schemas/welcome.json", "welcome.schema.json", nivaloValidWelcomePayload},
+        {"v1.2/schemas/settings.json", "settings.schema.json", nivaloValidSettingsPayload},
     };
     int checked = 0;
     std::set<std::string> seen;

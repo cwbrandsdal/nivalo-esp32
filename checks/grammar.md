@@ -75,10 +75,16 @@ Parts, fields and units:
 | --- | --- | --- |
 | `bme280` | at `0x76` or `0x77` | `temperature` in `C` (-40 to 85), `humidity` in `%RH` (0 to 100), `pressure` in `hPa` (300 to 1100) |
 | `bmp280` | at `0x76` or `0x77` | `temperature` in `C` (-40 to 85), `pressure` in `hPa` (300 to 1100) |
-| `ina219`, `si7021`, `ds18b20`, `dht22` | | Known names, not simulated yet: refused with "`<part>` isn't simulated yet". |
+| `ina219` | at `0x40` to `0x4f` | `current` in `mA` (-2000 to 2000), `voltage` in `V` (0 to 26, the bus voltage) |
+| `si7021` | at `0x40` | `temperature` in `C` (-40 to 125), `humidity` in `%RH` (0 to 100) |
+| `sht31` | at `0x44` or `0x45` | `temperature` in `C` (-40 to 125), `humidity` in `%RH` (0 to 100) |
+| `bh1750` | at `0x23` or `0x5c` | `light` in `lx` (0 to 54612). A measurement takes the typical 120 ms (16 ms at low resolution), as the library waits: a slower part isn't simulated. |
+| `ds18b20` | on a pin | `temperature` in `C` (-55 to 125) |
+| `dht22` | on a pin | `temperature` in `C` (-40 to 80), `humidity` in `%RH` (0 to 100) |
+| `bme680` | | A known name, not simulated yet: refused with "bme680 isn't simulated yet". |
 
-A file has at most 8 sensors, each name and address once. Each pin, analog pin and sensor field may be given one
-`start`. Sensors start at 20 C, 50 %RH and 1013.25 hPa unless the file says otherwise.
+A file has at most 8 sensors, each name, address and pin once. A sensor's pin isn't the file's to drive: no `start`,
+`set` or `release` may name it. Each pin, analog pin and sensor field may be given one `start`. Sensors start at 20 C, 50 %RH, 1013.25 hPa, 0 mA, 0 V and 0 lx unless the file says otherwise.
 
 ## When things happen
 
@@ -143,6 +149,9 @@ What makes the run stop, with the words every undecided line gets:
 | The sketch uses SPI | `notChecked` | `the sketch uses SPI, which checks don't simulate` |
 | The sketch uses a second I²C bus | `notChecked` | `the sketch uses Wire1; checks simulate only Wire` |
 | Nothing is at an I²C address the sketch uses | `notChecked` | `nothing answers at 0x40. Add: sensor <name> <part> at 0x40` |
+| Nothing is on a pin the sketch uses as a sensor's (a 1-Wire bus, or pulses counted after a start signal) | `notChecked` | `nothing answers on pin 4. Add: sensor <name> <part> on pin 4` |
+| The sketch uses what a sensor's model leaves out (a heater, an alarm search, a command it doesn't know) | `notChecked` | `the sketch turns on the SHT31's heater, which checks don't simulate` |
+| The sketch reads a sensor's pin as an analog input | `notChecked` | `the sketch reads pin 3 as an analog input, where the file has the sensor "probe"` |
 | The board restarts | `notChecked` | `the board restarted at 12.5 s` |
 
 ## Errors
@@ -164,9 +173,13 @@ or 1 for the line as a whole.
 | `"<sensor>" is already a sensor` | A name twice. |
 | `<address> already has a sensor` | An address twice. |
 | `"<part>" isn't a part checks know` | Not in the table. |
-| `<part> isn't simulated yet` | `ina219`, `si7021`, `ds18b20` or `dht22`. |
-| `<part> is at 0x76 or 0x77` | Another address for a BME280 or BMP280. |
+| `<part> isn't simulated yet` | A known part that isn't (the table above). |
+| `<part> is at <addresses>` | Another address than the part's: `bme280 is at 0x76 or 0x77`, `ina219 is at 0x40 to 0x4f`. |
 | `<part> is on Wire, not on a pin` | `on pin` for an I²C part. |
+| `<part> is on a pin, not on Wire` | `at` for a part on a pin. |
+| `pin <pin> already has a sensor` | A second sensor on a pin. |
+| `pin <pin> has a sensor` | A `start`, `set` or `release` of a sensor's pin. |
+| `pin <pin> is driven by the file` | A sensor on a pin that a `start` above drives. |
 | `no sensor named "<sensor>" above` | An undeclared sensor. |
 | `<part> has no <field>` | A field the part doesn't measure. |
 | `<field> is in <unit>` | Another unit. |
@@ -177,5 +190,5 @@ or 1 for the line as a whole.
 | `the checks add up to more than 6 hours` | Too much sketch time in all (line 1). |
 
 The virtual board also refuses, at its line, a pin its chip doesn't have (`GPIO 52 doesn't exist on the ESP32-C3`),
-a pin it can't be (`GPIO 34 is input only` for `is high`), and an analog pin without an ADC (`GPIO 5 has no ADC on the
+a pin it can't be (`GPIO 34 is input only` for `is high`, or for a sensor on it), and an analog pin without an ADC (`GPIO 5 has no ADC on the
 ESP32`): the console can't know the chip from the file alone.

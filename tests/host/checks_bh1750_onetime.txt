@@ -1,0 +1,7 @@
+checks 1
+# The library's one-time example as it is: it waits with yield() until measurementReady(true), the longest 180 ms.
+sensor meter bh1750 at 0x23
+start meter.light 100 lx
+within 2s light is 100 +- 1
+set meter.light 200 lx
+within 250ms light is 200 +- 1

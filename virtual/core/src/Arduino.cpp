@@ -5,6 +5,7 @@
 #include <NivaloVirtualBoard.h>
 
 #include "../../check/CheckMode.h"
+#include "../../check/CheckPins.h"
 
 #include <driver/gpio.h>
 #include <esp_sntp.h>
@@ -365,6 +366,7 @@ uint32_t analogReadMilliVolts(uint8_t pin)
         nivaloVirtualPinRefused(pin, "analogReadMilliVolts", "this GPIO has no ADC channel");
         return 0U;
     }
+    if (nivaloCheckMode()) nivaloCheckPinsAnalog(pin);
     return nivaloVirtualAnalogMillivolts(pin);
 }
 
@@ -375,6 +377,7 @@ uint16_t analogRead(uint8_t pin)
         nivaloVirtualPinRefused(pin, "analogRead", "this GPIO has no ADC channel");
         return 0U;
     }
+    if (nivaloCheckMode()) nivaloCheckPinsAnalog(pin);
     // In check mode the file's voltage, ideally converted (round(mV x (2^bits - 1) / 3300)); otherwise a fixed reading,
     // mid-scale at the returned resolution (2048 at 12 bits), until the editor sets one.
     uint16_t millivolts = 0U;

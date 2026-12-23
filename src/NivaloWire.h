@@ -79,6 +79,10 @@ bool nivaloIsLowerHex(const char *value, size_t length);
 bool nivaloIsToken(const char *value);
 // A payload kind on x/up or x/down (common#/$defs/kind): ^[a-z][A-Za-z0-9]{0,31}$.
 bool nivaloIsKind(const char *value);
+// v1.2: a setting's name (common#/$defs/settingName): the name grammar, at most 24 bytes.
+bool nivaloIsSettingName(const char *value);
+// v1.2: a text setting's value (common#/$defs/settingText): 0-64 bytes of UTF-8 without U+0000, C0 controls or DEL.
+bool nivaloIsSettingText(const char *value, size_t length);
 
 // --- Time --------------------------------------------------------------------------------------
 
@@ -116,6 +120,8 @@ public:
     void raw(const char *json, size_t length);
     // Exact decimal with at most six fractional digits; false if not finite or out of range.
     bool decimal(double value);
+    // An exact decimal in millionths, in the writers' one form (nivaloFormatMicro()); false out of range.
+    bool micro(int64_t value);
 
     bool failed() const { return _failed; }
     size_t length() const { return _length; }
@@ -138,6 +144,19 @@ private:
 // Formats value as an exact decimal (no exponent, at most six fractional digits, trailing zeros
 // trimmed) within +-4294967295.999999 (telemetry value, section 4.2).
 bool nivaloFormatDecimal(double value, char *output, size_t capacity);
+
+// --- Exact decimals in millionths (sections 4.1 and 20.1) --------------------------------------
+// A setting's number, kept exactly: 0.1 is 100000, never a binary fraction.
+
+// +-4294967295.999999, the telemetry value's range.
+static const int64_t NivaloMaxMicro = 4294967295999999LL;
+// The text of one JSON number token (2.1125e1, 0.10, -0) as millionths: false when it has more than six decimals
+// or lies outside +-4294967295.999999.
+bool nivaloParseMicro(const char *text, size_t length, int64_t *micro);
+// The writers' one form (section 20.1): plain decimal, no exponent, no leading zeros, no trailing zeros after the
+// point, no point for a whole number, and zero of either sign as 0. The length written, 0 when micro is out of range
+// or capacity too small (21 bytes always do).
+size_t nivaloFormatMicro(int64_t micro, char *output, size_t capacity);
 
 // --- Features (section 18.1, v1.2) -------------------------------------------------------------
 

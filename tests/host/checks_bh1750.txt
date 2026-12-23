@@ -1,0 +1,9 @@
+checks 1
+sensor meter bh1750 at 0x23
+start meter.light 54612 lx
+within 3s meter was read
+within 3s light is 54612 +- 1
+set meter.light 0 lx
+within 3s light is 0 +- 1
+set meter.light 100.5 lx
+within 3s light is 100.5 +- 1

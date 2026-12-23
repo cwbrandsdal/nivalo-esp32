@@ -1,5 +1,5 @@
-// The I2C bus of the virtual board (Wire.h) and the chips on it in check mode: the BME280 and BMP280 as the real
-// Adafruit libraries see them, register by register (checks/grammar.md, "Parts, fields and units"). Outside check mode
+// The I2C bus of the virtual board (Wire.h) and the chips on it in check mode, as their real libraries see them:
+// register by register, or command by command (checks/grammar.md, "Parts, fields and units"). Outside check mode
 // nothing is on the bus: every address is unanswered.
 #ifndef NIVALO_CHECK_WIRE_H
 #define NIVALO_CHECK_WIRE_H
@@ -11,11 +11,11 @@
 
 // A chip of the file, at its address.
 void nivaloCheckWireAttach(const std::string &sensor, const std::string &part, int address);
-// A field's new value (temperature in C, humidity in %RH, pressure in hPa), from that moment of the sketch's time.
+// A field's new value, in its unit (checks/grammar.md), from that moment of the sketch's time.
 void nivaloCheckWireSet(const std::string &sensor, const std::string &field, double value, uint64_t now);
 
-// The bus, for TwoWire: a write transaction (false when nothing acknowledges the address) and a read (the bytes
-// read, 0 when nothing answers). bus is 0 for Wire, 1 for Wire1.
+// The bus, for TwoWire: a write transaction (false when nothing acknowledges it) and a read (the bytes read, 0 when
+// nothing acknowledges it). bus is 0 for Wire, 1 for Wire1.
 bool nivaloVirtualI2cWrite(int bus, uint8_t address, const uint8_t *data, size_t length);
 size_t nivaloVirtualI2cRead(int bus, uint8_t address, uint8_t *data, size_t length);
 

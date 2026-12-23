@@ -1,0 +1,4 @@
+checks 1
+# The example turns the heater on after 30 rounds of loop().
+sensor air sht31 at 0x44
+within 1m temperature is 30 +- 0.02

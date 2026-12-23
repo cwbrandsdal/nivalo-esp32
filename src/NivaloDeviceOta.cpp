@@ -606,8 +606,12 @@ bool NivaloDevice::Platform::markRunningValid()
                                               "read back; restarting, and the next start decides");
         return false;
     }
-    // Kept: from here the catalog is stored and published as at any start.
+    // Kept: from here the catalog is stored and published as at any start, and sets are taken.
     _device._store.holdCatalog(false);
+    if (_device._settings != NULL)
+    {
+        _device._settings->hold(false);
+    }
     _device._log.line(NIVALO_LOG_INFO, "update: the new version passed its trial and is kept");
     return true;
 }

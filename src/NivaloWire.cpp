@@ -248,6 +248,29 @@ bool nivaloIsKind(const char *value)
     return true;
 }
 
+bool nivaloIsSettingName(const char *value)
+{
+    return value != NULL && strlen(value) <= 24U && nivaloIsName(value);
+}
+
+bool nivaloIsSettingText(const char *value, size_t length)
+{
+    if (value == NULL || length > 64U || !nivaloIsUtf8(value, length))
+    {
+        return false;
+    }
+    // Every byte of a multi-byte sequence is 0x80 or above: only the ASCII controls and DEL are refused.
+    for (size_t i = 0U; i < length; i++)
+    {
+        const unsigned char c = (unsigned char)value[i];
+        if (c < 0x20U || c == 0x7FU)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool nivaloIsName(const char *value)
 {
     if (value == NULL)
@@ -526,6 +549,136 @@ bool nivaloFormatDecimal(double value, char *output, size_t capacity)
     return true;
 }
 
+bool nivaloParseMicro(const char *text, size_t length, int64_t *micro)
+{
+    if (text == NULL || micro == NULL || length == 0U)
+    {
+        return false;
+    }
+    size_t position = 0U;
+    const bool negative = text[0] == '-';
+    position += negative ? 1U : 0U;
+    // The value is significand x 10^(scale - 6). A digit past 10^17 can only be a zero: more significant digits than
+    // that is more than six decimals or far outside the range, so it is refused.
+    uint64_t significand = 0U;
+    int64_t scale = 6;
+    bool digits = false;
+    bool fraction = false;
+    for (; position < length; position++)
+    {
+        const char c = text[position];
+        if (c == '.' && !fraction)
+        {
+            fraction = true;
+            continue;
+        }
+        if (c < '0' || c > '9')
+        {
+            break;
+        }
+        digits = true;
+        const unsigned digit = (unsigned)(c - '0');
+        if (significand <= 100000000000000000ULL)
+        {
+            significand = significand * 10U + digit;
+        }
+        else if (digit == 0U)
+        {
+            scale++;
+        }
+        else
+        {
+            return false;
+        }
+        if (fraction)
+        {
+            scale--;
+        }
+    }
+    if (!digits)
+    {
+        return false;
+    }
+    if (position < length && (text[position] == 'e' || text[position] == 'E'))
+    {
+        position++;
+        const bool down = position < length && text[position] == '-';
+        position += position < length && (text[position] == '-' || text[position] == '+') ? 1U : 0U;
+        int64_t exponent = 0;
+        bool exponentDigits = false;
+        for (; position < length && text[position] >= '0' && text[position] <= '9'; position++)
+        {
+            exponentDigits = true;
+            // Anything this far out is out of range or has too many decimals (unless the significand is zero).
+            exponent = exponent < 100000 ? exponent * 10 + (text[position] - '0') : exponent;
+        }
+        if (!exponentDigits)
+        {
+            return false;
+        }
+        scale += down ? -exponent : exponent;
+    }
+    if (position != length)
+    {
+        return false;
+    }
+    if (significand == 0U)
+    {
+        *micro = 0;
+        return true;
+    }
+    for (; scale < 0; scale++)
+    {
+        if (significand % 10U != 0U)
+        {
+            return false;
+        }
+        significand /= 10U;
+    }
+    for (; scale > 0; scale--)
+    {
+        if (significand > (uint64_t)NivaloMaxMicro / 10U)
+        {
+            return false;
+        }
+        significand *= 10U;
+    }
+    if (significand > (uint64_t)NivaloMaxMicro)
+    {
+        return false;
+    }
+    *micro = negative ? -(int64_t)significand : (int64_t)significand;
+    return true;
+}
+
+size_t nivaloFormatMicro(int64_t micro, char *output, size_t capacity)
+{
+    if (output == NULL || micro > NivaloMaxMicro || micro < -NivaloMaxMicro)
+    {
+        return 0U;
+    }
+    const uint64_t magnitude = micro < 0 ? (uint64_t)(-micro) : (uint64_t)micro;
+    char text[24];
+    int written = snprintf(text, sizeof(text), "%s%llu", micro < 0 ? "-" : "", (unsigned long long)(magnitude / 1000000U));
+    unsigned long fraction = (unsigned long)(magnitude % 1000000U);
+    if (fraction != 0U)
+    {
+        int places = 6;
+        while (fraction % 10U == 0U)
+        {
+            fraction /= 10U;
+            places--;
+        }
+        written += snprintf(text + written, sizeof(text) - (size_t)written, ".%0*lu", places, fraction);
+    }
+    if (written <= 0 || (size_t)written + 1U > capacity)
+    {
+        return 0U;
+    }
+    memcpy(output, text, (size_t)written + 1U);
+    return (size_t)written;
+}
+
 // --- JSON writer -------------------------------------------------------------------------------
 
 NivaloJsonWriter::NivaloJsonWriter(char *buffer, size_t capacity) : _buffer(buffer), _capacity(capacity)
@@ -730,6 +883,21 @@ bool NivaloJsonWriter::decimal(double value)
     }
     separator();
     put(text, strlen(text));
+    _needComma = true;
+    return true;
+}
+
+bool NivaloJsonWriter::micro(int64_t value)
+{
+    char text[24];
+    const size_t length = nivaloFormatMicro(value, text, sizeof(text));
+    if (length == 0U)
+    {
+        _failed = true;
+        return false;
+    }
+    separator();
+    put(text, length);
     _needComma = true;
     return true;
 }

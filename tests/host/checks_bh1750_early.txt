@@ -1,0 +1,6 @@
+checks 1
+# The light changes at 1 s; the example reads at 1.02 s, before a measurement of it (180 ms) has ended.
+sensor meter bh1750 at 0x23
+advance 1s
+set meter.light 500 lx
+within 100ms light is 500 +- 1

@@ -1,0 +1,24 @@
+checks 1
+sensor amps ina219 at 0x40
+start amps.current 500 mA
+start amps.voltage 12 V
+within 3s amps was read
+within 3s current is 500 +- 0.1
+within 3s bus is 12 +- 0.004
+within 3s shunt is 50 +- 0.01
+within 3s power is 6000 +- 2
+set amps.current -2000 mA
+set amps.voltage 26 V
+within 3s current is -2000 +- 0.1
+within 3s bus is 26 +- 0.004
+within 3s shunt is -200 +- 0.01
+within 3s power is 52000 +- 2
+set amps.current 2000 mA
+set amps.voltage 0 V
+within 3s current is 2000 +- 0.1
+within 3s bus is 0 +- 0.004
+within 3s load is 0.2 +- 0.001
+set amps.current 123.45 mA
+set amps.voltage 3.3 V
+within 3s current is 123.45 +- 0.1
+within 3s bus is 3.3 +- 0.004
