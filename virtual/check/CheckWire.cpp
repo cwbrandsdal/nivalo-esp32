@@ -428,5 +428,7 @@ size_t nivaloVirtualI2cRead(int bus, uint8_t address, uint8_t *data, size_t leng
         unanswered(bus, address);
         return 0U;
     }
+    // A request for no bytes reaches no model: nothing is read.
+    if (length == 0U) return 0U;
     return chip->read(data, length, nivaloCheckMode() ? nivaloCheckNow() : 0U);
 }

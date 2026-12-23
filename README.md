@@ -2713,20 +2713,23 @@ and line 10 is `notChecked`, "line 7 failed".
   its start and takes its time on the check's clock, so a value that changes meanwhile counts from the next one:
   - BME280 and BMP280: registers, forced and normal mode, the filter.
   - INA219, on a 0.1 ohm shunt: registers, high byte first and signed; calibration, gain and bus range, the
-    conversion-ready and overflow bits; 532 us per 12-bit conversion, up to 68 ms averaged.
-  - Si7021 and SHT31: commands and their CRCs; until the datasheet's longest conversion time has passed, a read isn't
-    acknowledged, or is held for the clock-stretching commands.
-  - BH1750: its instructions; 180 ms per measurement at high resolution, 24 ms at low.
+    conversion-ready and overflow bits; 532 us per 12-bit conversion, up to 68 ms averaged, the shunt's and then the
+    bus's.
+  - Si7021 and SHT31: commands and their CRCs (the Si7021's words ending in binary 10 for humidity, 00 for
+    temperature); until the datasheet's longest conversion time has passed, a read isn't acknowledged, or is held for
+    the clock-stretching commands.
+  - BH1750: its instructions; the typical 120 ms per measurement at high resolution, 16 ms at low, as the library's
+    `measurementReady()` waits (a slower part isn't simulated).
   - DS18B20, alone on its pin and externally powered: the 1-Wire bus above, with reset, search, match and skip, a
     conversion of 94 to 750 ms by resolution, the scratchpad with its CRC (85 C until the first conversion) and the
     EEPROM. DallasTemperature reads -55 C itself as disconnected (-127).
   - DHT22: the board's start signal answered with the 40 bits as levels, each `digitalRead()` taking 1 us of them,
-    so DHT sensor library's pulse counting decodes them without the host's clock. As on the AM2302, each answer
-    carries the measurement made at the answer before.
+    so DHT sensor library's pulse counting decodes them without the host's clock; the answer's time passes on the
+    check's clock at its end. As on the AM2302, each answer carries the measurement made at the answer before.
 
   A pin the file drives is never the sketch's output.
 - **Said by name, never guessed:** the sketch's own tasks, timers or interrupts, SPI, `Wire1`, an address or a pin no
-  sensor answers on, what a sensor's model leaves out (the Si7021's and SHT31's heaters, their commands it doesn't
+  sensor answers on, an analog read of a sensor's pin, what a sensor's model leaves out (the Si7021's and SHT31's heaters, their commands it doesn't
   know, the BH1750's measurement time, the INA219's ADC below 12 bits, a DS18B20 alarm search), the GPIO registers
   and a restart end the check as `notChecked`; 120 real seconds or a million rounds of
   `loop()` end it as `notFinished`. Wiring, power and timing need a real board.

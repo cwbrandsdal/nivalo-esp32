@@ -78,7 +78,7 @@ Parts, fields and units:
 | `ina219` | at `0x40` to `0x4f` | `current` in `mA` (-2000 to 2000), `voltage` in `V` (0 to 26, the bus voltage) |
 | `si7021` | at `0x40` | `temperature` in `C` (-40 to 125), `humidity` in `%RH` (0 to 100) |
 | `sht31` | at `0x44` or `0x45` | `temperature` in `C` (-40 to 125), `humidity` in `%RH` (0 to 100) |
-| `bh1750` | at `0x23` or `0x5c` | `light` in `lx` (0 to 54612) |
+| `bh1750` | at `0x23` or `0x5c` | `light` in `lx` (0 to 54612). A measurement takes the typical 120 ms (16 ms at low resolution), as the library waits: a slower part isn't simulated. |
 | `ds18b20` | on a pin | `temperature` in `C` (-55 to 125) |
 | `dht22` | on a pin | `temperature` in `C` (-40 to 80), `humidity` in `%RH` (0 to 100) |
 | `bme680` | | A known name, not simulated yet: refused with "bme680 isn't simulated yet". |
@@ -151,6 +151,7 @@ What makes the run stop, with the words every undecided line gets:
 | Nothing is at an I²C address the sketch uses | `notChecked` | `nothing answers at 0x40. Add: sensor <name> <part> at 0x40` |
 | Nothing is on a pin the sketch uses as a sensor's (a 1-Wire bus, or pulses counted after a start signal) | `notChecked` | `nothing answers on pin 4. Add: sensor <name> <part> on pin 4` |
 | The sketch uses what a sensor's model leaves out (a heater, an alarm search, a command it doesn't know) | `notChecked` | `the sketch turns on the SHT31's heater, which checks don't simulate` |
+| The sketch reads a sensor's pin as an analog input | `notChecked` | `the sketch reads pin 3 as an analog input, where the file has the sensor "probe"` |
 | The board restarts | `notChecked` | `the board restarted at 12.5 s` |
 
 ## Errors

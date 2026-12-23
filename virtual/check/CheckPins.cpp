@@ -49,8 +49,8 @@ uint8_t dallasCrc(const uint8_t *data, size_t length)
 // reset it takes a ROM command: read 0x33, match 0x55, skip 0xCC or search 0xF0 (an alarm search, 0xEC, ends the
 // check); then a function. Convert 0x44 takes 93.75, 187.5, 375 or 750 ms by the resolution (read slots are 0 until
 // it ends) and writes the temperature of its start, in steps of the resolution, two's complement in 1/16 C. Read
-// scratchpad 0xBE sends its 9 bytes, the last their CRC; until the first conversion it holds the power-on 85 C (0x0550,
-// byte 6 0x0C). Write scratchpad 0x4E takes TH, TL and the configuration; copy 0x48 writes them to the EEPROM (10 ms,
+// scratchpad 0xBE sends its 9 bytes, the last their CRC, and the sketch has read the temperature once the first byte
+// has left; until the first conversion it holds the power-on 85 C (0x0550, byte 6 0x0C). Write scratchpad 0x4E takes TH, TL and the configuration; copy 0x48 writes them to the EEPROM (10 ms,
 // read slots 0 meanwhile), recall 0xB8 reads them back; read power supply 0xB4 answers 1, external power.
 class Ds18b20
 {
@@ -80,6 +80,7 @@ public:
         case Send:
         {
             const int level = bit & _out[_sent++];
+            if (_reading && _sent == 8U) nivaloCheckSensorRead(_name.c_str());
             if (_sent == _out.size()) receive(_after);
             return level;
         }
@@ -128,7 +129,8 @@ private:
         _phase = 0;
     }
 
-    void send(const uint8_t *bytes, size_t length, State after)
+    // reading: the bytes carry the measurement, which the sketch has read once the first has left.
+    void send(const uint8_t *bytes, size_t length, State after, bool reading)
     {
         _out.clear();
         for (size_t i = 0U; i < length; ++i)
@@ -137,6 +139,7 @@ private:
         }
         _sent = 0U;
         _after = after;
+        _reading = reading;
         _state = Send;
     }
 
@@ -146,7 +149,7 @@ private:
         receive(Idle);
         if (state == Rom)
         {
-            if (byte == 0x33U) send(_rom, sizeof(_rom), Function);
+            if (byte == 0x33U) send(_rom, sizeof(_rom), Function, false);
             else if (byte == 0x55U) _state = Match;
             else if (byte == 0xCCU) receive(Function);
             else if (byte == 0xF0U) _state = Search;
@@ -171,9 +174,8 @@ private:
             _state = Converting;
             break;
         case 0xBE:
-            nivaloCheckSensorRead(_name.c_str());
             _scratch[8] = dallasCrc(_scratch, 8U);
-            send(_scratch, sizeof(_scratch), Idle);
+            send(_scratch, sizeof(_scratch), Idle, true);
             break;
         case 0x4E:
             _written = 0;
@@ -220,6 +222,7 @@ private:
     int _written = 0;
     std::vector<int> _out;
     size_t _sent = 0U;
+    bool _reading = false;
     bool _converting = false;
     int _convertSteps = 1;
     uint64_t _convertStart = 0U;
@@ -232,8 +235,9 @@ private:
 // 50 to end. The bits are the humidity and the temperature in tenths (the temperature's highest bit its sign) and the
 // low byte of their sum. Each digitalRead() of the pin takes 1 us of the answer, on top of the sketch's time since the
 // line was let go: a library that counts reads, as DHT sensor library's expectPulse does, measures the pulses without
-// the host's clock. As the AM2302 does, an answer carries the measurement made at the answer before (at power on, the
-// first time).
+// the host's clock, and at the answer's end the time its reads took passes on the check's clock. The sketch has read
+// the measurement once it samples the data bits. As the AM2302 does, an answer carries the measurement made at the
+// answer before (at power on, the first time).
 class Dht22
 {
 public:
@@ -256,16 +260,23 @@ public:
         _measuredAt = now;
         _answerAt = now;
         _reads = 0U;
-        nivaloCheckSensorRead(_name.c_str());
+        _told = false;
+        _charged = false;
     }
 
     int level(uint64_t now)
     {
         if (_answerAt == None) return 1;
-        const uint64_t at = now - _answerAt + _reads++;
+        const uint64_t elapsed = now - _answerAt;
+        const uint64_t at = elapsed + _reads++;
         if (at < 30U) return 1;
         if (at < 110U) return 0;
         if (at < 190U) return 1;
+        if (!_told)
+        {
+            _told = true;
+            nivaloCheckSensorRead(_name.c_str());
+        }
         uint64_t edge = 190U;
         for (int bit = 0; bit < 40; ++bit)
         {
@@ -273,7 +284,15 @@ public:
             edge += 50U + (((_frame[bit / 8] >> (7 - bit % 8)) & 1U) != 0U ? 70U : 26U);
             if (at < edge) return 1;
         }
-        if (at < edge + 50U) return 0;
+        if (at < edge + 50U)
+        {
+            if (!_charged)
+            {
+                _charged = true;
+                nivaloCheckSleep(at - elapsed);
+            }
+            return 0;
+        }
         _answerAt = None;
         return 1;
     }
@@ -297,6 +316,8 @@ private:
     uint64_t _answerAt = None;
     uint64_t _measuredAt = 0U;
     uint64_t _reads = 0U;
+    bool _told = false;    // the sketch sampled this answer's data bits
+    bool _charged = false; // this answer's reads took their time on the check's clock
     uint8_t _frame[5] = {0U, 0U, 0U, 0U, 0U};
 };
 
@@ -384,6 +405,16 @@ bool nivaloCheckPinsLevel(int pin, int *level, uint64_t now)
     if (now > line->second.releasedAt + 2000U) line->second.releasedAt = None;
     else if (++line->second.reads >= 1000U) nivaloCheckCannot(nothingOn(pin));
     return false;
+}
+
+void nivaloCheckPinsAnalog(int pin)
+{
+    for (const auto &each : pinOf())
+    {
+        if (each.second == pin)
+            nivaloCheckCannot("the sketch reads pin " + std::to_string(pin) +
+                              " as an analog input, where the file has the sensor \"" + each.first + "\"");
+    }
 }
 
 bool nivaloVirtualOneWireReset(int pin)

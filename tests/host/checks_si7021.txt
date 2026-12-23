@@ -4,6 +4,8 @@ start air.temperature -40 C
 start air.humidity 0 %RH
 within 3s air was read
 within 3s model is 1
+within 3s humidity_bits is 2
+within 3s temperature_bits is 0
 within 3s temperature is -40 +- 0.01
 within 3s humidity is 0 +- 0.02
 set air.temperature 125 C

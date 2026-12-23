@@ -71,11 +71,11 @@ namespace
 // write is the pointer and two bytes, a read repeats the pointer's register. The shunt voltage is the current times
 // 0.1 ohm in 10 uV steps (10 per mA), signed, held at the gain's full scale (40 mV times 1, 2, 4 or 8); the bus voltage
 // is in 4 mV steps up to its range (16 or 32 V), the register's bits 15-3. A conversion takes the ADC's time for its
-// settings (532 us at 12 bits, 1.06 to 68.1 ms averaged) for the shunt and the bus each, and its end gives current =
-// shunt x calibration / 4096 and power = |current| x bus / 5000, setting the overflow bit (0) when either doesn't fit,
-// and the conversion-ready bit (1), which reading the power or writing a mode clears. Continuous modes convert from
-// the configuration write (or power on) again and again, triggered ones once per write. An ADC below 12 bits ends the
-// check.
+// settings (532 us at 12 bits, 1.06 to 68.1 ms averaged) for the shunt, then the bus, each sampled as its own part
+// starts. Its end gives current = shunt x calibration / 4096 and power = |current| x bus / 5000, setting the overflow
+// bit (0) when either doesn't fit, and the conversion-ready bit (1), which reading the power or writing a mode clears.
+// Continuous modes convert from the configuration write (or power on) again and again, triggered ones once per write.
+// An ADC below 12 bits ends the check.
 class Ina219 : public Chip
 {
 public:
@@ -178,8 +178,10 @@ private:
         }
         if ((_config & 0x2U) != 0U)
         {
+            // The bus conversion starts when the shunt's ends.
+            const uint64_t busAt = at + ((_config & 0x1U) != 0U ? adcUs((_config >> 3) & 0xFU) : 0U);
             const long full = (_config & 0x2000U) != 0U ? 8000L : 4000L;
-            _bus = (uint16_t)std::min(full, lround(inputs.at("voltage", at) * 250.0));
+            _bus = (uint16_t)std::min(full, lround(inputs.at("voltage", busAt) * 250.0));
         }
         const int32_t current = (int32_t)_shunt * (int32_t)_calibration / 4096;
         const int64_t power = (int64_t)(current < 0 ? -current : current) * (int64_t)_bus / 5000;
@@ -230,7 +232,7 @@ void measurement(uint16_t code, uint8_t initial, uint8_t *out)
 // Si7021 (Silicon Labs datasheet rev 1.2): one- and two-byte commands. 0xF5 and 0xE5 measure humidity (and the
 // temperature with it, which 0xE0 then reads, two bytes), 0xF3 and 0xE3 the temperature. Until the conversion ends a
 // read isn't acknowledged (0xF5, 0xF3) or is held (0xE5, 0xE3: the clock stretched); then it gives the code's two
-// bytes and their CRC-8, once. The user register (0xE7 reads, 0xE6 writes; 0x3A at power on and reset) sets the
+// bytes and their CRC-8, once. The code's two lowest bits say what it is: binary 10 humidity, 00 temperature. The user register (0xE7 reads, 0xE6 writes; 0x3A at power on and reset) sets the
 // resolution, and with it the conversion: the datasheet's longest, 12, 3.1, 4.5 or 7 ms for humidity plus 10.8, 3.8,
 // 6.2 or 2.4 ms for the temperature. A reset (0xFE) leaves it unacknowledged for 15 ms. The electronic ID (0xFA 0x0F,
 // 0xFC 0xC9) is an Si7021's with its CRCs, the firmware (0x84 0xB8) 2.0. Its heater, and other commands, end the check.
@@ -260,10 +262,12 @@ public:
             if (_humidity) _humidityAt = now;
             break;
         case 0xE0:
-            _reply.assign(2U, 0U);
-            measurement(temperatureCode(_humidityAt), 0x00U, _reply.data());
+        {
+            const uint16_t code = temperatureCode(_humidityAt);
+            _reply = {(uint8_t)(code >> 8), (uint8_t)(code & 0xFFU)};
             _replyIsMeasurement = true;
             break;
+        }
         case 0xFE:
             _user = 0x3AU;
             _heater = 0U;
@@ -325,8 +329,9 @@ public:
         }
         _measuring = false;
         const int resolution = ((_user >> 6) & 0x2) | (_user & 0x1);
-        const uint16_t code = _humidity ? code16((inputs.at("humidity", _start) + 6.0) * 65536.0 / 125.0, HumidityBits[resolution])
-                                        : temperatureCode(_start);
+        const uint16_t code =
+            _humidity ? (uint16_t)(code16((inputs.at("humidity", _start) + 6.0) * 65536.0 / 125.0, HumidityBits[resolution]) | 0x02U)
+                      : temperatureCode(_start);
         measurement(code, 0x00U, result);
         for (size_t i = 0U; i < length; ++i) data[i] = i < 3U ? result[i] : 0xFFU;
         nivaloCheckSensorRead(name.c_str());
@@ -439,8 +444,9 @@ private:
 
 // BH1750 (ROHM BH1750FVI datasheet): one-byte instructions, powered down at power on. 0x00 powers down, 0x01 up, 0x07
 // sets the data to 0; 0x10, 0x11 and 0x13 measure continuously (high resolution, high resolution 2, low resolution),
-// 0x20, 0x21 and 0x23 once and then power down. A measurement takes the datasheet's longest time, 180 ms at high
-// resolution and 24 ms at low; its count is the light at its start times 1.2 (2.4 in mode 2, in steps of 4 at low
+// 0x20, 0x21 and 0x23 once and then power down. A measurement takes the datasheet's typical time, 120 ms at high
+// resolution and 16 ms at low, which the library's measurementReady() waits for (a slower part isn't simulated); its
+// count is the light at its start times 1.2 (2.4 in mode 2, in steps of 4 at low
 // resolution), at most 65535. A read gives the newest count, two bytes. The measurement time register may be
 // written (0x40-0x47, 0x60-0x7F), and a reading while it isn't 69, its default, ends the check.
 class Bh1750 : public Chip
@@ -482,7 +488,7 @@ public:
     }
 
 private:
-    uint64_t measureUs() const { return (_mode & 0x0FU) == 0x03U ? 24000U : 180000U; }
+    uint64_t measureUs() const { return (_mode & 0x0FU) == 0x03U ? 16000U : 120000U; }
 
     uint16_t countAt(uint64_t at) const
     {

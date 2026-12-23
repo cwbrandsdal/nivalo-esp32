@@ -17,6 +17,8 @@ void nivaloCheckPinsSet(const std::string &sensor, const std::string &field, dou
 void nivaloCheckPinsShown(int pin, bool drivenLow, uint64_t now);
 // A digital read of a pin the board doesn't drive: the sensor's level, or false when no sensor is on the pin.
 bool nivaloCheckPinsLevel(int pin, int *level, uint64_t now);
+// An analog read of a pin: on a sensor's pin, whose voltage isn't simulated, the check ends, naming pin and sensor.
+void nivaloCheckPinsAnalog(int pin);
 
 // The 1-Wire bus, for OneWire: a reset (true when a device answers with its presence pulse), and one time slot in
 // which the board writes bit (1 also reads it): the line's level in the slot.

@@ -943,6 +943,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
     endforeach()
     nivalo_virtual_program(nivalo_checks_ds18b20_early LIBRARY nivalo_virtual_esp32c3_production
                            SOURCES checks_ds18b20_sketch.cpp DEFINES DS18B20_EARLY=1 LINK nivalo_virtual_sensor_libraries)
+    nivalo_virtual_program(nivalo_checks_bh1750_onetime LIBRARY nivalo_virtual_esp32c3_production
+                           SOURCES checks_bh1750_sketch.cpp DEFINES BH1750_ONETIME=1 LINK nivalo_virtual_sensor_libraries)
     if(Python3_FOUND)
         add_test(NAME nivalo_checks_examples
             COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/verify_checks_examples.py"
@@ -952,8 +954,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
         foreach(run fan fan_broken_1 fan_broken_2 fan_broken_3 temperature temperature_threshold temperature_pin
                     temperature_never_read socket bosch call rounds no_sensor setup advance spin driven released fade
                     exact report_time filter long_word ina219 ina219_early ina219_address
-                    si7021 si7021_heater sht31 sht31_heater bh1750 bh1750_early ds18b20 ds18b20_early ds18b20_steps ds18b20_pin
-                    dht22 dht22_early dht22_pin)
+                    si7021 si7021_heater sht31 sht31_heater bh1750 bh1750_early bh1750_onetime ds18b20 ds18b20_early ds18b20_steps ds18b20_pin
+                    dht22 dht22_early dht22_pin analog_sensor)
             add_test(NAME nivalo_checks_${run}
                 COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/verify_check_run.py"
                     $<TARGET_FILE_DIR:nivalo_checks_fan> "${CMAKE_CURRENT_SOURCE_DIR}/checks_runs.json" ${run})
