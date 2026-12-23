@@ -10,6 +10,7 @@
 #include "flash_model.h"
 #include "stored_test_support.h"
 
+#include <NivaloJournal.h>
 #include <NivaloReadingsLog.h>
 #include <NivaloWire.h>
 
@@ -219,7 +220,11 @@ int main()
         NivaloReadingsLog log(flash, randomBytes);
         log.open(OldDevice, 1U);
         long stored = 0;
-        while (log.headSequence() < 3U) store(log, stored++, true, Base + stored * 1000);
+        while (log.headSequence() < 3U)
+        {
+            store(log, stored, true, Base + stored * 1000);
+            stored++;
+        }
         // The tenth record of the first ring sector (sector 2): its CRC no longer checks.
         uint8_t *sector = flash.raw() + 2U * FlashModel::SectorBytes;
         uint32_t offset = 32U;
@@ -323,7 +328,11 @@ int main()
         NivaloReadingsLog log(flash, randomBytes);
         log.open(OldDevice, 1U);
         long stored = 0;
-        while (log.headSequence() < 2U) store(log, stored++, true, Base + stored * 1000);
+        while (log.headSequence() < 2U)
+        {
+            store(log, stored, true, Base + stored * 1000);
+            stored++;
+        }
         static char body[3072];
         NivaloLogBatch first;
         STORED_CHECK(log.batch(body, sizeof(body), &first) && first.n == 1U, "sealed");
