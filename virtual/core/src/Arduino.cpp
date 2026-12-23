@@ -531,9 +531,18 @@ bool ledcFade(uint8_t pin, uint32_t, uint32_t target_duty, int)
     return true;
 }
 
+// The callback is an interrupt on the board: check mode doesn't run it.
 bool ledcFadeWithInterruptArg(uint8_t pin, uint32_t start_duty, uint32_t target_duty, int max_fade_time_ms,
                               void (*userFunc)(void *), void *arg)
 {
+    if (nivaloCheckMode() && userFunc != nullptr)
+    {
+        char words[140];
+        snprintf(words, sizeof(words),
+                 "the sketch starts its own interrupt at the end of a fade on GPIO %u; checks run only setup() and loop()",
+                 (unsigned)pin);
+        nivaloCheckCannot(words);
+    }
     if (!ledcFade(pin, start_duty, target_duty, max_fade_time_ms)) return false;
     if (userFunc != nullptr) userFunc(arg);
     return true;

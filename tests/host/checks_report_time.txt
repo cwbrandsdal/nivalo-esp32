@@ -1,0 +1,5 @@
+checks 1
+start analog 3 750 mV
+within 10s temperature is 25 +- 0.1
+advance 1s
+within 1ms temperature is 25 +- 0.1

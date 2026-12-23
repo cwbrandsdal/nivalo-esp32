@@ -187,7 +187,9 @@ bool parseNumber(const std::string &word, double *value)
     if (i < word.size() && word[i] == '-') ++i;
     const size_t first = i;
     while (i < word.size() && isDigit(word[i])) ++i;
-    if (i == first || i - first > 12U) return false;
+    if (i == first || i - first > 16U) return false;
+    // The whole part is held exactly: at most 2^53.
+    if (fabs(strtod(word.substr(0, i).c_str(), NULL)) > 9007199254740992.0) return false;
     if (i < word.size())
     {
         if (word[i] != '.') return false;
@@ -487,9 +489,10 @@ public:
         while (start < text.size())
         {
             size_t end = text.find('\n', start);
-            if (end == std::string::npos) end = text.size();
+            const bool newline = end != std::string::npos;
+            if (!newline) end = text.size();
             std::string line = text.substr(start, end - start);
-            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (newline && !line.empty() && line.back() == '\r') line.pop_back();
             lines.push_back(line);
             start = end + 1U;
         }
@@ -617,7 +620,8 @@ private:
             if (!isName(function)) return fail(refusal, column, "expected a function name");
             statement->function = function;
             const int argumentsColumn = line.done() ? 1 : line.column();
-            const std::string arguments = line.rest();
+            std::string arguments = line.rest();
+            while (!arguments.empty() && isSpace(arguments.back())) arguments.pop_back();
             Json json(arguments, 0U);
             if (arguments.empty() || arguments.size() > MaxArgumentBytes || !json.object(1))
                 return fail(refusal, argumentsColumn, "the arguments must be a JSON object of at most 1,024 bytes");
@@ -761,14 +765,13 @@ private:
 
     bool expectation(Line &line, Expect *expect, Refusal *refusal)
     {
-        const size_t at = line.position();
         const int column = line.column();
         const std::string first = line.word();
         if (first == "pin")
         {
             expect->type = Expect::PinIs;
             if (!pinNumber(line, &expect->pin, refusal)) return false;
-            if (line.word() != "is") return fail(refusal, column, "expected an expectation");
+            if (!keyword(line, "is")) return fail(refusal, line.column(), "expected an expectation");
             return level(line, &expect->high, refusal);
         }
         if (first == "call" && line.peek() == "succeeded")
@@ -780,20 +783,15 @@ private:
             return true;
         }
         if (!isName(first)) return fail(refusal, column, "expected an expectation");
-        const std::string verb = line.word();
-        if (verb == "was")
+        if (keyword(line, "was"))
         {
-            if (line.word() != "read") return fail(refusal, column, "expected an expectation");
+            if (!keyword(line, "read")) return fail(refusal, line.column(), "expected an expectation");
             if (findSensor(first) == NULL) return fail(refusal, column, "no sensor named \"" + first + "\" above");
             expect->type = Expect::Read;
             expect->sensor = first;
             return true;
         }
-        if (verb != "is")
-        {
-            line.moveTo(at);
-            return fail(refusal, column, "expected an expectation");
-        }
+        if (!keyword(line, "is")) return fail(refusal, line.column(), "expected an expectation");
         expect->type = Expect::Value;
         expect->name = first;
         if (!literal(line, &expect->value, refusal)) return false;
@@ -818,11 +816,14 @@ private:
         {
             expect->type = Expect::PinStays;
             if (!pinNumber(line, &expect->pin, refusal)) return false;
-            if (line.word() != "stays") return fail(refusal, column, "expected an invariant");
+            if (!keyword(line, "stays")) return fail(refusal, line.column(), "expected an invariant");
             return level(line, &expect->high, refusal);
         }
-        if (!isName(first) || line.word() != "is" || line.word() != "not" || line.word() != "read")
-            return fail(refusal, column, "expected an invariant");
+        if (!isName(first)) return fail(refusal, column, "expected an invariant");
+        for (const char *word : {"is", "not", "read"})
+        {
+            if (!keyword(line, word)) return fail(refusal, line.column(), "expected an invariant");
+        }
         if (findSensor(first) == NULL) return fail(refusal, column, "no sensor named \"" + first + "\" above");
         expect->type = Expect::NotRead;
         expect->sensor = first;
@@ -849,6 +850,14 @@ private:
         else if (word == "null") value->type = Literal::Null;
         else if (parseNumber(word, &value->number)) value->type = Literal::Number;
         else return fail(refusal, column, "expected a value");
+        return true;
+    }
+
+    // The next word, read only when it is the one expected: a refusal then points at the word that is there.
+    static bool keyword(Line &line, const char *expected)
+    {
+        if (line.peek() != expected) return false;
+        (void)line.word();
         return true;
     }
 
@@ -977,8 +986,24 @@ std::string jsonNumber(double value)
         snprintf(text, sizeof(text), "%.*g", digits, value);
         if (strtod(text, NULL) == value) break;
     }
-    // %g may answer 1e+06 for big round numbers: write those out.
-    if (strchr(text, 'e') != NULL) snprintf(text, sizeof(text), "%.0f", value);
+    if (strchr(text, 'e') == NULL) return text;
+    // %g answers 1e+06 or 1e-06: written out when that keeps every digit (a whole number up to 10^17, or a fraction
+    // with at most 20 decimals), else left as a JSON exponent.
+    if (fabs(value) >= 1.0)
+    {
+        if (fabs(value) < 1e17)
+        {
+            snprintf(text, sizeof(text), "%.0f", value);
+            return text;
+        }
+        return text;
+    }
+    char plain[40];
+    for (int decimals = 1; decimals <= 20; ++decimals)
+    {
+        snprintf(plain, sizeof(plain), "%.*f", decimals, value);
+        if (strtod(plain, NULL) == value) return plain;
+    }
     return text;
 }
 

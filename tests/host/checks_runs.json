@@ -142,5 +142,55 @@
       {"line": 3, "state": "notChecked", "seen": "nothing answers at 0x76. Add: sensor <name> <part> at 0x76"},
       {"done": true, "atMs": 0}
     ]
+  },
+  "setup": {
+    "program": "nivalo_checks_timing_1",
+    "checks": "checks_setup.txt",
+    "results": []
+  },
+  "advance": {
+    "program": "nivalo_checks_timing_2",
+    "checks": "checks_advance.txt",
+    "results": []
+  },
+  "spin": {
+    "program": "nivalo_checks_timing_3",
+    "checks": "checks_spin.txt",
+    "results": []
+  },
+  "driven": {
+    "program": "nivalo_checks_timing_4",
+    "checks": "checks_driven.txt",
+    "results": []
+  },
+  "released": {
+    "program": "nivalo_checks_timing_4",
+    "checks": "checks_released.txt",
+    "results": []
+  },
+  "fade": {
+    "program": "nivalo_checks_timing_5",
+    "checks": "checks_fade.txt",
+    "results": []
+  },
+  "exact": {
+    "program": "nivalo_checks_timing_6",
+    "checks": "checks_exact.txt",
+    "results": []
+  },
+  "report_time": {
+    "program": "nivalo_checks_temperature",
+    "checks": "checks_report_time.txt",
+    "results": []
+  },
+  "filter": {
+    "program": "nivalo_checks_filter",
+    "checks": "checks_filter.txt",
+    "results": []
+  },
+  "long_word": {
+    "program": "nivalo_checks_fan",
+    "checks": "checks_long_word.txt",
+    "results": []
   }
 }

@@ -2549,6 +2549,7 @@ program under `/usr/bin/timeout --signal=KILL <limit>`, the run's hard backstop.
 `NIVALO_VIRTUAL_STATE_FILE`.
 
 The SDK itself changes only under `NIVALO_VIRTUAL_BOARD`, and board builds are unaffected:
+- the reporter's word to check mode about each reading it takes (`NivaloServiceWake.h`);
 - the service task's idle wait, which blocks until there's work instead of ticking at 1 kHz, and the wake-ups that end
   it (`NivaloServiceWake.h`: an outbox record, a handler's result, a log line);
 - the bridge's `SPI.h` include (declared for the bridge's own file only), and the setup access point's
@@ -2586,16 +2587,20 @@ and line 10 is `notChecked`, "line 7 failed".
 - **Starting one.** `NIVALO_VIRTUAL_CHECKS` names the file, which comes in as the identity does (Nivalo Build:
   `/in/checks.txt`). The whole file is checked before the sketch starts: one that can't run is a single answer with
   its line and column. Results are `C` records on the board channel (`check <JSON>` lines on stderr without one),
-  ending with `{"done":true,"atMs":…}`. The device has the check's own identity and an empty store, every time.
+  ending with `{"done":true,"atMs":…}`; the program ends once they have left, within the run's 120 seconds (else with
+  status 3). The device has the check's own identity and an empty store, every time.
 - **One thread, the check's clock.** `setup()`, `loop()` and the SDK's task take turns, and the clock jumps to what
   is due next: `delay(300000)` ends at once, 300 s later, and a `loop()` that polls without waiting gets 10 ms a
   round. `millis()`, `micros()`, `esp_timer_get_time()`, the time of day (from 2026-01-01 00:00 UTC) and the sensors'
-  conversion times follow it, so the same file and sketch give the same answer every time.
+  conversion times follow it, so the same file and sketch give the same answer every time. `std::chrono` doesn't:
+  checks move Arduino's clock and `time()`, not the C++ library's. At each moment the file goes first, then the
+  sketch, and a sketch that waits by reading the clock is stopped wherever the file has something due.
 - **No network.** Nivalo is answered inside the program: the device is connected a second after `Nivalo.begin()`,
-  its values, states and events go to the checker, and `call` runs a function through the SDK's dispatcher, with its
-  checks. The program can't open a socket: a try ends the check, and a host that can't forbid them runs none.
+  its values, states and events go to the checker (a reading as the sketch makes it, though the SDK sends it in a
+  batch), and `call` runs a function through the SDK's dispatcher, with its checks. The program can't open a socket: a try ends the check, and a host that can't forbid them runs none.
 - **Inputs:** pins with the sketch's pulls, analog pins in millivolts, and BME280 and BMP280 chips on `Wire` at
-  register level, read by the unchanged Adafruit libraries.
+  register level, with their filter, read by the unchanged Adafruit libraries. A pin the file drives is never the
+  sketch's output.
 - **Said by name, never guessed:** the sketch's own tasks, timers or interrupts, SPI, `Wire1`, an address no sensor
   answers, the GPIO registers and a restart end the check as `notChecked`; 120 real seconds or a million rounds of
   `loop()` end it as `notFinished`. Wiring, power and timing need a real board.

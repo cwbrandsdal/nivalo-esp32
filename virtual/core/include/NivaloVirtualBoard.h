@@ -108,5 +108,8 @@ void nivaloVirtualAllowBroker(const char *host, uint16_t port);
 void nivaloServiceIdle(uint32_t maxMs = 50U);
 // Anything the service should look at now (a function's result, a reading, a log line).
 void nivaloServiceWake();
+// A reading the starter API took (NivaloServiceWake.h): its value, or its raw text, and the time it was taken
+// (Unix milliseconds). Only check mode looks at it.
+void nivaloVirtualReading(const char *name, const double *value, const char *raw, int64_t utcMs);
 
 #endif

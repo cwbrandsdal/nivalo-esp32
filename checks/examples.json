@@ -88,6 +88,38 @@
         {"line": 3, "kind": "within", "ms": 3600000, "expect": {"kind": "value", "name": "x", "value": 1}},
         {"line": 4, "kind": "for", "ms": 60000, "expect": {"kind": "pinStays", "pin": 4, "level": "low"}}
       ]
+    },
+    {
+      "name": "a whole number of 13 digits",
+      "text": "checks 1\nwithin 1s epoch is 1760000000000\n",
+      "statements": [
+        {"line": 1, "kind": "checks", "version": 1},
+        {"line": 2, "kind": "within", "ms": 1000, "expect": {"kind": "value", "name": "epoch", "value": 1760000000000}}
+      ]
+    },
+    {
+      "name": "a small decimal",
+      "text": "checks 1\nwithin 1s level is 0.000001\n",
+      "statements": [
+        {"line": 1, "kind": "checks", "version": 1},
+        {"line": 2, "kind": "within", "ms": 1000, "expect": {"kind": "value", "name": "level", "value": 1e-06}}
+      ]
+    },
+    {
+      "name": "spaces after the arguments",
+      "text": "checks 1\ncall setFan {}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               \n",
+      "statements": [
+        {"line": 1, "kind": "checks", "version": 1},
+        {"line": 2, "kind": "call", "function": "setFan", "arguments": {}}
+      ]
+    },
+    {
+      "name": "arguments 32 levels deep",
+      "text": "checks 1\ncall setFan {\"a\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}\n",
+      "statements": [
+        {"line": 1, "kind": "checks", "version": 1},
+        {"line": 2, "kind": "call", "function": "setFan", "arguments": {"a": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}}
+      ]
     }
   ],
   "refused": [
@@ -123,13 +155,17 @@
     {"name": "a key twice", "text": "checks 1\ncall setLight {\"a\": 1, \"a\": 2}\n", "error": {"line": 2, "column": 15, "error": "the arguments must be a JSON object of at most 1,024 bytes"}},
     {"name": "no arguments", "text": "checks 1\ncall setLight\n", "error": {"line": 2, "column": 1, "error": "the arguments must be a JSON object of at most 1,024 bytes"}},
     {"name": "call succeeded without a call", "text": "checks 1\nwithin 2s call succeeded\n", "error": {"line": 2, "column": 11, "error": "call succeeded needs a call above it"}},
-    {"name": "an unknown expectation", "text": "checks 1\nwithin 2s fan equals true\n", "error": {"line": 2, "column": 11, "error": "expected an expectation"}},
-    {"name": "an expectation after for", "text": "checks 1\nfor 10s fan is true\n", "error": {"line": 2, "column": 9, "error": "expected an invariant"}},
+    {"name": "an unknown expectation", "text": "checks 1\nwithin 2s fan equals true\n", "error": {"line": 2, "column": 15, "error": "expected an expectation"}},
+    {"name": "an expectation after for", "text": "checks 1\nfor 10s fan is true\n", "error": {"line": 2, "column": 16, "error": "expected an invariant"}},
     {"name": "not a value", "text": "checks 1\nwithin 2s fan is maybe\n", "error": {"line": 2, "column": 18, "error": "expected a value"}},
     {"name": "a tolerance on a boolean", "text": "checks 1\nwithin 2s fan is true +- 1\n", "error": {"line": 2, "column": 23, "error": "\"+-\" is left over"}},
     {"name": "a negative tolerance", "text": "checks 1\nwithin 2s t is 20 +- -1\n", "error": {"line": 2, "column": 22, "error": "expected a tolerance"}},
     {"name": "a control character", "text": "checks 1\nset pin 4 high\u0001\n", "error": {"line": 2, "column": 1, "error": "the file isn't UTF-8 text"}},
     {"name": "more than 6 hours", "text": "checks 1\nadvance 6h\nwithin 1s x is 1\n", "error": {"line": 1, "column": 1, "error": "the checks add up to more than 6 hours"}},
-    {"name": "129 lines", "text": "checks 1\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n", "error": {"line": 129, "column": 1, "error": "the file has more than 128 lines"}}
+    {"name": "129 lines", "text": "checks 1\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n", "error": {"line": 129, "column": 1, "error": "the file has more than 128 lines"}},
+    {"name": "arguments 33 levels deep", "text": "checks 1\ncall setFan {\"a\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}\n", "error": {"line": 2, "column": 13, "error": "the arguments must be a JSON object of at most 1,024 bytes"}},
+    {"name": "a CR without an LF at the end", "text": "checks 1\nadvance 1s\r", "error": {"line": 2, "column": 1, "error": "the file isn't UTF-8 text"}},
+    {"name": "the word that is wrong", "text": "checks 1\nwithin 1s pin 4 equals high\n", "error": {"line": 2, "column": 17, "error": "expected an expectation"}},
+    {"name": "a whole part over 2^53", "text": "checks 1\nwithin 1s n is 9007199254740993\n", "error": {"line": 2, "column": 16, "error": "expected a value"}}
   ]
 }

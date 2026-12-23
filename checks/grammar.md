@@ -16,7 +16,7 @@ sketch against the file and answers one result per check (README, "Checks"). Thi
 - Columns count bytes from 1. A time is a whole number with a unit: `ms`, `s`, `m` or `h` (`500ms`, `2s`, `5m`),
   from 1 ms to 6 h.
 - A number is an optional `-`, digits, and optionally `.` with one to six digits (`27`, `-3.5`, `0.25`). No `+`,
-  no exponent.
+  no exponent. The whole part is at most 9007199254740992 (2^53), so that it is held exactly.
 
 The first line that isn't a comment is `checks 1`. Then come the sensors and the start values, then everything
 else. The lines, with `<pin>` a GPIO number from 0 to 63:
@@ -30,7 +30,7 @@ else. The lines, with `<pin>` a GPIO number from 0 to 63:
 | `set <input>` | A new value, from now on. |
 | `release pin <pin>` | Nothing drives the pin any more: a digital input reads its pull again, an analog one its default. |
 | `advance <time>` | Let the sketch run for that long. |
-| `call <function> <arguments>` | Call one of the sketch's functions, as Nivalo would. The arguments are the rest of the line: a JSON object of at most 1,024 bytes (`{}` for none), with no repeated key. |
+| `call <function> <arguments>` | Call one of the sketch's functions, as Nivalo would. The arguments are the rest of the line: a JSON object of at most 1,024 bytes (`{}` for none), with no repeated key, at most 32 levels deep (the object is the first level, each value in it one more). |
 | `within <time> <expectation>` | The expectation must hold at some moment within that time. |
 | `for <time> <invariant>` | The invariant must hold the whole time. |
 
@@ -46,7 +46,7 @@ Expectations, after `within`:
 
 | Expectation | Holds when |
 | --- | --- |
-| `pin <pin> is high`, `pin <pin> is low` | The sketch has the pin as an output (push-pull or open drain) at that level. A pin driven from outside, or with a PWM signal, is neither. |
+| `pin <pin> is high`, `pin <pin> is low` | The sketch has the pin as an output (push-pull or open drain) at that level. A pin with a PWM signal is neither, and so is a pin the file drives, from its `start` or `set` until its `release`. |
 | `<sensor> was read` | The sketch read the sensor's measurement (its data, not its identity or settings). |
 | `call succeeded` | Nivalo heard that the newest `call` above succeeded. |
 | `<name> is <value>` | The newest value the sketch reported under that name equals the value. |
@@ -85,18 +85,24 @@ A file has at most 8 sensors, each name and address once. Each pin, analog pin a
 The sketch's time starts at 0, where `setup()` begins; `start` values are in place before that. The lines run in
 order, and the sketch runs all the time.
 
+- At one moment the file goes first: what is due in it then runs (an advance that ends, the lines after it), then
+  the sketch. So a sketch that wakes as an `advance` ends reads what the next `set` gave it, and a sketch that waits
+  by reading the clock (`while (millis() < t) {}`) is stopped at every moment the file has something due.
 - Expectations and invariants that follow each other form a group. A group's lines are all watched from the same
-  moment: the start (0) if nothing came before them, else when the line before the group was done.
+  moment: the start (0) if nothing came before them, else when the line before the group was done. A group at the
+  start watches `setup()` from its first instruction: a pin pulsed there, or a sensor read there, counts.
+- An invariant gets its first look at the end of the moment it starts, after what the sketch does then; any change
+  during that moment counts too.
 - `within D` holds as soon as its expectation does, and fails at the end of D if it hasn't. `for D` fails as soon as
   its invariant doesn't hold, and holds at the end of D. Both ends of D count.
 - A group is done when every line in it is. The next line runs at that moment. `set`, `release` and `call` are done
   at once; `advance D` is done after D. Lines after one another run at the same moment, in order.
-- A value counts from the moment it is reported, also before the group began: `<name> is <value>` asks about the
-  newest one.
+- A value counts from the moment the sketch reports it (the SDK may send it later, telemetry in batches), also before
+  the group began: `<name> is <value>` asks about the newest one.
 - When a line of a group fails, the rest of that group is still decided, and every later line is `notChecked`.
 
-Comparing values: a number matches a reported number, or reported text that is a number, within the tolerance (0 when
-none is given). `true` and `false` match a reported boolean, or the text `true` or `false`. A string matches reported
+Comparing values: a number matches a reported number, or reported text that is a number, that is exactly equal when no
+tolerance is given, and within the tolerance when one is (give or take the rounding of the comparison itself). `true` and `false` match a reported boolean, or the text `true` or `false`. A string matches reported
 text, or a reported JSON string, exactly. `null` matches a reported JSON null. The reports that count are telemetry
 (a metric's value or text), state values, events (their data, or their text) and registered variables.
 
@@ -133,7 +139,7 @@ What makes the run stop, with the words every undecided line gets:
 | --- | --- | --- |
 | 120 seconds of real time | `notFinished` | `the check ran out of time (120 s)` |
 | A million rounds of `loop()` | `notFinished` | `the check ran out of rounds of loop() (1,000,000)` |
-| The sketch starts a task, a timer or an interrupt | `notChecked` | `the sketch starts its own task "blink"; checks run only setup() and loop()` (or timer, interrupt) |
+| The sketch starts a task, a timer or an interrupt (a fade's end included) | `notChecked` | `the sketch starts its own task "blink"; checks run only setup() and loop()` (or timer, interrupt) |
 | The sketch uses SPI | `notChecked` | `the sketch uses SPI, which checks don't simulate` |
 | The sketch uses a second I²C bus | `notChecked` | `the sketch uses Wire1; checks simulate only Wire` |
 | Nothing is at an I²C address the sketch uses | `notChecked` | `nothing answers at 0x40. Add: sensor <name> <part> at 0x40` |
@@ -166,7 +172,7 @@ or 1 for the line as a whole.
 | `<field> is in <unit>` | Another unit. |
 | `<number> <unit> is outside <min> to <max>` | Out of the part's range, or analog outside 0 to 3300 mV. |
 | `"<target>" is started twice` | A second `start` for a pin or field. |
-| `the arguments must be a JSON object of at most 1,024 bytes` | Not a JSON object, a repeated key, or too long. |
+| `the arguments must be a JSON object of at most 1,024 bytes` | Not a JSON object, a repeated key, more than 32 levels deep, or too long. |
 | `call succeeded needs a call above it` | No `call` before. |
 | `the checks add up to more than 6 hours` | Too much sketch time in all (line 1). |
 

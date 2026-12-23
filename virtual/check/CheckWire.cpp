@@ -6,9 +6,12 @@
 // registers 0xF7-0xFE. A forced measurement is taken when ctrl_meas is written with mode 01 or 10: the status register's
 // measuring bit is set for the conversion time, the data registers take the values of its start once it ends, and the
 // mode reads back as sleep. In normal mode conversions repeat every conversion time plus standby time, each one's data
-// appearing at its end. A skipped measurement (oversampling 0) reads 0x80000, humidity 0x8000. Writes are register and
-// value pairs; reads go on from the register pointer. The trims are fixed and valid; the raw codes are solved through
-// the libraries' own integer compensation, so the library reads the value the file set within its resolution.
+// appearing at its end. The IIR filter (config bits 4:2, coefficient c of 2 to 16) works on temperature and pressure
+// at every conversion, read or not: the new value is (old * (c - 1) + measured) / c, so after n conversions of a
+// steady input the old value still weighs ((c - 1) / c)^n. A skipped measurement (oversampling 0) reads 0x80000,
+// humidity 0x8000. Writes are register and value pairs; reads go on from the register pointer. The trims are fixed and
+// valid; the raw codes are solved through the libraries' own integer compensation, so the library reads the value the
+// file set within its resolution.
 #include "CheckWire.h"
 
 #include "CheckMode.h"
@@ -115,6 +118,16 @@ class Field
 public:
     explicit Field(double initial) { _history.push_back(std::make_pair(0ULL, initial)); }
     void set(uint64_t at, double value) { _history.push_back(std::make_pair(at, value)); }
+    // The first change after t; UINT64_MAX when none.
+    uint64_t changeAfter(uint64_t t) const
+    {
+        uint64_t next = UINT64_MAX;
+        for (const auto &entry : _history)
+        {
+            if (entry.first > t && entry.first < next) next = entry.first;
+        }
+        return next;
+    }
     double at(uint64_t t) const
     {
         double value = _history.front().second;
@@ -176,6 +189,8 @@ private:
         _forcedEnd = 0U;
         _forcedPending = false;
         _normalStart = 0U;
+        _normalApplied = -1;
+        _filtered = false;
         _latchedT = 0x80000;
         _latchedP = 0x80000;
         _latchedH = 0x8000;
@@ -202,36 +217,75 @@ private:
         return conversionUs() + (uint64_t)(standby * 1000.0);
     }
 
-    // The data registers take the values at sampleAt.
-    void latch(uint64_t sampleAt)
+    double coefficient() const
+    {
+        static const double Coefficients[8] = {1, 2, 4, 8, 16, 16, 16, 16};
+        return Coefficients[(_config >> 2) & 7U];
+    }
+
+    // count conversions, all of the inputs at sampleAt: the filter takes them, and the data registers the result.
+    void convert(uint64_t sampleAt, uint64_t count)
     {
         int32_t t = 0, p = 0, h = 0;
         nivaloBoschRaw(NivaloBoschModelTrims, _temperature.at(sampleAt), _pressure.at(sampleAt), _relative.at(sampleAt), &t, &p,
                        &h);
-        _latchedT = ((_ctrlMeas >> 5) & 7U) == 0U ? 0x80000 : t;
-        _latchedP = ((_ctrlMeas >> 2) & 7U) == 0U ? 0x80000 : p;
+        const double c = coefficient();
+        if (!_filtered || c <= 1.0)
+        {
+            _filterT = t;
+            _filterP = p;
+            _filtered = true;
+        }
+        else
+        {
+            const double old = pow((c - 1.0) / c, (double)count);
+            _filterT = t + (_filterT - t) * old;
+            _filterP = p + (_filterP - p) * old;
+        }
+        _latchedT = ((_ctrlMeas >> 5) & 7U) == 0U ? 0x80000 : (int32_t)lround(_filterT);
+        _latchedP = ((_ctrlMeas >> 2) & 7U) == 0U ? 0x80000 : (int32_t)lround(_filterP);
         _latchedH = !_humidity || (_ctrlHum & 7U) == 0U ? 0x8000 : h;
+    }
+
+    // The first change of an input after t; UINT64_MAX when none.
+    uint64_t changeAfter(uint64_t t) const
+    {
+        uint64_t next = _temperature.changeAfter(t);
+        const uint64_t pressure = _pressure.changeAfter(t);
+        const uint64_t humidity = _relative.changeAfter(t);
+        if (pressure < next) next = pressure;
+        if (humidity < next) next = humidity;
+        return next;
     }
 
     void update(uint64_t now)
     {
         if (_forcedPending && now >= _forcedEnd)
         {
-            latch(_forcedStart);
+            convert(_forcedStart, 1U);
             _forcedPending = false;
             _ctrlMeas = (uint8_t)(_ctrlMeas & ~0x03U); // back to sleep
         }
         if ((_ctrlMeas & 0x03U) == 0x03U && now >= _normalStart + conversionUs())
         {
+            // Every conversion that has ended since the last look, in runs of the same inputs.
             const uint64_t cycle = cycleUs();
-            const uint64_t k = (now - _normalStart - conversionUs()) / cycle;
-            const uint64_t sample = _normalStart + k * cycle;
-            if (sample != _normalSample || !_normalLatched)
+            const int64_t last = (int64_t)((now - _normalStart - conversionUs()) / cycle);
+            int64_t k = _normalApplied + 1;
+            while (k <= last)
             {
-                _normalSample = sample;
-                _normalLatched = true;
-                latch(sample);
+                const uint64_t sample = _normalStart + (uint64_t)k * cycle;
+                const uint64_t change = changeAfter(sample);
+                int64_t end = last;
+                if (change != UINT64_MAX)
+                {
+                    const int64_t before = (int64_t)((change - 1U - _normalStart) / cycle);
+                    if (before < end) end = before;
+                }
+                convert(sample, (uint64_t)(end - k + 1));
+                k = end + 1;
             }
+            _normalApplied = last;
         }
     }
 
@@ -257,7 +311,7 @@ private:
             else if ((value & 0x03U) == 0x03U)
             {
                 _normalStart = now;
-                _normalLatched = false;
+                _normalApplied = -1;
             }
             break;
         case 0xF5: _config = (uint8_t)(value & 0xFDU); break;
@@ -339,8 +393,10 @@ private:
     uint64_t _forcedEnd = 0U;
     bool _forcedPending = false;
     uint64_t _normalStart = 0U;
-    uint64_t _normalSample = 0U;
-    bool _normalLatched = false;
+    int64_t _normalApplied = -1; // the last normal-mode conversion taken, counted from _normalStart
+    bool _filtered = false;      // the filter has a value (from the first conversion after a reset)
+    double _filterT = 0.0;
+    double _filterP = 0.0;
     int32_t _latchedT = 0x80000;
     int32_t _latchedP = 0x80000;
     int32_t _latchedH = 0x8000;

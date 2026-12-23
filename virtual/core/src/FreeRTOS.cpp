@@ -188,6 +188,10 @@ bool waitTaking(std::unique_lock<std::mutex> &lock, std::condition_variable &con
 }
 } // namespace
 
+// How deep the calling thread is in critical sections: check mode's clock reads give way to other tasks only
+// outside them (CheckMode.cpp).
+thread_local int nivaloVirtualCriticalDepth = 0;
+
 extern "C" {
 void vPortCPUInitializeMutex(portMUX_TYPE *mux)
 {
@@ -204,9 +208,14 @@ void vPortEnterCritical(portMUX_TYPE *mux)
         vPortCPUInitializeMutex(mux);
     }
     static_cast<std::recursive_mutex *>(mux->lock)->lock();
+    ++nivaloVirtualCriticalDepth;
 }
 
-void vPortExitCritical(portMUX_TYPE *mux) { static_cast<std::recursive_mutex *>(mux->lock)->unlock(); }
+void vPortExitCritical(portMUX_TYPE *mux)
+{
+    --nivaloVirtualCriticalDepth;
+    static_cast<std::recursive_mutex *>(mux->lock)->unlock();
+}
 } // extern "C"
 
 namespace

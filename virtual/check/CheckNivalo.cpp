@@ -153,6 +153,27 @@ nivalo_check::Reported textOf(const char *text)
     return reported;
 }
 
+} // namespace
+
+// A reading counts when the sketch makes it (CheckMode.h): the batch that carries it later only repeats it.
+void nivaloVirtualReading(const char *name, const double *value, const char *raw, int64_t utcMs)
+{
+    if (!nivaloCheckMode() || name == nullptr) return;
+    nivalo_check::Reported reported;
+    if (value != nullptr)
+    {
+        reported.kind = nivalo_check::Reported::Number;
+        reported.number = *value;
+    }
+    else
+    {
+        reported = textOf(raw);
+    }
+    nivaloCheckReport(name, reported, utcMs * 1000LL);
+}
+
+namespace
+{
 void deliverPending()
 {
     if (!open || !subscribedToCommands || !birthSeen) return;

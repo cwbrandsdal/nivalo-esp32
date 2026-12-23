@@ -47,7 +47,9 @@ void nivaloVirtualWatchdogCheck(uint64_t now);
 bool nivaloVirtualPinHasAdc(int pin);
 void nivaloVirtualPinRefresh(int pin);
 void nivaloVirtualCheckResult(const std::string &json);
-void nivaloVirtualChannelFlush();
+bool nivaloVirtualChannelFlush(uint64_t waitMs);
+// How deep the calling thread is in critical sections (FreeRTOS.cpp).
+extern thread_local int nivaloVirtualCriticalDepth;
 
 namespace
 {
@@ -55,8 +57,8 @@ const uint64_t RealLimitMs = 120000U;
 const uint64_t RoundLimit = 1000000U;
 // A round of loop() that took none of the sketch's time: the next comes this much later.
 const uint64_t PollQuantumUs = 10000U;
-// Reads of the clock in one turn without a wait, after which each read moves it on 1 ms: a sketch that waits for
-// time in a loop of its own (while (millis() < t) {}) still gets there.
+// Reads of the clock in one turn without a wait, after which each read waits 1 ms: a sketch that waits for time in a
+// loop of its own (while (millis() < t) {}) still gets there, and the file acts at each of its moments in between.
 const uint32_t SpinReads = 1000U;
 const size_t StackBytes = 1024U * 1024U;
 
@@ -72,6 +74,7 @@ struct Coroutine
     bool woken = false;
     bool ended = false;
     bool timers = false; // esp_timer's task
+    bool parked = false; // esp_timer's task, between rounds: it waits for the next timer due
 };
 
 int modeKnown = -1;
@@ -124,14 +127,20 @@ const char *chipName()
 #endif
 }
 
-// The program ends with every result on its way out.
+// The program ends once every result has left, within what is left of the run's real-time limit (at least 2 s, for
+// a run that limit ended). Results that couldn't leave in that time end it with status 3, saying so.
 [[noreturn]] void endProgram()
 {
     ending.store(true);
-    nivaloVirtualChannelFlush();
+    const uint64_t elapsed =
+        (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - realStart)
+            .count();
+    const uint64_t left = elapsed < RealLimitMs ? RealLimitMs - elapsed : 0U;
+    const bool delivered = nivaloVirtualChannelFlush(left > 2000U ? left : 2000U);
+    if (!delivered) fprintf(stderr, "[check] the results couldn't all be delivered\n");
     (void)fflush(stdout);
     (void)fflush(stderr);
-    _exit(0);
+    _exit(delivered ? 0 : 3);
 }
 
 void stopRun(const char *state, const std::string &seen)
@@ -211,6 +220,15 @@ Coroutine *pick(uint64_t now)
     return nullptr;
 }
 
+bool anyReady(uint64_t now)
+{
+    for (const Coroutine *each : coroutines)
+    {
+        if (ready(each, now)) return true;
+    }
+    return false;
+}
+
 void loopTask(void *)
 {
     setup();
@@ -232,8 +250,11 @@ void timerTask(void *)
     for (;;)
     {
         nivaloVirtualTimersRunDue(clockUs.load());
-        running->wakeAt = nivaloVirtualTimersNextDue();
+        Coroutine *self = running;
+        self->wakeAt = nivaloVirtualTimersNextDue();
+        self->parked = true;
         yieldToScheduler();
+        self->parked = false;
     }
 }
 
@@ -308,8 +329,8 @@ bool readFile(const char *path, std::string *text)
 
 void refuseFile(int line, int column, const std::string &error)
 {
-    nivaloVirtualCheckResult(format("{\"line\":%d,\"column\":%d,\"error\":%s}", line, column,
-                                    nivalo_check::jsonString(error).c_str()));
+    nivaloVirtualCheckResult("{\"line\":" + std::to_string(line) + ",\"column\":" + std::to_string(column) +
+                             ",\"error\":" + nivalo_check::jsonString(error) + "}");
 }
 
 // What only the chip can tell: its pins, which of them can be outputs, which have an ADC.
@@ -423,7 +444,13 @@ bool nivaloCheckMode()
 
 uint64_t nivaloCheckNow()
 {
-    if (running != nullptr && ++readsThisTurn > SpinReads) clockUs.fetch_add(1000U);
+    if (running != nullptr && ++readsThisTurn > SpinReads)
+    {
+        // A wait lets the scheduler stop at whatever the file has due first. Inside a critical section the task
+        // can't give way: the clock moves on there.
+        if (nivaloVirtualCriticalDepth == 0) nivaloCheckSleep(1000U);
+        else clockUs.fetch_add(1000U);
+    }
     return clockUs.load();
 }
 
@@ -562,6 +589,7 @@ bool nivaloCheckMillivolts(int pin, uint16_t *value)
     nivaloVirtualTaskEnter(loopTaskRecord);
     Coroutine *timers = makeCoroutine(nivaloVirtualTaskMake("esp_timer", 4096U), timerTask, nullptr);
     timers->timers = true;
+    timers->parked = true; // until its first round, it waits for the first timer due
     timers->wakeAt = UINT64_MAX;
     (void)makeCoroutine(loopTaskRecord, loopTask, nullptr);
     {
@@ -582,15 +610,18 @@ bool nivaloCheckMillivolts(int pin, uint16_t *value)
     }
     std::thread(realTimeGuard).detach();
 
+    // At each moment the file goes first (what is due in it runs), then every task that is ready then, and only once
+    // all of them wait beyond it do the windows that end at it close.
     for (;;)
     {
         {
             std::lock_guard<std::recursive_mutex> guard(runLock);
+            run->boundary(clockUs.load());
             if (run->done()) endProgram();
         }
         const uint64_t now = clockUs.load();
         nivaloVirtualWatchdogCheck(now);
-        if (!timers->ended && running != timers) timers->wakeAt = nivaloVirtualTimersNextDue();
+        if (!timers->ended && timers->parked) timers->wakeAt = nivaloVirtualTimersNextDue();
         Coroutine *next = pick(now);
         if (next != nullptr)
         {
@@ -606,12 +637,16 @@ bool nivaloCheckMillivolts(int pin, uint16_t *value)
             continue;
         }
         uint64_t at = UINT64_MAX;
+        bool ran = false;
         {
             std::lock_guard<std::recursive_mutex> guard(runLock);
-            run->quiet(now);
+            ran = run->quiet(now);
             if (run->done()) endProgram();
             at = run->nextDeadline();
         }
+        // Lines that ran then may have given a task work at this moment (a call wakes the service), and a group they
+        // started gets its first look at this moment's end: the moment goes on.
+        if (ran || anyReady(now)) continue;
         for (const Coroutine *each : coroutines)
         {
             if (!each->ended && each->wakeAt < at) at = each->wakeAt;

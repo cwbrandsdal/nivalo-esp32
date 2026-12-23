@@ -1,6 +1,7 @@
 // The checker: checks/grammar.md's "When things happen" and "Results", on observations at the sketch's time.
 #include "CheckRun.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -83,15 +84,19 @@ void Run::begin()
 {
     for (const Statement &statement : _statements)
     {
-        if (statement.kind == Statement::Start) _hooks.apply(statement.input);
+        if (statement.kind != Statement::Start) continue;
+        if (statement.input.type == Input::Pin) _driven.insert(statement.input.pin);
+        _hooks.apply(statement.input);
     }
+    progress(0U);
 }
 
 void Run::boundary(uint64_t now) { progress(now); }
 
-void Run::quiet(uint64_t now)
+bool Run::quiet(uint64_t now)
 {
-    if (_done) return;
+    if (_done) return false;
+    const size_t before = _next;
     for (Watch &watch : _group)
     {
         if (watch.decided) continue;
@@ -104,7 +109,8 @@ void Run::quiet(uint64_t now)
             {
                 const PinState &state = _pins[expect.pin];
                 std::string seen;
-                if (state.pwm) seen = format("pin %d was a PWM output", expect.pin);
+                if (_driven.count(expect.pin) != 0U) seen = format("pin %d was driven by the file", expect.pin);
+                else if (state.pwm) seen = format("pin %d was a PWM output", expect.pin);
                 else if (state.output) seen = format("pin %d was still %s after %s", expect.pin, levelWord(state.high), window.c_str());
                 else if (watch.everOutput) seen = format("pin %d wasn't an output any more after %s", expect.pin, window.c_str());
                 else seen = format("pin %d wasn't an output in %s", expect.pin, window.c_str());
@@ -119,7 +125,7 @@ void Run::quiet(uint64_t now)
             if (now >= watch.end) decide(watch, false, watch.end, format("Nivalo heard no answer to the call in %s", window.c_str()));
             break;
         case Expect::Value:
-            if (now >= watch.end + ReportGraceUs)
+            if (now >= watch.end)
             {
                 const Reported *newest = newestAt(expect.name, watch.end);
                 const std::string seen =
@@ -130,12 +136,29 @@ void Run::quiet(uint64_t now)
             }
             break;
         case Expect::PinStays:
+            // Its first look is at the end of the moment it starts, after what the sketch does then: a sketch that
+            // sets the pin up in setup() at 0 holds it from 0. A change in between is a pin() event of its own.
+            if (!watch.looked)
+            {
+                watch.looked = true;
+                const PinState &state = _pins[expect.pin];
+                if (_driven.count(expect.pin) != 0U)
+                    decide(watch, false, watch.start, format("pin %d was driven by the file", expect.pin));
+                else if (state.pwm) decide(watch, false, watch.start, format("pin %d was a PWM output", expect.pin));
+                else if (!state.output) decide(watch, false, watch.start, format("pin %d wasn't an output", expect.pin));
+                else if (state.high != expect.high)
+                    decide(watch, false, watch.start, format("pin %d was %s", expect.pin, levelWord(state.high)));
+                if (watch.decided) break;
+            }
+            if (now >= watch.end) decide(watch, true, watch.end, "");
+            break;
         case Expect::NotRead:
             if (now >= watch.end) decide(watch, true, watch.end, "");
             break;
         }
     }
     progress(now);
+    return _next != before && !_done;
 }
 
 uint64_t Run::nextDeadline() const
@@ -145,10 +168,15 @@ uint64_t Run::nextDeadline() const
     for (const Watch &watch : _group)
     {
         if (watch.decided) continue;
-        const uint64_t at = watch.statement->expect.type == Expect::Value ? watch.end + ReportGraceUs : watch.end;
-        if (at < next) next = at;
+        if (watch.end < next) next = watch.end;
     }
     return next;
+}
+
+// The pin is the sketch's output: push-pull or open drain, not PWM, and not driven by the file.
+bool Run::sketchOutput(int pin, const PinState &state) const
+{
+    return state.output && !state.pwm && _driven.count(pin) == 0U;
 }
 
 bool Run::groupDecided() const
@@ -193,10 +221,12 @@ void Run::progress(uint64_t now)
         switch (statement.kind)
         {
         case Statement::Set:
+            if (statement.input.type == Input::Pin) _driven.insert(statement.input.pin);
             _hooks.apply(statement.input);
             ++_next;
             break;
         case Statement::Release:
+            _driven.erase(statement.pin);
             _hooks.release(statement.pin);
             ++_next;
             break;
@@ -238,14 +268,8 @@ void Run::startGroup(uint64_t now)
         const PinState &state = _pins[expect.pin];
         if (expect.type == Expect::PinIs)
         {
-            watch.everOutput = state.output && !state.pwm;
-            if (state.output && !state.pwm && state.high == expect.high) decide(watch, true, now, "");
-        }
-        else if (expect.type == Expect::PinStays)
-        {
-            if (state.pwm) decide(watch, false, now, format("pin %d was a PWM output", expect.pin));
-            else if (!state.output) decide(watch, false, now, format("pin %d wasn't an output", expect.pin));
-            else if (state.high != expect.high) decide(watch, false, now, format("pin %d was %s", expect.pin, levelWord(state.high)));
+            watch.everOutput = sketchOutput(expect.pin, state);
+            if (sketchOutput(expect.pin, state) && state.high == expect.high) decide(watch, true, now, "");
         }
         else if (expect.type == Expect::Value)
         {
@@ -313,6 +337,8 @@ void Run::pin(int pin, bool output, bool pwm, bool high, uint64_t now)
     {
         const Expect &expect = watch.statement->expect;
         if (watch.decided || expect.pin != pin || now < watch.start || now > watch.end) continue;
+        // A pin the file drives is decided by the first look or at the window's end, as driven.
+        if (_driven.count(pin) != 0U) continue;
         if (expect.type == Expect::PinIs)
         {
             if (output && !pwm) watch.everOutput = true;
@@ -419,9 +445,11 @@ bool Run::valueMatches(const Expect &expect, const Reported &value) const
         double number = 0.0;
         if (value.kind == Reported::Number) number = value.number;
         else if (value.kind != Reported::Text || !decimalText(value.text, &number)) return false;
-        const double tolerance = expect.hasTolerance ? expect.tolerance : 0.0;
-        // The tolerance is in the file's decimals: a hair of binary rounding never fails it.
-        return fabs(number - wanted.number) <= tolerance + 1e-9 * (1.0 + fabs(wanted.number));
+        if (!expect.hasTolerance) return number == wanted.number;
+        // Within the tolerance, give or take the rounding of the comparison itself: a few units in the last place of
+        // the numbers compared, never more.
+        const double scale = fmax(fmax(fabs(number), fabs(wanted.number)), expect.tolerance);
+        return fabs(number - wanted.number) <= expect.tolerance + 4.0 * DBL_EPSILON * scale;
     }
     case Literal::True:
         return value.kind == Reported::True || (value.kind == Reported::Text && value.text == "true");

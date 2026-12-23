@@ -859,6 +859,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
     nivalo_virtual_program(nivalo_checks_bosch LIBRARY nivalo_virtual_esp32c3_production
                            SOURCES checks_bosch_sketch.cpp LINK nivalo_virtual_adafruit)
     nivalo_virtual_program(nivalo_checks_call LIBRARY nivalo_virtual_esp32c3_production SOURCES checks_call_sketch.cpp)
+    # When things happen (checks_timing_sketch.cpp): setup() at 0, the file before the sketch at one moment, a busy
+    # wait, a pin the file drives, a fade's interrupt, an exact value; and the BME280's filter.
+    foreach(timing 1 2 3 4 5 6)
+        nivalo_virtual_program(nivalo_checks_timing_${timing} LIBRARY nivalo_virtual_esp32c3_production
+                               SOURCES checks_timing_sketch.cpp DEFINES TIMING=${timing})
+    endforeach()
+    nivalo_virtual_program(nivalo_checks_filter LIBRARY nivalo_virtual_esp32c3_production
+                           SOURCES checks_filter_sketch.cpp LINK nivalo_virtual_adafruit)
     if(Python3_FOUND)
         add_test(NAME nivalo_checks_examples
             COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/verify_checks_examples.py"
@@ -866,7 +874,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
         set_tests_properties(nivalo_checks_examples PROPERTIES
             PASS_REGULAR_EXPRESSION "checks examples: ok" FAIL_REGULAR_EXPRESSION "FAILED")
         foreach(run fan fan_broken_1 fan_broken_2 fan_broken_3 temperature temperature_threshold temperature_pin
-                    temperature_never_read socket bosch call rounds no_sensor)
+                    temperature_never_read socket bosch call rounds no_sensor setup advance spin driven released fade
+                    exact report_time filter long_word)
             add_test(NAME nivalo_checks_${run}
                 COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/verify_check_run.py"
                     $<TARGET_FILE_DIR:nivalo_checks_fan> "${CMAKE_CURRENT_SOURCE_DIR}/checks_runs.json" ${run})
@@ -874,6 +883,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
                 ENVIRONMENT "NIVALO_VIRTUAL_BOARD_SOCKET="
                 PASS_REGULAR_EXPRESSION "check run ${run}: ok" FAIL_REGULAR_EXPRESSION "FAILED" TIMEOUT 60)
         endforeach()
+        # A board channel whose reader comes 3 s after the check is done still gets every result.
+        add_test(NAME nivalo_checks_late_reader
+            COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/verify_check_channel.py"
+                $<TARGET_FILE:nivalo_checks_timing_1> "${CMAKE_CURRENT_SOURCE_DIR}/checks_setup.txt")
+        set_tests_properties(nivalo_checks_late_reader PROPERTIES
+            PASS_REGULAR_EXPRESSION "check channel: ok" FAIL_REGULAR_EXPRESSION "FAILED" TIMEOUT 60)
     endif()
 
     # The store's durability rules: it holds the SDK's boot counter and journal, so a restart must find exactly the

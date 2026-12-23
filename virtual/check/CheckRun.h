@@ -1,8 +1,8 @@
 // The checker of a checks file (checks/grammar.md, "When things happen" and "Results"): it walks the statements,
 // applies their inputs through hooks, watches what the board reports to it, and decides each expectation from those
-// observations at the sketch's time. It never runs the sketch: the check mode calls it with the time, at every point
-// where the sketch waits (boundary()) and whenever every task waits for the clock (quiet()). Plain C++; times are
-// microseconds of the sketch's time.
+// observations at the sketch's time. It never runs the sketch. Check mode calls it with the time: at each moment
+// first boundary(), so what is due in the file happens before the sketch runs then, again whenever a task waits,
+// and quiet() once every task waits beyond that moment. Plain C++; times are microseconds of the sketch's time.
 #ifndef NIVALO_CHECK_RUN_H
 #define NIVALO_CHECK_RUN_H
 
@@ -12,6 +12,7 @@
 
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -44,19 +45,15 @@ struct Hooks
 class Run
 {
 public:
-    // How long a reported value may take to reach Nivalo after the sketch reported it: the starter API sends
-    // telemetry in batches. A value expectation fails only once this has passed after its window.
-    static const uint64_t ReportGraceUs = 6000000ULL;
-
     Run(const File &file, Hooks hooks);
 
-    // Before setup(): the start values.
+    // Before setup(): the start values, then the first lines, so the first group watches setup() from its start.
     void begin();
-    // The sketch waits (in delay(), between rounds of loop(), ...): the next lines may run. What the sketch did up
-    // to here is its state at this moment, so the first lines run at the first wait, after setup()'s work at 0.
+    // What is due in the file at now runs: an advance that ends, the lines after a group that is done.
     void boundary(uint64_t now);
-    // Every task waits for the clock: windows that end at now are decided, then the next lines may run.
-    void quiet(uint64_t now);
+    // Every task waits beyond now: invariants get their first look, windows that end at now are decided, and the
+    // next lines may run. True when lines ran: the moment isn't over, and quiet() comes again once tasks have run.
+    bool quiet(uint64_t now);
     // The earliest time the checker must see (a window's end, an advance's end); UINT64_MAX when none.
     uint64_t nextDeadline() const;
     bool done() const { return _done; }
@@ -79,6 +76,7 @@ private:
         bool decided = false;
         bool passed = false;
         bool everOutput = false; // PinIs: the pin was an output at some moment of the window
+        bool looked = false;     // PinStays: its state at the end of the first moment was looked at
     };
     struct PinState
     {
@@ -103,6 +101,7 @@ private:
     bool valueMatches(const Expect &expect, const Reported &value) const;
     const Reported *newestAt(const std::string &name, uint64_t t) const;
     bool groupDecided() const;
+    bool sketchOutput(int pin, const PinState &state) const;
 
     std::vector<Statement> _statements;
     Hooks _hooks;
@@ -113,6 +112,8 @@ private:
     bool _done = false;
     int _failedLine = 0;
     std::map<int, PinState> _pins;
+    // Pins the file drives, from start or set until release: never the sketch's output.
+    std::set<int> _driven;
     std::map<std::string, std::vector<std::pair<uint64_t, Reported>>> _reports;
     std::map<int, CallState> _calls;
 };

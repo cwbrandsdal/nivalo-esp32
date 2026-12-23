@@ -250,24 +250,27 @@ public:
         wakeWriter();
     }
 
-    // Before the program ends: what is queued gets a moment (2 s at most) to leave.
-    void flush()
+    // Before a check's program ends: what is queued gets up to waitMs to leave (a reader may connect late). False when
+    // check results are still queued then.
+    bool flush(uint64_t waitMs)
     {
         if (!_socketMode)
         {
             (void)fflush(stdout);
             (void)fflush(stderr);
-            return;
+            return true;
         }
-        for (int waited = 0; waited < 2000; waited += 10)
+        for (uint64_t waited = 0U; waited < waitMs; waited += 10U)
         {
             {
                 std::lock_guard<std::mutex> guard(_lock);
                 wakeWriter();
-                if (_results.empty() && _resultsInFlight == 0U && _serial.empty() && dirtyCount() == 0U) return;
+                if (_results.empty() && _resultsInFlight == 0U && _serial.empty() && dirtyCount() == 0U) return true;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
+        std::lock_guard<std::mutex> guard(_lock);
+        return _results.empty() && _resultsInFlight == 0U;
     }
 
     Pin read(int number)
@@ -766,7 +769,7 @@ void nivaloVirtualPinRefresh(int pin)
 }
 
 void nivaloVirtualCheckResult(const std::string &json) { channel().result(json); }
-void nivaloVirtualChannelFlush() { channel().flush(); }
+bool nivaloVirtualChannelFlush(uint64_t waitMs) { return channel().flush(waitMs); }
 
 [[noreturn]] void nivaloVirtualExit(int code, const char *reason)
 {
