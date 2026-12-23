@@ -465,7 +465,8 @@ private:
     // repeat before the first welcome is the same bytes; the poll, its open q and the welcome counted for
     // it; the crash the device keeps (8.2), of this identity, until a welcome names its id.
     NivaloPoller _poller;
-    // The features the birth offers: trial on a boot loader that goes back (NivaloTrial.h).
+    // The features the birth offers: trial on a boot loader that goes back (NivaloTrial.h), settings when the sketch
+    // declares some.
     uint8_t _offeredFeatures = 0U;
     bool _offersTrial = false;
     // v1.2 (section 11.5): the trial of an image the boot loader holds unconfirmed.

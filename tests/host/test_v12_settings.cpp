@@ -763,6 +763,87 @@ int declarationCases()
     return checked;
 }
 
+// --- On trial (sections 11.5 step 4, 20.4 step 1) --------------------------------------------------------------
+
+int trialCases()
+{
+    int checked = 0;
+    context() = "a set during a trial is neither taken nor stored";
+    nvs().reset();
+    {
+        NivaloDeviceStore store;
+        V11_CHECK(store.initializeIdentity(DeviceId), "claim");
+        double interval = 30;
+        NivaloSettings settings;
+        (void)settings.declare("interval", NIVALO_SETTING_IS_DOUBLE, &interval, 5, 600, NULL, NULL);
+        (void)settings.prepare();
+        settings.start(store, DeviceId);
+        settings.hold(true);
+        settings.catalog(3U);
+        const size_t writes = nvs().writes.size();
+        std::vector<uint8_t> buffer;
+        NivaloSettingsSet set;
+        V11_CHECK(parseSet("{\"kind\":\"settings\",\"cat\":3,\"rev\":1,\"values\":{\"interval\":90}}", buffer, &set) &&
+                      settings.check(set) == NIVALO_SETTINGS_IGNORED && settings.write() == NIVALO_SETTINGS_IGNORED,
+                  "a set was taken on trial");
+        (void)settings.apply();
+        V11_CHECK(nvs().writes.size() == writes && interval == 30 &&
+                      pollSettings(settings) == "{\"cat\":3,\"rev\":0,\"values\":{\"interval\":30}}",
+                  "on trial: " << pollSettings(settings));
+        // Kept: the same set again is taken.
+        settings.hold(false);
+        V11_CHECK(settings.check(set) == NIVALO_SETTINGS_WRITE && settings.write() == NIVALO_SETTINGS_TAKEN &&
+                      settings.apply() && interval == 90,
+                  "the set after the trial");
+    }
+    checked++;
+
+    // New declarations on trial: their revision 0 for the new catalog isn't written while the image may go back.
+    context() = "new declarations on trial write nothing";
+    {
+        NivaloDeviceStore store;
+        (void)store.begin();
+        int interval = 30;
+        NivaloSettings settings;
+        (void)settings.declare("interval", NIVALO_SETTING_IS_INT, &interval, 5, 300, NULL, NULL);
+        (void)settings.prepare();
+        settings.start(store, DeviceId);
+        settings.hold(true);
+        const size_t writes = nvs().writes.size();
+        settings.catalog(4U);
+        (void)settings.apply();
+        V11_CHECK(nvs().writes.size() == writes && interval == 90 &&
+                      pollSettings(settings) == "{\"cat\":4,\"rev\":0,\"values\":{\"interval\":90}}",
+                  "written on trial: " << pollSettings(settings));
+    }
+    checked++;
+
+    // The catalog on trial is held (NivaloDeviceStore::holdCatalog()): its settings' names are held with it.
+    context() = "a held catalog writes no settings' names";
+    nvs().reset();
+    {
+        NivaloDeviceStore store;
+        V11_CHECK(store.initializeIdentity(DeviceId), "claim");
+        double interval = 30;
+        NivaloSettings settings;
+        (void)settings.declare("interval", NIVALO_SETTING_IS_DOUBLE, &interval, 5, 600, NULL, NULL);
+        store.holdCatalog(true);
+        NivaloCatalogState next;
+        NivaloCatalogSettings names;
+        bool failed = false;
+        V11_CHECK(store.commitCatalog(DeviceId, settings, NULL, &next, &failed, NULL, &names) == NIVALO_CATALOG_HELD &&
+                      !failed && nvs().entries.count("nivalo-dev/catalogSet") == 0U &&
+                      nvs().entries.count("nivalo-dev/catalog") == 0U,
+                  "stored on trial");
+        store.holdCatalog(false);
+        V11_CHECK(store.commitCatalog(DeviceId, settings, NULL, &next, &failed, NULL, &names) == NIVALO_CATALOG_CHANGED &&
+                      nvs().entries.count("nivalo-dev/catalogSet") == 1U,
+                  "not stored once kept");
+    }
+    checked++;
+    return checked;
+}
+
 // --- Between two rounds of loop(), all at once (S2) ------------------------------------------------------------
 
 int handoverCases()
@@ -839,6 +920,7 @@ int main()
     checked += numberCases();
     checked += powerCutCases();
     checked += declarationCases();
+    checked += trialCases();
     checked += handoverCases();
     writeSamples();
     return finish("v1.2 settings", checked);

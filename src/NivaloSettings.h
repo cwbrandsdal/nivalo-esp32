@@ -90,6 +90,9 @@ public:
     virtual void catalog(uint32_t revision) = 0;
     // A new connection: a refusal is reported only in the connection that refused (section 20.3).
     virtual void connected() = 0;
+    // While an update runs on trial (section 11.5 step 4): no set is taken and nothing is written, so the version
+    // the board may go back to finds the generations as it left them. Released once the image is kept.
+    virtual void hold(bool held) = 0;
     // Where a set on x/down is parsed into (nivaloParseXDown()), so it takes no room on the MQTT callback's stack.
     virtual NivaloSettingsSet *receiving() = 0;
     // A set of a welcomed connection with settings agreed, inside the MQTT callback (its names and texts live
@@ -153,6 +156,7 @@ public:
     void start(NivaloDeviceStore &store, const char *deviceId) override;
     void catalog(uint32_t revision) override;
     void connected() override { _refused = false; }
+    void hold(bool held) override { _held = held; }
     NivaloSettingsSet *receiving() override { return &_received; }
     NivaloSettingsOutcome check(const NivaloSettingsSet &set) override;
     NivaloSettingsOutcome write() override;
@@ -246,6 +250,8 @@ private:
     uint32_t _newestWrite = 0U;
     // A generation could not be read at the start: nothing is written in this start, as the newest is unknown.
     bool _storageUnknown = false;
+    // An update on trial (hold()).
+    bool _held = false;
     NivaloDeviceStore *_store = nullptr;
     char _owner[37] = {0};
     // The refusal of this connection (section 20.3): the set's revision and every problem by name, in ordinal

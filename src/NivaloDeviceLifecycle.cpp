@@ -552,11 +552,12 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     _catalogReady = false;
     _catalogRead = _store.loadCatalog(_deviceId.c_str(), &_catalog);
     // v1.2: the sketch's settings, as this identity's newest generation holds them, for the sketch before anything
-    // is sent (section 20.4 step 4); offered in every birth.
-    _offeredFeatures = 0U;
+    // is sent (section 20.4 step 4); offered in every birth. Read once the store is open and the trial has started:
+    // an image on trial takes no set and writes none until it is kept (section 11.5 step 4).
     if (_settings != NULL)
     {
         _settings->start(_store, _deviceId.c_str());
+        _settings->hold(_store.catalogHeld());
         _offeredFeatures |= NIVALO_FEATURE_SETTINGS;
     }
 

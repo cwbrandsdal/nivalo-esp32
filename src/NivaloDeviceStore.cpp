@@ -388,30 +388,36 @@ NivaloCatalogDecision NivaloDeviceStore::commitCatalog(const char *deviceId, con
     {
         return decision;
     }
+    // The settings' names beside the record change too (a new one, one retired), or are there for the first time.
+    bool besides = false;
     if (nextSettings != NULL)
     {
-        // The names beside the record first: a cut before the record plans them again, the same way.
         memcpy(nextSettings->owner, deviceId, sizeof(nextSettings->owner));
         const bool same = storedSettings != NULL && memcmp(storedSettings, nextSettings, sizeof(*nextSettings)) == 0;
         const bool none = storedSettings == NULL && nextSettings->liveCount == 0U && nextSettings->retiredCount == 0U;
-        uint8_t *blob = same || none ? NULL : new (std::nothrow) uint8_t[NivaloCatalogSettingsBlobBytes];
+        besides = !same && !none;
+    }
+    // A record from before v1.2 names no identity: its first start names it.
+    const bool named = strcmp(next->owner, deviceId) == 0;
+    memcpy(next->owner, deviceId, sizeof(next->owner));
+    const bool store = decision == NIVALO_CATALOG_CHANGED || !named;
+    if ((store || besides) && _catalogHeld)
+    {
+        // On trial: nothing is stored or published until the image is confirmed, the settings' names neither.
+        return NIVALO_CATALOG_HELD;
+    }
+    if (besides)
+    {
+        // The names beside the record first: a cut before the record plans them again, the same way.
+        uint8_t *blob = new (std::nothrow) uint8_t[NivaloCatalogSettingsBlobBytes];
         const size_t length = blob == NULL ? 0U : nivaloEncodeCatalogSettings(*nextSettings, blob, NivaloCatalogSettingsBlobBytes);
-        const bool written = same || none || (length > 0U && writeBlob(CatalogSettingsKey, blob, length));
+        const bool written = length > 0U && writeBlob(CatalogSettingsKey, blob, length);
         delete[] blob;
         if (!written)
         {
             *storeFailed = true;
             return NIVALO_CATALOG_INVALID;
         }
-    }
-    // A record from before v1.2 names no identity: its first start names it.
-    const bool named = strcmp(next->owner, deviceId) == 0;
-    memcpy(next->owner, deviceId, sizeof(next->owner));
-    const bool store = decision == NIVALO_CATALOG_CHANGED || !named;
-    if (store && _catalogHeld)
-    {
-        // On trial: nothing is stored or published until the image is confirmed.
-        return NIVALO_CATALOG_HELD;
     }
     if (store && !writeCatalog(*next))
     {

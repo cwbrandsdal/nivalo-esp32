@@ -595,7 +595,7 @@ void NivaloSettings::start(NivaloDeviceStore &store, const char *deviceId)
     _store = &store;
     memset(_owner, 0, sizeof(_owner));
     if (deviceId != nullptr) memcpy(_owner, deviceId, strnlen(deviceId, 36U));
-    _catalogKnown = _exactFit = _storageUnknown = _refused = _pending = false;
+    _catalogKnown = _exactFit = _storageUnknown = _refused = _pending = _held = false;
     _cat = _rev = _recordCat = _recordRev = 0U;
     _newest = -1;
     _newestWrite = 0U;
@@ -660,7 +660,7 @@ void NivaloSettings::catalog(uint32_t revision)
     // it is reported. Without a generation of this identity there is nothing to keep: the defaults need no record.
     // A write that fails leaves the generation these values come from, which gives the same ones again.
     _rev = 0U;
-    if (_newest >= 0 && !_storageUnknown)
+    if (_newest >= 0 && !_storageUnknown && !_held)
     {
         (void)writeRecord(encodePresent(_newestWrite + 1U, revision, 0U));
     }
@@ -688,7 +688,8 @@ void NivaloSettings::refuseAll(uint32_t rev, uint8_t reason)
 
 NivaloSettingsOutcome NivaloSettings::check(const NivaloSettingsSet &set)
 {
-    if (!_catalogKnown || _pending)
+    // None on trial (section 20.4 step 1): the server sends it again once the image is kept.
+    if (!_catalogKnown || _pending || _held)
     {
         return NIVALO_SETTINGS_IGNORED;
     }
