@@ -12,6 +12,7 @@
 #include "NivaloChip.h"
 #include "NivaloOtaBegin.h"
 #include "NivaloStagedImage.h"
+#include "NivaloTrial.h"
 #include "NivaloUpdateCheck.h"
 
 #include <HTTPClient.h>
@@ -404,7 +405,7 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     const char *chip = nivaloRunningChipTarget();
     const NivaloUpdateCheck decision = nivaloCheckUpdate(scanner, chip, nivaloRunningOnOctalFlash(), _layout,
                                                          nivaloAppPartition(esp_ota_get_running_partition()),
-                                                         nivaloAppPartition(target), profile, portable);
+                                                         nivaloAppPartition(target), profile, portable, _offersTrial);
     if (decision != NIVALO_UPDATE_ALLOWED)
     {
         esp_ota_abort(handle);
@@ -425,6 +426,10 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         _log.line(NIVALO_LOG_WARNING, "OTA: image rejected: it is the %s chip target's image, which drives flash in "
                                       "DIO, and this board's flash is octal",
                   profile);
+        return NIVALO_DOWNLOAD_REJECTED;
+    case NIVALO_UPDATE_NO_TRIAL:
+        _log.line(NIVALO_LOG_WARNING, "OTA: image rejected: it doesn't handle updates on trial, which this board offers "
+                                      "(an image of an SDK from before v1.2 would keep itself, whatever it does)");
         return NIVALO_DOWNLOAD_REJECTED;
     case NIVALO_UPDATE_OUTSIDE_LAYOUT:
         if (portable)
@@ -533,8 +538,12 @@ bool NivaloDevice::Platform::discardImage()
 
 bool NivaloDevice::Platform::hashRunningSlot(uint32_t sizeBytes, char sha256Hex[65])
 {
-    const esp_partition_t *running = esp_ota_get_running_partition();
-    if (running == NULL || sizeBytes == 0U || sizeBytes > running->size)
+    return hashSlot(esp_ota_get_running_partition(), sizeBytes, sha256Hex);
+}
+
+bool NivaloDevice::Platform::hashSlot(const esp_partition_t *slot, uint32_t sizeBytes, char sha256Hex[65])
+{
+    if (slot == NULL || sizeBytes == 0U || sizeBytes > slot->size)
     {
         return false;
     }
@@ -549,7 +558,7 @@ bool NivaloDevice::Platform::hashRunningSlot(uint32_t sizeBytes, char sha256Hex[
     for (uint32_t offset = 0U; ok && offset < sizeBytes;)
     {
         const size_t count = min((size_t)ChunkBytes, (size_t)(sizeBytes - offset));
-        ok = esp_partition_read(running, offset, chunk, count) == ESP_OK &&
+        ok = esp_partition_read(slot, offset, chunk, count) == ESP_OK &&
              sha.update(chunk, count);
         offset += (uint32_t)count;
         _device.feedWatchdog();
@@ -569,4 +578,59 @@ void NivaloDevice::Platform::restart()
     _device.shutdown();
     delay(200);
     ESP.restart();
+}
+
+// --- Updates on trial (section 11.5; the chip's side is NivaloTrial.cpp) ---------------------------------------
+
+NivaloImageState NivaloDevice::Platform::runningImageState()
+{
+    return nivaloTrialImageState();
+}
+
+bool NivaloDevice::Platform::markRunningValid()
+{
+    if (!nivaloTrialMarkValid())
+    {
+        _device._log.line(NIVALO_LOG_WARNING, "update: the new version couldn't be marked valid yet; trying again");
+        return false;
+    }
+    _device._store.keepEarlierFormats(false);
+    _device._log.line(NIVALO_LOG_INFO, "update: the new version passed its trial and is kept");
+    return true;
+}
+
+void NivaloDevice::Platform::goBack()
+{
+    _device._log.line(NIVALO_LOG_WARNING, "update: the new version failed its trial; going back to the previous one");
+    _device.shutdown();
+    delay(200);
+    nivaloTrialGoBack();
+}
+
+bool NivaloDevice::Platform::otherSlotRejected(const NivaloPendingRecord &pending)
+{
+    // The boot loader's mark first: hashing the slot takes a second or two.
+    const esp_partition_t *slot = nivaloTrialRejectedSlot();
+    char digest[65] = {0};
+    return slot != NULL && hashSlot(slot, pending.sizeBytes, digest) && strcmp(digest, pending.sha256) == 0;
+}
+
+NivaloStoreRead NivaloDevice::Platform::readTrialReason(uint8_t *reason)
+{
+    return _device._store.loadTrialReason(reason);
+}
+
+bool NivaloDevice::Platform::writeTrialReason(uint8_t reason)
+{
+    return _device._store.writeTrialReason(reason);
+}
+
+bool NivaloDevice::Platform::clearTrialReason()
+{
+    return _device._store.clearTrialReason();
+}
+
+uint8_t NivaloDevice::Platform::lastResetReason()
+{
+    return nivaloTrialResetReason();
 }

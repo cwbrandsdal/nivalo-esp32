@@ -12,8 +12,7 @@
 #include <esp_core_dump.h>
 #endif
 
-#include "NivaloWatchdog.h"
-
+#include "NivaloTrial.h"
 #include "NivaloWatchdog.h"
 
 namespace
@@ -434,6 +433,13 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     {
         return startFailed(NIVALO_START_RETRY, "device: device state storage could not be opened");
     }
+    // v1.2 (section 11.5): until an image on trial is confirmed, the store writes only what the version it may
+    // go back to reads. A board whose boot loader goes back offers trial (NivaloTrial.h), and then takes only
+    // images that handle it.
+    startTrial();
+    _store.keepEarlierFormats(_trialGuard.active());
+    _offersTrial = nivaloTrialStartedUnconfirmed() || nivaloTrialLoaderGoesBack();
+    _offeredFeatures = _offersTrial ? (uint8_t)NIVALO_FEATURE_TRIAL : 0U;
     uint32_t boot = 0U;
     const NivaloStoreRead bootRead = _store.loadBoot(&boot);
     if (bootRead != NIVALO_STORE_OK || boot >= 0xFFFFFFFEUL)
@@ -507,6 +513,13 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     const bool otaInterrupted = journalRead == NIVALO_STORE_OK && journal.hasLast &&
                                 journal.phase == NIVALO_PHASE_CLAIMED && journal.operationClass == NIVALO_OPERATION_OTA;
     _executor.begin(_deviceId.c_str(), journalRead == NIVALO_STORE_OK ? &journal : NULL, &_ota, running);
+    // On trial without a known update (installed some other way, or its records unreadable): nothing new starts
+    // until the image is confirmed or goes back (section 11.5 step 4).
+    _executor.holdForTrial(_trialGuard.active() && !_executor.onTrial());
+    if (_executor.onTrial())
+    {
+        _log.line(NIVALO_LOG_INFO, "OTA: update %lu runs on trial", (unsigned long)_executor.trialSeq());
+    }
     _reconcileRetryAtUs = monotonicUs();
     if (!_ota.floorReadable)
     {
