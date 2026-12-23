@@ -889,23 +889,33 @@ sketch costs nothing. Debounce inputs, sample slowly, and report variables with
 ### Sleep
 
 After the wake the program starts over from `setup()`, as with any deep sleep.
-A board on a battery measures, reports and sleeps:
+A board on a battery measures once per wake, reports and sleeps:
 
 ```cpp
-void loop() {
-    Nivalo.loop();
-    Nivalo.telemetry("temperature", readTemperature(), "C");
-    Nivalo.sleepFor(15 * 60);  // back in 15 minutes
+void setup() {
+    Nivalo.begin();
+    Nivalo.telemetry("temperature", readTemperature(), "C");  // once per wake
+    Nivalo.sleepFor(15 * 60);                                 // back in 15 minutes
 }
+
+void loop() { Nivalo.loop(); }
 ```
+
+Nothing is reported in `loop()`: it runs many times a second while the board is
+awake, so a reading there would be one per pass. The reading taken in `setup()`,
+before the connection, is kept with its own time (stored readings) and goes
+after the first welcome, also when the router was away for a night.
 
 `Nivalo.sleepFor(seconds)` returns at once. The board sleeps once Nivalo has
 nothing for it: no function or update running, no settings being written, not
 on trial, and Nivalo's answer is that it may go. It wakes `seconds` after the
 call: 5 s to 7 days, and a value outside that is limited to it, with one
-console line. You may call it on every pass: the latest value counts, the same
-value again keeps the time, and `sleepFor(0)` takes it back. What you report
-before `sleepFor()` is sent first, so report first, then call it.
+console line. You may call it again: the latest value counts, the same value
+again keeps the time, and `sleepFor(0)` takes it back. What you report before
+`sleepFor()` is sent first, so report first, then call it. A sketch that
+reports on every pass anyway still sleeps: the sleep waits only for what was
+reported before the first call, and the queue of four messages refuses the
+rest, as it does for any sketch, but every reading taken meanwhile is billed.
 
 While the board sleeps, Nivalo shows it as asleep until it is due back, and
 keeps what a person asks for "when it wakes" until then. A board that can't

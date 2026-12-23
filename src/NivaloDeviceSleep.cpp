@@ -152,12 +152,19 @@ void NivaloDevice::sleepNow()
     {
         (void)nivaloFormatUtc(backBy, backByText, sizeof(backByText));
     }
-    // The bench's marks, in ms since this start: what the path from wake to sleep took.
+    char atText[NivaloV11::UtcCapacity] = "-";
+    const NivaloClockReading now = nivaloReadSystemClock();
+    if (now.valid)
+    {
+        (void)nivaloFormatUtc(now.utcMs, atText, sizeof(atText));
+    }
+    // The bench's marks, in ms since this start: what the path from wake to sleep took; and when the sleep began,
+    // which with the next start's time measures the slow clock.
     _log.line(NIVALO_LOG_INFO,
               "sleep: awake %ld ms (Wi-Fi %s, time %s, online %s, welcome %s, sleep poll %s, granted %s); sleeping "
-              "%ld.%03ld s, %s, back by %s",
+              "%ld.%03ld s from %s, %s, back by %s",
               (long)(monotonicUs() / 1000LL), wifi, time, online, welcomed, polled, granted, (long)(timerMs / 1000LL),
-              (long)(timerMs % 1000LL),
+              (long)(timerMs % 1000LL), atText,
               action == NivaloSleep::SLEEP_SILENT ? "without a connection"
               : backBy != 0                       ? "granted"
                                                   : "with a plain end",

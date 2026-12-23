@@ -186,25 +186,23 @@ bool fastJoinRecall(const char *ssid, uint8_t *channel, uint8_t bssid[6])
 
 // The broker's address, looked up while network time is asked for: lwIP keeps the answer, so the MQTT connection's
 // own lookup finds it at once. The answer itself is dropped; a failed lookup costs nothing (the connection asks
-// again).
-char prefetchHost[256];
-
+// again). host is the credentials' own text: lwIP's task copies it within the tick, and the credentials change only
+// on this task when a claim or a USB provision commits, never between a join and its time sync.
 void prefetchFound(const char *, const ip_addr_t *, void *) {}
 
-void prefetchLookup(void *)
+void prefetchLookup(void *host)
 {
     ip_addr_t address;
-    (void)dns_gethostbyname(prefetchHost, &address, prefetchFound, NULL);
+    (void)dns_gethostbyname(static_cast<const char *>(host), &address, prefetchFound, NULL);
 }
 
 void prefetchAddress(const char *host)
 {
-    if (host == NULL || host[0] == '\0' || strlen(host) >= sizeof(prefetchHost))
+    if (host == NULL || host[0] == '\0')
     {
         return;
     }
-    memcpy(prefetchHost, host, strlen(host) + 1U);
-    (void)tcpip_callback(prefetchLookup, NULL);
+    (void)tcpip_callback(prefetchLookup, const_cast<char *>(host));
 }
 } // namespace
 

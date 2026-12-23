@@ -201,6 +201,9 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &)
 }
 
 void NivaloProvisioning::loop() {}
+// The virtual board doesn't sleep: no setup and no outage access point hold it.
+bool NivaloProvisioning::personSetupOpen() const { return false; }
+bool NivaloProvisioning::outageAccessPointJoined() const { return false; }
 void NivaloProvisioning::enterSetupMode() {}
 bool NivaloProvisioning::factoryReset() { return false; }
 void NivaloProvisioning::settleCliStreams() {}
