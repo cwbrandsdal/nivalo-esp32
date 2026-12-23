@@ -52,33 +52,6 @@ jobs:
           echo "::notice title=Runner::$(nproc) × $(grep -m1 '^model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ *//'), $(free -g | awk '/^Mem:/ {print $2}') GB"
       - name: Install Python tools
         run: python -m pip install --disable-pip-version-check platformio==6.2.0 cryptography==46.0.7 jsonschema==4.25.1 rfc3339-validator==0.1.4
-      # The host behavior tests run beside the steps below (.github/ci/host-tests.sh), at a lower priority than the board
-      # builds, which have most to do; "Host behavior tests" at the end waits for them and shows what they printed. Their
-      # compiles go through ccache, whose entry is saved as the board builds' objects are (below). Built outside the
-      # checkout, so nothing it downloads is ever part of the library arduino-lint checks.
-      - name: Restore the host tests' compiler cache
-        id: host-ccache
-        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
-        with:
-          path: ~/.ccache-host
-          key: host-ccache-${{ runner.os }}-${{ hashFiles('src/**', 'tests/host/**', 'virtual/**', 'third_party/**', 'templates/**', '.github/ci/**', '.github/workflows/ci.yml') }}
-          restore-keys: |
-            host-ccache-${{ runner.os }}-
-      - name: Start the host behavior tests
-        id: host
-        run: |
-          ccache_dir="$RUNNER_TEMP/ccache-4.14.3"
-          mkdir -p "$ccache_dir"
-          curl --fail --silent --show-error --location --output "$ccache_dir/ccache.tar.xz" \
-            https://github.com/ccache/ccache/releases/download/v4.14.3/ccache-4.14.3-linux-x86_64-musl-static.tar.xz
-          # ccache's static musl build, the archive nivalo-platform's toolchain image pins: its minisign signature was
-          # checked against ccache's published key when this hash was pinned.
-          echo "d553fac006ed93a37342cee9228cf4e13dd66690fa1a8075c54c7bace9b72ae6  $ccache_dir/ccache.tar.xz" | sha256sum --check --strict
-          tar -xJf "$ccache_dir/ccache.tar.xz" -C "$ccache_dir" --strip-components=1 ccache-4.14.3-linux-x86_64-musl-static/ccache
-          date +%s > "$RUNNER_TEMP/host.started"
-          # A session of its own and none of this step's output, so the step ends now and the tests go on.
-          PATH="$ccache_dir:$PATH" CCACHE_DIR="$HOME/.ccache-host" CCACHE_MAXSIZE=1G \
-            setsid bash .github/ci/host-tests.sh "$RUNNER_TEMP/host" "$RUNNER_TEMP/host.log" < /dev/null > /dev/null 2>&1 &
       - name: Claim and provenance checks
         run: |
           python tests/validate_provisioning.py
@@ -136,6 +109,34 @@ jobs:
           mkdir -p "$objects"
           find "$objects" -type f -exec touch -a -d @0 {} +
           echo "PLATFORMIO_BUILD_CACHE_DIR=$objects" >> "$GITHUB_ENV"
+      # The host behavior tests run beside the steps below (.github/ci/host-tests.sh), at a lower priority than the board
+      # builds, which have most to do. They start once the restores are done (unpacking PlatformIO's folder beside a
+      # build takes three times as long); "Host behavior tests" at the end waits for them and shows what they printed.
+      # Their compiles go through ccache, whose entry is saved as the board builds' objects are (below). Built outside
+      # the checkout, so nothing it downloads is ever part of the library arduino-lint checks.
+      - name: Restore the host tests' compiler cache
+        id: host-ccache
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.ccache-host
+          key: host-ccache-${{ runner.os }}-${{ hashFiles('src/**', 'tests/host/**', 'virtual/**', 'third_party/**', 'templates/**', '.github/ci/**', '.github/workflows/ci.yml') }}
+          restore-keys: |
+            host-ccache-${{ runner.os }}-
+      - name: Start the host behavior tests
+        id: host
+        run: |
+          ccache_dir="$RUNNER_TEMP/ccache-4.14.3"
+          mkdir -p "$ccache_dir"
+          curl --fail --silent --show-error --location --output "$ccache_dir/ccache.tar.xz" \
+            https://github.com/ccache/ccache/releases/download/v4.14.3/ccache-4.14.3-linux-x86_64-musl-static.tar.xz
+          # ccache's static musl build, the archive nivalo-platform's toolchain image pins: its minisign signature was
+          # checked against ccache's published key when this hash was pinned.
+          echo "d553fac006ed93a37342cee9228cf4e13dd66690fa1a8075c54c7bace9b72ae6  $ccache_dir/ccache.tar.xz" | sha256sum --check --strict
+          tar -xJf "$ccache_dir/ccache.tar.xz" -C "$ccache_dir" --strip-components=1 ccache-4.14.3-linux-x86_64-musl-static/ccache
+          date +%s > "$RUNNER_TEMP/host.started"
+          # A session of its own and none of this step's output, so the step ends now and the tests go on.
+          PATH="$ccache_dir:$PATH" CCACHE_DIR="$HOME/.ccache-host" CCACHE_MAXSIZE=1G \
+            setsid bash .github/ci/host-tests.sh "$RUNNER_TEMP/host" "$RUNNER_TEMP/host.log" < /dev/null > /dev/null 2>&1 &
       # Hello on the Feather kit, and the advanced sketch on the ESP32-S3 with USB CDC on boot (the advanced sketch's
       # Feather production build is made where the board-pack checks need it, below). And the four chip targets as a
       # user's project builds them (one render, Hello, this checkout as the SDK), on every run: each image is for its
