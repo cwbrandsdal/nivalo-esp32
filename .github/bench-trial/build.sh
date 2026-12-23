@@ -43,6 +43,8 @@ for name in "${order[@]}"; do
   pio run --project-dir "$project" "${environments[@]}"
   for target in "${targets[@]}"; do
     build="$project/.pio/build/$target"
+    # Fails closed: the chip, the one descriptor, and the product and security version asked for.
+    python "$sdk/scripts/inspect_firmware_image.py" "$build" --chip "$target" "${identity[@]}"
     image="$out/$(printf '%02d' "$index")-$name-$target"
     mkdir -p "$image"
     cp "$build/firmware.bin" "$build/bootloader.bin" "$build/partitions.bin" "$here/sketches/$name.cpp" "$image/"

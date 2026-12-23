@@ -36,6 +36,14 @@ jobs:
         env:
           TARGETS: esp32s3 esp32c3
         run: bash .github/bench-trial/build.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/images"
+      # The way the bench's own images are made: as releases of a product (CI's test product), rising from 7.
+      - name: Build them as releases of a product
+        env:
+          TARGETS: esp32s3
+        run: |
+          bash .github/bench-trial/build.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/product" 00000000-0000-4000-8000-000000000001 7
+          test "$(cat "$RUNNER_TEMP/product/01-fine-esp32s3/identity.txt")" = "security version 7"
+          test "$(cat "$RUNNER_TEMP/product/09-power-cut-kept-esp32s3/identity.txt")" = "security version 15"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bench-trial-images
