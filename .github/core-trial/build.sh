@@ -64,8 +64,8 @@ case $job in
       featheresp32-browser-provisioning featheresp32-production esp32-s3-devkitc-1-staging nodemcu-32s ;;
   bridge)
     run examples/Esp32Stm32Bridge featheresp32 ;;
-  libs-*)
-    envs=$(python .github/core-trial/mklibs.py "$RUNNER_TEMP/libs" "$core" "${job#libs-}")
+  libs-*|old-libs-*)
+    envs=$(python .github/core-trial/mklibs.py "$RUNNER_TEMP/libs" "$core" "${job##*-}")
     # shellcheck disable=SC2086
     run "$RUNNER_TEMP/libs" $envs ;;
   host)
