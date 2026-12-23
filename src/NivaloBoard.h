@@ -2,16 +2,16 @@
 #define NIVALO_BOARD_H
 
 // The chip target and the board profiles (templates/platformio/platformio.ini, README "Build
-// profile"). The starter template's chip targets (esp32, esp32s2, esp32s3, esp32c3) need no flag:
-// the image is for its chip (ESP-IDF's CONFIG_IDF_TARGET), whatever board carries it, and its
-// hardware name is that chip target. The SDK then uses no pin of its own.
+// profile"). The starter template's chip targets (NIVALO_CHIP_TARGET below) need no flag: the image
+// is for its chip (ESP-IDF's CONFIG_IDF_TARGET), whatever board carries it, and its hardware name is
+// that chip target. The SDK then uses no pin of its own.
 //
 // The three board profiles are the older path, kept for the projects that use them: one
 // project-wide build flag selects a reviewed reference kit, and the profile names the hardware and
 // the pins the SDK itself may use.
 //
 //   Flag                             PlatformIO board     Hardware name        Setup button
-//   (none)                           any ESP32, S2, S3, C3  the chip target     none
+//   (none)                           any board of a chip target  the chip target  none
 //   NIVALO_BOARD_FEATHER_ESP32=1     featheresp32         featheresp32         none
 //   NIVALO_BOARD_S3_DEVKITC_1_N8=1   esp32-s3-devkitc-1   esp32-s3-devkitc-1   BOOT, GPIO0, active low
 //   NIVALO_BOARD_C3_DEVKITM_1=1      esp32-c3-devkitm-1   esp32-c3-devkitm-1   BOOT, GPIO9, active low
@@ -34,7 +34,7 @@
 #endif
 
 // The chip target, as ESP-IDF names it: what the image runs on, checked against the chip at boot
-// and reported in every birth (firmware.chipTarget). The SDK builds for these four; a host build
+// and reported in every birth (firmware.chipTarget). The SDK builds for these five; a host build
 // has none.
 #if defined(CONFIG_IDF_TARGET_ESP32)
 #define NIVALO_CHIP_TARGET "esp32"
@@ -44,14 +44,16 @@
 #define NIVALO_CHIP_TARGET "esp32s3"
 #elif defined(CONFIG_IDF_TARGET_ESP32C3)
 #define NIVALO_CHIP_TARGET "esp32c3"
+#elif defined(CONFIG_IDF_TARGET_ESP32C6)
+#define NIVALO_CHIP_TARGET "esp32c6"
 #elif defined(CONFIG_IDF_TARGET)
-#error "Nivalo runs on the ESP32, ESP32-S2, ESP32-S3 and ESP32-C3; this build is for another chip (CONFIG_IDF_TARGET)"
+#error "Nivalo runs on the ESP32, ESP32-S2, ESP32-S3, ESP32-C3 and ESP32-C6; this build is for another chip (CONFIG_IDF_TARGET)"
 #endif
 
-// NIVALO_PORTABLE_TARGET=1 marks a build of one of the starter template's four reviewed chip-target
-// recipes (templates/platformio, environments esp32, esp32s2, esp32s3, esp32c3), whose images a chip
-// pack installs on any board of the chip (docs/board-packs.md, "Chip packs"). Only those environments
-// set it; it has no board profile.
+// NIVALO_PORTABLE_TARGET=1 marks a build of one of the starter template's reviewed chip-target recipes
+// (templates/platformio, one environment per chip target above), whose images a chip pack installs on
+// any board of the chip (docs/board-packs.md, "Chip packs"). Only those environments set it; it has no
+// board profile.
 #if defined(NIVALO_PORTABLE_TARGET) && NIVALO_PORTABLE_TARGET != 1
 #error "NIVALO_PORTABLE_TARGET marks a chip-target recipe of the starter template: set it to 1 or remove it"
 #endif
@@ -141,10 +143,15 @@
 //   NIVALO_PRESET_FEATHERESP32         NIVALO_BOARD_FEATHER_ESP32           ESP32
 //   NIVALO_PRESET_ESP32_S3_DEVKITC_1   NIVALO_BOARD_S3_DEVKITC_1_N8         ESP32-S3
 //   NIVALO_PRESET_ESP32_C3_DEVKITM_1   NIVALO_BOARD_C3_DEVKITM_1            ESP32-C3
+//   NIVALO_PRESET_ESP32_C6_DEVKITC_1   none: the kit has no profile         ESP32-C6
+//
+// The C6 kit has no profile, so no sketch picks its pins with a profile flag: a lesson written for the
+// profiles takes its #else pins there, the C3 kit's, which the C6 kit has too.
 //
 // A preset is the kit's wiring, which is only right on the kit's chip; a build names one kit at most.
-#if defined(NIVALO_PRESET_FEATHERESP32) + defined(NIVALO_PRESET_ESP32_S3_DEVKITC_1) + defined(NIVALO_PRESET_ESP32_C3_DEVKITM_1) > 1
-#error "Select one board preset: NIVALO_PRESET_FEATHERESP32, NIVALO_PRESET_ESP32_S3_DEVKITC_1 or NIVALO_PRESET_ESP32_C3_DEVKITM_1"
+#if defined(NIVALO_PRESET_FEATHERESP32) + defined(NIVALO_PRESET_ESP32_S3_DEVKITC_1) + defined(NIVALO_PRESET_ESP32_C3_DEVKITM_1) + \
+        defined(NIVALO_PRESET_ESP32_C6_DEVKITC_1) > 1
+#error "Select one board preset: NIVALO_PRESET_FEATHERESP32, NIVALO_PRESET_ESP32_S3_DEVKITC_1, NIVALO_PRESET_ESP32_C3_DEVKITM_1 or NIVALO_PRESET_ESP32_C6_DEVKITC_1"
 #endif
 #if defined(CONFIG_IDF_TARGET)
 #if defined(NIVALO_PRESET_FEATHERESP32) && !defined(CONFIG_IDF_TARGET_ESP32)
@@ -156,12 +163,15 @@
 #if defined(NIVALO_PRESET_ESP32_C3_DEVKITM_1) && !defined(CONFIG_IDF_TARGET_ESP32C3)
 #error "NIVALO_PRESET_ESP32_C3_DEVKITM_1 is the ESP32-C3-DevKitM-1's wiring, but this build is for another chip: build it for the ESP32-C3"
 #endif
+#if defined(NIVALO_PRESET_ESP32_C6_DEVKITC_1) && !defined(CONFIG_IDF_TARGET_ESP32C6)
+#error "NIVALO_PRESET_ESP32_C6_DEVKITC_1 is the ESP32-C6-DevKitC-1's wiring, but this build is for another chip: build it for the ESP32-C6"
+#endif
 #endif
 #if NIVALO_BOARD_PROFILE_SELECTED
 // A kit's own build already defines its flag; a preset there can only be the same kit's.
 #if (defined(NIVALO_PRESET_FEATHERESP32) && !defined(NIVALO_BOARD_FEATHER_ESP32)) || \
     (defined(NIVALO_PRESET_ESP32_S3_DEVKITC_1) && !defined(NIVALO_BOARD_S3_DEVKITC_1_N8)) || \
-    (defined(NIVALO_PRESET_ESP32_C3_DEVKITM_1) && !defined(NIVALO_BOARD_C3_DEVKITM_1))
+    (defined(NIVALO_PRESET_ESP32_C3_DEVKITM_1) && !defined(NIVALO_BOARD_C3_DEVKITM_1)) || defined(NIVALO_PRESET_ESP32_C6_DEVKITC_1)
 #error "The board preset is another kit's than this build's board profile: remove the preset or the profile flag"
 #endif
 #elif defined(NIVALO_PRESET_FEATHERESP32)

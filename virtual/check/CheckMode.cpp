@@ -125,6 +125,8 @@ const char *chipName()
     return "ESP32-S3";
 #elif defined(NIVALO_VIRTUAL_CHIP_ESP32C3)
     return "ESP32-C3";
+#elif defined(NIVALO_VIRTUAL_CHIP_ESP32C6)
+    return "ESP32-C6";
 #else
     return "ESP32";
 #endif

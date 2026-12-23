@@ -136,9 +136,10 @@ private:
 //     loses the record, and every wake would otherwise grant another restart;
 //   - any other reset (software, watchdog, panic): a valid record carries on, and an invalid one is a
 //     new budget.
-// Only as precise as the reset reason: on the ESP32-C3 and ESP32-S3 the ROM reports a chip-level
-// brown-out, and a super watchdog reset, with the power-on code, so there one of them can grant one
-// more recovery restart. The software can't tell them apart.
+// Only as precise as the reset reason: on the ESP32-C3, C6 and S3 the ROM reports a chip-level
+// brown-out with the power-on code, and on the C3 and S3 a super watchdog reset too (the C6's is a
+// watchdog reset), so there one of them can grant one more recovery restart. The software can't tell
+// them apart.
 struct NivaloGuardRestarts
 {
     uint32_t magic;

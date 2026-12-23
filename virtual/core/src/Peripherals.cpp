@@ -77,17 +77,20 @@ const char *EspClass::getChipModel()
     return "Nivalo virtual ESP32-S2";
 #elif defined(CONFIG_IDF_TARGET_ESP32S3)
     return "Nivalo virtual ESP32-S3";
+#elif defined(CONFIG_IDF_TARGET_ESP32C6)
+    return "Nivalo virtual ESP32-C6";
 #else
     return "Nivalo virtual ESP32-C3";
 #endif
 }
 
+// As Arduino's: esp_efuse_mac_get_default() into a zeroed 64-bit word, little endian (eight bytes on the C6).
 uint64_t EspClass::getEfuseMac()
 {
-    uint8_t mac[6] = {0};
+    uint8_t mac[8] = {0};
     (void)esp_efuse_mac_get_default(mac);
     uint64_t value = 0;
-    for (int i = 5; i >= 0; --i) value = (value << 8) | mac[i];
+    for (int i = 7; i >= 0; --i) value = (value << 8) | mac[i];
     return value;
 }
 

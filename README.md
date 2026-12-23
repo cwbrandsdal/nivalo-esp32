@@ -60,7 +60,7 @@ templates/
   platformio/          starter template for the reference kits (Build profile)
 board-packs/
   esp32-min4m-r1/      chip pack of the ESP32 target, layout min4m-v1, for any board (docs/board-packs.md)
-  esp32s2-min4m-r1/ esp32s3-min4m-r1/ esp32c3-min4m-r1/   ... of the S2, S3 and C3 targets
+  esp32s2-min4m-r1/ esp32s3-min4m-r1/ esp32c3-min4m-r1/ esp32c6-min4m-r1/   ... of the other chip targets
   featheresp32-r1/     factory board pack of the original-ESP32 Feather, default.csv
   featheresp32-r2/     ... the same Feather with min_spiffs.csv, the template's layout
   esp32-s3-devkitc-1-r1/  ... of the ESP32-S3-DevKitC-1-N8
@@ -110,8 +110,8 @@ invalid or conflicting value:
 | `NIVALO_IDENTITY_SOURCE=1` | not set: the identity comes from the flags above | The three flags above come from the project's `src/nivalo_build_identity.cpp` instead, and none of them may be a flag (Build identity). |
 | `NIVALO_IOT_HARDWARE_NAME=\"<name>\"` | the board profile's name | Same text rule. |
 | `NIVALO_ALLOW_PLAINTEXT_NVS=0` or `1` | `0` | `1` stores credentials in plain NVS (Credential storage). |
-| `NIVALO_BOARD_FEATHER_ESP32=1`, `NIVALO_BOARD_S3_DEVKITC_1_N8=1` or `NIVALO_BOARD_C3_DEVKITM_1=1` | none: the chip target (any ESP32, S2, S3 or C3 board) | At most one, and only on its own chip and board. |
-| `NIVALO_PRESET_FEATHERESP32=1`, `NIVALO_PRESET_ESP32_S3_DEVKITC_1=1` or `NIVALO_PRESET_ESP32_C3_DEVKITM_1=1`, as `build_src_flags` | none | At most one, only on its kit's chip, and in a kit's own build only that kit's (Board presets). |
+| `NIVALO_BOARD_FEATHER_ESP32=1`, `NIVALO_BOARD_S3_DEVKITC_1_N8=1` or `NIVALO_BOARD_C3_DEVKITM_1=1` | none: the chip target (any board of it) | At most one, and only on its own chip and board. |
+| A board preset's `NIVALO_PRESET_<kit>=1` (Board presets), as `build_src_flags` | none | At most one, only on its kit's chip, and in a kit's own build only that kit's (Board presets). |
 
 The board profiles (`src/NivaloBoard.h`) name the hardware and the pins the SDK
 itself may use:
@@ -121,7 +121,7 @@ itself may use:
 | `NIVALO_BOARD_FEATHER_ESP32` | `featheresp32` | `ARDUINO_FEATHER_ESP32` | `featheresp32` | none: set up over USB | off |
 | `NIVALO_BOARD_S3_DEVKITC_1_N8` | `esp32-s3-devkitc-1` | `ARDUINO_ESP32S3_DEV` | `esp32-s3-devkitc-1` | BOOT (GPIO0), when the sketch opts in | off |
 | `NIVALO_BOARD_C3_DEVKITM_1` | `esp32-c3-devkitm-1` | `ARDUINO_ESP32C3_DEV` | `esp32-c3-devkitm-1` | BOOT (GPIO9), when the sketch opts in | off |
-| none (the chip targets) | any ESP32, S2, S3 or C3 | any | the chip target: `esp32`, `esp32s2`, `esp32s3` or `esp32c3` | none | off |
+| none (the chip targets) | any board of the chip target | any | the chip target (Starter template) | none | off |
 
 A profile flag compiles only where its board macro is defined. PlatformIO sets
 the macro from the board manifest (`extra_flags`), and the Arduino IDE sets the
@@ -147,7 +147,7 @@ keeps the old default (`statusPixel = true`, GPIO27 without a profile).
 The image descriptor records the profile, in its extension after the original
 64 bytes: the environment (none for a build without an environment flag), the
 kind (an application) and the board profile ID, or
-for a build of the four chip-target recipes (`NIVALO_PORTABLE_TARGET=1`) its
+for a build of a chip-target recipe (`NIVALO_PORTABLE_TARGET=1`) its
 chip target; any other build without a board profile leaves it empty. A
 factory board pack composes only an application whose environment and board
 profile are its own, and the device's OTA takes a chip-target image only on
@@ -214,6 +214,7 @@ a pin alias:
 | `NIVALO_PRESET_FEATHERESP32` | Adafruit HUZZAH32 ESP32 Feather | `NIVALO_BOARD_FEATHER_ESP32` | ESP32 |
 | `NIVALO_PRESET_ESP32_S3_DEVKITC_1` | ESP32-S3-DevKitC-1-N8 | `NIVALO_BOARD_S3_DEVKITC_1_N8` | ESP32-S3 |
 | `NIVALO_PRESET_ESP32_C3_DEVKITM_1` | ESP32-C3-DevKitM-1 | `NIVALO_BOARD_C3_DEVKITM_1` | ESP32-C3 |
+| `NIVALO_PRESET_ESP32_C6_DEVKITC_1` | ESP32-C6-DevKitC-1 | none: the kit has no board profile | ESP32-C6 |
 
 - The alias selects no board profile. It is defined after the profile is
   resolved and checked, so the hardware name, the descriptor's board profile,
@@ -228,6 +229,9 @@ a pin alias:
 - The build fails for a preset on another chip than its kit's, for two
   presets, and for a kit's own build (its profile flag) with another kit's
   preset.
+- The C6 kit came after the board profiles: its preset defines no profile flag,
+  and a sketch that picks pins with one takes its `#else` pins there, the C3
+  kit's, which the C6 kit has too.
 - A chip-target build without a preset has no kit and defines no profile flag.
   A sketch that picks pins with one still takes its `#else` pins there: give
   the build its kit's preset, or write the pin numbers in the sketch.
@@ -296,10 +300,11 @@ environment, image kind and board profile.
 
 ### Starter template
 
-`templates/platformio/` is the PlatformIO project for any ESP32, ESP32-S2,
-ESP32-S3 or ESP32-C3 board, and for the three reference kits: `platformio.ini`
-with one environment per chip target (`esp32`, `esp32s2`, `esp32s3`, `esp32c3`,
-the default path) and one per kit (the board profiles, kept for the projects
+`templates/platformio/` is the PlatformIO project for any board of its chip
+targets, and for the three reference kits: `platformio.ini` with one
+environment per chip target (`esp32`, `esp32s2`, `esp32s3`, `esp32c3` and
+`esp32c6`: the ESP32, ESP32-S2, ESP32-S3, ESP32-C3 and ESP32-C6; the default
+path) and one per kit (the board profiles, kept for the projects
 that use them), `src/main.cpp` (Hello, the
 two-line sketch of "Starter API"), `src/nivalo_build_identity.cpp` (Build
 identity: none, a USB-only image), and `nivalo.json`
@@ -349,7 +354,8 @@ produce a USB-only image for its chip that fits both OTA slots
 **Chip targets.** Each target environment is the reviewed recipe for its chip,
 and Nivalo Build and the chip packs (`docs/board-packs.md`, "Chip packs") use
 exactly its values: the PlatformIO board only selects the chip (`esp32dev`,
-`esp32-s2-saola-1`, `esp32-s3-devkitc-1`, `esp32-c3-devkitm-1`); 4 MiB of
+`esp32-s2-saola-1`, `esp32-s3-devkitc-1`, `esp32-c3-devkitm-1`,
+`esp32-c6-devkitc-1`); 4 MiB of
 address space, DIO at 80 MHz, the core's `min_spiffs.csv` (layout `min4m-v1`:
 two 1,920 KiB OTA slots), the `dio_qspi` libraries and no PSRAM, except on the
 ESP32-S2. 80 MHz is the
@@ -389,13 +395,13 @@ as an untrusted chain. Use a chip with more memory (an ESP32-S3 or C3), or let
 Nivalo call the address: web addresses in rules. Nivalo's own update downloads
 end its connection first (Firmware updates).
 
-The S2, S3 and
-C3 serve the setup protocol on UART0 and on the chip's own USB (Setup over
+The S2, S3,
+C3 and C6 serve the setup protocol on UART0 and on the chip's own USB (Setup over
 USB). No board profile: the hardware name is the chip target, and the SDK uses
 no pin of its own. The original ESP32's stock libraries are dual-core, so a
 single-core part (ESP32-S0WD, SOLO) can't run its image.
 
-Only these four environments set `NIVALO_PORTABLE_TARGET=1`, which marks an
+Only the chip-target environments set `NIVALO_PORTABLE_TARGET=1`, which marks an
 image as a chip-target recipe's: its image descriptor names its chip target, so
 it alone composes into a chip pack, and a device takes it over OTA only into
 the other slot of a measured `min4m-v1` layout, and never on octal flash. Any
@@ -420,7 +426,7 @@ for Windows' 260-character limit under `%USERPROFILE%\.platformio`. Build from
 PowerShell or the Command Prompt, not Git Bash: ESP-IDF's tools refuse MSYS
 shells.
 
-`scripts/inspect_firmware_image.py <.pio/build/<environment>> --chip <esp32|esp32s2|esp32s3|esp32c3> [--product-id <id> --security-version <n>]`
+`scripts/inspect_firmware_image.py <.pio/build/<environment>> --chip <chip target> [--product-id <id> --security-version <n>]`
 checks a build before anyone flashes it: an application image for that chip,
 exactly one image descriptor with the expected identity, and two OTA slots that
 each fit the image.
@@ -1340,7 +1346,7 @@ it on: `Nivalo.setupButton(pin)` before `begin()`, or `setupButtonPin` with
 `NivaloProvisioning`. A board profile with a BOOT button (the S3 and C3 kits)
 doesn't turn it on by itself. `NIVALO_BOOT_BUTTON` is the board's BOOT button:
 the profile's setup button (none on the Feather), else GPIO9 on the ESP32-C3 and
-GPIO0 on the ESP32, S2 and S3. Hello opts in; a product sketch that drives that
+C6 and GPIO0 on the ESP32, S2 and S3. Hello opts in; a product sketch that drives that
 pin, or wires a peripheral to it, calls `Nivalo.setupButton(-1)` (or leaves the
 call out).
 
@@ -1394,7 +1400,7 @@ is only line coding):
 | Chip and build flags | `Serial` | UART0 | The chip's USB | Served |
 | --- | --- | --- | --- | --- |
 | ESP32, or USB CDC on boot off without `NIVALO_SDK_USB_CDC` | UART0 (`HardwareSerial`) | `Serial` | not served | `Serial` |
-| ESP32-S3 or C3, `ARDUINO_USB_MODE=1`, `ARDUINO_USB_CDC_ON_BOOT=1` | USB Serial/JTAG (`HWCDC`) | `Serial0` | `Serial` | both |
+| ESP32-S3, C3 or C6, `ARDUINO_USB_MODE=1`, `ARDUINO_USB_CDC_ON_BOOT=1` | USB Serial/JTAG (`HWCDC`) | `Serial0` | `Serial` | both |
 | ESP32-S2, `ARDUINO_USB_MODE=0`, CDC, MSC and DFU on boot off, `NIVALO_SDK_USB_CDC=1` | UART0 (`HardwareSerial`) | `Serial` | TinyUSB CDC, started by the SDK | both |
 | ESP32-S2, `ARDUINO_USB_MODE=0`, `ARDUINO_USB_CDC_ON_BOOT=1` | TinyUSB CDC (`USBCDC`), started by the core | `Serial0` | `Serial`, identify and info only | both |
 
@@ -1472,7 +1478,7 @@ port and returns what the first found (a USB start that failed waits for the
 next boot: the core's descriptor builder keeps what a failed start added), and
 a second `NivaloProvisioning::begin()` changes nothing and returns false.
 
-- **Receive buffers.** USB Serial/JTAG (S3, C3) drops whatever doesn't fit its
+- **Receive buffers.** USB Serial/JTAG (S3, C3, C6) drops whatever doesn't fit its
   receive queue, 256 bytes by default, and TinyUSB CDC (S2) the rest of a USB
   packet after ten ticks without room, while the CLI and the console send a
   request in one burst: a claim at its longest is already over 256 bytes.
@@ -1537,6 +1543,8 @@ Both streams are served at once, without one affecting the other
 The requests:
 
 - `nivalo.cli.identify.v1` returns the factory MAC address and hardware ID,
+  both from the chip's six factory bytes in eFuse (`src/NivaloHardwareId.h`;
+  on the ESP32-C6 the default MAC is eight bytes, which neither uses),
   and two optional members older CLIs ignore: `environment`, the environment
   the image is built for (`staging`, `production`, or `developer` for a build
   without an environment flag), and `session`: `ok` (a saved session in use),
@@ -1567,7 +1575,7 @@ The requests:
   | Part | Members |
   | --- | --- |
   | `image` | `firmwareProductId` and `securityVersion` from the image descriptor (none for an image that installs over USB only) |
-  | `hardware` | `chipTarget` the image was built for (`esp32`, `esp32s2`, `esp32s3`, `esp32c3`); `layoutId` once the SDK measures it |
+  | `hardware` | `chipTarget` the image was built for (a chip target of the Starter template); `layoutId` once the SDK measures it |
   | `origin` | `environment` (`staging`, `production` or `developer`) and `apiOrigin`, the origin a claim code goes to (left out above 64 bytes) |
   | `state` | `setupCode`: a valid setup code is stored; `claim`: `claimed`, `claiming` (a claim is in progress), `none`, or `unknown` while storage can't say (the claim guard holds the board, storage wasn't read, or a pending claim may have been written in part); `port`: `read-only` when the port the request came on takes no changes (the S2's USB with a small receive queue, above), else left out; `usb`: the chip's USB setup when it isn't as it should be, on any port: `read-only`, or `unavailable` (the S2's USB couldn't start, has no receive queue or USB task, got no frame buffer, or is the sketch's), else left out |
   | `claim` | `failure`: while `state`'s `claim` is `none`, why the last claim since boot failed (one of the claim's reasons below), until the next claim starts, else left out. A part of its own, so a client that checks the `state` part's members reads a board that failed a claim as before; firmware from before it refuses the part |
@@ -1817,9 +1825,9 @@ Recovery:
    power-on. A store that read again after that waits for a power cycle. A
    brown-out reset, or a wake from deep sleep, is no power-on: it doesn't give
    the board another restart, and one that lost the count leaves it none. On the
-   ESP32-C3 and ESP32-S3 the chip reports a chip-level brown-out, and a super
-   watchdog reset, as a power-on, so there one of them can give the board one
-   more restart.
+   ESP32-C3, C6 and S3 the chip reports a chip-level brown-out as a power-on,
+   and on the C3 and S3 a super watchdog reset too, so there one of them can
+   give the board one more restart.
 3. **Free memory** if the console says there wasn't memory to read a record.
    That fault can hold a board whose flash is healthy: the sketch leaves too
    little heap. Free memory in the sketch, or power-cycle the board, before you
@@ -2605,7 +2613,11 @@ restarts unconfirmed (ESP-IDF app rollback), every update starts on trial
 SDK knows such a boot loader by its bytes (`nivaloRollbackLoader()` in
 `src/NivaloLayout.cpp`, the ones proven on a board: today the ESP32-S3 chip
 pack's), or because this start found the running image unconfirmed, which
-only such a loader makes of a newly selected image. A board that offers
+only such a loader makes of a newly selected image. A board on another
+loader (the other chip packs', the ESP32-C6's being the 4.0.0 core's own)
+offers `trial` only while it runs one, from the start that found its image
+unconfirmed until that start ends; the update runs its trial all the same. A
+loader joins the list once a board has shown it going back. A board that offers
 `trial` takes only images whose descriptor trailer says they handle it (an
 image from an SDK before v1.2 would keep itself at its first start, whatever
 it does); one that doesn't takes them as before. The trial is the SDK's in an
@@ -2728,7 +2740,7 @@ nivalo_virtual_program(light LIBRARY sdk_esp32_staging SOURCES src/main.cpp PRES
 ```
 
 The SDK compiles its environment, chip and board decisions into its own files, so a library serves one recipe:
-- **A chip target:** `esp32`, `esp32s2`, `esp32s3` or `esp32c3`, with `NIVALO_PORTABLE_TARGET`.
+- **A chip target:** `esp32`, `esp32s2`, `esp32s3`, `esp32c3` or `esp32c6`, with `NIVALO_PORTABLE_TARGET`.
 - **A reference kit:** `BOARD NIVALO_BOARD_FEATHER_ESP32`, `NIVALO_BOARD_S3_DEVKITC_1_N8` or `NIVALO_BOARD_C3_DEVKITM_1`, for the lessons that build as their kit.
 
 A preset is a define for the sketch's files only, as in the board recipe. The chip's SoC constants are ESP-IDF
@@ -2743,8 +2755,8 @@ for a recipe that is only compiled.
 | --- | --- |
 | Start-up and time | `setup()`, then `loop()`. A `loop()` that returns at once is limited to 100 calls a second, which only a sketch busy-polling `millis()` notices. `millis()`/`micros()` count from the program's start and aren't cut to 32 bits: a run lasts at most an hour, so neither wraps, and a sketch's `unsigned long` (64-bit on the host) subtracts as on the board. `esp_timer_get_time()` is 64-bit microseconds. The host's clock is the time source: `configTime()` reports a synchronised clock at once and again every 15 minutes. |
 | FreeRTOS, `esp_timer`, the task watchdog | Tasks, delays (`delay()` is a FreeRTOS delay, as on the board), queues, mutexes, semaphores and notifications on threads, with 1 kHz tick semantics. A task that deletes itself ends its thread. One deleted by another task never takes an item, a semaphore or a notification again: it ends at once in a delay or notification wait, within a second on a queue or semaphore, otherwise at its next such call. A deleted task's record is freed (a thread that isn't a FreeRTOS task gives its record back when it ends), and as on FreeRTOS a deleted task's handle must not be used again: calls on one are refused until a new task reuses its memory. Timers run in deadline order on one thread. A watchdog that panics restarts the board. |
-| Pins and ADC | `pinMode`, `digitalWrite/Read`, `analogWrite` and `ledc*` keep a pin table of the GPIOs the chip has. Each pin keeps what the chip keeps: input and output enables, open drain, pulls, its output latch, and what drives it. As on the board, a digital write sets the latch, which drives the pin only while it is an output (and is applied when it becomes one); an input reads its pull until the editor can drive it, and a pin whose input is disabled reads 0. `gpio_set_direction` changes the enables and keeps the pulls, `gpio_reset_pin` disables both with the pull-up on, and every change is one step, so two tasks configuring and writing a pin at once end as on the board. The kits' RGB LED (`LED_BUILTIN` on the S2, S3 and C3 variants) shows as an output on its data GPIO, on while lit. LEDC follows the pinned HAL and driver: a pin is attached to one channel, and a new channel takes the timer of an attached pin with the same frequency and resolution, or a free one; the clock is the chip's (the 40 MHz XTAL on the S2, S3 and C3; on the ESP32, as its automatic choice, the 1 MHz REF_TICK, then 80 MHz APB, then RTC8M for low-speed channels) with the driver's divider range, so a frequency the board can't make is refused and the frequency returned is the board's; a channel drives only the pins routed to it now; `analogWrite`'s frequency and resolution apply to its outputs at once. ESP-IDF's `gpio_*` take physical GPIOs only and return ESP-IDF's errors. A call the board's HAL refuses has no effect, and one serial line says so, once per pin. `analogRead` gives mid-scale at the returned resolution (2048 at 12 bits; `analogReadResolution` takes 1 to 16; the ESP32's `analogSetWidth` sets sampling, not that) and `analogReadMilliVolts` 1650 mV, on the chip's ADC pins; others read 0. Interrupts are recorded. In a check, the file's DHT22 answers on its pin (below). |
-| I²C | `Wire`, and `Wire1` on a chip with two buses, as the core's `TwoWire`. Nothing answers on them: every address is unanswered, and one serial line says so per address. In a check, the file's sensors answer on `Wire` (below). |
+| Pins and ADC | `pinMode`, `digitalWrite/Read`, `analogWrite` and `ledc*` keep a pin table of the GPIOs the chip has. Each pin keeps what the chip keeps: input and output enables, open drain, pulls, its output latch, and what drives it. As on the board, a digital write sets the latch, which drives the pin only while it is an output (and is applied when it becomes one); an input reads its pull until the editor can drive it, and a pin whose input is disabled reads 0. `gpio_set_direction` changes the enables and keeps the pulls, `gpio_reset_pin` disables both with the pull-up on, and every change is one step, so two tasks configuring and writing a pin at once end as on the board. The kits' RGB LED (`LED_BUILTIN` on the S2, S3, C3 and C6 variants) shows as an output on its data GPIO, on while lit. LEDC follows the pinned HAL and driver: a pin is attached to one channel, and a new channel takes the timer of an attached pin with the same frequency and resolution, or a free one; the clock is the chip's (the 40 MHz XTAL on the S2, S3, C3 and C6; on the ESP32, as its automatic choice, the 1 MHz REF_TICK, then 80 MHz APB, then RTC8M for low-speed channels) with the driver's divider range, so a frequency the board can't make is refused and the frequency returned is the board's; a channel drives only the pins routed to it now; `analogWrite`'s frequency and resolution apply to its outputs at once. ESP-IDF's `gpio_*` take physical GPIOs only and return ESP-IDF's errors. A call the board's HAL refuses has no effect, and one serial line says so, once per pin. `analogRead` gives mid-scale at the returned resolution (2048 at 12 bits; `analogReadResolution` takes 1 to 16; the ESP32's `analogSetWidth` sets sampling, not that) and `analogReadMilliVolts` 1650 mV, on the chip's ADC pins; others read 0. On the C6, GPIO24 to GPIO30 (its module's flash) are refused as GPIOs it doesn't have. Interrupts are recorded. In a check, the file's DHT22 answers on its pin (below). |
+| I²C | `Wire`, and `Wire1` on a chip with two buses, as the core's `TwoWire`. On the C6, `Wire1` is its LP I²C and starts only on GPIO6 and GPIO7, as on the chip. Nothing answers on them: every address is unanswered, and one serial line says so per address. In a check, the file's sensors answer on `Wire` (below). |
 | 1-Wire | `OneWire.h` is the virtual board's own: OneWire 2.3.8's class, which DallasTemperature uses unchanged, on a virtual bus instead of the GPIO registers, each call as long as the library's time slots. Nothing answers: a reset finds no device, and one serial line says so per pin. In a check, the file's DS18B20 answers on its pin (below). A board build uses the real OneWire. |
 | Serial | Every `Serial` object writes to the board channel. Nothing arrives on them. |
 | Wi-Fi and network | A connected station with a synthetic signal (−55 dBm). The SDK's broker connection is the only way out: a plain MQTT stream over the run's relay (`NIVALO_VIRTUAL_MQTT_SOCKET`), which holds the TLS session. It accepts only the identity's broker host and port, and a connect or a write waits at most the client's timeout, so a relay that stops reading closes the connection instead of stalling the device. `WiFiClient` and `HTTPClient` refuse at run time with one serial line. |
@@ -2816,6 +2828,7 @@ and line 10 is `notChecked`, "line 7 failed".
 - **Starting one.** `NIVALO_VIRTUAL_CHECKS` names the file, which comes in as the identity does (Nivalo Build:
   `/in/checks.txt`). The whole file is checked before the sketch starts: one that can't run is a single answer with
   its line and column. Results are `C` records on the board channel (`check <JSON>` lines on stderr without one),
+  each at most 2,048 bytes (`seen` keeps 256 characters, `checks/grammar.md`),
   ending with `{"done":true,"atMs":…}`; the program ends once they have left, within the run's 120 seconds (else with
   status 3), and `nivalo-virtual-init` ends with it: a check is never started again. The device has the check's own identity and an empty store, every time.
 - **One thread, the check's clock.** `setup()`, `loop()` and the SDK's task take turns, and the clock jumps to what
@@ -3143,18 +3156,19 @@ test needs Python with `jsonschema==4.25.1` and `rfc3339-validator==0.1.4`, and 
 `cryptography`, an independent implementation that checks the SDK's keys and signatures.
 
 CI is one Linux job for pull requests and pushes to `main`: the host CTest
-suite against the pinned protocol commit (`NIVALO_PROTOCOL_REF`), the claim and
+suite against the pinned protocol commit (`.github/nivalo-protocol-ref`, which
+the registry release tests against too), the claim and
 DAP provenance checks, the Python tooling tests, Arduino Lint (specification),
-and cached PlatformIO builds of the standalone example (Hello on the Feather,
-`featheresp32`, inspected, and the advanced sketch's ESP32-S3 staging build
-`esp32-s3-devkitc-1-staging`) and of the four
-chip targets from one render of the starter template
+and cached PlatformIO builds of the advanced sketch's ESP32-S3 staging build
+(`esp32-s3-devkitc-1-staging`) and of the chip
+targets from one render of the starter template
 (`scripts/render_template.py`, this checkout as the SDK), each inspected with
 `scripts/inspect_firmware_image.py` and its partition table and OTA selector
-compared byte for byte with its chip pack's, and the S2's image must link the
+compared byte for byte with its chip pack's (and the C6's boot loader too), and
+the S2's image must link the
 core's PSRAM start while the ESP32's and S3's must not. When the packs' inputs differ from
 the base (a pull request's base, or the previous head of a push to `main`; the
-same path filter for both), it also verifies all nine board packs, composes the
+same path filter for both), it also verifies every board pack, composes the
 template's images into them, and runs the template's own checks: the
 kit renders, the product-bound Feather composed for staging and production and
 refused for the other environment, the advanced sketch's
@@ -3163,7 +3177,8 @@ the Feather's r2 pack and the ESP32 chip pack, the S3 and C3 kits' production
 images composed and refused for staging, the 4 MB kits' r1 packs refusing
 their production images (too large for the 1,280 KiB slots), and each chip
 target's product-bound production image composed into its chip pack and
-refused for staging (`docs/board-packs.md`, "Validation").
+refused for staging, the C3 and C6 packs each refusing the other's image
+(`docs/board-packs.md`, "Validation").
 CI caches PlatformIO's folder (the platform and the packages the builds use, keyed by
 the `platformio.ini` files), PlatformIO's build cache, and the host tests' ccache, so
 unchanged objects are not compiled again: one entry for the builds every run makes, one

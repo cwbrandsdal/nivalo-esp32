@@ -83,6 +83,9 @@ public:
     // The slot the program runs from, and the one the boot loader's only usable record names.
     int runningSlot = 0;
     int recordSlot = 0;
+    // The running program offers trial (NivaloDevice: its boot loader is one proven to go back, or this start found
+    // its image unconfirmed). A board fresh from USB with a boot loader not yet proven, as the ESP32-C6's, doesn't.
+    bool offersTrial = true;
 
     // This run.
     bool recordsUnreadable = false;
@@ -226,8 +229,8 @@ public:
         static const NivaloAppPartition App1 = {true, NivaloOtaSubtype1, 0x1F0000U, 0x1E0000U};
         if (!scanner.identity(&identity) || std::strcmp(identity.productId, operation.manifest.productId) != 0 ||
             identity.securityVersion != operation.manifest.securityVersion ||
-            nivaloCheckUpdate(scanner, "esp32s3", false, nivaloPortableLayout(), App0, App1, profile, portable, true) !=
-                NIVALO_UPDATE_ALLOWED)
+            nivaloCheckUpdate(scanner, "esp32s3", false, nivaloPortableLayout(), App0, App1, profile, portable,
+                              offersTrial) != NIVALO_UPDATE_ALLOWED)
         {
             return NIVALO_DOWNLOAD_REJECTED;
         }
@@ -466,6 +469,8 @@ struct Model
             board.runningSlot = settings["runningSlot"].as<int>();
         if (settings.containsKey("recordSlot"))
             board.recordSlot = settings["recordSlot"].as<int>();
+        if (settings.containsKey("offersTrial"))
+            board.offersTrial = settings["offersTrial"].as<bool>();
     }
 
     void step(JsonObjectConst step, const std::map<std::string, std::string> &images)
@@ -682,8 +687,9 @@ void checkExpect(const Model &model, JsonObjectConst expect)
         V11_CHECK(model.poll == expect["poll"].as<bool>(), "poll");
     }
 }
-// The review's cases (PR 149, round 1), each with the finding it closes. The download, activation and first boot
-// are the vectors' own; "board" sets what this board does from that step on.
+// The review's cases (PR 149, round 1), each with the finding it closes, then two of a board whose boot loader isn't
+// one proven to go back (the ESP32-C6's, from USB): it offers no trial, and an update still starts on trial. The
+// download, activation and first boot are the vectors' own; "board" sets what this board does from that step on.
 const char ReviewCases[] = R"json([
   {"id": "P1-1 a board running from the slot its boot record doesn't name refuses the update before its download",
    "check": true,
@@ -809,6 +815,29 @@ const char ReviewCases[] = R"json([
       "expect": {"running": "old", "floor": 6, "pending": false,
                  "journal": {"highWater": 43, "phase": "done",
                              "result": {"status": "failed", "code": "went_back", "reason": "unknown"}}}}
+   ]},
+  {"id": "a board whose boot loader isn't proven yet offers no trial; an update that handles it still starts on trial and goes back",
+   "check": true,
+   "steps": [
+     {"action": "download", "image": "with-trial", "board": {"offersTrial": false},
+      "expect": {"candidate": "written", "pending": true}},
+     {"action": "activate", "expect": {"candidate": "pending", "running": "new"}},
+     {"action": "boot", "expect": {"onTrial": true, "birthTrial": 43, "floor": 6, "acks": []}},
+     {"action": "connect", "at": 20, "expect": {"onTrial": true}},
+     {"action": "welcome", "at": 25, "expect": {"onTrial": true}},
+     {"action": "check", "at": 40, "result": "no", "asked": 1,
+      "expect": {"onTrial": false, "candidate": "invalid", "running": "old", "reason": "self_check", "floor": 6, "acks": []}},
+     {"action": "boot",
+      "expect": {"running": "old", "floor": 6, "pending": false, "reason": null,
+                 "journal": {"highWater": 43, "phase": "done",
+                             "result": {"status": "failed", "code": "went_back", "reason": "self_check"}},
+                 "acks": [{"commandSeq": 43, "status": "failed", "code": "went_back", "reason": "self_check"}]}}
+   ]},
+  {"id": "the same board takes an image that doesn't handle the trial, as a board without trial does",
+   "check": true,
+   "steps": [
+     {"action": "download", "image": "descriptor-only", "board": {"offersTrial": false},
+      "expect": {"candidate": "written", "pending": true, "acks": []}}
    ]}
 ])json";
 } // namespace
