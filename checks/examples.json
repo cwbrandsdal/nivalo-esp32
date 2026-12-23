@@ -114,6 +114,18 @@
       ]
     },
     {
+      "name": "an INA219 at another address, its current negative",
+      "text": "checks 1\nsensor amps ina219 at 0x4f\nstart amps.voltage 12 V\nwithin 5s amps was read\nset amps.current -150.5 mA\nwithin 5s current is -150.5 +- 0.1\n",
+      "statements": [
+        {"line": 1, "kind": "checks", "version": 1},
+        {"line": 2, "kind": "sensor", "sensor": "amps", "part": "ina219", "address": "0x4f"},
+        {"line": 3, "kind": "start", "input": {"kind": "field", "sensor": "amps", "field": "voltage", "value": 12, "unit": "V"}},
+        {"line": 4, "kind": "within", "ms": 5000, "expect": {"kind": "read", "sensor": "amps"}},
+        {"line": 5, "kind": "set", "input": {"kind": "field", "sensor": "amps", "field": "current", "value": -150.5, "unit": "mA"}},
+        {"line": 6, "kind": "within", "ms": 5000, "expect": {"kind": "value", "name": "current", "value": -150.5, "tolerance": 0.1}}
+      ]
+    },
+    {
       "name": "arguments 32 levels deep",
       "text": "checks 1\ncall setFan {\"a\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}\n",
       "statements": [
@@ -138,7 +150,11 @@
     {"name": "a start after another kind of line", "text": "checks 1\nadvance 1s\nstart pin 4 high\n", "error": {"line": 3, "column": 1, "error": "sensor and start lines come first"}},
     {"name": "a keyword as a sensor name", "text": "checks 1\nsensor pin bme280 at 0x76\n", "error": {"line": 2, "column": 8, "error": "expected a sensor name"}},
     {"name": "an unknown part", "text": "checks 1\nsensor room bme999 at 0x76\n", "error": {"line": 2, "column": 13, "error": "\"bme999\" isn't a part checks know"}},
-    {"name": "a part not simulated yet", "text": "checks 1\nsensor amps ina219 at 0x40\n", "error": {"line": 2, "column": 13, "error": "ina219 isn't simulated yet"}},
+    {"name": "a part not simulated yet", "text": "checks 1\nsensor air si7021 at 0x40\n", "error": {"line": 2, "column": 12, "error": "si7021 isn't simulated yet"}},
+    {"name": "an INA219 elsewhere", "text": "checks 1\nsensor amps ina219 at 0x50\n", "error": {"line": 2, "column": 23, "error": "ina219 is at 0x40 to 0x4f"}},
+    {"name": "an INA219 on a pin", "text": "checks 1\nsensor amps ina219 on pin 4\n", "error": {"line": 2, "column": 20, "error": "ina219 is on Wire, not on a pin"}},
+    {"name": "a current out of range", "text": "checks 1\nsensor amps ina219 at 0x40\nset amps.current -2500 mA\n", "error": {"line": 3, "column": 18, "error": "-2500 mA is outside -2000 to 2000"}},
+    {"name": "a voltage in millivolts", "text": "checks 1\nsensor amps ina219 at 0x40\nset amps.voltage 3300 mV\n", "error": {"line": 3, "column": 23, "error": "voltage is in V"}},
     {"name": "a BME280 elsewhere", "text": "checks 1\nsensor room bme280 at 0x40\n", "error": {"line": 2, "column": 23, "error": "bme280 is at 0x76 or 0x77"}},
     {"name": "a BME280 on a pin", "text": "checks 1\nsensor room bme280 on pin 4\n", "error": {"line": 2, "column": 20, "error": "bme280 is on Wire, not on a pin"}},
     {"name": "no address", "text": "checks 1\nsensor room bme280 at 76\n", "error": {"line": 2, "column": 23, "error": "expected an address such as 0x76"}},

@@ -75,10 +75,11 @@ Parts, fields and units:
 | --- | --- | --- |
 | `bme280` | at `0x76` or `0x77` | `temperature` in `C` (-40 to 85), `humidity` in `%RH` (0 to 100), `pressure` in `hPa` (300 to 1100) |
 | `bmp280` | at `0x76` or `0x77` | `temperature` in `C` (-40 to 85), `pressure` in `hPa` (300 to 1100) |
-| `ina219`, `si7021`, `ds18b20`, `dht22` | | Known names, not simulated yet: refused with "`<part>` isn't simulated yet". |
+| `ina219` | at `0x40` to `0x4f` | `current` in `mA` (-2000 to 2000), `voltage` in `V` (0 to 26, the bus voltage) |
+| `si7021`, `sht31`, `bh1750`, `ds18b20`, `dht22`, `bme680` | | Known names, not simulated yet: refused with "`<part>` isn't simulated yet". |
 
 A file has at most 8 sensors, each name and address once. Each pin, analog pin and sensor field may be given one
-`start`. Sensors start at 20 C, 50 %RH and 1013.25 hPa unless the file says otherwise.
+`start`. Sensors start at 20 C, 50 %RH, 1013.25 hPa, 0 mA and 0 V unless the file says otherwise.
 
 ## When things happen
 
@@ -164,8 +165,8 @@ or 1 for the line as a whole.
 | `"<sensor>" is already a sensor` | A name twice. |
 | `<address> already has a sensor` | An address twice. |
 | `"<part>" isn't a part checks know` | Not in the table. |
-| `<part> isn't simulated yet` | `ina219`, `si7021`, `ds18b20` or `dht22`. |
-| `<part> is at 0x76 or 0x77` | Another address for a BME280 or BMP280. |
+| `<part> isn't simulated yet` | A known part that isn't (the table above). |
+| `<part> is at <addresses>` | Another address than the part's: `bme280 is at 0x76 or 0x77`, `ina219 is at 0x40 to 0x4f`. |
 | `<part> is on Wire, not on a pin` | `on pin` for an I²C part. |
 | `no sensor named "<sensor>" above` | An undeclared sensor. |
 | `<part> has no <field>` | A field the part doesn't measure. |

@@ -224,5 +224,42 @@
     "results": [
       {"line": 2, "column": 1, "error": "\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" isn't a line of checks 1"}
     ]
+  },
+  "ina219": {
+    "program": "nivalo_checks_ina219",
+    "checks": "checks_ina219.txt",
+    "results": [
+      {"line": 5, "state": "passed", "atMs": 0},
+      {"line": 8, "state": "passed", "atMs": 2000},
+      {"line": 7, "state": "passed", "atMs": 2000},
+      {"line": 6, "state": "passed", "atMs": 2000},
+      {"line": 9, "state": "passed", "atMs": 2000},
+      {"line": 14, "state": "passed", "atMs": 4000},
+      {"line": 13, "state": "passed", "atMs": 4000},
+      {"line": 12, "state": "passed", "atMs": 4000},
+      {"line": 15, "state": "passed", "atMs": 4000},
+      {"line": 19, "state": "passed", "atMs": 6000},
+      {"line": 20, "state": "passed", "atMs": 6000},
+      {"line": 18, "state": "passed", "atMs": 6000},
+      {"line": 24, "state": "passed", "atMs": 8000},
+      {"line": 23, "state": "passed", "atMs": 8000},
+      {"done": true, "atMs": 8000}
+    ]
+  },
+  "ina219_early": {
+    "program": "nivalo_checks_ina219",
+    "checks": "checks_ina219_early.txt",
+    "results": [
+      {"line": 7, "state": "failed", "atMs": 5000, "seen": "current was 100 after 1 s"},
+      {"done": true, "atMs": 5000}
+    ]
+  },
+  "ina219_address": {
+    "program": "nivalo_checks_ina219",
+    "checks": "checks_ina219_address.txt",
+    "results": [
+      {"line": 4, "state": "notChecked", "seen": "nothing answers at 0x40. Add: sensor <name> <part> at 0x40"},
+      {"done": true, "atMs": 0}
+    ]
   }
 }

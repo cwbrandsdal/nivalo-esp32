@@ -1,4 +1,5 @@
-// The I2C bus in check mode (CheckWire.h): the BME280 and BMP280 as register models.
+// The I2C bus in check mode (CheckWire.h): the file's chips at their addresses (the other models are CheckChips.cpp's),
+// and the BME280 and BMP280 as register models.
 //
 // What the model holds, from the Bosch datasheets (BME280 rev 1.6, BMP280 rev 1.19): chip ID at 0xD0 (0x60, 0x58),
 // soft reset at 0xE0 (0xB6; the status register's im_update bit is set while the trims are copied, 2 ms), trims at
@@ -14,6 +15,7 @@
 // file set within its resolution.
 #include "CheckWire.h"
 
+#include "CheckChips.h"
 #include "CheckMode.h"
 
 #include <NivaloVirtualBoard.h>
@@ -113,59 +115,20 @@ const double OversamplingFactor[8] = {0, 1, 2, 4, 8, 16, 16, 16};
 const double Bme280StandbyMs[8] = {0.5, 62.5, 125, 250, 500, 1000, 10, 20};
 const double Bmp280StandbyMs[8] = {0.5, 62.5, 125, 250, 500, 1000, 2000, 4000};
 
-class Field
+class Bosch : public nivalo_check::Chip
 {
 public:
-    explicit Field(double initial) { _history.push_back(std::make_pair(0ULL, initial)); }
-    void set(uint64_t at, double value) { _history.push_back(std::make_pair(at, value)); }
-    // The first change after t; UINT64_MAX when none.
-    uint64_t changeAfter(uint64_t t) const
-    {
-        uint64_t next = UINT64_MAX;
-        for (const auto &entry : _history)
-        {
-            if (entry.first > t && entry.first < next) next = entry.first;
-        }
-        return next;
-    }
-    double at(uint64_t t) const
-    {
-        double value = _history.front().second;
-        for (const auto &entry : _history)
-        {
-            if (entry.first <= t) value = entry.second;
-        }
-        return value;
-    }
+    Bosch(const std::string &name, const std::string &part) : Chip(name, part), _humidity(part == "bme280") { reset(0U); }
 
-private:
-    std::vector<std::pair<uint64_t, double>> _history;
-};
-
-class Bosch
-{
-public:
-    Bosch(const std::string &name, bool humidity)
-        : _name(name), _humidity(humidity), _temperature(20.0), _pressure(1013.25), _relative(50.0)
+    bool write(const uint8_t *data, size_t length, uint64_t now) override
     {
-        reset(0U);
-    }
-
-    void set(const std::string &field, double value, uint64_t now)
-    {
-        if (field == "temperature") _temperature.set(now, value);
-        else if (field == "pressure") _pressure.set(now, value);
-        else if (field == "humidity") _relative.set(now, value);
-    }
-
-    void write(const uint8_t *data, size_t length, uint64_t now)
-    {
-        if (length == 0U) return;
+        if (length == 0U) return true;
         _pointer = data[0];
         for (size_t i = 0U; i + 1U < length; i += 2U) writeRegister(data[i], data[i + 1U], now);
+        return true;
     }
 
-    size_t read(uint8_t *data, size_t length, uint64_t now)
+    size_t read(uint8_t *data, size_t length, uint64_t now) override
     {
         bool measurement = false;
         for (size_t i = 0U; i < length; ++i)
@@ -175,7 +138,7 @@ public:
             data[i] = readRegister(reg, now);
         }
         _pointer = (uint8_t)(_pointer + length);
-        if (measurement) nivaloCheckSensorRead(_name.c_str());
+        if (measurement) nivaloCheckSensorRead(name.c_str());
         return length;
     }
 
@@ -227,8 +190,8 @@ private:
     void convert(uint64_t sampleAt, uint64_t count)
     {
         int32_t t = 0, p = 0, h = 0;
-        nivaloBoschRaw(NivaloBoschModelTrims, _temperature.at(sampleAt), _pressure.at(sampleAt), _relative.at(sampleAt), &t, &p,
-                       &h);
+        nivaloBoschRaw(NivaloBoschModelTrims, inputs.at("temperature", sampleAt), inputs.at("pressure", sampleAt),
+                       inputs.at("humidity", sampleAt), &t, &p, &h);
         const double c = coefficient();
         if (!_filtered || c <= 1.0)
         {
@@ -245,17 +208,6 @@ private:
         _latchedT = ((_ctrlMeas >> 5) & 7U) == 0U ? 0x80000 : (int32_t)lround(_filterT);
         _latchedP = ((_ctrlMeas >> 2) & 7U) == 0U ? 0x80000 : (int32_t)lround(_filterP);
         _latchedH = !_humidity || (_ctrlHum & 7U) == 0U ? 0x8000 : h;
-    }
-
-    // The first change of an input after t; UINT64_MAX when none.
-    uint64_t changeAfter(uint64_t t) const
-    {
-        uint64_t next = _temperature.changeAfter(t);
-        const uint64_t pressure = _pressure.changeAfter(t);
-        const uint64_t humidity = _relative.changeAfter(t);
-        if (pressure < next) next = pressure;
-        if (humidity < next) next = humidity;
-        return next;
     }
 
     void update(uint64_t now)
@@ -275,7 +227,7 @@ private:
             while (k <= last)
             {
                 const uint64_t sample = _normalStart + (uint64_t)k * cycle;
-                const uint64_t change = changeAfter(sample);
+                const uint64_t change = inputs.changeAfter(sample);
                 int64_t end = last;
                 if (change != UINT64_MAX)
                 {
@@ -379,11 +331,7 @@ private:
         }
     }
 
-    std::string _name;
     bool _humidity;
-    Field _temperature;
-    Field _pressure;
-    Field _relative;
     uint8_t _pointer = 0U;
     uint8_t _ctrlHum = 0U;
     uint8_t _ctrlMeas = 0U;
@@ -402,9 +350,9 @@ private:
     int32_t _latchedH = 0x8000;
 };
 
-std::map<int, std::unique_ptr<Bosch>> &chips()
+std::map<int, std::unique_ptr<nivalo_check::Chip>> &chips()
 {
-    static std::map<int, std::unique_ptr<Bosch>> all;
+    static std::map<int, std::unique_ptr<nivalo_check::Chip>> all;
     return all;
 }
 std::map<std::string, int> &addresses()
@@ -429,7 +377,7 @@ void unanswered(int bus, uint8_t address)
     nivaloVirtualSerialWrite(reinterpret_cast<const uint8_t *>(words), strlen(words));
 }
 
-Bosch *chipAt(int bus, uint8_t address)
+nivalo_check::Chip *chipAt(int bus, uint8_t address)
 {
     if (bus != 0)
     {
@@ -443,7 +391,11 @@ Bosch *chipAt(int bus, uint8_t address)
 
 void nivaloCheckWireAttach(const std::string &sensor, const std::string &part, int address)
 {
-    chips()[address].reset(new Bosch(sensor, part == "bme280"));
+    nivalo_check::Chip *chip = nullptr;
+    if (part == "bme280" || part == "bmp280") chip = new Bosch(sensor, part);
+    else if (part == "ina219") chip = nivalo_check::makeIna219(sensor);
+    if (chip == nullptr) return;
+    chips()[address].reset(chip);
     addresses()[sensor] = address;
 }
 
@@ -451,24 +403,23 @@ void nivaloCheckWireSet(const std::string &sensor, const std::string &field, dou
 {
     const auto found = addresses().find(sensor);
     if (found == addresses().end()) return;
-    chips()[found->second]->set(field, value, now);
+    chips()[found->second]->inputs.set(field, value, now);
 }
 
 bool nivaloVirtualI2cWrite(int bus, uint8_t address, const uint8_t *data, size_t length)
 {
-    Bosch *chip = chipAt(bus, address);
+    nivalo_check::Chip *chip = chipAt(bus, address);
     if (chip == nullptr)
     {
         unanswered(bus, address);
         return false;
     }
-    chip->write(data, length, nivaloCheckMode() ? nivaloCheckNow() : 0U);
-    return true;
+    return chip->write(data, length, nivaloCheckMode() ? nivaloCheckNow() : 0U);
 }
 
 size_t nivaloVirtualI2cRead(int bus, uint8_t address, uint8_t *data, size_t length)
 {
-    Bosch *chip = chipAt(bus, address);
+    nivalo_check::Chip *chip = chipAt(bus, address);
     if (chip == nullptr)
     {
         unanswered(bus, address);
