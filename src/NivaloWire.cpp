@@ -743,6 +743,7 @@ bool NivaloTopics::configure(const char *deviceId)
     snprintf(_otaFilter, sizeof(_otaFilter), "%sota/+", _prefix);
     snprintf(_xUp, sizeof(_xUp), "%sx/up", _prefix);
     snprintf(_xDown, sizeof(_xDown), "%sx/down", _prefix);
+    snprintf(_xStored, sizeof(_xStored), "%sx/stored", _prefix);
     return true;
 }
 
