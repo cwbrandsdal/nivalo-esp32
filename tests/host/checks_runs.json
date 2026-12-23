@@ -20,7 +20,7 @@
       {"line": 7, "state": "failed", "atMs": 61110, "seen": "pin 4 was still low after 61 s"},
       {"line": 8, "state": "failed", "atMs": 61110, "seen": "fan was false after 61 s"},
       {"line": 10, "state": "notChecked", "seen": "line 7 failed"},
-      {"done": true, "atMs": 67110}
+      {"done": true, "atMs": 61110}
     ]
   },
   "fan_broken_2": {
@@ -44,7 +44,7 @@
       {"line": 7, "state": "failed", "atMs": 61110, "seen": "pin 4 was still low after 61 s"},
       {"line": 8, "state": "failed", "atMs": 61110, "seen": "fan was false after 61 s"},
       {"line": 10, "state": "notChecked", "seen": "line 7 failed"},
-      {"done": true, "atMs": 67110}
+      {"done": true, "atMs": 61110}
     ]
   },
   "temperature": {
@@ -53,7 +53,7 @@
     "results": [
       {"line": 4, "state": "passed", "atMs": 1000},
       {"line": 6, "state": "passed", "atMs": 301000},
-      {"done": true, "atMs": 306000}
+      {"done": true, "atMs": 301000}
     ]
   },
   "temperature_threshold": {
@@ -61,8 +61,8 @@
     "checks": "checks_temperature.txt",
     "results": [
       {"line": 4, "state": "passed", "atMs": 1000},
-      {"line": 6, "state": "failed", "atMs": 307000, "seen": "temperature was 25 after 301 s"},
-      {"done": true, "atMs": 313000}
+      {"line": 6, "state": "failed", "atMs": 302000, "seen": "temperature was 25 after 301 s"},
+      {"done": true, "atMs": 302000}
     ]
   },
   "temperature_pin": {
@@ -71,7 +71,7 @@
     "results": [
       {"line": 4, "state": "failed", "atMs": 10000, "seen": "temperature was 115 after 10 s"},
       {"line": 6, "state": "notChecked", "seen": "line 4 failed"},
-      {"done": true, "atMs": 16000}
+      {"done": true, "atMs": 10000}
     ]
   },
   "temperature_never_read": {
@@ -80,7 +80,7 @@
     "results": [
       {"line": 4, "state": "failed", "atMs": 10000, "seen": "nothing named temperature was reported in 10 s"},
       {"line": 6, "state": "notChecked", "seen": "line 4 failed"},
-      {"done": true, "atMs": 16000}
+      {"done": true, "atMs": 10000}
     ]
   },
   "socket": {
@@ -146,51 +146,83 @@
   "setup": {
     "program": "nivalo_checks_timing_1",
     "checks": "checks_setup.txt",
-    "results": []
+    "results": [
+      {"line": 4, "state": "failed", "atMs": 0, "seen": "room was read at 0 s"},
+      {"line": 3, "state": "passed", "atMs": 0},
+      {"done": true, "atMs": 0}
+    ]
   },
   "advance": {
     "program": "nivalo_checks_timing_2",
     "checks": "checks_advance.txt",
-    "results": []
+    "results": [
+      {"line": 4, "state": "passed", "atMs": 100},
+      {"done": true, "atMs": 100}
+    ]
   },
   "spin": {
     "program": "nivalo_checks_timing_3",
     "checks": "checks_spin.txt",
-    "results": []
+    "results": [
+      {"line": 4, "state": "passed", "atMs": 100},
+      {"done": true, "atMs": 100}
+    ]
   },
   "driven": {
     "program": "nivalo_checks_timing_4",
     "checks": "checks_driven.txt",
-    "results": []
+    "results": [
+      {"line": 3, "state": "failed", "atMs": 1000, "seen": "pin 4 was driven by the file"},
+      {"done": true, "atMs": 1000}
+    ]
   },
   "released": {
     "program": "nivalo_checks_timing_4",
     "checks": "checks_released.txt",
-    "results": []
+    "results": [
+      {"line": 5, "state": "passed", "atMs": 1000},
+      {"done": true, "atMs": 1000}
+    ]
   },
   "fade": {
     "program": "nivalo_checks_timing_5",
     "checks": "checks_fade.txt",
-    "results": []
+    "results": [
+      {"line": 2, "state": "notChecked", "seen": "the sketch starts its own interrupt at the end of a fade on GPIO 4; checks run only setup() and loop()"},
+      {"done": true, "atMs": 10}
+    ]
   },
   "exact": {
     "program": "nivalo_checks_timing_6",
     "checks": "checks_exact.txt",
-    "results": []
+    "results": [
+      {"line": 2, "state": "failed", "atMs": 3000, "seen": "clock was 1767225601 after 3 s"},
+      {"done": true, "atMs": 3000}
+    ]
   },
   "report_time": {
     "program": "nivalo_checks_temperature",
     "checks": "checks_report_time.txt",
-    "results": []
+    "results": [
+      {"line": 3, "state": "passed", "atMs": 1000},
+      {"line": 5, "state": "passed", "atMs": 2000},
+      {"done": true, "atMs": 2000}
+    ]
   },
   "filter": {
     "program": "nivalo_checks_filter",
     "checks": "checks_filter.txt",
-    "results": []
+    "results": [
+      {"line": 6, "state": "passed", "atMs": 2050},
+      {"line": 7, "state": "passed", "atMs": 2200},
+      {"done": true, "atMs": 2200}
+    ]
   },
   "long_word": {
     "program": "nivalo_checks_fan",
     "checks": "checks_long_word.txt",
-    "results": []
+    "results": [
+      {"line": 2, "column": 1, "error": "\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" isn't a line of checks 1"}
+    ]
   }
 }

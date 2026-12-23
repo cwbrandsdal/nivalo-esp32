@@ -98,3 +98,31 @@ jobs:
             echo "$chip: firmware.bin $(stat -c %s "$out/branch/$chip/firmware.bin") bytes, $differing differ; ELF without debug info $stripped"
             cmp -l "$out/main/$chip/firmware.bin" "$out/branch/$chip/firmware.bin" | awk '{printf "  0x%x\n", $1 - 1}' | head -80
           done
+
+  # The new runs against the virtual board and SDK as they were before the review's fixes: each should fail.
+  before:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          repository: cwbrandsdal/nivalo-protocol
+          ref: ${{ env.NIVALO_PROTOCOL_REF }}
+          path: .ci/nivalo-protocol
+          ssh-key: ${{ secrets.NIVALO_PROTOCOL_DEPLOY_KEY }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: The new runs on cebfd65's virtual board and SDK
+        run: |
+          git checkout cebfd65e6d267ea6bce488bc40f4befff07f88f6 -- virtual src
+          cmake -S tests/host -B "$RUNNER_TEMP/host" -DCMAKE_BUILD_TYPE=Release -DNIVALO_PROTOCOL_DIR="$NIVALO_PROTOCOL_DIR"
+          cmake --build "$RUNNER_TEMP/host" --parallel --target nivalo_checks_read_tool nivalo_checks_fan \
+            nivalo_checks_temperature nivalo_checks_filter nivalo_checks_timing_1 nivalo_checks_timing_2 \
+            nivalo_checks_timing_3 nivalo_checks_timing_4 nivalo_checks_timing_5 nivalo_checks_timing_6
+          ctest --test-dir "$RUNNER_TEMP/host" --output-on-failure \
+            -R "^nivalo_checks_(examples|setup|advance|spin|driven|released|fade|exact|report_time|filter|long_word|late_reader)$" || true

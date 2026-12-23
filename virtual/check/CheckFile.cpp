@@ -187,9 +187,9 @@ bool parseNumber(const std::string &word, double *value)
     if (i < word.size() && word[i] == '-') ++i;
     const size_t first = i;
     while (i < word.size() && isDigit(word[i])) ++i;
-    if (i == first || i - first > 16U) return false;
-    // The whole part is held exactly: at most 2^53.
-    if (fabs(strtod(word.substr(0, i).c_str(), NULL)) > 9007199254740992.0) return false;
+    // The whole part is held exactly: at most 2^53, compared as digits (a double would round it).
+    const std::string whole = word.substr(first, i - first);
+    if (whole.empty() || whole.size() > 16U || (whole.size() == 16U && whole > "9007199254740992")) return false;
     if (i < word.size())
     {
         if (word[i] != '.') return false;
