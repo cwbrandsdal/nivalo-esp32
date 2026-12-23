@@ -456,9 +456,11 @@ int offlineCases()
         facts.connected = false;
         facts.busy = true;
         V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "went while busy");
+        // The minute counts again from the end of the work; the result in the journal goes at the next start.
         facts.busy = false;
         facts.resultUnsent = true;
         facts.readingsUnsent = true;
+        facts.nowMs = 130000;
         V11_CHECK(sleep.decide(facts) == NivaloSleep::SLEEP_SILENT, "an unsent result held it");
         checked++;
     }
@@ -852,9 +854,11 @@ int firstRoundCases()
         V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "went while the call ran");
         facts.busy = false;
         facts.nowMs = 90010;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "went as the call ended, not a minute after");
+        facts.nowMs = 150000;
         V11_CHECK(sleep.decide(facts) == NivaloSleep::END_AND_SLEEP &&
                       sleep.lastLook(facts, NivaloSleep::END_AND_SLEEP) == NivaloSleep::END_AND_SLEEP,
-                  "didn't go once the call was done");
+                  "didn't go a minute after the call was done");
         checked++;
     }
     context() = "5: a request taken back after the decision: a granted connection starts anew, otherwise it stays";
@@ -941,6 +945,103 @@ int firstRoundCases()
     }
     return checked;
 }
+
+// The deep review's second round: a set the sketch never copies, through decide() and the last look; the minute
+// from the end of the board's own work.
+int secondRoundCases()
+{
+    int checked = 0;
+    context() = "4: a set the sketch never copies: a grant isn't used, through decide() and the last look";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        int64_t backBy = asked(sleep, 2U, 1000);
+        sleep.welcomed(welcomeOf(2U, "sleep", backBy), 1500);
+        NivaloSleepFacts facts = ready(1500);
+        facts.writingSet = true;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::RECONNECT, "went on a grant with a set waiting");
+        // The set comes as the grant is decided: the last look doesn't use the grant either.
+        sleep.connectionEnded();
+        backBy = asked(sleep, 2U, 3000);
+        sleep.welcomed(welcomeOf(2U, "sleep", backBy), 3200);
+        V11_CHECK(sleep.decide(ready(3200)) == NivaloSleep::END_AND_SLEEP, "the grant didn't let it go");
+        facts = ready(3210);
+        facts.writingSet = true;
+        V11_CHECK(sleep.lastLook(facts, NivaloSleep::END_AND_SLEEP) == NivaloSleep::RECONNECT,
+                  "slept on a grant with a set waiting");
+        checked++;
+    }
+    context() = "4: a set the sketch never copies: the minute's plain end and the silent sleep go, through the last look";
+    {
+        NivaloSleep plain;
+        plain.begin(0);
+        (void)plain.request(900U, 0);
+        plain.downlink(1300);
+        NivaloSleepFacts facts = ready(61299);
+        facts.welcomed = false;
+        facts.writingSet = true;
+        V11_CHECK(plain.decide(facts) == NivaloSleep::STAY, "gave up within the minute");
+        facts.nowMs = 61300;
+        facts.utcMs = Noon + 61300;
+        V11_CHECK(plain.decide(facts) == NivaloSleep::END_AND_SLEEP && plain.endBackByMs() == 0, "no plain end");
+        V11_CHECK(plain.lastLook(facts, NivaloSleep::END_AND_SLEEP) == NivaloSleep::END_AND_SLEEP,
+                  "the set vetoed the minute's plain end");
+        NivaloSleep silent;
+        silent.begin(0);
+        (void)silent.request(900U, 0);
+        facts = ready(60000);
+        facts.connected = false;
+        facts.welcomed = false;
+        facts.writingSet = true;
+        V11_CHECK(silent.decide(facts) == NivaloSleep::SLEEP_SILENT, "no silent sleep");
+        V11_CHECK(silent.lastLook(facts, NivaloSleep::SLEEP_SILENT) == NivaloSleep::SLEEP_SILENT,
+                  "the set vetoed the silent sleep");
+        checked++;
+    }
+    context() = "mine: five minutes of the board's own work without a connection, then nothing: a minute more, then sleep";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        NivaloSleepFacts facts = ready(0);
+        facts.connected = false;
+        facts.welcomed = false;
+        facts.busy = true;
+        for (int64_t at = 1000; at <= 300000; at += 1000)
+        {
+            facts.nowMs = at;
+            facts.utcMs = Noon + at;
+            V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "went during the work, at " << at);
+        }
+        facts.busy = false;
+        facts.nowMs = 300001;
+        facts.utcMs = Noon + 300001;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "slept as the work ended");
+        facts.nowMs = 359999;
+        facts.utcMs = Noon + 359999;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "slept within a minute of the work's end");
+        facts.nowMs = 360000;
+        facts.utcMs = Noon + 360000;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::SLEEP_SILENT, "didn't sleep a minute after the work");
+        // The work the device reports itself (an update's download, where decide() doesn't run) counts the same.
+        NivaloSleep download;
+        download.begin(0);
+        (void)download.request(900U, 0);
+        facts.nowMs = 1000;
+        facts.utcMs = Noon + 1000;
+        V11_CHECK(download.decide(facts) == NivaloSleep::STAY, "went before the minute");
+        download.workSeen(240000);
+        facts.nowMs = 240010;
+        facts.utcMs = Noon + 240010;
+        V11_CHECK(download.decide(facts) == NivaloSleep::STAY, "slept as the download returned");
+        facts.nowMs = 300000;
+        facts.utcMs = Noon + 300000;
+        V11_CHECK(download.decide(facts) == NivaloSleep::SLEEP_SILENT, "didn't sleep a minute after the download");
+        checked++;
+    }
+    return checked;
+}
 } // namespace
 
 int main()
@@ -956,5 +1057,6 @@ int main()
     checked += backByCases();
     checked += answerToFirstStepCases();
     checked += firstRoundCases();
+    checked += secondRoundCases();
     return finish("sleep", checked);
 }

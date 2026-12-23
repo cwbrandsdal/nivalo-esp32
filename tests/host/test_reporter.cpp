@@ -17,7 +17,8 @@
 // - before a sleep (protocol v1.2 section 8.5), what was reported before the request goes first, and what comes
 //   on later passes never holds the board;
 // - readings the outbox couldn't deliver before a sleep go to the store with their own times, and the next start
-//   sends them (section 19.2 step 1); events have no store and are only counted.
+//   sends them (section 19.2 step 1); events have no store and are only counted; the drain ends, also while the
+//   sketch posts as fast as it frees the slots.
 
 #include "NivaloJsonStrict.h"
 #include "NivaloReporter.h"
@@ -1148,6 +1149,55 @@ int undeliveredBeforeSleep()
     checked++;
     return checked;
 }
+
+// A sketch on the other core that posts a reading every time the store frees a slot.
+struct Producer
+{
+    NivaloReporter *reporter = nullptr;
+    NivaloSpool *spool = nullptr;
+    uint32_t posted = 0U;
+};
+
+bool keepAndPost(void *context, const char *name, const double *value, const char *raw, const char *unit,
+                 int64_t atUtcMs)
+{
+    Producer *producer = static_cast<Producer *>(context);
+    const bool kept = producer->spool->store(name, value, raw, unit, atUtcMs, 90000);
+    if (producer->posted < 64U)
+    {
+        const uint32_t ms = 3000U + producer->posted * 100U;
+        producer->posted++;
+        (void)producer->reporter->telemetry("t", 100.0 + producer->posted, "C", welcomedOnline(ms, 1U));
+        producer->reporter->sleepCalled(false, welcomedOnline(ms, 1U));
+    }
+    return kept;
+}
+
+int drainEnds()
+{
+    context() = "sleep: a sketch that posts at every pop of the drain: the drain ends at what was posted when it began";
+    const char DeviceId[] = "22222222-2222-4222-8222-222222222222";
+    FlashModel flash(32U);
+    NivaloSpool spool;
+    spool.useFlash(&flash);
+    spool.begin(DeviceId, nullptr, nullptr);
+    Variables variables;
+    std::unique_ptr<NivaloReporter> reporter = makeReporter();
+    Sink sink;
+    reporter->service(variables.registry, welcomedOnline(0U, 1U));
+    drain(*reporter, sink);
+    V11_CHECK(reporter->telemetry("t", 1.0, "C", welcomedOnline(1000U, 1U)), "the first reading");
+    reporter->sleepCalled(true, welcomedOnline(1000U, 1U));
+    V11_CHECK(reporter->telemetry("t", 2.0, "C", welcomedOnline(2000U, 1U)), "the second reading");
+    reporter->sleepCalled(false, welcomedOnline(2000U, 1U));
+    Producer producer;
+    producer.reporter = reporter.get();
+    producer.spool = &spool;
+    const NivaloReporter::Undelivered left = reporter->keepUndelivered(1U, keepAndPost, &producer);
+    V11_CHECK(left.kept == 2U && left.lost == 0U && producer.posted == 2U,
+              "kept " << left.kept << ", lost " << left.lost << ", posted meanwhile " << producer.posted);
+    return 1;
+}
 } // namespace
 
 int main()
@@ -1170,5 +1220,6 @@ int main()
     checked += twoThreads();
     checked += sleepHold();
     checked += undeliveredBeforeSleep();
+    checked += drainEnds();
     return finish("reporter", checked);
 }

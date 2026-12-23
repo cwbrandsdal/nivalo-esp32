@@ -100,8 +100,12 @@ NivaloSleep::Action NivaloSleep::decide(const NivaloSleepFacts &facts)
     const bool never = !facts.claimed || facts.setupOpen || facts.outageAccessPointJoined || facts.onTrial ||
                        _begunAtMs < 0;
     // The board's own work, a function or an update (or one waiting to be taken): it holds the board however long it
-    // takes.
+    // takes, and the minute counts again from its end.
     const bool ownWork = facts.busy;
+    if (ownWork)
+    {
+        workSeen(now);
+    }
     if (_phase == GRANTED)
     {
         // Only that answer lets the board go (8.5 item 2), and only if it is still so: asked for, nothing begun since
@@ -194,7 +198,7 @@ NivaloSleep::Action NivaloSleep::decide(const NivaloSleepFacts &facts)
     // and the last message from the server (no Wi-Fi, no network time, a server away, a poll the socket never took, a
     // receipt or a set that doesn't get done); only the board's own work holds it longer. A set not reported by then
     // comes again at the next wake.
-    const int64_t from = later(later(_requestedAtMs, _begunAtMs), _lastDownlinkMs);
+    const int64_t from = later(later(later(_requestedAtMs, _begunAtMs), _lastDownlinkMs), _lastWorkMs);
     if (now - from < GiveUpAfterMs || ownWork)
     {
         return STAY;
@@ -205,12 +209,15 @@ NivaloSleep::Action NivaloSleep::decide(const NivaloSleepFacts &facts)
 NivaloSleep::Action NivaloSleep::lastLook(const NivaloSleepFacts &facts, Action decided)
 {
     const bool never = !facts.claimed || facts.setupOpen || facts.outageAccessPointJoined || facts.onTrial;
-    const bool clear = _seconds != 0U && facts.stillAsked && !never && !facts.busy && !facts.writingSet;
+    const bool clear = _seconds != 0U && facts.stillAsked && !never && !facts.busy;
     if (decided == END_AND_SLEEP && _endBackByUtcMs != 0)
     {
-        // The end will name backBy: the connection was granted or polled, and can't be used once it can't be kept.
+        // The end will name backBy: the connection was granted or polled, and can't be used once it can't be kept. A
+        // set waiting for the sketch or for its report holds only this end: the minute's plain end and the silent
+        // sleep go with it (decide()), as the writing is over by then and the server sends the set again at the
+        // next wake.
         const int64_t timer = timerBefore(facts);
-        if (!clear || timer == 0)
+        if (!clear || facts.writingSet || timer == 0)
         {
             return RECONNECT;
         }
@@ -267,6 +274,11 @@ void NivaloSleep::welcomed(const NivaloWelcome &welcome, int64_t nowMs)
 void NivaloSleep::downlink(int64_t nowMs)
 {
     _lastDownlinkMs = nowMs;
+}
+
+void NivaloSleep::workSeen(int64_t nowMs)
+{
+    _lastWorkMs = later(_lastWorkMs, nowMs);
 }
 
 void NivaloSleep::connectionEnded()

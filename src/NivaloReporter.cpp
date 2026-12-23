@@ -502,7 +502,11 @@ NivaloReporter::Undelivered NivaloReporter::keepUndelivered(uint32_t generation,
 {
     Undelivered result;
     DynamicJsonDocument document(6144);
-    for (const NivaloUplinkRecord *record = _outbox.front(); record != NULL; record = _outbox.front())
+    // What was posted when this began, and no more: a sketch that posts on the other core as fast as the store frees
+    // the slots can't keep the board awake.
+    const uint32_t end = _outbox.postedCount();
+    for (const NivaloUplinkRecord *record = _outbox.front(); record != NULL && _outbox.takenCount() != end;
+         record = _outbox.front())
     {
         if (record->generation == generation)
         {
@@ -512,7 +516,13 @@ NivaloReporter::Undelivered NivaloReporter::keepUndelivered(uint32_t generation,
             }
             else if (deserializeJson(document, record->payload, record->length) != DeserializationError::Ok)
             {
-                result.lost++;
+                // No memory for it: each of its readings is counted (one per metric's "name" key the builder wrote).
+                const char *at = record->payload;
+                while ((at = strstr(at, "\"name\":")) != NULL)
+                {
+                    result.lost++;
+                    at += 7;
+                }
             }
             else
             {

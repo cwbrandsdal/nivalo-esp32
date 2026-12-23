@@ -997,7 +997,8 @@ before the connection, is kept with its own time (stored readings) and goes
 after the first welcome of a start that got network time; what a start without
 network measured has no time, and is counted as lost at the next one. The
 store opens just after `Nivalo.begin()` returns: a reading taken before then
-waits for it, at most a second, once per start.
+waits for it, at most three seconds, once per start (not at all after
+`keepReadings(0)`).
 
 `Nivalo.sleepFor(seconds)` returns at once. The board sleeps once Nivalo has
 nothing for it: no function or update running, no settings on their way to the
@@ -1007,7 +1008,9 @@ if that doesn't happen within the minute, they come again at the next wake. It w
 call: 5 s to 7 days, and a value outside that is limited to it, with one
 console line. You may call it again: the latest value counts, the same value
 again keeps the time, and `sleepFor(0)` takes it back; a change that comes
-while the board is saying goodbye counts from the next start. What you report before
+while the board is saying goodbye counts from the next start. Once the board
+has decided to go, `telemetry()`, `publish()`, `state()` and `reportChanges()`
+return false: nothing reported then would be sent. What you report before
 `sleepFor()` is sent first, so report first, then call it. A sketch that
 reports on every pass anyway still sleeps: the sleep waits only for what was
 reported before the first call, and the queue of four messages refuses the

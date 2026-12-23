@@ -338,8 +338,8 @@ void NivaloDevice::servicePoll()
         _poller.opened(nowMs);
         if (_poll.backByMs != 0)
         {
-            // The sleep poll's 15 s count from the first send the socket took (section 8.5 item 4).
-            _sleep.polled(_poll.q, nowMs, sent);
+            // The sleep poll's 15 s count from the first send the socket took (section 8.5 item 4), read after it.
+            _sleep.polled(_poll.q, monotonicUs() / 1000LL, sent);
             _sleepPolledMs = nowMs;
         }
         break;
@@ -349,11 +349,11 @@ void NivaloDevice::servicePoll()
         // the x/down subscription, in case the broker refused it (subscribing again is harmless).
         (void)_connection.subscribeXDown();
         (void)publishBirth();
-        if (publishPoll()) _sleep.sent(nowMs);
+        if (publishPoll()) _sleep.sent(monotonicUs() / 1000LL);
         _poller.repeated(nowMs);
         break;
     case NivaloPoller::REPEAT:
-        if (publishPoll()) _sleep.sent(nowMs);
+        if (publishPoll()) _sleep.sent(monotonicUs() / 1000LL);
         _poller.repeated(nowMs);
         break;
     case NivaloPoller::RECONNECT:

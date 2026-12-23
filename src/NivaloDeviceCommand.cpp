@@ -69,6 +69,8 @@ void NivaloDevice::processInbox()
     _executorBusyLoop = true;
     _executor.deliver(_working);
     _executorBusyLoop = false;
+    // An update's download runs inside deliver(), where the sleep isn't decided: a sleep's minute counts from here.
+    _sleep.workSeen(monotonicUs() / 1000LL);
     drainAcks();
 }
 

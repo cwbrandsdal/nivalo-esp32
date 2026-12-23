@@ -61,6 +61,14 @@ bool armWakeTimer(int64_t timerMs)
     return timerMs > 0;
 #endif
 }
+
+// A board that stays after all: the timer armed for this sleep doesn't wake a sleep of the sketch's own.
+void disarmWakeTimer()
+{
+#if defined(ESP_PLATFORM) && !defined(NIVALO_VIRTUAL_BOARD)
+    (void)esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
+#endif
+}
 } // namespace
 
 void nivaloNoteSleepRequest()
@@ -234,7 +242,8 @@ void NivaloDevice::sleepNow()
     // 3. The last look: still asked, nothing in the inbox or running, no set on its way, backBy ahead by both clocks,
     // and the timer taken by the chip. Anything else: a granted or polled connection goes on in a new one, otherwise
     // the board stays.
-    NivaloSleep::Action action = _sleep.lastLook(sleepFacts(), decided);
+    const NivaloSleepFacts look = sleepFacts();
+    NivaloSleep::Action action = _sleep.lastLook(look, decided);
     const int64_t timerMs = _sleep.timerMs();
     const int64_t backBy = action == NivaloSleep::END_AND_SLEEP ? _sleep.endBackByMs() : 0;
     if (action == decided && !armWakeTimer(timerMs))
@@ -290,7 +299,8 @@ void NivaloDevice::sleepNow()
                                                   : "with a plain end",
               backByText);
     // 4. The retained end (with backBy when granted) and DISCONNECT; without a connection nothing is sent.
-    if (_sessionReady)
+    const bool shutDown = _sessionReady;
+    if (shutDown)
     {
         shutdown(withEnd ? backBy : 0);
     }
@@ -302,25 +312,7 @@ void NivaloDevice::sleepNow()
         settleReadings();
     }
     _log.service();
-    // 5. The request once more, right before the radio goes off: taken back now, the board starts over, in a new
-    // connection.
-    if (!sleepFacts().stillAsked)
-    {
-        _log.line(NIVALO_LOG_INFO, "sleep: the sketch took it back; starting over");
-        _log.service();
 #if defined(ESP_PLATFORM) && !defined(NIVALO_VIRTUAL_BOARD)
-        nivaloSettleStockSerial(30U);
-        esp_restart();
-#endif
-        return;
-    }
-    // 6. Sleep.
-#if defined(NIVALO_VIRTUAL_BOARD)
-    if (sleepTestHook != NULL)
-    {
-        sleepTestHook(timerMs, withEnd);
-    }
-#elif defined(ESP_PLATFORM)
     if (withEnd)
     {
         // The end and the DISCONNECT are in the TCP stack: a moment for them to leave before the radio goes off.
@@ -328,6 +320,36 @@ void NivaloDevice::sleepNow()
     }
     // Bounded: a serial peer that holds flow control can't keep the board awake.
     nivaloSettleStockSerial(30U);
+#endif
+    // 5. The request once more, after the waits, right before the radio goes off. Taken back now: after an end the
+    // device is shut down for this start, so the board starts over; without one (the device never started) it stays.
+    if (!sleepFacts().stillAsked)
+    {
+        disarmWakeTimer();
+        _log.line(NIVALO_LOG_INFO, "sleep: the sketch took it back; %s",
+                  shutDown ? "starting over" : "the board stays awake");
+        _log.service();
+        if (!shutDown)
+        {
+            return;
+        }
+#if defined(ESP_PLATFORM) && !defined(NIVALO_VIRTUAL_BOARD)
+        nivaloSettleStockSerial(30U);
+        esp_restart();
+#endif
+        return;
+    }
+    // 6. Sleep. The timer counts from where it was armed: what is left of it, at least a second (the board then
+    // wakes at once and connects). No way back from here.
+    const int64_t elapsedMs = monotonicUs() / 1000LL - look.nowMs;
+    const int64_t leftMs = timerMs - elapsedMs > 1000 ? timerMs - elapsedMs : 1000;
+#if defined(NIVALO_VIRTUAL_BOARD)
+    if (sleepTestHook != NULL)
+    {
+        sleepTestHook(leftMs, withEnd);
+    }
+#elif defined(ESP_PLATFORM)
+    (void)esp_sleep_enable_timer_wakeup((uint64_t)leftMs * 1000ULL);
     (void)WiFi.disconnect(true, false);
     sleptBySdk = SleptMagic;
     esp_deep_sleep_start();

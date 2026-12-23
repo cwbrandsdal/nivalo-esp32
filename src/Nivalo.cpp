@@ -167,6 +167,7 @@ private:
     // Provisioning admitted this start's identity (what opens the readings and the settings): with the device's own
     // start, the only claim a sleep goes by.
     bool _admitted = false;
+    static const uint32_t StoreWaitMs = 3000U;
     std::atomic<bool> _storeAwaited{false};
     void takeSleep();
     void storeUndelivered();
@@ -190,6 +191,10 @@ NivaloTrialCheck trialCheck = nullptr;
 // each pass; the sketch's task also keeps the last one it saw, for a request's first call.
 std::atomic<uint32_t> sleepSeconds{0U};
 uint32_t sleepAsked = 0U;
+// The service gave the go for a sleep (section 8.5): from then on the sketch's reports (telemetry, events, states,
+// variables) are refused, online and for the store alike, as no step takes them any more. Off again when the board
+// stays after all.
+std::atomic<bool> sleepClosing{false};
 // The last question the check gave a final answer to (Nivalo.loop()). Sketch's task only.
 uint32_t trialAnswered = 0U;
 static_assert((int)NivaloTrial::Wait == NIVALO_TRIAL_NOT_YET && (int)NivaloTrial::Good == NIVALO_TRIAL_GOOD &&
@@ -391,13 +396,22 @@ void Service::run()
             _device.serviceTrial();
             _device.serviceSleep();
         }
+        // The go: nothing the sketch reports from here on is taken.
+        if (_device.sleepDue()) sleepClosing.store(true, std::memory_order_release);
         _trialQuestion.store(_device.trialQuestion(), std::memory_order_release);
         // Readings offered while offline go to flash, whether the device runs or not.
         _device.keepReadings(NULL);
         publish();
         deliverReports();
         // A sleep decided in this pass: the sketch's messages went out just now, then the end, then the sleep.
-        if (_device.sleepDue()) _device.sleepNow();
+        if (_device.sleepDue())
+        {
+            // The last look sees the request, the setup and the access point as they are now.
+            takeSleep();
+            _device.sleepNow();
+            // Still here: the board stays, or goes on in a new connection.
+            sleepClosing.store(false, std::memory_order_release);
+        }
         // Blocks until the next tick, so the idle task (watched on the ESP32 and S3) and, on the C3 and C6,
         // the sketch's task run in between. On the virtual board: until there is work, at most 50 ms.
 #if defined(NIVALO_VIRTUAL_BOARD)
@@ -543,12 +557,14 @@ void Service::storeUndelivered()
 void Service::awaitStore()
 {
     // The sketch's task. Nivalo.begin() returns once the service runs; a reading taken on the next line, offline, is
-    // kept once the store is open.
-    if (_settingsRead.load(std::memory_order_acquire) || _storeAwaited.exchange(true, std::memory_order_acq_rel))
+    // kept once the store is open (at most 3 s, once per start; none when the sketch switched the store off).
+    if (_settingsRead.load(std::memory_order_acquire) || keptSeconds.load(std::memory_order_acquire) == 0U ||
+        _storeAwaited.exchange(true, std::memory_order_acq_rel))
     {
         return;
     }
-    for (uint32_t waitedMs = 0U; waitedMs < 1000U && !_settingsRead.load(std::memory_order_acquire); waitedMs += 5U)
+    const uint32_t startedMs = millis();
+    while (!_settingsRead.load(std::memory_order_acquire) && millis() - startedMs < StoreWaitMs)
     {
         vTaskDelay(pdMS_TO_TICKS(5));
     }
@@ -840,9 +856,11 @@ void NivaloClass::loop()
             }
         }
     }
-    // The reporting's own work (a batch due, a refused snapshot's retry), not from inside a callback.
+    // The reporting's own work (a batch due, a refused snapshot's retry), not from inside a callback, and none once a
+    // sleep has its go.
     NivaloReporter *current = reporter.load(std::memory_order_relaxed);
-    if (current != NULL && !handoff.insideCallback()) current->service(registeredVariables(), sketchSession());
+    if (current != NULL && !handoff.insideCallback() && !sleepClosing.load(std::memory_order_acquire))
+        current->service(registeredVariables(), sketchSession());
 }
 
 #define NIVALO_FACADE_VARIABLE(cppType, registryType)                                                    \
@@ -886,30 +904,35 @@ bool NivaloClass::onSettings(NivaloSettingsCallback callback)
 // Before begin(), nothing is queued (no session to send it on, no console to print it).
 bool NivaloClass::reportChanges()
 {
+    if (sleepClosing.load(std::memory_order_acquire)) return false;
     NivaloReporter *current = reporterInUse();
     return current != NULL && current->reportChanges(registeredVariables(), sketchSession());
 }
 
 bool NivaloClass::telemetry(const char *name, double value, const char *unit)
 {
+    if (sleepClosing.load(std::memory_order_acquire)) return false;
     NivaloReporter *current = reporterInUse();
     return current != NULL && current->telemetry(name, value, unit, sketchSession());
 }
 
 bool NivaloClass::telemetryRaw(const char *name, const char *raw, const char *unit)
 {
+    if (sleepClosing.load(std::memory_order_acquire)) return false;
     NivaloReporter *current = reporterInUse();
     return current != NULL && current->telemetryRaw(name, raw, unit, sketchSession());
 }
 
 bool NivaloClass::publish(const char *name, const char *data, const char *severity)
 {
+    if (sleepClosing.load(std::memory_order_acquire)) return false;
     NivaloReporter *current = reporterInUse();
     return current != NULL && current->publish(name, data, severity, sketchSession());
 }
 
 bool NivaloClass::state(const char *name, const char *valueJson)
 {
+    if (sleepClosing.load(std::memory_order_acquire)) return false;
     NivaloReporter *current = reporterInUse();
     return current != NULL && current->state(name, valueJson, sketchSession());
 }

@@ -161,6 +161,9 @@ public:
     void sent(int64_t nowMs);
     // A welcome the poller took (NivaloPoller::take()) at nowMs. Only one for the sleep poll counts here.
     void welcomed(const NivaloWelcome &welcome, int64_t nowMs);
+    // The board's own work went on at nowMs (decide() sees it as busy; the device also says it when an operation that
+    // ran inside its pass, an update's download, returns): the minute counts again from the last of it.
+    void workSeen(int64_t nowMs);
     // Any message from the server on this connection at nowMs (a welcome, a command, a set, a receipt).
     void downlink(int64_t nowMs);
     // The connection ended: a sleep poll and a grant end with it.
@@ -216,6 +219,8 @@ private:
     int64_t _lastWorkAtMs = -1;
     // The last message from the server, on any connection of this start; -1 before the first.
     int64_t _lastDownlinkMs = -1;
+    // The last pass with the board's own work, -1 before it.
+    int64_t _lastWorkMs = -1;
     // The sleep poll's backBy: as sent (UTC ms) and as the monotonic time it stands for at this start.
     int64_t _backByUtcMs = 0;
     int64_t _backByAtMs = 0;
