@@ -244,7 +244,8 @@ sketch's targets in `examples/Esp32Only` keep the layouts they had:
   refuses one for an r1 USB install. An r2 image larger than 1,280 KiB that
   still reaches an r1 device over OTA is refused there: the device's OTA
   precheck compares the manifest's size with its own inactive slot before
-  anything is downloaded ("N bytes do not fit the M-byte update slot").
+  anything is downloaded ("this board's update slot is too small for firmware
+  built with this SDK ...; install it once over USB").
 - **Moving an r1 board to r2 takes a USB install.**
   - **The browser factory install** (a composed image) erases the whole board
     first, the credential region included. The board is then set up and

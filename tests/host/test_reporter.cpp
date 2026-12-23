@@ -21,7 +21,7 @@
 #include "NivaloWire.h"
 #include "v11_test_support.h"
 
-#include <mbedtls/sha256.h>
+#include "NivaloSha256.h"
 
 #include <atomic>
 #include <cmath>
@@ -932,7 +932,7 @@ int noCopies()
     {
         const std::string text = std::to_string(value);
         unsigned char digest[32];
-        V11_CHECK(mbedtls_sha256(reinterpret_cast<const unsigned char *>(text.c_str()), text.size(), digest, 0) == 0,
+        V11_CHECK(nivaloSha256(text.c_str(), text.size(), digest),
                   "sha256");
         const uint32_t prefix = (uint32_t)digest[0] << 16 | (uint32_t)digest[1] << 8 | digest[2];
         const std::map<uint32_t, int>::const_iterator match = seen.find(prefix);

@@ -231,7 +231,8 @@ boolean NivaloDevice::begin(const NivaloDeviceConfig &config)
     if (_watchdogEnabled)
     {
         nivaloConfigureTaskWatchdog(config.watchdogTimeoutSeconds);
-        esp_task_wdt_add(NULL);
+        // The starter API's service task is watched already (Nivalo.cpp); ESP-IDF logs a second subscription as an error.
+        if (esp_task_wdt_status(NULL) != ESP_OK) esp_task_wdt_add(NULL);
     }
     bool deviceReady = config.secondarySerial != NULL
                            ? begin(*config.secondarySerial, config.secondaryBaud)

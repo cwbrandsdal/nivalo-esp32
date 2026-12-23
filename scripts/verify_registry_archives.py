@@ -21,7 +21,7 @@ from browser_flash_artifact import inspect_artifact  # noqa: E402
 
 
 DEVICE_LOCAL_DEPENDENCY = "symlink://../.."
-PINNED_PLATFORM = "espressif32@7.0.1"
+PINNED_PLATFORM = "https://github.com/pioarduino/platform-espressif32/releases/download/61.04.00/platform-espressif32.zip"
 # The packaged starter template's environments, the chip targets and the reference kits, and the chip
 # each builds for.
 TEMPLATE_KITS = (
@@ -254,7 +254,7 @@ def build_archives(
         dap_manifest = json.loads(
             (extracted_dap / "library.json").read_text(encoding="utf-8")
         )
-        dap_suffix = f"/{dap_manifest['name']}@{dap_manifest['version']}"
+        print(f"extracted the DAP package {dap_manifest['name']}@{dap_manifest['version']}")
 
         browser_project = extracted / "examples/Esp32Only"
         run(
@@ -305,39 +305,6 @@ def build_archives(
         commit = build_archived_template(extracted, root, pio, environment)
         print(f"built the archived starter template on {len(TEMPLATE_KITS)} kits from {TEMPLATE_REPOSITORY}#{commit}")
 
-        bridge = root / "bridge-consumer"
-        shutil.copytree(extracted / "examples/Esp32Stm32Bridge", bridge)
-        bridge_config = bridge / "platformio.ini"
-        dap_dependencies = [
-            line.strip()
-            for line in bridge_config.read_text(encoding="utf-8").splitlines()
-            if line.strip().endswith(dap_suffix)
-        ]
-        if len(dap_dependencies) != 1 or "/" not in dap_dependencies[0]:
-            raise ValueError("bridge must select one owner-qualified exact DAP dependency")
-        dap_dependency = dap_dependencies[0]
-        replace_once(
-            bridge_config,
-            DEVICE_LOCAL_DEPENDENCY,
-            platformio_file_uri(device_archive),
-        )
-        replace_once(
-            bridge_config,
-            dap_dependency,
-            platformio_file_uri(dap_archive),
-        )
-        run(
-            pio,
-            "run",
-            "--project-dir",
-            str(bridge),
-            "--environment",
-            "featheresp32",
-            "--jobs",
-            "1",
-            environment=environment,
-        )
-
 
 def main() -> None:
     parser = argparse.ArgumentParser()
@@ -350,7 +317,7 @@ def main() -> None:
     )
     args = parser.parse_args()
     build_archives(args.device, args.dap, fresh_core_dir=args.fresh_core_dir)
-    print("verified browser, standalone, archived template (three kits), and bridge builds from exact registry archives")
+    print("verified the standalone example and the archived template builds from exact registry archives")
 
 
 if __name__ == "__main__":

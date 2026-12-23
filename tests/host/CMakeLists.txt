@@ -23,8 +23,10 @@ endif()
 message(STATUS "nivalo-protocol fixtures: ${NIVALO_PROTOCOL_DIR}")
 
 # --- Pinned third-party sources ----------------------------------------------------------------
-# ArduinoJson and mbedtls at the versions the firmware builds against (ArduinoJson 6.21.6 from
-# library.json; mbedtls 3.6.7 is the one bundled with Arduino-ESP32 3.3.13 / ESP-IDF 5.5).
+# ArduinoJson and Mbed TLS at the versions the firmware builds against (ArduinoJson 6.21.6 from
+# library.json; Mbed TLS 4.1.1 with TF-PSA-Crypto 1.1.1 is the one bundled with Arduino-ESP32 4.0.0 /
+# ESP-IDF 6.1.1). The SDK uses only TF-PSA-Crypto (PSA, PK, PEM, base64), built with its default
+# configuration.
 # ArduinoJson's single header is vendored (third_party/arduinojson, #103): GitHub's release downloads
 # failed CI now and then. It must be the release asset byte for byte.
 set(NIVALO_ARDUINOJSON_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/third_party/arduinojson/ArduinoJson-v6.21.6.h")
@@ -38,9 +40,9 @@ if(NOT NIVALO_ARDUINOJSON_ACTUAL STREQUAL NIVALO_ARDUINOJSON_SHA256)
 endif()
 FetchContent_Declare(
     mbedtls
-    URL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.7/mbedtls-3.6.7.tar.bz2
-    URL_HASH SHA256=a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6
-    # Download only; the sources are compiled below with a minimal configuration.
+    URL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-4.1.1/mbedtls-4.1.1.tar.bz2
+    URL_HASH SHA256=3359a349e23db3d5536fcee032ae7b2ecbfc08972fab643089b5cbf2a375c98c
+    # Download only; its TF-PSA-Crypto is added below.
     SOURCE_SUBDIR do-not-add
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
@@ -49,13 +51,12 @@ FetchContent_MakeAvailable(mbedtls)
 set(NIVALO_HOST_INCLUDE "${CMAKE_CURRENT_BINARY_DIR}/include")
 file(WRITE "${NIVALO_HOST_INCLUDE}/ArduinoJson.h" "#include \"${NIVALO_ARDUINOJSON_HEADER}\"\n")
 
-file(GLOB NIVALO_MBEDTLS_SOURCES "${mbedtls_SOURCE_DIR}/library/*.c")
-add_library(nivalo_host_mbedtls STATIC ${NIVALO_MBEDTLS_SOURCES})
-target_include_directories(nivalo_host_mbedtls PUBLIC "${mbedtls_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}")
-target_compile_definitions(nivalo_host_mbedtls PUBLIC MBEDTLS_CONFIG_FILE="mbedtls_host_config.h")
-if(NOT MSVC)
-    target_compile_options(nivalo_host_mbedtls PRIVATE -w)
-endif()
+set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+set(TF_PSA_CRYPTO_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
+add_subdirectory("${mbedtls_SOURCE_DIR}/tf-psa-crypto" "${CMAKE_CURRENT_BINARY_DIR}/tf-psa-crypto" EXCLUDE_FROM_ALL)
+add_library(nivalo_host_mbedtls INTERFACE)
+target_link_libraries(nivalo_host_mbedtls INTERFACE tfpsacrypto)
 
 function(nivalo_warnings target)
     if(MSVC)
@@ -660,9 +661,19 @@ if(NOT MSVC)
     endforeach()
 endif()
 
+# The claim's key (NivaloClaimKey): made and used to sign here, and checked by an independent implementation, Python's
+# cryptography: P-256, the private key is the public one's, the signature verifies, two keys differ.
+add_executable(nivalo_claim_key_tests test_claim_key.cpp ../../src/NivaloClaimKey.cpp)
+target_include_directories(nivalo_claim_key_tests PRIVATE ../../src)
+target_compile_features(nivalo_claim_key_tests PRIVATE cxx_std_11)
+target_link_libraries(nivalo_claim_key_tests PRIVATE nivalo_host_mbedtls)
+nivalo_warnings(nivalo_claim_key_tests)
+
 # Every uplink the firmware builds is checked against the protocol's reference model.
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
+    add_test(NAME nivalo_claim_key_tests
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/verify_claim_key.py" $<TARGET_FILE:nivalo_claim_key_tests>)
     set(NIVALO_UPLINK_SAMPLES "${CMAKE_CURRENT_BINARY_DIR}/uplink-samples.json")
     set_tests_properties(nivalo_v11_uplink_tests PROPERTIES
         ENVIRONMENT "NIVALO_UPLINK_SAMPLES=${NIVALO_UPLINK_SAMPLES}"

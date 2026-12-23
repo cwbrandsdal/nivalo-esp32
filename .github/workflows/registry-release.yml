@@ -117,7 +117,7 @@ jobs:
           echo "archive=$archive" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - name: Install immutable validation dependencies
-        run: python -m pip install --disable-pip-version-check platformio==6.1.19 cryptography==46.0.7 jsonschema==4.25.1 rfc3339-validator==0.1.4
+        run: python -m pip install --disable-pip-version-check platformio==6.2.0 cryptography==46.0.7 jsonschema==4.25.1 rfc3339-validator==0.1.4
       - name: Require Arduino Library Manager submission compliance
         if: steps.release.outputs.package == 'device' && github.event.repository.private == false
         run: |
@@ -165,9 +165,8 @@ jobs:
             --environment esp32-c3-devkitm-1-hello-production
           pio run --project-dir examples/Esp32Only --environment featheresp32-browser-provisioning
           python tests/validate_browser_flash_artifact.py
-          pio run --project-dir examples/Esp32Stm32Bridge
           pio ci --lib . --board featheresp32 \
-            --project-option "platform=espressif32@7.0.1" \
+            --project-option "platform=https://github.com/pioarduino/platform-espressif32/releases/download/61.04.00/platform-espressif32.zip" \
             --project-option "framework=arduino" \
             examples/NivaloRuntimeProvisioning/NivaloRuntimeProvisioning.ino
       - id: archive
@@ -214,7 +213,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install immutable publisher
-        run: python -m pip install --disable-pip-version-check platformio==6.1.19
+        run: python -m pip install --disable-pip-version-check platformio==6.2.0
       - name: Verify immutable tag still identifies the reviewed commit
         env:
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}

@@ -142,7 +142,9 @@ void NivaloDevice::reportOtaAck(const NivaloAck &ack)
                                                                                            : _ota.committedFloor));
             break;
         case NIVALO_OTA_PRECHECK_SIZE:
-            snprintf(reason, sizeof(reason), "%lu bytes do not fit the %lu-byte update slot",
+            snprintf(reason, sizeof(reason),
+                     "this board's update slot is too small for firmware built with this SDK (%lu bytes, the slot "
+                     "holds %lu); install it once over USB",
                      (unsigned long)_working.manifest.sizeBytes, (unsigned long)_ota.maxImageBytes);
             break;
         case NIVALO_OTA_PRECHECK_ORIGIN:
@@ -198,7 +200,8 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
     if (target == NULL || target->size < manifest.sizeBytes)
     {
-        _log.line(NIVALO_LOG_WARNING, "OTA: the image does not fit the update slot");
+        _log.line(NIVALO_LOG_WARNING, "OTA: this board's update slot is too small for firmware built with this SDK; "
+                                      "install it once over USB");
         return NIVALO_DOWNLOAD_REJECTED;
     }
     // On a measured layout the update goes only to its other OTA slot (NivaloLayout.h). Whether the image
