@@ -1,0 +1,3 @@
+checks 1
+# A timer that starts itself again at once (checks_timer_sketch.cpp, TIMER 2): from 1 s the clock can't move on.
+for 2s pin 4 stays high
