@@ -19,8 +19,6 @@ if [ -n "$product" ] && ! [[ "$first" =~ ^[1-9][0-9]{0,8}$ ]]; then
 fi
 here=$(cd "$(dirname "$0")" && pwd)
 read -r -a targets <<< "${TARGETS:-esp32s3}"
-environments=()
-for target in "${targets[@]}"; do environments+=(--environment "$target"); done
 order=(fine check-yes check-no no-network crash-setup hang-loop hang-setup power-cut-trial power-cut-kept)
 work=$(mktemp -d)
 export PLATFORMIO_BUILD_CACHE_DIR="${PLATFORMIO_BUILD_CACHE_DIR:-$work/objects}"
@@ -30,22 +28,27 @@ cp "$here/README.md" "$out/"
 index=0
 for name in "${order[@]}"; do
   index=$((index + 1))
-  project="$work/$name"
+  number=$(printf '%02d' "$index")
   identity=()
   label="USB only"
   if [ -n "$product" ]; then
     version=$((first + index - 1))
     identity=(--product-id "$product" --security-version "$version")
-    label="security version $version"
+    label="security version $version, version label bench-$number-$name"
   fi
-  python "$sdk/scripts/render_template.py" --output "$project" --sdk-path "$sdk" --environment production "${identity[@]}"
-  cp "$here/sketches/$name.cpp" "$project/src/main.cpp"
-  pio run --project-dir "$project" "${environments[@]}"
   for target in "${targets[@]}"; do
+    # One render per board: a product's release is one firmware identity per board.
+    project="$work/$name-$target"
     build="$project/.pio/build/$target"
+    image="$out/$number-$name-$target"
+    labelled=()
+    [ -z "$product" ] || labelled=(--firmware-version "bench-$number-$name")
+    python "$sdk/scripts/render_template.py" --output "$project" --sdk-path "$sdk" --board "$target" \
+      --environment production "${identity[@]}" "${labelled[@]}"
+    cp "$here/sketches/$name.cpp" "$project/src/main.cpp"
+    pio run --project-dir "$project"
     # Fails closed: the chip, the one descriptor, and the product and security version asked for.
     python "$sdk/scripts/inspect_firmware_image.py" "$build" --chip "$target" "${identity[@]}"
-    image="$out/$(printf '%02d' "$index")-$name-$target"
     mkdir -p "$image"
     cp "$build/firmware.bin" "$build/bootloader.bin" "$build/partitions.bin" "$here/sketches/$name.cpp" "$image/"
     echo "$label" > "$image/identity.txt"
