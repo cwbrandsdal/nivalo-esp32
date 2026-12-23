@@ -42,7 +42,8 @@
 //   ring     boot        12   the boot counter: the undated readings after it are of this boot
 //   ring     clock       24   boot, UTC at ms since boot: dates that boot's undated readings; only a boot's first counts
 //   control  stream      40   stream (all zero: none chosen yet), device ID
-//   control  checkpoint  28   erased n, total through it, the tail (ring sequence and offset of the oldest live entry)
+//   control  checkpoint  32   erased n, total through it, the tail (ring sequence and offset of the oldest live
+//                             entry), the highest gap number behind the tail
 //   control  seal        36   n, total, end of the batch, readings it holds, body length and CRC-32
 //   control  open gap    32   as a gap: the gap still counting while the ring is full
 //   control  intent      16   take ring sector i as sequence s; swap to control sector j as sequence k; wipe sector j
@@ -60,7 +61,8 @@
 // cut the device finds the state before or after each step.
 //
 // After a restart the log goes on in the head sector when everything behind its last good record is blank, else in a
-// new sector. In a closed sector a record that doesn't check becomes one gap `storage` in its place, counted from the
+// new sector. A control sector goes on behind what a cut left (its next record is found by its CRC), so the room kept
+// for a swap's intent is always there. In a closed sector a record that doesn't check becomes one gap `storage` in its place, counted from the
 // next sector's header. The seal fixes n, total and which readings the batch holds; the body is built from them again
 // by the rules of format 1. If its entries no longer check, the same n and total go out as a gap `storage` with the
 // seal's count; if they check but build another body (a later SDK writes a number differently), what they build now
@@ -77,7 +79,8 @@
 // minute after the last time; a power cut loses less than half of its count.
 //
 // SIZES. A ring sector takes 4,064 bytes of records: about 3,800 readings of 32 bytes in 128 KiB (2.6 days at one
-// value a minute, 6.3 hours at ten). Each batch puts a seal and a checkpoint in the control sector, 64 bytes.
+// value a minute, 6.3 hours at ten). Each batch puts a seal and a checkpoint in the control sector, 68 bytes. Times in
+// a batch are written without a fraction when their milliseconds are zero (4.1 allows both).
 // ERASES. In the ring one per sector of new readings once the ring has gone round, in the service task, while new
 // readings wait in RAM; in the control sectors one per about 63 batches. Each takes about 45 ms (up to 400 ms on a
 // slow chip), and code in flash stops on both cores meanwhile. WEAR. A year of ten values a minute, offline half the

@@ -214,7 +214,7 @@ endforeach()
 
 # Stored readings (section 19): the protocol's device vectors on the readings log, on a model of NOR flash, and
 # a day of outages with the power cut at every write and erase.
-foreach(name stored stored_cuts)
+foreach(name stored stored_cuts stored_log)
     add_executable(nivalo_v12_${name}_tests test_v12_${name}.cpp)
     target_link_libraries(nivalo_v12_${name}_tests PRIVATE nivalo_v11)
     target_compile_definitions(nivalo_v12_${name}_tests PRIVATE NIVALO_PROTOCOL_DIR="${NIVALO_PROTOCOL_DIR}")
