@@ -42,8 +42,8 @@ jobs:
           TARGETS: esp32s3
         run: |
           bash .github/bench-trial/build.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/product" 00000000-0000-4000-8000-000000000001 7
-          test "$(cat "$RUNNER_TEMP/product/01-fine-esp32s3/identity.txt")" = "security version 7, version label bench-01-fine"
-          test "$(cat "$RUNNER_TEMP/product/09-power-cut-kept-esp32s3/identity.txt")" = "security version 15, version label bench-09-power-cut-kept"
+          test "$(cat "$RUNNER_TEMP/product/01-first-check-no-esp32s3/identity.txt")" = "security version 7, version label bench-01-first-check-no"
+          test "$(cat "$RUNNER_TEMP/product/12-power-cut-first-start-esp32s3/identity.txt")" = "security version 18, version label bench-12-power-cut-first-start"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bench-trial-images
