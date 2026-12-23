@@ -630,12 +630,23 @@ void makeWakePipe()
 std::atomic<int> nivaloVirtualBrokerSocket{-1};
 extern std::atomic<bool> nivaloVirtualBrokerBuffered;
 
+namespace
+{
+std::atomic<uint64_t> clockAdvanceUs{0U};
+}
+
 uint64_t nivaloVirtualMicros()
 {
     if (nivaloCheckMode()) return nivaloCheckNow();
     return (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() -
                                                                            startTime())
-        .count();
+               .count() +
+           clockAdvanceUs.load();
+}
+
+void nivaloVirtualAdvanceClockForTest(uint64_t us)
+{
+    clockAdvanceUs.fetch_add(us);
 }
 
 void nivaloVirtualSerialWrite(const uint8_t *data, size_t length)
@@ -643,11 +654,30 @@ void nivaloVirtualSerialWrite(const uint8_t *data, size_t length)
     if (data != NULL && length > 0U) channel().serial(data, length);
 }
 
-bool nivaloVirtualPinExists(int pin) { return pin >= 0 && pin < SOC_GPIO_PIN_COUNT && GPIO_IS_VALID_GPIO(pin); }
+namespace
+{
+// A GPIO the sketch may use. The C6's GPIO24 to GPIO30 are its module's flash and the flash's supply (on no header of
+// the ESP32-C6-DevKitC-1): the sketch's calls refuse them as GPIOs the chip doesn't have. ESP-IDF's masks
+// (soc_caps.h, driver/gpio.h) keep them, as the chip's own do.
+bool sketchPin(int pin)
+{
+#if defined(CONFIG_IDF_TARGET_ESP32C6)
+    return pin < 24 || pin > 30;
+#else
+    (void)pin;
+    return true;
+#endif
+}
+} // namespace
+
+bool nivaloVirtualPinExists(int pin)
+{
+    return pin >= 0 && pin < SOC_GPIO_PIN_COUNT && GPIO_IS_VALID_GPIO(pin) && sketchPin(pin);
+}
 
 bool nivaloVirtualPinCanOutput(int pin)
 {
-    return pin >= 0 && pin < SOC_GPIO_PIN_COUNT && GPIO_IS_VALID_OUTPUT_GPIO(pin);
+    return pin >= 0 && pin < SOC_GPIO_PIN_COUNT && GPIO_IS_VALID_OUTPUT_GPIO(pin) && sketchPin(pin);
 }
 
 void nivaloVirtualPinRefused(int pin, const char *call, const char *why)

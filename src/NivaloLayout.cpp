@@ -69,7 +69,7 @@ bool nivaloImageHeaderForChip(const uint8_t *header, size_t length, uint16_t chi
 namespace
 {
 // Proven on the bench: the S3 chip pack's (Arduino-ESP32 2.0.17's loader) goes back by itself. The ESP32's, the
-// S2's and the C3's join once a board shows the same.
+// S2's, the C3's and the C6's (the 4.0.0 core's own) join once a board shows the same.
 const NivaloLoader RollbackLoaders[] = {
     {"esp32s3", 0x0U, 14032U,
      {0x3a, 0x9f, 0xf8, 0xb7, 0x29, 0x1f, 0x71, 0xb5, 0x46, 0x60, 0x2d, 0x70, 0x91, 0xa9, 0x72, 0x01,

@@ -20,11 +20,11 @@
 // Nivalo.loop().
 
 // The board's BOOT button, for Nivalo.setupButton(): under a board profile its setup button (none
-// on the Feather), otherwise the chip's BOOT pin, GPIO9 on the ESP32-C3 and GPIO0 on the ESP32,
-// ESP32-S2 and ESP32-S3, active low.
+// on the Feather), otherwise the chip's BOOT pin, GPIO9 on the ESP32-C3 and ESP32-C6 and GPIO0 on the
+// ESP32, ESP32-S2 and ESP32-S3, active low.
 #if NIVALO_BOARD_PROFILE_SELECTED
 #define NIVALO_BOOT_BUTTON NIVALO_BOARD_SETUP_BUTTON_PIN
-#elif defined(CONFIG_IDF_TARGET_ESP32C3)
+#elif defined(CONFIG_IDF_TARGET_ESP32C3) || defined(CONFIG_IDF_TARGET_ESP32C6)
 #define NIVALO_BOOT_BUTTON 9
 #else
 #define NIVALO_BOOT_BUTTON 0
@@ -202,6 +202,12 @@ public:
     /// milliseconds. Without one, the version is kept once Nivalo has welcomed it and loop() has run for 10 s of
     /// that connection. False after begin, which changes nothing.
     bool onTrial(NivaloTrialCheck check);
+    /// Sleep between measurements (README, "Sleep"): returns at once, and the board goes into deep sleep once
+    /// Nivalo has nothing for it, waking `seconds` after this call (5 s to 7 days). After the wake the program
+    /// starts over from setup(): measure and report once there, then call this; loop() only calls Nivalo.loop().
+    /// The latest value counts, the same value again keeps the time, and 0 takes it back. What you report before
+    /// it is sent first.
+    void sleepFor(uint32_t seconds);
 
     /// Nonzero only inside this sketch's active function call.
     uint32_t functionToken() const;

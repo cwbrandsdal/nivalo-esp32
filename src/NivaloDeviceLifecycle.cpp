@@ -442,6 +442,15 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     _offersTrial = nivaloTrialHandled() && nivaloTrialBootRecordNamesRunning() &&
                    (nivaloTrialStartedUnconfirmed() || nivaloTrialLoaderGoesBack());
     _offeredFeatures = _offersTrial ? (uint8_t)NIVALO_FEATURE_TRIAL : 0U;
+#if !defined(NIVALO_VIRTUAL_BOARD)
+    // A board can always sleep (section 8.5): the sketch may ask only after this connection's birth went out.
+    _offeredFeatures |= (uint8_t)NIVALO_FEATURE_SLEEP;
+#endif
+    // A request made before this start waits for Nivalo from here; the starter API began it at its own start.
+    if (!_sleep.begun())
+    {
+        _sleep.begin(monotonicUs() / 1000LL);
+    }
     uint32_t boot = 0U;
     const NivaloStoreRead bootRead = _store.loadBoot(&boot);
     if (bootRead != NIVALO_STORE_OK || boot >= 0xFFFFFFFEUL)

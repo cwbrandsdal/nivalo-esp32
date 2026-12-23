@@ -1646,6 +1646,11 @@ bool NivaloReadingsLog::closeGap(size_t following)
     return true;
 }
 
+void NivaloReadingsLog::settle(int64_t monotonicMs)
+{
+    if (_status == NIVALO_LOG_READY && _gap.open && _gap.count != _gap.persistedCount) persistGap(monotonicMs);
+}
+
 void NivaloReadingsLog::maintain(int64_t monotonicMs)
 {
     if (_status != NIVALO_LOG_READY) return;

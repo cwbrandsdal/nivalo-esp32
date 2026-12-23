@@ -13,7 +13,12 @@
 // - a snapshot copies no String (so no allocation can fail in it), and a String without a buffer
 //   is skipped, never read;
 // - literal text stays literal; a refused publish keeps its place;
-// - the outbox and the log lines between two real threads.
+// - the outbox and the log lines between two real threads;
+// - before a sleep (protocol v1.2 section 8.5), what was reported before the request goes first, and what comes
+//   on later passes never holds the board;
+// - readings the outbox couldn't deliver before a sleep go to the store with their own times, and the next start
+//   sends them (section 19.2 step 1); events have no store and are only counted; the drain ends, also while the
+//   sketch posts as fast as it frees the slots.
 
 #include "NivaloJsonStrict.h"
 #include "NivaloReporter.h"
@@ -22,6 +27,10 @@
 #include "v11_test_support.h"
 
 #include "NivaloSha256.h"
+#include "flash_model.h"
+
+#include <NivaloReadingsLog.h>
+#include <NivaloSpool.h>
 
 #include <atomic>
 #include <cmath>
@@ -34,6 +43,9 @@
 #include <vector>
 
 using namespace v11test;
+
+// The claim's hook, as NivaloDeviceStore.cpp defines it on a board (NivaloSpool.cpp sets it).
+bool (*nivaloStartOverReadings)(const char *deviceId) = nullptr;
 
 namespace
 {
@@ -973,6 +985,219 @@ int noCopies()
     checked++;
     return checked;
 }
+
+// --- Sleep (protocol v1.2 section 8.5) ------------------------------------------------------------
+
+NivaloReporterSession welcomedOnline(uint32_t ms, uint32_t welcomes)
+{
+    NivaloReporterSession session = online(ms);
+    session.welcomes = welcomes;
+    return session;
+}
+
+int sleepHold()
+{
+    context() = "sleep: the beginner's loop reports and asks to sleep on every pass";
+    int checked = 0;
+    {
+        Variables variables;
+        std::unique_ptr<NivaloReporter> reporter = makeReporter();
+        Sink sink;
+        // The first pass is offline: the reading is refused, the request starts with nothing to wait for.
+        reporter->service(variables.registry, offline(0U));
+        V11_CHECK(!reporter->telemetry("t", 21.5, "C", offline(0U)), "a reading taken offline");
+        reporter->sleepCalled(true, offline(0U));
+        V11_CHECK(!reporter->sleepHeld(0U), "held with nothing reported");
+        // Online, after the connection's first welcome: the snapshot follows it, and holds the sleep poll until it
+        // is delivered.
+        V11_CHECK(reporter->sleepHeld(1U), "the snapshot after the first welcome didn't hold before it was taken");
+        reporter->service(variables.registry, welcomedOnline(1000U, 1U));
+        V11_CHECK(reporter->telemetry("t", 21.5, "C", welcomedOnline(1000U, 1U)), "the reading");
+        reporter->sleepCalled(false, welcomedOnline(1000U, 1U));
+        V11_CHECK(reporter->sleepHeld(1U), "the snapshot didn't hold before it was delivered");
+        // Delivered: the snapshot, and the reading this pass's call posted.
+        reporter->deliver(1U, true, publishTo, &sink);
+        V11_CHECK(sink.sent.size() == 2U && !reporter->sleepHeld(1U), "held after both were out");
+        // Later passes post their reading at once, and never hold the board before it is delivered.
+        for (uint32_t ms = 1250U; ms < 3000U; ms += 250U)
+        {
+            reporter->service(variables.registry, welcomedOnline(ms, 1U));
+            V11_CHECK(reporter->telemetry("t", 21.5 + ms, "C", welcomedOnline(ms, 1U)), "reading at " << ms);
+            reporter->sleepCalled(false, welcomedOnline(ms, 1U));
+            V11_CHECK(!reporter->sleepHeld(1U), "held by the reading at " << ms);
+            reporter->deliver(1U, true, publishTo, &sink);
+        }
+        // Each call posted its reading at once (no 5 s wait for company): every one is out.
+        const std::vector<Reading> readings = readingsOf(sink.sent);
+        V11_CHECK(countNamed(readings, "t") == 8U, countNamed(readings, "t") << " readings of t");
+        checked++;
+    }
+    context() = "sleep: the request's first call posts the pending batch at once and waits for it";
+    {
+        Variables variables;
+        std::unique_ptr<NivaloReporter> reporter = makeReporter();
+        Sink sink;
+        reporter->service(variables.registry, welcomedOnline(0U, 1U));
+        drain(*reporter, sink);
+        sink.sent.clear();
+        V11_CHECK(!reporter->sleepHeld(1U), "held after the snapshot was out");
+        V11_CHECK(reporter->telemetry("t", 1.0, "C", welcomedOnline(100U, 1U)), "the reading");
+        reporter->sleepCalled(true, welcomedOnline(100U, 1U));
+        V11_CHECK(reporter->sleepHeld(1U), "the request's reading didn't hold the sleep poll");
+        drain(*reporter, sink);
+        V11_CHECK(sink.sent.size() == 1U && !reporter->sleepHeld(1U), "the reading wasn't posted at once");
+        checked++;
+    }
+    context() = "sleep: a full outbox: the request's batch waits for room, and the sleep poll for it";
+    {
+        Variables variables;
+        std::unique_ptr<NivaloReporter> reporter = makeReporter();
+        Sink sink;
+        reporter->service(variables.registry, welcomedOnline(0U, 1U));
+        drain(*reporter, sink);
+        for (unsigned i = 0U; i < NivaloReporter::OutboxCapacity; ++i)
+        {
+            V11_CHECK(reporter->publish("e", "1", "info", welcomedOnline(10U, 1U)), "event " << i);
+        }
+        V11_CHECK(reporter->telemetry("t", 1.0, "C", welcomedOnline(20U, 1U)), "the reading");
+        reporter->sleepCalled(true, welcomedOnline(20U, 1U));
+        V11_CHECK(reporter->sleepHeld(1U), "not held by a batch without room");
+        drain(*reporter, sink);
+        V11_CHECK(reporter->sleepHeld(1U), "the batch that waits for room didn't hold");
+        reporter->service(variables.registry, welcomedOnline(30U, 1U));
+        V11_CHECK(reporter->sleepHeld(1U), "the posted batch didn't hold before it was delivered");
+        drain(*reporter, sink);
+        V11_CHECK(!reporter->sleepHeld(1U) && countNamed(readingsOf(sink.sent), "t") == 1U, "the batch");
+        checked++;
+    }
+    return checked;
+}
+
+void randomBytes(uint8_t *data, size_t length)
+{
+    for (size_t i = 0U; i < length; ++i) data[i] = (uint8_t)(i * 37U + 11U);
+}
+
+// The service's store for what the outbox couldn't deliver (Nivalo.cpp, Service::storeUndelivered()).
+bool keepInSpool(void *context, const char *name, const double *value, const char *raw, const char *unit,
+                 int64_t atUtcMs)
+{
+    return static_cast<NivaloSpool *>(context)->store(name, value, raw, unit, atUtcMs, 90000);
+}
+
+int undeliveredBeforeSleep()
+{
+    context() = "sleep: readings accepted while connected, the connection gone, the sleep at the minute: the next "
+                "start sends them";
+    const char DeviceId[] = "22222222-2222-4222-8222-222222222222";
+    int checked = 0;
+    FlashModel flash(32U);
+    {
+        NivaloSpool spool;
+        spool.useFlash(&flash);
+        spool.begin(DeviceId, nullptr, nullptr);
+        V11_CHECK(spool.offered(), "the store isn't open");
+        Variables variables;
+        std::unique_ptr<NivaloReporter> reporter = makeReporter();
+        Sink sink;
+        reporter->service(variables.registry, welcomedOnline(0U, 1U));
+        drain(*reporter, sink);
+        sink.sent.clear();
+        // Accepted while connected: a reading, the request, an event, a reading after it.
+        V11_CHECK(reporter->telemetry("t", 21.5, "C", welcomedOnline(1000U, 1U)), "the first reading");
+        reporter->sleepCalled(true, welcomedOnline(1000U, 1U));
+        V11_CHECK(reporter->publish("door", "1", "info", welcomedOnline(1500U, 1U)), "the event");
+        V11_CHECK(reporter->telemetryRaw("mode", "eco", NULL, welcomedOnline(2000U, 1U)), "the second reading");
+        reporter->sleepCalled(false, welcomedOnline(2000U, 1U));
+        // The connection is gone before the service delivered any of them; the minute passes; the board sleeps.
+        reporter->deliver(1U, false, publishTo, &sink);
+        V11_CHECK(sink.sent.empty() && reporter->sleepHeld(1U), "delivered without a connection, or not held");
+        const NivaloReporter::Undelivered left = reporter->keepUndelivered(1U, keepInSpool, &spool);
+        V11_CHECK(left.kept == 2U && left.lost == 0U && left.messages == 1U,
+                  "kept " << left.kept << ", lost " << left.lost << ", messages " << left.messages);
+        spool.settle(true, BaseUtcMs + 90000, 90000);
+        // Nothing of it is delivered again in this start.
+        drain(*reporter, sink);
+        V11_CHECK(sink.sent.empty(), "the stored readings were also sent live");
+    }
+    // The next start: the same flash, read afresh.
+    NivaloReadingsLog log(flash, randomBytes);
+    V11_CHECK(log.open(DeviceId) == NIVALO_LOG_READY && log.liveReadings() == 2U && log.pending(),
+              "the readings aren't in flash");
+    static char body[3072];
+    NivaloLogBatch batch;
+    DynamicJsonDocument document(8192);
+    if (!log.batch(body, sizeof(body), &batch) ||
+        deserializeJson(document, static_cast<const char *>(body), batch.length) != DeserializationError::Ok)
+    {
+        V11_CHECK(false, "no batch in the next start's log");
+        return checked;
+    }
+    JsonArrayConst rows = document["rows"].as<JsonArrayConst>();
+    V11_CHECK(rows.size() == 2U, rows.size() << " rows: " << std::string(body, batch.length));
+    int64_t firstAt = 0;
+    int64_t secondAt = 0;
+    V11_CHECK(nivaloParseUtc(rows[0]["at"].as<const char *>(), &firstAt) &&
+                  nivaloParseUtc(rows[1]["at"].as<const char *>(), &secondAt),
+              "rows without times");
+    V11_CHECK(rows[0]["name"].as<std::string>() == "t" && rows[0]["value"].as<double>() == 21.5 &&
+                  firstAt == BaseUtcMs + 1000,
+              "the first reading: " << std::string(body, batch.length));
+    V11_CHECK(rows[1]["name"].as<std::string>() == "mode" && rows[1]["raw"].as<std::string>() == "eco" &&
+                  secondAt == BaseUtcMs + 2000,
+              "the second reading: " << std::string(body, batch.length));
+    checked++;
+    return checked;
+}
+
+// A sketch on the other core that posts a reading every time the store frees a slot.
+struct Producer
+{
+    NivaloReporter *reporter = nullptr;
+    NivaloSpool *spool = nullptr;
+    uint32_t posted = 0U;
+};
+
+bool keepAndPost(void *context, const char *name, const double *value, const char *raw, const char *unit,
+                 int64_t atUtcMs)
+{
+    Producer *producer = static_cast<Producer *>(context);
+    const bool kept = producer->spool->store(name, value, raw, unit, atUtcMs, 90000);
+    if (producer->posted < 64U)
+    {
+        const uint32_t ms = 3000U + producer->posted * 100U;
+        producer->posted++;
+        (void)producer->reporter->telemetry("t", 100.0 + producer->posted, "C", welcomedOnline(ms, 1U));
+        producer->reporter->sleepCalled(false, welcomedOnline(ms, 1U));
+    }
+    return kept;
+}
+
+int drainEnds()
+{
+    context() = "sleep: a sketch that posts at every pop of the drain: the drain ends at what was posted when it began";
+    const char DeviceId[] = "22222222-2222-4222-8222-222222222222";
+    FlashModel flash(32U);
+    NivaloSpool spool;
+    spool.useFlash(&flash);
+    spool.begin(DeviceId, nullptr, nullptr);
+    Variables variables;
+    std::unique_ptr<NivaloReporter> reporter = makeReporter();
+    Sink sink;
+    reporter->service(variables.registry, welcomedOnline(0U, 1U));
+    drain(*reporter, sink);
+    V11_CHECK(reporter->telemetry("t", 1.0, "C", welcomedOnline(1000U, 1U)), "the first reading");
+    reporter->sleepCalled(true, welcomedOnline(1000U, 1U));
+    V11_CHECK(reporter->telemetry("t", 2.0, "C", welcomedOnline(2000U, 1U)), "the second reading");
+    reporter->sleepCalled(false, welcomedOnline(2000U, 1U));
+    Producer producer;
+    producer.reporter = reporter.get();
+    producer.spool = &spool;
+    const NivaloReporter::Undelivered left = reporter->keepUndelivered(1U, keepAndPost, &producer);
+    V11_CHECK(left.kept == 2U && left.lost == 0U && producer.posted == 2U,
+              "kept " << left.kept << ", lost " << left.lost << ", posted meanwhile " << producer.posted);
+    return 1;
+}
 } // namespace
 
 int main()
@@ -993,5 +1218,8 @@ int main()
     checked += refusedReadingKeepsLastTime();
     checked += noCopies();
     checked += twoThreads();
+    checked += sleepHold();
+    checked += undeliveredBeforeSleep();
+    checked += drainEnds();
     return finish("reporter", checked);
 }

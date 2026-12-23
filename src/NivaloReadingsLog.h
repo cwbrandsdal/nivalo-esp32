@@ -222,6 +222,8 @@ public:
     // Persists the open gap when due (when its count has doubled, at least a minute after the last time), and tries
     // the clock record again (at most once a second) while readings of this run wait for it.
     void maintain(int64_t monotonicMs);
+    // Before a planned restart or a sleep: the open gap's count into flash now, whatever maintain() would wait for.
+    void settle(int64_t monotonicMs);
 
     // Something to send: a batch sealed, an entry in the ring, or the open gap (known in RAM, no flash read).
     bool pending() const

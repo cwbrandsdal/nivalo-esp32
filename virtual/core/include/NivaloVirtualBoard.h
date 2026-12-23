@@ -23,7 +23,7 @@
 // the board is idle.
 //
 // Only GPIOs the chip has exist (ESP-IDF 6.1.1's masks); records always carry a physical GPIO. The kits' RGB LED,
-// which the S2, S3 and C3 variants number SOC_GPIO_PIN_COUNT + its GPIO (LED_BUILTIN), shows as an output on its
+// which the S2, S3, C3 and C6 variants number SOC_GPIO_PIN_COUNT + its GPIO (LED_BUILTIN), shows as an output on its
 // data GPIO, on while lit. A call on another pin has no effect and one serial line says so, once per pin, as the
 // board's HAL logs.
 #ifndef NIVALO_VIRTUAL_BOARD_H
@@ -51,6 +51,8 @@ enum NivaloVirtualPinMode : uint8_t
 
 // Microseconds since the program started, on the monotonic clock; never wraps in practice.
 uint64_t nivaloVirtualMicros();
+// Host tests only: moves that clock on by us at once (outside check mode, which has its own).
+void nivaloVirtualAdvanceClockForTest(uint64_t us);
 // Opens the board channel; main() calls it before setup(), so every start is shown even if the sketch stays quiet.
 void nivaloVirtualBoardStart();
 

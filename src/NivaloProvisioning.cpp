@@ -4,6 +4,7 @@
 #include "NivaloClaimKey.h"
 #include "NivaloClaimResponse.h"
 #include "NivaloCliClaimRecoveryPolicy.h"
+#include "NivaloHardwareId.h"
 #include "NivaloConnection.h"
 #include "NivaloJsonStrict.h"
 #include "NivaloManualProvision.h"
@@ -11,6 +12,7 @@
 #include "NivaloProvisioningBoot.h"
 #include "NivaloProvisioningTimePolicy.h"
 #include "NivaloSerialPorts.h"
+#include "NivaloSleep.h"
 #include "NivaloSha256.h"
 #include "NivaloSystemClock.h"
 #include "NivaloWifiPower.h"
@@ -24,11 +26,13 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <ctype.h>
+#include <stddef.h>
 #include <esp_attr.h>
 #include <esp_flash_encrypt.h>
-#include <esp_mac.h>
 #include <esp_partition.h>
 #include <esp_system.h>
+#include <lwip/dns.h>
+#include <lwip/tcpip.h>
 #include <esp_task_wdt.h>
 #include <esp_wifi.h>
 #include <mbedtls/base64.h>
@@ -108,6 +112,98 @@ bool sameManualCredentials(const NivaloRuntimeCredentials &a, const NivaloRuntim
     return a.wifiSsid == b.wifiSsid && a.wifiPassword == b.wifiPassword && a.deviceId == b.deviceId &&
            a.mqttHost == b.mqttHost && a.mqttPort == b.mqttPort && a.mqttClientId == b.mqttClientId &&
            a.mqttUsername == b.mqttUsername && a.mqttPassword == b.mqttPassword && a.environment == b.environment;
+}
+
+// The last join of the board's own network, kept in RTC memory across a deep sleep (lost at power-up): with its
+// channel and access point the next start's join skips the scan of every channel. A record of another network name,
+// or one whose check fails (what power-up leaves there), counts as none; a failed join forgets it, so a moved access
+// point costs one slow start, not every one.
+struct FastJoin
+{
+    uint32_t magic;
+    uint32_t ssidHash;
+    uint8_t channel;
+    uint8_t bssid[6];
+    uint8_t reserved;
+    uint32_t check;
+};
+RTC_DATA_ATTR FastJoin fastJoin;
+const uint32_t FastJoinMagic = 0x314A464EUL;
+
+uint32_t fnv1a(const uint8_t *bytes, size_t length)
+{
+    uint32_t hash = 2166136261UL;
+    for (size_t i = 0U; i < length; i++)
+    {
+        hash ^= bytes[i];
+        hash *= 16777619UL;
+    }
+    return hash;
+}
+
+uint32_t fastJoinCheck(const FastJoin &record)
+{
+    return fnv1a(reinterpret_cast<const uint8_t *>(&record), offsetof(FastJoin, check));
+}
+
+uint32_t ssidHash(const char *ssid)
+{
+    return fnv1a(reinterpret_cast<const uint8_t *>(ssid), strlen(ssid));
+}
+
+void fastJoinForget()
+{
+    fastJoin = FastJoin();
+}
+
+void fastJoinRemember(const char *ssid, uint8_t channel, const uint8_t *bssid)
+{
+    if (ssid == NULL || ssid[0] == '\0' || bssid == NULL || channel == 0U || channel > 14U)
+    {
+        fastJoinForget();
+        return;
+    }
+    FastJoin record = FastJoin();
+    record.magic = FastJoinMagic;
+    record.ssidHash = ssidHash(ssid);
+    record.channel = channel;
+    memcpy(record.bssid, bssid, sizeof(record.bssid));
+    record.check = fastJoinCheck(record);
+    fastJoin = record;
+}
+
+bool fastJoinRecall(const char *ssid, uint8_t *channel, uint8_t bssid[6])
+{
+    const FastJoin record = fastJoin;
+    if (ssid == NULL || record.magic != FastJoinMagic || record.check != fastJoinCheck(record) ||
+        record.ssidHash != ssidHash(ssid) || record.channel == 0U || record.channel > 14U)
+    {
+        return false;
+    }
+    *channel = record.channel;
+    memcpy(bssid, record.bssid, sizeof(record.bssid));
+    return true;
+}
+
+// The broker's address, looked up while network time is asked for: lwIP keeps the answer, so the MQTT connection's
+// own lookup finds it at once. The answer itself is dropped; a failed lookup costs nothing (the connection asks
+// again). host is the credentials' own text: lwIP's task copies it within the tick, and the credentials change only
+// on this task when a claim or a USB provision commits, never between a join and its time sync.
+void prefetchFound(const char *, const ip_addr_t *, void *) {}
+
+void prefetchLookup(void *host)
+{
+    ip_addr_t address;
+    (void)dns_gethostbyname(static_cast<const char *>(host), &address, prefetchFound, NULL);
+}
+
+void prefetchAddress(const char *host)
+{
+    if (host == NULL || host[0] == '\0')
+    {
+        return;
+    }
+    (void)tcpip_callback(prefetchLookup, const_cast<char *>(host));
 }
 } // namespace
 
@@ -230,8 +326,8 @@ static bool nivaloStationConfiguredFor(const String &ssid, const String &passwor
     return same;
 }
 
-// Why the chip reset, as the guard's restart budget counts it. On the ESP32-C3 and ESP32-S3 a chip-level
-// brown-out and a super watchdog reset read as ESP_RST_POWERON (NivaloGuardRestarts).
+// Why the chip reset, as the guard's restart budget counts it. On the ESP32-C3, C6 and S3 a chip-level
+// brown-out reads as ESP_RST_POWERON, on the C3 and S3 a super watchdog reset too (NivaloGuardRestarts).
 static NivaloGuardReset guardReset()
 {
     switch (esp_reset_reason())
@@ -611,7 +707,14 @@ void NivaloProvisioning::startWifi(const String &ssid, const String &password)
     if (joiningForClaim()) nivaloWifiPower().startClaim();
     else nivaloWifiPower().startStored();
     beginWifiAttempt();
-    WiFi.begin(ssid.c_str(), password.c_str());
+    // The board's own network, on the channel and access point of its last join (fastJoinRecall()), for a sketch that
+    // sleeps (a request in this start, or a wake from the SDK's own sleep); a full scan for any other.
+    uint8_t channel = 0U;
+    uint8_t bssid[6];
+    if (!joiningForClaim() && nivaloSleepInUse() && fastJoinRecall(ssid.c_str(), &channel, bssid))
+        WiFi.begin(ssid.c_str(), password.c_str(), channel, bssid);
+    else
+        WiFi.begin(ssid.c_str(), password.c_str());
     nivaloWifiPowerApply();
     _state = NIVALO_PROVISIONING_CONNECTING_WIFI; _stateStartedAt = millis();
     _wifiLostAt = 0U; _timeSyncFailures = 0U; _timeSyncRetryAt = 0U;
@@ -810,6 +913,16 @@ bool NivaloProvisioning::clockPermitsTls() const
 
 void NivaloProvisioning::startTimeSync(bool resetAttempts)
 {
+    if (resetAttempts)
+    {
+        // Joined: the channel and access point for the next start's join (kept by every sketch, as one may ask to
+        // sleep later in this start), and, for a sketch that sleeps, the broker's address looked up while network
+        // time is asked for, so the MQTT connection finds it ready.
+        const unsigned long now = millis();
+        if (_wifiJoinedAtMs == 0U) _wifiJoinedAtMs = now != 0U ? now : 1U;
+        fastJoinRemember(WiFi.SSID().c_str(), (uint8_t)WiFi.channel(), WiFi.BSSID());
+        if (nivaloSleepInUse()) prefetchAddress(_credentials.mqttHost.c_str());
+    }
     if (resetAttempts) _timeSyncFailures = 0U;
     _timeSyncRetryAt = 0U;
     _timeSyncWaitingToRetry = false;
@@ -993,6 +1106,8 @@ void NivaloProvisioning::loop()
         {
             reportWifiFailure();
             wifiJoinFailed();
+            // A moved access point costs this one slow start: the next join scans.
+            fastJoinForget();
             failClaim(NivaloClaimFailureWifiFailed);
             startOutagePortal();
         }
@@ -1015,6 +1130,7 @@ void NivaloProvisioning::loop()
         _wifiLostAt = 0U;
         if (clockPermitsTls())
         {
+            if (_timeValidAtMs == 0U) _timeValidAtMs = now != 0U ? now : 1U;
             continueAfterTimeSync();
         }
         else if (_timeSyncWaitingToRetry)
@@ -1235,6 +1351,7 @@ void NivaloProvisioning::serviceOutagePortal()
         // decided now; a running setup access point waits at full power.
         _wifiAttempting = false;
         wifiJoinFailed();
+        fastJoinForget();
         if (_portalRunning) nivaloWifiPowerFull();
         _wifiRetryDelayMs = _wifiRetryDelayMs >= _config.wifiRetryMaximumMs / 2U ? _config.wifiRetryMaximumMs
                                                                                   : _wifiRetryDelayMs * 2U;
@@ -1818,26 +1935,21 @@ void NivaloProvisioning::sendCliResponse(size_t stream, const char *schema, cons
     StaticJsonDocument<384> response;
     nivaloCliReplyHead(response.to<JsonObject>(), schema, requestId, ok);
     // Referenced by the reply until it is written (NivaloCliReply.h).
-    char macAddress[18];
+    NivaloHardwareIdentity chip;
     char guard[NivaloClaimGuard::DescribeCapacity];
     char journalId[sizeof(NivaloJournal::deviceId)];
-    String hardware;
     if (ok && includeIdentity)
     {
-        uint8_t mac[6] = {0};
-        if (esp_efuse_mac_get_default(mac) != ESP_OK)
+        if (!nivaloReadHardwareIdentity(chip))
         {
             response["ok"] = false;
         }
         else
         {
-            snprintf(macAddress, sizeof(macAddress), "%02X:%02X:%02X:%02X:%02X:%02X",
-                     mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-            hardware = hardwareId();
             const char *build = buildEnvironment();
             NivaloCliIdentity identity;
-            identity.macAddress = macAddress;
-            identity.hardwareId = hardware.c_str();
+            identity.macAddress = chip.macAddress;
+            identity.hardwareId = chip.hardwareId;
             identity.environment = build == NULL ? "developer" : build;
             identity.session = _credentials.valid() ? "ok"
                                : _storedSession == NivaloSessionEnvironment::REFUSE_OTHER_ENVIRONMENT
@@ -2153,6 +2265,17 @@ bool NivaloProvisioning::fromSetupNetwork()
     const uint32_t remote = client.remoteIP();
     return ap != 0U && mask != 0U && local == ap && remote != ap && (remote & mask) == (ap & mask);
 }
+bool NivaloProvisioning::personSetupOpen() const
+{
+    return (_portalRunning && !_outagePortal) || _state == NIVALO_PROVISIONING_CLAIMING ||
+           _pendingClaimCode.length() > 0U || _cli.busy();
+}
+
+bool NivaloProvisioning::outageAccessPointJoined() const
+{
+    return _outagePortal && _portalRunning && WiFi.softAPgetStationNum() > 0;
+}
+
 void NivaloProvisioning::enterSetupMode()
 {
     // The setup button: refused while the board may hold a claim its storage can't confirm (#82).
@@ -2352,9 +2475,11 @@ void NivaloProvisioning::handleNotFound()
     if (!fromSetupNetwork()) { refuseOffSetupNetwork(); return; }
     _web.sendHeader("Location", String("http://") + WiFi.softAPIP().toString(), true); _web.send(302, "text/plain", ""); }
 
+// Empty when the eFuse can't be read: no claim, setup code or provisioning matches it then (isHardwareId()).
 String NivaloProvisioning::hardwareId() const
 {
-    uint64_t mac = ESP.getEfuseMac(); char value[32]; snprintf(value, sizeof(value), "esp32-%04lx%08lx", (unsigned long)(mac >> 32U), (unsigned long)mac); return value;
+    NivaloHardwareIdentity chip;
+    return nivaloReadHardwareIdentity(chip) ? String(chip.hardwareId) : String();
 }
 
 bool NivaloProvisioning::claimServiceAllowed()

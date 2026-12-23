@@ -1052,7 +1052,8 @@ int main()
         ++checked;
     }
 
-    // --- the largest poll fits the poll's buffer (a stored stream puts spool in every poll, beside the settings) ------
+    // --- the largest poll fits the poll's buffer (a stored stream puts spool in every poll, beside the settings; a
+    // sleep adds backBy) ------------------------------------------------------------------------------------------
     {
         storedtest::context() = "the largest poll";
         // Settings at their largest (section 20.3): cat and rev 2147483647, values of 1,024 bytes (16 settings with
@@ -1085,6 +1086,8 @@ int main()
         memcpy(poll.spoolStream, "77777777-7777-4777-8777-777777777777", 37U);
         poll.spoolErased = 4294967295U;
         poll.spoolTotal = 9007199254740991ULL;
+        // 2099-12-31T23:59:59.999Z.
+        poll.backByMs = 4102444799999LL;
         char exact[NivaloPollPayloadCapacity];
         const size_t length = nivaloPollPayload(poll, exact, sizeof(exact));
         STORED_CHECK(length == NivaloPollPayloadCapacity - 1U, "the largest poll takes " << length << " bytes");

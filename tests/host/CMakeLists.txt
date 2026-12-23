@@ -10,7 +10,7 @@ include(FetchContent)
 
 # --- Protocol fixtures -------------------------------------------------------------------------
 # The v1.1 tests replay nivalo-protocol's fixtures and vectors. CI checks out the pinned commit
-# (NIVALO_PROTOCOL_REF in .github/workflows/ci.yml); locally point NIVALO_PROTOCOL_DIR at a checkout.
+# (.github/nivalo-protocol-ref); locally point NIVALO_PROTOCOL_DIR at a checkout.
 if(NOT DEFINED NIVALO_PROTOCOL_DIR AND DEFINED ENV{NIVALO_PROTOCOL_DIR})
     set(NIVALO_PROTOCOL_DIR "$ENV{NIVALO_PROTOCOL_DIR}")
 endif()
@@ -84,6 +84,15 @@ target_include_directories(nivalo_cli_provisioning_policy_tests PRIVATE ../../sr
 target_compile_features(nivalo_cli_provisioning_policy_tests PRIVATE cxx_std_11)
 nivalo_warnings(nivalo_cli_provisioning_policy_tests)
 add_test(NAME nivalo_cli_provisioning_policy_tests COMMAND nivalo_cli_provisioning_policy_tests)
+
+# The board's identity from the chip's six factory bytes on every chip (the C6's default MAC is eight): the ESP32's
+# texts as boards were claimed with them, the C6's ID as the claim check takes it.
+add_executable(nivalo_hardware_id_tests test_hardware_id.cpp ../../src/NivaloHardwareId.cpp
+    ../../src/NivaloCliProvisioningPolicy.cpp)
+target_include_directories(nivalo_hardware_id_tests PRIVATE ../../src fakes/mac)
+target_compile_features(nivalo_hardware_id_tests PRIVATE cxx_std_11)
+nivalo_warnings(nivalo_hardware_id_tests)
+add_test(NAME nivalo_hardware_id_tests COMMAND nivalo_hardware_id_tests)
 
 add_executable(nivalo_cli_frame_tests
     test_cli_frame.cpp
@@ -192,6 +201,7 @@ add_library(nivalo_v11 STATIC
     ../../src/NivaloUrlHost.cpp
     ../../src/NivaloTrialGuard.cpp
     ../../src/NivaloReadingsLog.cpp
+    ../../src/NivaloSleep.cpp
 )
 target_include_directories(nivalo_v11 PUBLIC ../../src "${NIVALO_HOST_INCLUDE}")
 target_compile_features(nivalo_v11 PUBLIC cxx_std_11)
@@ -232,6 +242,14 @@ target_link_libraries(nivalo_v12_trial_tests PRIVATE nivalo_v11)
 target_compile_definitions(nivalo_v12_trial_tests PRIVATE NIVALO_PROTOCOL_DIR="${NIVALO_PROTOCOL_DIR}")
 nivalo_warnings(nivalo_v12_trial_tests)
 add_test(NAME nivalo_v12_trial_tests COMMAND nivalo_v12_trial_tests)
+
+# Sleep (v1.2, section 8.5): the poll's and the end's backBy against fixtures/v1.2/vectors/sleep.json, the device's
+# answer to each welcome those vectors give, and NivaloSleep's own rules.
+add_executable(nivalo_v12_sleep_tests test_v12_sleep.cpp)
+target_link_libraries(nivalo_v12_sleep_tests PRIVATE nivalo_v11)
+target_compile_definitions(nivalo_v12_sleep_tests PRIVATE NIVALO_PROTOCOL_DIR="${NIVALO_PROTOCOL_DIR}")
+nivalo_warnings(nivalo_v12_sleep_tests)
+add_test(NAME nivalo_v12_sleep_tests COMMAND nivalo_v12_sleep_tests)
 
 # The durable protocol state (NivaloDeviceStore) against a map-backed stand-in for the native NVS
 # API, so identity changes and unreadable records are exercised on the real store code.
@@ -294,6 +312,7 @@ add_executable(nivalo_reporter_tests
     test_reporter.cpp
     ../../src/NivaloReporter.cpp
     ../../src/NivaloSdkRegistry.cpp
+    ../../src/NivaloSpool.cpp
 )
 target_include_directories(nivalo_reporter_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
 target_link_libraries(nivalo_reporter_tests PRIVATE nivalo_v11 Threads::Threads)
@@ -475,6 +494,7 @@ set(NIVALO_PRESET_PIN_CASES
     "FEATHER|CONFIG_IDF_TARGET=\"esp32\",CONFIG_IDF_TARGET_ESP32=1,ARDUINO_ESP32_DEV=1|NIVALO_PRESET_FEATHERESP32=1"
     "S3|CONFIG_IDF_TARGET=\"esp32s3\",CONFIG_IDF_TARGET_ESP32S3=1,ARDUINO_ESP32S3_DEV=1|NIVALO_PRESET_ESP32_S3_DEVKITC_1=1"
     "C3|CONFIG_IDF_TARGET=\"esp32c3\",CONFIG_IDF_TARGET_ESP32C3=1,ARDUINO_ESP32C3_DEV=1|NIVALO_PRESET_ESP32_C3_DEVKITM_1=1"
+    "C6|CONFIG_IDF_TARGET=\"esp32c6\",CONFIG_IDF_TARGET_ESP32C6=1|NIVALO_PRESET_ESP32_C6_DEVKITC_1=1"
     "BARE|CONFIG_IDF_TARGET=\"esp32\",CONFIG_IDF_TARGET_ESP32=1,ARDUINO_ESP32_DEV=1|-")
 foreach(case IN LISTS NIVALO_PRESET_PIN_CASES)
     string(REPLACE "|" ";" fields "${case}")
@@ -634,7 +654,7 @@ add_test(NAME nivalo_firmware_trust_tests COMMAND nivalo_firmware_trust_tests)
 # Build profile probes (build_config_probe.cpp), compiled as gnu++20, as Arduino-ESP32 4.0.0 compiles a sketch: each
 # valid profile resolves its environment, trust, identity and board as documented...
 foreach(probe DEFAULTS DEVELOPER_OWN_KEYS GENERIC_AFTER_PIXEL_DEFAULTS STAGING_FEATHER_USB_ONLY PRODUCTION_S3_BOUND STAGING_C3_BOUND
-        PORTABLE_PRESET_FEATHER PORTABLE_PRESET_S3 PORTABLE_PRESET_C3 PORTABLE_BARE KIT_WITH_OWN_PRESET)
+        PORTABLE_PRESET_FEATHER PORTABLE_PRESET_S3 PORTABLE_PRESET_C3 PORTABLE_PRESET_C6 PORTABLE_BARE KIT_WITH_OWN_PRESET)
     string(TOLOWER "nivalo_build_config_accepts_${probe}" target)
     # The probe compiles NivaloFirmwareTrust.cpp into itself, with its own flags.
     add_executable(${target} build_config_probe.cpp ../../src/NivaloUrlHost.cpp)
@@ -679,6 +699,7 @@ if(NOT MSVC)
         "PRESET_FEATHER_ON_OTHER_CHIP=NIVALO_PRESET_FEATHERESP32 is the Feather ESP32's wiring, but this build is for another chip"
         "PRESET_S3_ON_OTHER_CHIP=NIVALO_PRESET_ESP32_S3_DEVKITC_1 is the ESP32-S3-DevKitC-1's wiring, but this build is for another chip"
         "PRESET_C3_ON_OTHER_CHIP=NIVALO_PRESET_ESP32_C3_DEVKITM_1 is the ESP32-C3-DevKitM-1's wiring, but this build is for another chip"
+        "PRESET_C6_ON_OTHER_CHIP=NIVALO_PRESET_ESP32_C6_DEVKITC_1 is the ESP32-C6-DevKitC-1's wiring, but this build is for another chip"
         "TWO_PRESETS=Select one board preset"
         "PRESET_OF_OTHER_KIT=The board preset is another kit's than this build's board profile"
         "IDENTITY_SOURCE_TWO=NIVALO_IDENTITY_SOURCE=1 takes this build's identity from src/nivalo_build_identity.cpp: set it to 1"
@@ -854,11 +875,29 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
         FAIL_REGULAR_EXPRESSION "FAILED"
         TIMEOUT 20)
 
+    # Sleep through the real NivaloDevice (v1.2, sections 8.5 and 19.2): a board that can't reach Nivalo has its reading
+    # in flash before it sleeps, and the next start finds it. The virtual board runs the sleep only in this test.
+    nivalo_virtual_program(nivalo_virtual_sleep_offline LIBRARY nivalo_virtual_esp32c3_production
+                           SOURCES virtual_sleep_offline.cpp)
+    add_test(NAME nivalo_virtual_sleep_offline COMMAND nivalo_virtual_sleep_offline)
+    set_tests_properties(nivalo_virtual_sleep_offline PROPERTIES
+        ENVIRONMENT "NIVALO_VIRTUAL_BOARD_SOCKET="
+        PASS_REGULAR_EXPRESSION "sleep offline: ok"
+        FAIL_REGULAR_EXPRESSION "FAILED"
+        TIMEOUT 20)
+
     # --- Checks (README, "Checks") ---
     # The checks file reader, on every file of checks/examples.json: what each means, or why it is refused.
     add_executable(nivalo_checks_read_tool checks_read_tool.cpp ../../virtual/check/CheckFile.cpp)
     target_include_directories(nivalo_checks_read_tool PRIVATE ../../virtual/check)
     nivalo_warnings(nivalo_checks_read_tool)
+    # A result line stays within its reader's 2,048 bytes and valid JSON, whatever text the sketch puts into seen.
+    add_executable(nivalo_check_result_tests test_check_result.cpp ../../virtual/check/CheckRun.cpp
+        ../../virtual/check/CheckFile.cpp)
+    target_include_directories(nivalo_check_result_tests PRIVATE ../../virtual/check "${NIVALO_HOST_INCLUDE}")
+    set_target_properties(nivalo_check_result_tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS ON)
+    nivalo_warnings(nivalo_check_result_tests)
+    add_test(NAME nivalo_check_result_tests COMMAND nivalo_check_result_tests)
     # The Adafruit BME280 and BMP280 drivers, unchanged, on the virtual board's Wire: check mode's sensor models are
     # proven through the real libraries. Their example sketches are dropped, as PubSubClient's.
     FetchContent_Declare(adafruit_busio
@@ -1030,13 +1069,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
     set_tests_properties(nivalo_virtual_storage PROPERTIES
         ENVIRONMENT "NIVALO_STORAGE_TEST_FOLDER=${CMAKE_CURRENT_BINARY_DIR}/virtual-storage")
 
-    # Every other recipe this repository has a sketch for, compiled: Hello on the other three chip targets, each chip
-    # target with its kit's preset, and the Feather kit's legacy project (its board recipe, examples/Esp32Only). Off by
+    # Every other recipe this repository has a sketch for, compiled: Hello on the other chip targets, each chip target
+    # with its kit's preset, and the Feather kit's legacy project (its board recipe, examples/Esp32Only). Off by
     # default, so CI stays under its 5 minutes; nivalo-platform's packaging check builds every template on every recipe.
     option(NIVALO_VIRTUAL_MATRIX "Compile every virtual recipe (README, \"Virtual board\")" OFF)
     if(NIVALO_VIRTUAL_MATRIX)
         set(hello ../../templates/platformio/src/main.cpp)
-        foreach(chip esp32 esp32s2 esp32s3)
+        foreach(chip esp32 esp32s2 esp32s3 esp32c6)
             nivalo_virtual_library(nivalo_virtual_${chip}_staging CHIP ${chip} ENVIRONMENT staging COMPILE_ONLY)
             nivalo_virtual_program(nivalo_virtual_hello_${chip} LIBRARY nivalo_virtual_${chip}_staging SOURCES ${hello})
         endforeach()
@@ -1046,6 +1085,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
                                SOURCES ${hello} PRESET NIVALO_PRESET_ESP32_S3_DEVKITC_1)
         nivalo_virtual_program(nivalo_virtual_hello_esp32c3_kit_preset LIBRARY nivalo_virtual_esp32c3_production
                                SOURCES ${hello} PRESET NIVALO_PRESET_ESP32_C3_DEVKITM_1)
+        nivalo_virtual_program(nivalo_virtual_hello_esp32c6_kit_preset LIBRARY nivalo_virtual_esp32c6_staging
+                               SOURCES ${hello} PRESET NIVALO_PRESET_ESP32_C6_DEVKITC_1)
         nivalo_virtual_library(nivalo_virtual_featheresp32_staging CHIP esp32 ENVIRONMENT staging
                                BOARD NIVALO_BOARD_FEATHER_ESP32 COMPILE_ONLY)
         nivalo_virtual_program(nivalo_virtual_feather_kit_hello LIBRARY nivalo_virtual_featheresp32_staging
