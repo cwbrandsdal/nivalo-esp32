@@ -2,7 +2,7 @@
 
 #include <esp_flash.h>
 #include <esp_ota_ops.h>
-#include <mbedtls/sha256.h>
+#include "NivaloSha256.h"
 #include <new>
 #include <sdkconfig.h>
 #if defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3)
@@ -21,7 +21,7 @@ const NivaloLayout *measureLayout()
     if (table == NULL) return NULL;
     uint8_t digest[32] = {0};
     const bool read = esp_flash_read(NULL, table, NivaloPartitionTableOffset, NivaloPartitionTableBytes) == ESP_OK &&
-                      mbedtls_sha256_ret(table, NivaloPartitionTableBytes, digest, 0) == 0;
+                      nivaloSha256(table, NivaloPartitionTableBytes, digest);
     delete[] table;
     if (!read) return NULL;
     return nivaloMeasuredLayout(digest, nivaloAppPartition(esp_ota_get_running_partition()),

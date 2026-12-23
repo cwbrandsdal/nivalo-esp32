@@ -30,10 +30,8 @@
 #include <esp_task_wdt.h>
 #include <esp_wifi.h>
 #include <mbedtls/base64.h>
-#include <mbedtls/ctr_drbg.h>
-#include <mbedtls/entropy.h>
 #include <mbedtls/pk.h>
-#include <mbedtls/sha256.h>
+#include "NivaloSha256.h"
 #include <new>
 #include <nvs.h>
 #include <sdkconfig.h>
@@ -46,9 +44,9 @@ using namespace NivaloCredentialRecords;
 static bool sha256Text(const String &value, String &output)
 {
     uint8_t digest[32] = {0};
-    if (mbedtls_sha256_ret(
+    if (!nivaloSha256(
             reinterpret_cast<const unsigned char *>(value.c_str()),
-            value.length(), digest, 0) != 0) return false;
+            value.length(), digest)) return false;
     char encoded[65] = {0};
     for (size_t index = 0U; index < sizeof(digest); ++index)
         snprintf(encoded + (index * 2U), 3U, "%02x", digest[index]);
@@ -2375,34 +2373,37 @@ bool NivaloProvisioning::createPendingAttempt(const String &claimCode, const Str
     String claimOrigin;
     if (!NivaloBuild::claimUrlAllowed(_config.claimUrl) ||
         !NivaloCredentialRecords::claimOrigin(_config.claimUrl, claimOrigin)) return false;
-    mbedtls_entropy_context entropy; mbedtls_ctr_drbg_context random; mbedtls_pk_context key;
-    mbedtls_entropy_init(&entropy); mbedtls_ctr_drbg_init(&random); mbedtls_pk_init(&key);
-    const char personalization[] = "nivalo-device-claim";
-    int result = mbedtls_ctr_drbg_seed(&random, mbedtls_entropy_func, &entropy,
-        (const unsigned char *)personalization, sizeof(personalization) - 1U);
-    if (result == 0) result = mbedtls_pk_setup(&key, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY));
-    if (result == 0) result = mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, mbedtls_pk_ec(key), mbedtls_ctr_drbg_random, &random);
+    // A P-256 key made by PSA, copied into a PK context for its PEM text and the manifest's signature.
+    mbedtls_pk_context key; mbedtls_pk_init(&key);
+    psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&attributes, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1));
+    psa_set_key_bits(&attributes, 256U);
+    psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_SIGN_HASH | PSA_KEY_USAGE_EXPORT);
+    psa_set_key_algorithm(&attributes, PSA_ALG_ECDSA(PSA_ALG_SHA_256));
+    mbedtls_svc_key_id_t keyId = MBEDTLS_SVC_KEY_ID_INIT;
+    int result = psa_crypto_init() == PSA_SUCCESS && psa_generate_key(&attributes, &keyId) == PSA_SUCCESS ? 0 : -1;
+    if (result == 0) result = mbedtls_pk_copy_from_psa(keyId, &key);
     unsigned char publicPem[512], privatePem[512];
     if (result == 0) result = mbedtls_pk_write_pubkey_pem(&key, publicPem, sizeof(publicPem));
     if (result == 0) result = mbedtls_pk_write_key_pem(&key, privatePem, sizeof(privatePem));
     uint8_t nonceBytes[16] = {0}, credentialBytes[32] = {0};
-    if (result == 0) result = mbedtls_ctr_drbg_random(&random, nonceBytes, sizeof(nonceBytes));
-    if (result == 0) result = mbedtls_ctr_drbg_random(&random, credentialBytes, sizeof(credentialBytes));
+    if (result == 0) result = psa_generate_random(nonceBytes, sizeof(nonceBytes)) == PSA_SUCCESS ? 0 : -1;
+    if (result == 0) result = psa_generate_random(credentialBytes, sizeof(credentialBytes)) == PSA_SUCCESS ? 0 : -1;
     char nonceText[33]; for (size_t i=0;i<16;i++) snprintf(nonceText+i*2,3,"%02x",nonceBytes[i]);
     unsigned char credentialBase64[64]; size_t credentialLength=0;
     if(result==0) result=mbedtls_base64_encode(credentialBase64,sizeof(credentialBase64),&credentialLength,credentialBytes,sizeof(credentialBytes));
     if(result==0) credentialBase64[credentialLength]='\0';
     String credential=(char*)credentialBase64; credential.replace("+","-"); credential.replace("/","_"); credential.replace("=","");
     uint8_t credentialHash[32] = {0}; char credentialHashText[65] = {0};
-    if(result==0) result=mbedtls_sha256_ret((const unsigned char*)credential.c_str(),credential.length(),credentialHash,0);
+    if(result==0) result = nivaloSha256((const unsigned char*)credential.c_str(),credential.length(),credentialHash) ? 0 : -1;
     for(size_t i=0;i<32;i++) snprintf(credentialHashText+i*2,3,"%02x",credentialHash[i]);
     uint32_t a=esp_random(),b=esp_random(),c=esp_random(),d=esp_random(); char attempt[37];
     snprintf(attempt,sizeof(attempt),"%08lx-%04lx-%04lx-%04lx-%04lx%08lx",(unsigned long)a,(unsigned long)(b>>16),
         (unsigned long)((b&0x0fff)|0x4000),(unsigned long)(((c>>16)&0x3fff)|0x8000),(unsigned long)(c&0xffff),(unsigned long)d);
     String manifest = String("NIVALO-DEVICE-CLAIM-V1\n") + attempt + "\n" + claimCode + "\n" + hardwareId() + "\n" + nonceText + "\n" + credentialHashText + "\n";
     uint8_t hash[32], der[80]; size_t derLength=0, base64Length=0; unsigned char base64[128];
-    if (result == 0) result = mbedtls_sha256_ret((const unsigned char *)manifest.c_str(), manifest.length(), hash, 0);
-    if (result == 0) result = mbedtls_pk_sign(&key, MBEDTLS_MD_SHA256, hash, sizeof(hash), der, &derLength, mbedtls_ctr_drbg_random, &random);
+    if (result == 0) result = nivaloSha256((const unsigned char *)manifest.c_str(), manifest.length(), hash) ? 0 : -1;
+    if (result == 0) result = mbedtls_pk_sign(&key, MBEDTLS_MD_SHA256, hash, sizeof(hash), der, sizeof(der), &derLength);
     if (result == 0) result = mbedtls_base64_encode(base64, sizeof(base64), &base64Length, der, derLength);
     if (result == 0) {
         base64[base64Length]='\0'; _claimAttempt.wifiSsid=ssidValue; _claimAttempt.wifiPassword=wifiPasswordValue;
@@ -2411,7 +2412,8 @@ bool NivaloProvisioning::createPendingAttempt(const String &claimCode, const Str
         _claimAttempt.mqttCredential=credential; _claimAttempt.credentialSha256=credentialHashText; _claimAttempt.signatureBase64=(char*)base64;
         _claimAttempt.claimOrigin=claimOrigin;
     }
-    mbedtls_pk_free(&key); mbedtls_ctr_drbg_free(&random); mbedtls_entropy_free(&entropy); return result == 0 && _claimAttempt.valid();
+    mbedtls_pk_free(&key); (void)psa_destroy_key(keyId); psa_reset_key_attributes(&attributes);
+    return result == 0 && _claimAttempt.valid();
 }
 
 namespace

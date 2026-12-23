@@ -2,7 +2,7 @@
 
 #include <string.h>
 
-#include <mbedtls/sha256.h>
+#include "NivaloSha256.h"
 
 #include "NivaloJsonStrict.h"
 #include "NivaloServiceWake.h"
@@ -50,7 +50,7 @@ bool readWireValue(const NivaloSdkRegistry &variables, size_t index, WireValue *
 bool digestOf(const WireValue &value, uint8_t digest[NivaloReporter::DigestBytes])
 {
     unsigned char full[32];
-    if (mbedtls_sha256_ret(reinterpret_cast<const unsigned char *>(value.text), value.length, full, 0) != 0)
+    if (!nivaloSha256(reinterpret_cast<const unsigned char *>(value.text), value.length, full))
     {
         return false;
     }
