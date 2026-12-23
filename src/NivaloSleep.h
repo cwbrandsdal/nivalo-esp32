@@ -6,8 +6,9 @@
 // starts over at the wake. The next start is due the interval after the call that set it: the same value again
 // keeps that rhythm, another value counts from its own call. Every wait for Nivalo ends: a minute after the latest of
 // the request, the start and the last message from the server, the board goes, with a plain end when it has a
-// connection and silently without one; only its own work holds it longer. Arduino-free: the device's service task
-// drives it once per pass (NivaloDevice::serviceSleep()), and the host tests drive it directly.
+// connection and silently without one; only its own work (a function or an update) holds it longer. Arduino-free:
+// the device's service task drives it once per pass (NivaloDevice::serviceSleep()), and the host tests drive it
+// directly.
 
 #include <stdint.h>
 
@@ -38,7 +39,8 @@ struct NivaloSleepFacts
     // A terminal result isn't published yet. Kept in the journal, it goes out after the next birth, so it holds only
     // a board that is online.
     bool resultUnsent = false;
-    // A set is being written (20.4).
+    // A set is on its way to the sketch (20.4): checked, written, not yet copied by the sketch and taken. The sleep
+    // poll waits for it, so that poll reports it; like every wait for Nivalo, for at most the minute.
     bool writingSet = false;
     // Readings or events the sketch reported aren't handed to the connection yet, or a stored batch is on the way
     // without its receipt (19.2): what was reported before the poll goes before it.

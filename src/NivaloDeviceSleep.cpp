@@ -109,8 +109,9 @@ void NivaloDevice::serviceSleep()
     facts.pollOpen = _poller.open();
     facts.busy = _sessionReady && _executor.busy();
     facts.resultUnsent = _acks.count() > 0U;
-    // Settings (part 3) join here: a set being written.
-    facts.writingSet = false;
+    // A set on its way to the sketch (section 20.4): written, copied by the sketch and reported first. At most the
+    // minute of every wait: a set not reported then comes again at the next wake.
+    facts.writingSet = _settings != NULL && _settings->settling();
     // Stored readings (19.2): the batch on the way waits for its receipt, and what is stored goes batch after batch
     // while receipts come, for at most a minute after this connection's first welcome; the rest waits in flash for
     // the next start.

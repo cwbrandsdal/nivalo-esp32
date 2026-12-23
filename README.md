@@ -991,8 +991,10 @@ before the connection, is kept with its own time (stored readings) and goes
 after the first welcome, also when the router was away for a night.
 
 `Nivalo.sleepFor(seconds)` returns at once. The board sleeps once Nivalo has
-nothing for it: no function or update running, no settings being written, not
-on trial, and Nivalo's answer is that it may go. It wakes `seconds` after the
+nothing for it: no function or update running, no settings on their way to the
+sketch, not on trial, and Nivalo's answer is that it may go. Settings Nivalo
+sends just then are written, copied into your variables and reported first;
+if that doesn't happen within the minute, they come again at the next wake. It wakes `seconds` after the
 call: 5 s to 7 days, and a value outside that is limited to it, with one
 console line. You may call it again: the latest value counts, the same value
 again keeps the time, and `sleepFor(0)` takes it back. What you report before

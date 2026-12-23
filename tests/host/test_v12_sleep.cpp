@@ -632,9 +632,6 @@ int answerToFirstStepCases()
         facts.connected = false;
         facts.busy = true;
         V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "went while busy");
-        facts.busy = false;
-        facts.writingSet = true;
-        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "went while writing a set");
         // wait after wait, two minutes long: each answer is a message, so the board stays and asks again.
         NivaloSleep waiting;
         waiting.begin(0);
@@ -651,6 +648,43 @@ int answerToFirstStepCases()
             q++;
         }
         V11_CHECK(waiting.decide(ready(answeredAt + 1000)) == NivaloSleep::STAY, "went while the server said wait");
+        checked++;
+    }
+    context() = "settings: a set that comes with the sleep poll's wait is copied and reported before the board goes";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        (void)asked(sleep, 2U, 1000);
+        // wait: a set is to be sent, and it comes right after the welcome.
+        sleep.welcomed(welcomeOf(2U, "wait", 0), 1200);
+        sleep.downlink(1300);
+        NivaloSleepFacts facts = ready(6300);
+        facts.writingSet = true;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "asked to sleep with a set the sketch hasn't copied");
+        // Copied and taken at 7 s: the settings' own poll reports it, and its answer comes at 7.2 s.
+        sleep.welcomed(welcomeOf(3U, "none", 0), 7200);
+        V11_CHECK(sleep.decide(ready(12199)) == NivaloSleep::STAY, "asked within 5 s of the report's answer");
+        const int64_t backBy = asked(sleep, 4U, 12200);
+        sleep.welcomed(welcomeOf(4U, "sleep", backBy), 12400);
+        V11_CHECK(sleep.decide(ready(12400)) == NivaloSleep::END_AND_SLEEP && sleep.endBackByMs() == backBy,
+                  "didn't go once the set was reported");
+        checked++;
+    }
+    context() = "settings: a set the sketch never copies holds the board a minute at most; it comes again at the next wake";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        (void)asked(sleep, 2U, 1000);
+        sleep.welcomed(welcomeOf(2U, "wait", 0), 1200);
+        sleep.downlink(1300);
+        NivaloSleepFacts facts = ready(61299);
+        facts.writingSet = true;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "gave up within a minute of the set");
+        facts.nowMs = 61300;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::END_AND_SLEEP && sleep.endBackByMs() == 0,
+                  "the set held the board past the minute, or a sleep was told that wasn't granted");
         checked++;
     }
     context() = "backBy is the timer's only limit: 15 s without an answer still sleeps a short interval";

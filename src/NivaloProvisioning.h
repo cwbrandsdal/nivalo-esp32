@@ -187,9 +187,10 @@ public:
     // not. The stored ones may then differ from credentials() until a restart, which finishes or
     // retries an unfinished one (its stage is the recovery marker).
     bool storedCredentialsChanged() const { return _storedCredentialsChanged; }
-    // Sleep (NivaloSleepContext): a claimed board; setup a person opened (the setup portal, a claim, a USB session);
-    // a station joined to the access point a claimed board opens by itself while its saved network stays away.
-    bool claimed() const { return _credentials.valid(); }
+    // Sleep (NivaloSleepContext): a claimed board, one whose stored identity this build uses (storedIdentity());
+    // setup a person opened (the setup portal, a claim, a USB session); a station joined to the access point a
+    // claimed board opens by itself while its saved network stays away.
+    bool claimed() const { return storedIdentity() != NULL; }
     bool personSetupOpen() const;
     bool outageAccessPointJoined() const;
     // When this start first joined Wi-Fi and first got network time (millis()), 0 before.

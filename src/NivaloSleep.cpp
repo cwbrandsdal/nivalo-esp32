@@ -91,14 +91,14 @@ NivaloSleep::Action NivaloSleep::decide(const NivaloSleepFacts &facts)
     // Never asleep where a person needs it awake, on trial, or before the start.
     const bool never = !facts.claimed || facts.setupOpen || facts.outageAccessPointJoined || facts.onTrial ||
                        _begunAtMs < 0;
-    // The board's own work: it holds the board however long it takes.
-    const bool ownWork = facts.busy || facts.writingSet;
+    // The board's own work, a function or an update: it holds the board however long it takes.
+    const bool ownWork = facts.busy;
     if (_phase == GRANTED)
     {
         // Only that answer lets the board go (8.5 item 2), and only if it is still so: asked for, nothing begun since
         // the poll, and backBy not here yet. A result or readings that came after the poll go out before the end.
         const int64_t timer = timerBefore(now);
-        const bool go = _seconds != 0U && !never && facts.connected && !ownWork && timer > 0;
+        const bool go = _seconds != 0U && !never && facts.connected && !ownWork && !facts.writingSet && timer > 0;
         clearPoll();
         if (!go)
         {
@@ -138,14 +138,12 @@ NivaloSleep::Action NivaloSleep::decide(const NivaloSleepFacts &facts)
             _timerMs = timer;
             return END_AND_SLEEP;
         }
-        if (_phase == ANSWERED)
+        // After wait, or no sleep granted, the board handles what comes and asks again once 5 s have passed without a
+        // downlink (8.5 item 3): until that poll goes, every message (a set, the answer to the poll that reports it)
+        // starts the 5 s again.
+        if (_phase == ANSWERED && now - later(_answeredAtMs, _lastDownlinkMs) < QuietMs)
         {
-            // wait, or no sleep granted: the board handles what comes and asks again once quiet (8.5 item 3).
-            if (now - later(_answeredAtMs, _lastDownlinkMs) < QuietMs)
-            {
-                return STAY;
-            }
-            clearPoll();
+            return STAY;
         }
         if (facts.clockValid && !facts.pollOpen && idle(facts))
         {
@@ -165,8 +163,11 @@ NivaloSleep::Action NivaloSleep::decide(const NivaloSleepFacts &facts)
             _phase = ASKED;
             return POLL;
         }
-        // Not possible now: asked again once it is.
-        clearPoll();
+        // Not possible now: asked again once it is (after wait, still once quiet).
+        if (_phase == ASKED)
+        {
+            clearPoll();
+        }
     }
     else if (online && !facts.pollOpen && idle(facts))
     {
@@ -174,8 +175,8 @@ NivaloSleep::Action NivaloSleep::decide(const NivaloSleepFacts &facts)
         return goWithout(facts);
     }
     // Nothing lets the board go yet. Every wait for Nivalo ends a minute after the latest of the request, the start
-    // and the last message from the server (no Wi-Fi, no network time, a server away, a receipt that doesn't come);
-    // only the board's own work holds it longer.
+    // and the last message from the server (no Wi-Fi, no network time, a server away, a receipt or a set that doesn't
+    // get done); only the board's own work holds it longer. A set not reported by then comes again at the next wake.
     const int64_t from = later(later(_requestedAtMs, _begunAtMs), _lastDownlinkMs);
     if (now - from < GiveUpAfterMs || ownWork)
     {
