@@ -382,6 +382,7 @@ void NivaloDevice::processWelcome()
     if (_connectionFirstWelcome == 0U)
     {
         _connectionFirstWelcome = _welcomes;
+        _connectionWelcomedAtMs = nowMs;
         if (_sleepWelcomedMs < 0)
         {
             _sleepWelcomedMs = nowMs;
@@ -619,6 +620,9 @@ void NivaloDevice::serviceHeartbeat()
 
 void NivaloDevice::shutdown(int64_t backByMs)
 {
+    // A planned restart (an update, going back, new credentials) or a sleep: the readings queued for flash and the
+    // open gap's count go there first (section 19.2), or they would go with the RAM.
+    settleReadings();
     // No SNTP sample reaches this device's executor from here on, so its deadline checks refuse,
     // and no command is taken: the session stays off until a full start registers it again.
     nivaloForgetClockSampleObserver(this);

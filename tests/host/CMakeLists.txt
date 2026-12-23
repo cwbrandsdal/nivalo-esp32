@@ -822,6 +822,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
         FAIL_REGULAR_EXPRESSION "FAILED"
         TIMEOUT 20)
 
+    # Sleep through the real NivaloDevice (v1.2, sections 8.5 and 19.2): a board that can't reach Nivalo has its reading
+    # in flash before it sleeps, and the next start finds it. The virtual board runs the sleep only in this test.
+    nivalo_virtual_program(nivalo_virtual_sleep_offline LIBRARY nivalo_virtual_esp32c3_production
+                           SOURCES virtual_sleep_offline.cpp)
+    add_test(NAME nivalo_virtual_sleep_offline COMMAND nivalo_virtual_sleep_offline)
+    set_tests_properties(nivalo_virtual_sleep_offline PROPERTIES
+        ENVIRONMENT "NIVALO_VIRTUAL_BOARD_SOCKET="
+        PASS_REGULAR_EXPRESSION "sleep offline: ok"
+        FAIL_REGULAR_EXPRESSION "FAILED"
+        TIMEOUT 20)
+
     # --- Checks (README, "Checks") ---
     # The checks file reader, on every file of checks/examples.json: what each means, or why it is refused.
     add_executable(nivalo_checks_read_tool checks_read_tool.cpp ../../virtual/check/CheckFile.cpp)

@@ -61,7 +61,7 @@ jobs:
       - name: Build the sleep's host tests once, unchanged, and run them
         run: |
           cmake -S tests/host -B "$RUNNER_TEMP/host" -DCMAKE_BUILD_TYPE=Release -DNIVALO_PROTOCOL_DIR="$GITHUB_WORKSPACE/.ci/nivalo-protocol"
-          cmake --build "$RUNNER_TEMP/host" --parallel --target nivalo_v12_sleep_tests nivalo_reporter_tests
-          (cd "$RUNNER_TEMP/host" && ./nivalo_v12_sleep_tests && ./nivalo_reporter_tests)
+          cmake --build "$RUNNER_TEMP/host" --parallel --target nivalo_v12_sleep_tests nivalo_reporter_tests nivalo_virtual_sleep_offline
+          (cd "$RUNNER_TEMP/host" && ./nivalo_v12_sleep_tests && ./nivalo_reporter_tests && NIVALO_VIRTUAL_BOARD_SOCKET= ./nivalo_virtual_sleep_offline)
       - name: Each mutation fails its test
         run: python .github/sleep-bench/mutations.py "$RUNNER_TEMP/host"

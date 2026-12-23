@@ -5,6 +5,7 @@
 Each mutation is applied alone to the checkout; its test target is built and run, and must fail; the file is
 then restored. The build directory is configured once (cmake) before.
 """
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -47,6 +48,8 @@ MUTATIONS = [
     ("the request's batch isn't posted at once", "src/NivaloReporter.cpp",
      "const bool posted = _batch.readings() == 0U || postBatch();", "const bool posted = _batch.readings() == 0U;",
      "nivalo_reporter_tests"),
+    ("the readings queued for flash aren't written before a silent sleep", "src/NivaloDeviceSleep.cpp",
+     "    settleReadings();\n    char wifi[24];", "    char wifi[24];", "nivalo_virtual_sleep_offline"),
 ]
 
 
@@ -65,7 +68,10 @@ def run(name, path, old, new, target):
             print(f"BUILD FAILED: {name}")
             print(built.stdout[-2000:], built.stderr[-2000:])
             return False
-        result = subprocess.run([str(BUILD / target)], capture_output=True, text=True, cwd=str(BUILD))
+        # A virtual program runs without its board channel.
+        environment = dict(os.environ, NIVALO_VIRTUAL_BOARD_SOCKET="")
+        result = subprocess.run([str(BUILD / target)], capture_output=True, text=True, cwd=str(BUILD),
+                                env=environment, timeout=60)
         last = (result.stdout or result.stderr).strip().splitlines()[-1:] or [""]
         print(f"{'caught' if result.returncode != 0 else 'MISSED'}: {name}: {last[0]}")
         return result.returncode != 0

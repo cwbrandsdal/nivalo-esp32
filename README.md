@@ -915,14 +915,18 @@ again keeps the time, and `sleepFor(0)` takes it back. What you report before
 `sleepFor()` is sent first, so report first, then call it. A sketch that
 reports on every pass anyway still sleeps: the sleep waits only for what was
 reported before the first call, and the queue of four messages refuses the
-rest, as it does for any sketch, but every reading taken meanwhile is billed.
+rest, as it does for any sketch, but every reading taken meanwhile counts
+toward the plan.
 
 While the board sleeps, Nivalo shows it as asleep until it is due back, and
-keeps what a person asks for "when it wakes" until then. A board that can't
-reach Nivalo (no Wi-Fi, no network time, Nivalo away) still sleeps, a minute
-after the call or after its last message from Nivalo, so a router that is off
-doesn't empty a battery. A board without a claim, or with setup open, doesn't
-sleep. The virtual board doesn't sleep either, and says so once.
+keeps what a person asks for "when it wakes" until then. Readings kept in
+flash go first, batch after batch while Nivalo confirms them, for at most a
+minute after the welcome; the rest waits for the next start. A board that
+can't reach Nivalo (no Wi-Fi, no network time, Nivalo away) still sleeps, a
+minute after the call or after its last message from Nivalo, so a router that
+is off doesn't empty a battery; what it measured is written to flash before it
+goes. A board without a claim, or with setup open, doesn't sleep. The virtual
+board doesn't sleep either, and says so once.
 
 The SDK adds only the timer: a pin your sketch set as a wake source still wakes
 the board. A sleeping board with its own USB (S2, S3, C3) disappears from the

@@ -279,6 +279,13 @@ void NivaloSpool::service(bool clockValid, int64_t utcMs, int64_t monotonicMs)
     if (status != NIVALO_LOG_BLANK && status != NIVALO_LOG_READY) _usable.store(false, std::memory_order_release);
 }
 
+void NivaloSpool::settle(bool clockValid, int64_t utcMs, int64_t monotonicMs)
+{
+    // service() takes the whole queue (four).
+    service(clockValid, utcMs, monotonicMs);
+    if (_log != nullptr && _begun) _log->settle(monotonicMs);
+}
+
 bool NivaloSpool::pending() const { return _log != nullptr && _log->pending(); }
 
 bool NivaloSpool::batch(NivaloLogBatch *out)

@@ -9,8 +9,22 @@
 #include <esp_sleep.h>
 #endif
 
+#if defined(NIVALO_VIRTUAL_BOARD)
+void (*NivaloDevice::sleepTestHook)(int64_t timerMs, bool withEnd) = NULL;
+#endif
+
 namespace
 {
+// The virtual board has no deep sleep, so it doesn't sleep; a host test runs its path all the same.
+bool boardSleeps()
+{
+#if defined(NIVALO_VIRTUAL_BOARD)
+    return NivaloDevice::sleepTestHook != NULL;
+#else
+    return true;
+#endif
+}
+
 // The console's milliseconds: "-" for a step that didn't happen in this start.
 void formatMs(int64_t ms, char *output, size_t capacity)
 {
@@ -27,13 +41,15 @@ void formatMs(int64_t ms, char *output, size_t capacity)
 
 void NivaloDevice::sleepFor(uint32_t seconds)
 {
-#if defined(NIVALO_VIRTUAL_BOARD)
-    if (seconds != 0U && !_sleepSaidVirtual)
+    if (!boardSleeps())
     {
-        _sleepSaidVirtual = true;
-        _log.line(NIVALO_LOG_INFO, "sleep: the virtual board doesn't sleep; the program goes on");
+        if (seconds != 0U && !_sleepSaidVirtual)
+        {
+            _sleepSaidVirtual = true;
+            _log.line(NIVALO_LOG_INFO, "sleep: the virtual board doesn't sleep; the program goes on");
+        }
+        return;
     }
-#else
     const uint32_t asked = seconds;
     const uint32_t before = _sleep.requestedSeconds();
     const NivaloSleep::Limited limited = _sleep.request(seconds, monotonicUs() / 1000LL);
@@ -43,7 +59,6 @@ void NivaloDevice::sleepFor(uint32_t seconds)
                   limited == NivaloSleep::RAISED ? "below the shortest sleep (5 s)" : "above the longest (7 days)",
                   (unsigned long)_sleep.requestedSeconds());
     }
-#endif
 }
 
 void NivaloDevice::sleepContext(const NivaloSleepContext &context)
@@ -64,12 +79,18 @@ void NivaloDevice::connectionEnded()
     _trialGuard.disconnected();
     _sleep.connectionEnded();
     _connectionFirstWelcome = 0U;
+    _connectionWelcomedAtMs = -1;
+}
+
+void NivaloDevice::settleReadings()
+{
+    const NivaloClockReading now = nivaloReadSystemClock();
+    _spool.settle(now.valid, now.utcMs, monotonicUs() / 1000LL);
 }
 
 void NivaloDevice::serviceSleep()
 {
-#if !defined(NIVALO_VIRTUAL_BOARD)
-    if (!_sleep.begun() || _sleepGo != NivaloSleep::STAY)
+    if (!boardSleeps() || !_sleep.begun() || _sleepGo != NivaloSleep::STAY)
     {
         return;
     }
@@ -90,7 +111,14 @@ void NivaloDevice::serviceSleep()
     facts.resultUnsent = _acks.count() > 0U;
     // Settings (part 3) join here: a set being written.
     facts.writingSet = false;
-    facts.readingsUnsent = _telemetryBufferCount > 0U || (_sleepExternal && _sleepContext.readingsHeld);
+    // Stored readings (19.2): the batch on the way waits for its receipt, and what is stored goes batch after batch
+    // while receipts come, for at most a minute after this connection's first welcome; the rest waits in flash for
+    // the next start.
+    NivaloStoredSchedule &stored = _spool.schedule();
+    const bool storedGoing = stored.active() && (stored.onTheWay() || _spool.pending()) && _connectionWelcomedAtMs >= 0 &&
+                             facts.nowMs - _connectionWelcomedAtMs < StoredDrainMs;
+    facts.readingsUnsent =
+        _telemetryBufferCount > 0U || storedGoing || (_sleepExternal && _sleepContext.readingsHeld);
     facts.onTrial = _trialGuard.active();
     switch (_sleep.decide(facts))
     {
@@ -114,7 +142,6 @@ void NivaloDevice::serviceSleep()
     case NivaloSleep::STAY:
         break;
     }
-#endif
 }
 
 void NivaloDevice::sleepNow()
@@ -134,7 +161,9 @@ void NivaloDevice::sleepNow()
         flushTelemetryBuffer();
         drainAcks();
     }
-    // Stored readings (part 4) join here: what wasn't sent is stored before a sleep without a connection.
+    // What waits for flash goes there now: the readings queued (offered offline, the starter API's from the sketch's
+    // task) and the open gap's count (section 19.2). shutdown() does it too; without a session it isn't called.
+    settleReadings();
     char wifi[24];
     char time[24];
     char online[24];
@@ -175,7 +204,12 @@ void NivaloDevice::sleepNow()
         shutdown(withEnd ? backBy : 0);
     }
     _log.service();
-#if defined(ESP_PLATFORM) && !defined(NIVALO_VIRTUAL_BOARD)
+#if defined(NIVALO_VIRTUAL_BOARD)
+    if (sleepTestHook != NULL)
+    {
+        sleepTestHook(timerMs, withEnd);
+    }
+#elif defined(ESP_PLATFORM)
     if (withEnd)
     {
         // The end and the DISCONNECT are in the TCP stack: a moment for them to leave before the radio goes off.

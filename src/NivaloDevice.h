@@ -302,6 +302,11 @@ public:
     void sleepNow();
     // The present connection's first welcome, as a count of welcomes(); 0 before it.
     uint32_t firstWelcomeOfConnection() const { return _connectionFirstWelcome; }
+#if defined(NIVALO_VIRTUAL_BOARD)
+    // Host tests only (tests/host/virtual_sleep_offline.cpp): set, the virtual board runs the sleep as a board does
+    // and calls this where a board goes into deep sleep. Unset, as in every virtual run, it doesn't sleep.
+    static void (*sleepTestHook)(int64_t timerMs, bool withEnd);
+#endif
 
     void loop();
 
@@ -515,7 +520,12 @@ private:
     int64_t _sleepWelcomedMs = -1;
     int64_t _sleepPolledMs = -1;
     int64_t _sleepGrantedMs = -1;
+    // This connection's first welcome (ms since this start), -1 before it: stored batches hold a sleep for at most
+    // StoredDrainMs after it.
+    int64_t _connectionWelcomedAtMs = -1;
+    static const int64_t StoredDrainMs = 60000;
     void connectionEnded();
+    void settleReadings();
     NivaloBirthExtension _birthX;
     NivaloCrashRecord _birthCrash;
     char _birthMessageId[37] = {0};
