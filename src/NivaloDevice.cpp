@@ -370,7 +370,8 @@ uint8_t NivaloDevice::offeredFeatures() const
 
 void NivaloDevice::saySpool(void *context, const char *line)
 {
-    static_cast<NivaloDevice *>(context)->_log.line(NIVALO_LOG_WARNING, "%s", line);
+    static_cast<NivaloDevice *>(context)->_log.line(strncmp(line, "readings: kept", 14) == 0 ? NIVALO_LOG_INFO : NIVALO_LOG_WARNING,
+                                                    "%s", line);
 }
 
 // Stored readings (section 19.2): the queued ones into flash, every pass; the batch on the way only after a welcome

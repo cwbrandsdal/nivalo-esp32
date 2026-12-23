@@ -10,6 +10,8 @@
 #if defined(ESP_PLATFORM) && !defined(NIVALO_VIRTUAL_BOARD)
 #include <esp_partition.h>
 #include <esp_random.h>
+#include <esp_timer.h>
+#include <stdio.h>
 #endif
 
 // --- the partition ----------------------------------------------------------------------------------------------
@@ -112,6 +114,9 @@ void NivaloSpool::begin(const char *deviceId, uint32_t boot, Say say, void *cont
         _log = new (std::nothrow) NivaloReadingsLog(*_flash, randomBytes);
         if (_log == nullptr) return;
     }
+#if defined(ESP_PLATFORM) && !defined(NIVALO_VIRTUAL_BOARD)
+    const int64_t startedUs = esp_timer_get_time();
+#endif
     NivaloLogStatus status = _log->open(deviceId, boot);
     if (status == NIVALO_LOG_READY && _log->otherIdentity())
     {
@@ -122,6 +127,16 @@ void NivaloSpool::begin(const char *deviceId, uint32_t boot, Say say, void *cont
     if (status == NIVALO_LOG_NOT_OURS && say != nullptr)
         say(context, "readings: the partition 'spiffs' holds other data (the sketch's files?), so readings taken "
                      "while offline aren't kept");
+#if defined(ESP_PLATFORM) && !defined(NIVALO_VIRTUAL_BOARD)
+    if ((status == NIVALO_LOG_BLANK || status == NIVALO_LOG_READY) && say != nullptr)
+    {
+        // What every start pays for the check of the partition (a sleeping board at every wake).
+        char line[96];
+        snprintf(line, sizeof(line), "readings: kept in flash while offline (%lu waiting); partition checked in %lu ms",
+                 (unsigned long)_log->liveReadings(), (unsigned long)((esp_timer_get_time() - startedUs) / 1000LL));
+        say(context, line);
+    }
+#endif
     _usable.store(status == NIVALO_LOG_BLANK || status == NIVALO_LOG_READY, std::memory_order_release);
     _begun = true;
 }
