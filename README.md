@@ -1008,9 +1008,10 @@ void loop() { Nivalo.loop(); }
 Nothing is reported in `loop()`: it runs many times a second while the board is
 awake, so a reading there would be one per pass. The reading taken in `setup()`,
 before the connection, is kept with its own time (stored readings) and goes
-after the first welcome of a start that got network time; what a start without
-network measured has no time, and is counted as lost at the next one. The
-store opens just after `Nivalo.begin()` returns: a reading taken before then
+after the first welcome of a start that got network time. What a start without
+network measured gets its time from the clock the board keeps through its
+sleep, for about 100 minutes of sleep without network time (Readings kept while
+offline); after that it is counted as lost at the next start. The store opens just after `Nivalo.begin()` returns: a reading taken before then
 waits for it, at most three seconds, once per start (not at all after
 `keepReadings(0)`).
 
@@ -2177,6 +2178,18 @@ false for it.
   time once the clock is valid in the same start; otherwise it is counted too.
   One taken after the clock stopped being valid (six hours without network
   time) is dated from the last valid time.
+- **Through a sleep** (`Nivalo.sleepFor()`): the board keeps its time through
+  its own sleep on the chip's slow clock. A start that ends in that sleep
+  without network time dates its readings by it, while it may be off by at most
+  5 minutes: Nivalo counts 5 % of the time since the last network time, so about
+  100 minutes of sleep and wakes. Beyond that they are counted as lost, as
+  before. A reading so dated that lies ahead of the board's clock waits until
+  the clock is there. The kept clock dates readings and nothing else: Nivalo's
+  messages, TLS and the sleep's own timing wait for network time. A power cut, a
+  reset, a crash, another firmware or a deep sleep the sketch starts itself
+  ends it. At the first network time after it, the console says how far off it
+  was: `clock: kept through 1 h 32 min of sleep, off by 2.410 s ahead (at most
+  276 s)`.
 - **A sketch with its own files** (SPIFFS, LittleFS, FAT) calls its file
   system's `begin()` before `Nivalo.begin()`. A partition that holds its files is
   never touched, and the serial console then says once that readings aren't
@@ -3088,6 +3101,13 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   log full, a start-over cut at every step and again in its repair, one
   whose writes or reads fail, torn swap intents, a take cut short, reads and
   allocations that fail, the run number behind a receipt, the send schedule);
+  `nivalo_kept_clock_tests` runs one board through several starts with the clock
+  kept through its sleep (`NivaloKeptClock.h`): starts without network time
+  between two with it, the bound adding up past 5 minutes and back to 0 with
+  network time, no kept clock after a start that isn't the wake from a deep
+  sleep, another firmware, a damaged record or a sleep of the sketch's own, a
+  reading or gap dated ahead waiting for the clock, and network time in a start
+  dating its readings;
 - the virtual board ("Virtual board", Linux only): `nivalo_virtual_hello` builds the SDK and Hello for the
   ESP32-C3 chip target (production); `nivalo_virtual_preset_mismatch` and `nivalo_virtual_preset_header_first`
   check that a preset of another chip fails with the SDK's own message, whatever the include order;

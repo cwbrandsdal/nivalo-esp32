@@ -454,6 +454,7 @@ void NivaloDevice::keepReadings(const char *identity)
     }
     const NivaloClockReading now = nivaloReadSystemClock();
     _spool.service(now.valid, now.utcMs, monotonicUs() / 1000LL);
+    noteNetworkTime(now);
 }
 
 // Stored readings (section 19.2): the batch on the way only after a welcome of this connection agreed store, and
@@ -484,7 +485,7 @@ void NivaloDevice::serviceStored()
     {
     case NivaloStoredSchedule::SEND_NEW:
         // A new envelope (messageId, sentAt, session) around the batch on the way.
-        if (!now.valid || !_spool.batch(&batch))
+        if (!now.valid || !_spool.batch(&batch, now.utcMs))
         {
             // Nothing can go now (nothing waits, the clock, memory): looked at again a second later.
             schedule.waited(nowMs);
@@ -496,7 +497,7 @@ void NivaloDevice::serviceStored()
         schedule.sent(nowMs);
         break;
     case NivaloStoredSchedule::REPEAT:
-        if (_spool.batch(&batch))
+        if (_spool.batch(&batch, now.valid ? now.utcMs : INT64_MIN))
         {
             (void)publishStored(batch.length);
         }

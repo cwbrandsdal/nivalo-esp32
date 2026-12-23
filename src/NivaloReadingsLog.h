@@ -233,8 +233,10 @@ public:
     }
     // The batch on the way: the sealed one built again, or a new one sealed now (its seal durable before it
     // returns). False when nothing can be sent (empty, waiting for the clock, a write failed, memory short or a read
-    // failed: then it is tried again later). body gets the payload.
-    bool batch(char *body, size_t capacity, NivaloLogBatch *out);
+    // failed: then it is tried again later). body gets the payload. latestMs is the board's valid clock now: a new
+    // batch carries no time after it (a reading dated by a kept clock can lie ahead, 19.2 step 2), and what is dated
+    // later waits until the clock has got there.
+    bool batch(char *body, size_t capacity, NivaloLogBatch *out, int64_t latestMs = INT64_MAX);
     bool sealed() const { return _hasSeal; }
     // A `saved` of the present connection (the caller checks that) for stream through.
     NivaloLogReceipt receipt(const char *stream, uint32_t through);
@@ -468,6 +470,8 @@ private:
     bool _clockBootFound = false;
     int64_t _clockBootUtc = 0;
     int64_t _clockBootMonotonic = 0;
+    // batch()'s latestMs, for the batch it seals.
+    int64_t _sealLatestMs = INT64_MAX;
 };
 
 #endif

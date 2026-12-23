@@ -1892,6 +1892,13 @@ bool NivaloReadingsLog::buildBody(uint32_t n, uint64_t total, Position from, Pos
         const Position last = entry->next;
         const uint64_t batchTotal = seal ? _erasedTotal + entry->count : total;
         if (!seal && entry->synthetic) *unreadable = true;
+        // A gap whose times lie ahead of the valid clock waits for it, as a reading does.
+        if (seal &&
+            ((entry->hasFrom && entry->fromMs > _sealLatestMs) || (entry->hasTo && entry->toMs > _sealLatestMs)))
+        {
+            delete entry;
+            return false;
+        }
         *length = gapBody(n, batchTotal, entry->count, entry->why, entry->hasFrom, entry->fromMs, entry->hasTo,
                           entry->toMs, body, capacity);
         _builtGaps = 1U;
@@ -1924,7 +1931,8 @@ bool NivaloReadingsLog::buildBody(uint32_t n, uint64_t total, Position from, Pos
     uint32_t firstBoot = bootOf(*entry);
     int64_t firstMs = 0;
     const int dating = timeOf(*entry, firstBoot, &firstMs);
-    if (dating == 0)
+    // Not dated yet, or dated ahead of the valid clock (by a kept clock): it waits.
+    if (dating == 0 || (dating > 0 && seal && firstMs > _sealLatestMs))
     {
         delete entry;
         return false;
@@ -2010,6 +2018,8 @@ bool NivaloReadingsLog::buildBody(uint32_t n, uint64_t total, Position from, Pos
         }
         int64_t ms = firstMs;
         if (!first && timeOf(*entry, bootOf(*entry), &ms) <= 0) break;
+        // A new batch ends before a reading dated ahead of the valid clock (the first one waits, above).
+        if (!first && seal && ms > _sealLatestMs) break;
         if (rows >= MaxRows) break;
         char time[NivaloV11::UtcCapacity];
         if (!formatTime(ms, time, sizeof(time)))
@@ -2102,9 +2112,10 @@ bool NivaloReadingsLog::buildBody(uint32_t n, uint64_t total, Position from, Pos
     return true;
 }
 
-bool NivaloReadingsLog::batch(char *body, size_t capacity, NivaloLogBatch *out)
+bool NivaloReadingsLog::batch(char *body, size_t capacity, NivaloLogBatch *out, int64_t latestMs)
 {
     if (!pending() || body == nullptr || out == nullptr) return false;
+    _sealLatestMs = latestMs;
     size_t length = 0U;
     uint32_t count = 0U;
     bool unreadable = false;

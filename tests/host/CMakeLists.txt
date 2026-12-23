@@ -236,6 +236,13 @@ endforeach()
 # The rule tests also run the spool on the flash model.
 target_sources(nivalo_v12_stored_log_tests PRIVATE ../../src/NivaloSpool.cpp)
 
+# The clock a board keeps through its own sleep (#171): several starts of one board on the readings log.
+add_executable(nivalo_kept_clock_tests test_kept_clock.cpp)
+target_link_libraries(nivalo_kept_clock_tests PRIVATE nivalo_v11)
+target_compile_definitions(nivalo_kept_clock_tests PRIVATE NIVALO_PROTOCOL_DIR="${NIVALO_PROTOCOL_DIR}")
+nivalo_warnings(nivalo_kept_clock_tests)
+add_test(NAME nivalo_kept_clock_tests COMMAND nivalo_kept_clock_tests)
+
 # An update's download, alone (#172): the tries, the waits, the deadline, one result.
 add_executable(nivalo_ota_download_tests test_ota_download.cpp ../../src/NivaloSpool.cpp)
 target_link_libraries(nivalo_ota_download_tests PRIVATE nivalo_v11)

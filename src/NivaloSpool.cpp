@@ -314,7 +314,7 @@ bool NivaloSpool::store(const char *name, const double *value, const char *raw, 
 
 bool NivaloSpool::pending() const { return _log != nullptr && _log->pending(); }
 
-bool NivaloSpool::batch(NivaloLogBatch *out)
+bool NivaloSpool::batch(NivaloLogBatch *out, int64_t latestMs)
 {
     // Nothing waiting: no buffer and no scan of the flash.
     if (!pending())
@@ -323,7 +323,7 @@ bool NivaloSpool::batch(NivaloLogBatch *out)
         return false;
     }
     if (_body == nullptr) _body = new (std::nothrow) char[BodyCapacity];
-    return _body != nullptr && _log->batch(_body, BodyCapacity, out);
+    return _body != nullptr && _log->batch(_body, BodyCapacity, out, latestMs);
 }
 
 NivaloLogReceipt NivaloSpool::receipt(const char *stream, uint32_t through)
