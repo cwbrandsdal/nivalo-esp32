@@ -2450,7 +2450,13 @@ pack's), or because this start found the running image unconfirmed, which
 only such a loader makes of a newly selected image. A board that offers
 `trial` takes only images whose descriptor trailer says they handle it (an
 image from an SDK before v1.2 would keep itself at its first start, whatever
-it does); one that doesn't takes them as before.
+it does); one that doesn't takes them as before. The trial is the SDK's in an
+image with a product identity: it defines Arduino's `verifyRollbackLater()`
+there, so such a sketch must not define its own (it fails to link). A USB-only
+image doesn't get it and doesn't say it handles the trial. A board running
+from a slot its boot record doesn't name (the boot loader started it by its
+fallback) refuses every update before the download, since a failed one
+couldn't go back: install the firmware once over USB.
 
 The new version is kept once, within 300 s of its start and in one MQTT
 connection, Nivalo has welcomed it and the sketch's check said yes
@@ -2458,18 +2464,27 @@ connection, Nivalo has welcomed it and the sketch's check said yes
 `loop()` has run for 10 s of that connection. Then it is marked valid, the
 floor is committed, `succeeded` with `confirmed` is journaled, the pending
 record is cleared and the result is ACKed; a reset in between finishes the rest
-at the next start. When the check says no, or the time runs out (the network
+at the next start. Before the mark, a record of its own takes a real write (NVS
+skips a rewrite of the bytes a record holds), and the deadline and the
+connection are read again; a mark that fails or can't be read back restarts
+the board with the records as they are, and the next start decides. When the check says no, or the time runs out (the network
 down included), the reason (`self_check`, or `no_server` without a welcome) is
 written beside the pending record, the image is marked invalid and the board
 restarts into the previous version, which reports `failed` / `went_back`. A
 hang, a crash or a power cut writes no reason: the RTC watchdog, armed at
 program start before NVS, the network and `setup()`, resets a program still
 unconfirmed after 360 s, the boot loader goes back, and the previous version
-reports `watchdog` or `reset` from its reset reason. While on trial the device
+reports `watchdog` or `reset` from its reset reason. A boot loader record that
+can't be read at the start counts as unconfirmed. While on trial the device
 is busy (other commands wait, a redelivery is answered `running`) and writes
-nothing the previous version can't read (the catalog stays in its format from
-before v1.2). An image installed some other way that starts unconfirmed runs
-the same trial, without a job to report.
+nothing the previous version can't read: the stored catalog stays as it is and
+nothing of the new declarations is published until the version is kept, and an
+NVS partition Arduino would erase at the start sends the board back at once
+instead. An image installed some other way that starts unconfirmed, with no
+claimed update, runs the same trial without a job to report; a claimed update
+the running image can't be matched to is never kept, and goes back. Setting a
+board up ends the trial: it restarts into the previous version with the new
+settings.
 
 The way back is the boot loader's, for an update that isn't confirmed. After
 going back by hand to firmware made before 1.2, Nivalo keeps showing the newer
