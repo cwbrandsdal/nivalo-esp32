@@ -55,6 +55,16 @@ public:
     bool writePending(const NivaloPendingRecord &pending);
     bool clearPending();
 
+    // v1.2 (section 11.5): the reason a version on trial writes beside the pending record before it goes back
+    // (NivaloWentBackReason, NivaloJournal.h), in a key of its own that a version without trial never reads.
+    NivaloStoreRead loadTrialReason(uint8_t *reason);
+    bool writeTrialReason(uint8_t reason);
+    bool clearTrialReason();
+    // While the running image is on trial, the store writes nothing the version it may go back to can't read
+    // (section 11.5 step 4): the catalog keeps the format from before v1.2, which names no identity. Off again
+    // once the image is confirmed.
+    void keepEarlierFormats(bool keep) { _earlierFormats = keep; }
+
     // The committed floor of productId: OK with *floor; MISSING when none was committed for this
     // product (*floor 0); CORRUPT or UNREADABLE when a record may exist but cannot be read. Then
     // OTA must stay disabled and the record is left as it is for recovery.
@@ -115,6 +125,7 @@ private:
 
     nvs_handle_t _handle = 0;
     bool _opened = false;
+    bool _earlierFormats = false;
 };
 
 #endif

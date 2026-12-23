@@ -37,6 +37,7 @@ const char PendingKey[] = "otaPending";
 const char FloorKey[] = "otaFloor";
 const char CatalogKey[] = "catalog";
 const char CrashKey[] = "crash";
+const char TrialReasonKey[] = "otaTrial";
 
 NivaloStoreRead readStatus(esp_err_t error)
 {
@@ -203,6 +204,29 @@ bool NivaloDeviceStore::clearPending()
     return eraseKey(PendingKey);
 }
 
+NivaloStoreRead NivaloDeviceStore::loadTrialReason(uint8_t *reason)
+{
+    uint8_t blob[1] = {0};
+    size_t length = 0U;
+    const NivaloStoreRead read = readBlob(TrialReasonKey, blob, sizeof(blob), &length);
+    if (read != NIVALO_STORE_OK)
+    {
+        return read;
+    }
+    *reason = blob[0];
+    return length == 1U ? NIVALO_STORE_OK : NIVALO_STORE_CORRUPT;
+}
+
+bool NivaloDeviceStore::writeTrialReason(uint8_t reason)
+{
+    return writeBlob(TrialReasonKey, &reason, 1U);
+}
+
+bool NivaloDeviceStore::clearTrialReason()
+{
+    return eraseKey(TrialReasonKey);
+}
+
 NivaloStoreRead NivaloDeviceStore::loadFloor(const char *productId, uint32_t *floor)
 {
     *floor = 0U;
@@ -300,7 +324,7 @@ NivaloCatalogDecision NivaloDeviceStore::commitCatalog(const char *deviceId, con
     {
         return decision;
     }
-    // A record from before v1.2 names no identity: its first start names it.
+    // A record from before v1.2 names no identity: its first start names it (on trial, the same bytes again).
     const bool named = strcmp(next->owner, deviceId) == 0;
     memcpy(next->owner, deviceId, sizeof(next->owner));
     if ((decision == NIVALO_CATALOG_CHANGED || !named) && !writeCatalog(*next))
@@ -352,7 +376,7 @@ bool NivaloDeviceStore::writeCatalog(const NivaloCatalogState &state)
     {
         return false;
     }
-    const size_t length = nivaloEncodeCatalog(state, blob, NivaloCatalogBlobBytes);
+    const size_t length = nivaloEncodeCatalog(state, blob, NivaloCatalogBlobBytes, _earlierFormats ? 1U : 2U);
     const bool written = length > 0U && writeBlob(CatalogKey, blob, length);
     delete[] blob;
     return written;

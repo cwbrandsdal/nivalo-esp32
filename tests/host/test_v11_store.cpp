@@ -810,6 +810,47 @@ int catalogRecordCases()
         checked++;
     }
 
+    context() = "on trial, the catalog keeps the format the version before v1.2 reads (protocol 11.5 step 4)";
+    {
+        nvs().reset();
+        NivaloDeviceStore store;
+        V11_CHECK(store.initializeIdentity(DeviceId), "claim");
+        StaticJsonDocument<512> record;
+        deserializeJson(record, "{\"revision\":5,\"catalog\":{\"function feedCat\":{\"dangerLevel\":\"operational\"}}}");
+        writeRecordBeforeV12(record.as<JsonObjectConst>());
+        const std::vector<uint8_t> before = nvs().entries["nivalo-dev/catalog"].bytes;
+        store.keepEarlierFormats(true);
+        // The same catalog: the record keeps its bytes, and names no identity.
+        VectorCatalog same(record["catalog"].as<JsonObjectConst>());
+        NivaloCatalogState stored;
+        NivaloCatalogState next;
+        bool storeFailed = false;
+        V11_CHECK(store.loadCatalog(DeviceId, &stored) == NIVALO_STORE_OK &&
+                      store.commitCatalog(DeviceId, same, &stored, &next, &storeFailed) == NIVALO_CATALOG_UNCHANGED &&
+                      !storeFailed,
+                  "unchanged");
+        V11_CHECK(nvs().entries["nivalo-dev/catalog"].bytes == before, "the record was rewritten while on trial");
+        // A new revision is stored in format 1, which names no identity.
+        StaticJsonDocument<512> changed;
+        deserializeJson(changed, "{\"function feedCat\":{\"dangerLevel\":\"operational\"},\"variable level\":{\"dataType\":\"number\"}}");
+        VectorCatalog grown(changed.as<JsonObjectConst>());
+        V11_CHECK(store.loadCatalog(DeviceId, &stored) == NIVALO_STORE_OK &&
+                      store.commitCatalog(DeviceId, grown, &stored, &next, &storeFailed) == NIVALO_CATALOG_CHANGED &&
+                      !storeFailed,
+                  "changed");
+        const std::vector<uint8_t> &written = nvs().entries["nivalo-dev/catalog"].bytes;
+        V11_CHECK(written.size() > 3U && written[2] == 1U, "a catalog of format " << (written.size() > 3U ? written[2] : 0));
+        NivaloCatalogState raw;
+        V11_CHECK(store.loadCatalog(&raw) == NIVALO_STORE_OK && raw.revision == 6U && raw.owner[0] == '\0', "read back");
+        // Confirmed: the next start names its identity again.
+        store.keepEarlierFormats(false);
+        V11_CHECK(store.loadCatalog(DeviceId, &stored) == NIVALO_STORE_OK &&
+                      store.commitCatalog(DeviceId, grown, &stored, &next, &storeFailed) == NIVALO_CATALOG_UNCHANGED &&
+                      store.loadCatalog(&raw) == NIVALO_STORE_OK && std::string(raw.owner) == DeviceId,
+                  "named after the trial");
+        checked++;
+    }
+
     context() = "the kept crash belongs to its identity: another reads as none, a claim erases it";
     {
         nvs().reset();
