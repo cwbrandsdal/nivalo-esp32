@@ -12,7 +12,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -176,47 +175,6 @@ def fresh_platformio_environment(core_dir: Path | None) -> dict[str, str] | None
     return environment
 
 
-def preflight_windows_toolchain(
-    core_dir: Path | None,
-    environment: dict[str, str] | None,
-    attempts: int = 3,
-    windows: bool | None = None,
-) -> None:
-    if windows is None:
-        windows = os.name == "nt"
-    if not windows or core_dir is None or environment is None:
-        return
-    compiler = (
-        core_dir.resolve()
-        / "packages/toolchain-xtensa-esp32/bin/xtensa-esp32-elf-g++.exe"
-    )
-    if not compiler.is_file():
-        raise FileNotFoundError(
-            f"fresh PlatformIO toolchain is missing {compiler.name}"
-        )
-    last_error = ""
-    with tempfile.TemporaryDirectory(prefix="nivalo-toolchain-preflight-") as temporary:
-        source = Path(temporary) / "preflight.cpp"
-        output = Path(temporary) / "preflight.o"
-        source.write_text("int nivalo_registry_preflight = 1;\n", encoding="ascii")
-        for attempt in range(attempts):
-            completed = subprocess.run(
-                [str(compiler), "-c", str(source), "-o", str(output)],
-                check=False,
-                capture_output=True,
-                text=True,
-                env=environment,
-            )
-            if completed.returncode == 0 and output.is_file():
-                return
-            last_error = completed.stderr.strip()
-            time.sleep(0.25 * (attempt + 1))
-    raise RuntimeError(
-        "fresh PlatformIO compiler preflight failed after "
-        f"{attempts} attempts: {last_error}"
-    )
-
-
 def build_archives(
     device_archive: Path, dap_archive: Path, fresh_core_dir: Path | None = None
 ) -> None:
@@ -231,8 +189,7 @@ def build_archives(
 
     environment = fresh_platformio_environment(fresh_core_dir)
     if environment is not None:
-        # Separate installation from compilation and prove the newly extracted
-        # Windows compiler subprocess chain is ready before a package build.
+        # Installation apart from compilation: a failed download is told apart from a failed build.
         run(
             pio,
             "pkg",
@@ -242,7 +199,6 @@ def build_archives(
             PINNED_PLATFORM,
             environment=environment,
         )
-        preflight_windows_toolchain(fresh_core_dir, environment)
     with tempfile.TemporaryDirectory(prefix="nivalo-registry-consumer-") as temporary:
         root = Path(temporary)
         extracted = root / "device-package"

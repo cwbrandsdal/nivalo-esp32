@@ -135,8 +135,9 @@ pack names no board, LED, button or USB connector.
   `"80m"` on every chip), and its flash driver uses that, whatever a header
   says. A board whose flash can't take DIO at 80 MHz isn't one these packs
   serve. The four recipes pin the platform release by its URL, and that
-  release pins the core and its libraries. A build's own bootloader is never
-  installed: a new board gets its pack's;
+  release pins the core and its libraries. The browser's install puts the
+  pack's bootloader on a board; `pio run -t upload` writes the build's own, a
+  newer one that starts these images as well;
 - `layout` names the partition table (`id`, `partitionTableSha256`): the SHA-256
   of the whole 0x0c00-byte `partitions.bin`, MD5 entry and erased padding
   included, which is what the device measures at 0x8000 and reports as
@@ -408,8 +409,8 @@ application and inspects every byte of the result.
 
 Every CI run builds the four chip targets from one render of the template and
 checks that each partition table is byte for byte its chip pack's, and its
-OTA selector the core's. A new board keeps its pack's bootloader, not the
-build's, so the build's own isn't compared. When a pull request's or a push to
+OTA selector the core's. The bootloader isn't compared: the browser installs
+the pack's, and that is what the composed images are checked with. When a pull request's or a push to
 `main`'s pack inputs differ from its base (the pull request's base, or `main`'s
 previous head: the packs, their scripts and tests, the template,
 `examples/Esp32Only/platformio.ini`, the image descriptor and layout code and

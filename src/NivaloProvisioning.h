@@ -298,6 +298,7 @@ private:
     void refuseOffSetupNetwork();
     bool exchangeClaim();
     bool verifyExistingIdentity();
+    bool radioRunsForSecrets();
     bool createPendingAttempt(const String &claimCode, const String &ssid, const String &wifiPassword);
     // claimUrl is a claim service this build may use (NivaloBuild::claimUrlAllowed()); says why not.
     bool claimServiceAllowed();

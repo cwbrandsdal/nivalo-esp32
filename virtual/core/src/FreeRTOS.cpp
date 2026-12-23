@@ -304,6 +304,8 @@ TickType_t xTaskGetTickCount(void) { return (TickType_t)(nivaloVirtualMicros() /
 TickType_t xTaskGetTickCountFromISR(void) { return xTaskGetTickCount(); }
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return adoptCurrentThread(); }
 
+TaskHandle_t xTaskGetIdleTaskHandleForCore(BaseType_t) { return nullptr; }
+
 TaskHandle_t xTaskGetHandle(const char *name)
 {
     std::lock_guard<std::mutex> guard(tasksLock);

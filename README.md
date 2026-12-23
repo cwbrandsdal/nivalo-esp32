@@ -2329,7 +2329,8 @@ octal, or the running image was built for octal flash), or outside a measured
 firmware's: a board on an SDK from before one of them doesn't make it.
 
 What a refused download leaves in the slot matters because a bootloader
-fallback can start it: after a selected image stops loading, the boards' ESP-IDF 4.4 loader leaves
+fallback can start it: after a selected image stops loading, the board's loader (a pack's, from ESP-IDF 4.4, or
+the build's own, from 6.1, after a PlatformIO upload) leaves
 otadata selecting it, and the slots it tries before the running image depend on
 the partition table. A job refused before `esp_ota_begin()` (a wrong slot size,
 an HTTP error, a Content-Length that isn't `sizeBytes`) leaves the slot as it

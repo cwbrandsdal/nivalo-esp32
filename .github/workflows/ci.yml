@@ -107,7 +107,8 @@ jobs:
           python scripts/inspect_firmware_image.py examples/Esp32Only/.pio/build/featheresp32 --chip esp32
       # The four chip targets as a user's project builds them (one render, Hello, this checkout as the SDK), on every
       # run: each image is for its chip and fits both OTA slots, and its partition table is byte for byte its chip
-      # pack's (the OTA selector is the framework's). New boards keep the pack's boot loader, not the build's. A recipe
+      # pack's (the OTA selector is the framework's). The browser installs the pack's boot loader, so the build's own
+      # isn't compared; a PlatformIO upload writes the build's own. A recipe
       # or toolchain change that moves a layout fails here. Composing product images into the packs is below.
       - name: Build the four chip targets and pair them with their chip packs
         run: |

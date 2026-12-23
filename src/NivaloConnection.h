@@ -19,8 +19,10 @@ typedef const char *(*NivaloWillBuilder)(void *context);
 // 15 s that the Arduino core does not let us shorten. The TLS handshake verifies Let's Encrypt's
 // ECDSA chain (three P-384 signatures) in software: about 6 s on a C3 and 11 s on an ESP32-S2,
 // whose 8 KB instruction cache keeps the maths slow (#112). 30 s at most; a watchdog shorter than
-// that plus the rest of a connect gets less (nivaloTlsHandshakeTimeoutS()).
-static const uint32_t NivaloTcpConnectTimeoutS = 5U;
+// that plus the rest of a connect gets less (nivaloTlsHandshakeTimeoutS()). The TCP connect, and each socket
+// write and read after it, is the transports' connection timeout (setConnectionTimeout(), in milliseconds); a
+// stream's own read timeout (Stream::setTimeout()) is another, left at its default.
+static const uint32_t NivaloTcpConnectTimeoutMs = 5000U;
 static const uint32_t NivaloTlsHandshakeTimeoutS = 30U;
 static const uint16_t NivaloMqttSocketTimeoutS = 5U;
 // What one connect or OTA request can block for besides its TLS handshake, estimated: DNS 15 s,

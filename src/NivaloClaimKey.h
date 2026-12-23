@@ -8,7 +8,7 @@
 // The claim's key pair (README, "Runtime provisioning and claiming"): a P-256 key from PSA's random number
 // generator. Its public half goes to the server with the claim, PEM-encoded; the private half stays in the
 // board's store, PEM-encoded; signBase64() signs the claim's manifest (ECDSA with SHA-256, DER, base64).
-// The key exists only in this object and is destroyed with it.
+// The key exists only in this object (generate() destroys the PSA key it copies from) and goes with it.
 class NivaloClaimKey
 {
 public:
@@ -27,7 +27,6 @@ private:
     NivaloClaimKey &operator=(const NivaloClaimKey &);
 
     mbedtls_pk_context _pk;
-    mbedtls_svc_key_id_t _id;
     bool _ready;
 };
 

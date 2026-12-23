@@ -5,13 +5,9 @@
 
 #include "NivaloSha256.h"
 
-NivaloClaimKey::NivaloClaimKey() : _id(MBEDTLS_SVC_KEY_ID_INIT), _ready(false) { mbedtls_pk_init(&_pk); }
+NivaloClaimKey::NivaloClaimKey() : _ready(false) { mbedtls_pk_init(&_pk); }
 
-NivaloClaimKey::~NivaloClaimKey()
-{
-    mbedtls_pk_free(&_pk);
-    (void)psa_destroy_key(_id);
-}
+NivaloClaimKey::~NivaloClaimKey() { mbedtls_pk_free(&_pk); }
 
 bool NivaloClaimKey::generate()
 {
@@ -22,9 +18,17 @@ bool NivaloClaimKey::generate()
     // Exported once, into the PK context that writes the PEM text and signs.
     psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_SIGN_HASH | PSA_KEY_USAGE_EXPORT);
     psa_set_key_algorithm(&attributes, PSA_ALG_ECDSA(PSA_ALG_SHA_256));
-    _ready = psa_crypto_init() == PSA_SUCCESS && psa_generate_key(&attributes, &_id) == PSA_SUCCESS &&
-             mbedtls_pk_copy_from_psa(_id, &_pk) == 0;
+    // The PK context gets a copy of its own; the PSA key is destroyed right after, whatever happened.
+    mbedtls_svc_key_id_t id = MBEDTLS_SVC_KEY_ID_INIT;
+    const bool made = psa_crypto_init() == PSA_SUCCESS && psa_generate_key(&attributes, &id) == PSA_SUCCESS;
+    _ready = made && mbedtls_pk_copy_from_psa(id, &_pk) == 0;
+    if (made) (void)psa_destroy_key(id);
     psa_reset_key_attributes(&attributes);
+    if (!_ready)
+    {
+        mbedtls_pk_free(&_pk);
+        mbedtls_pk_init(&_pk);
+    }
     return _ready;
 }
 

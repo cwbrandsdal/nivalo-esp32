@@ -10,6 +10,7 @@
 
 #include "NivaloDevice.h"
 #include "NivaloChip.h"
+#include "NivaloOtaBegin.h"
 #include "NivaloStagedImage.h"
 #include "NivaloUpdateCheck.h"
 
@@ -260,7 +261,11 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         return NIVALO_DOWNLOAD_REJECTED;
     }
     esp_ota_handle_t handle = 0;
-    if (esp_ota_begin(target, manifest.sizeBytes, &handle) != ESP_OK)
+    // A begin that fails after handing out its handle (a failed erase) is aborted, so the next update can begin.
+    const size_t size = manifest.sizeBytes;
+    if (!nivaloOtaBegin(
+            &handle, [target, size](esp_ota_handle_t *opened) { return esp_ota_begin(target, size, opened) == ESP_OK; },
+            [](esp_ota_handle_t opened) { return esp_ota_abort(opened); }))
     {
         delete[] chunk;
         _log.line(NIVALO_LOG_WARNING, "OTA: the update slot could not be prepared");
