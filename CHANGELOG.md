@@ -28,18 +28,20 @@ to Arduino-ESP32 4.0.0, was a step on the way).
   update, so a board that can't reach Nivalo still sleeps. Once the board has decided to go, `telemetry()`,
   `publish()`, `state()` and `reportChanges()` return `false`: nothing reported then would be sent.
 - **Check mode for virtual boards:** a `checks.txt` drives a virtual board's inputs, sensors and clock and answers
-  one result per line, so a sketch can be tested without a board.
+  one result per line, so a sketch can be tested without a board. A sketch's own timers (`esp_timer`) run in checks
+  too, each callback at its time; a periodic timer runs at most every 50 µs on the virtual board, as on the board.
 - **Every `Nivalo.log()` line** is printed, also one that repeats the line before.
 - **Retired names:** removing functions, variables or settings never gets stuck. A board keeps 16 retired variables
   and functions and 16 retired settings; when that is full the oldest go, never one the change you just made removes.
   Before, a board whose list was full refused every further change.
 - **Updates over the air:** the download runs alone, on every chip: once the update is accepted, the board ends its
-  connection to Nivalo, downloads with no other secure connection open and connects again after. A try that finds no
-  connection, breaks off or stalls, meets a server error (HTTP 5xx) or has no memory is tried again from the start, up
-  to three more times, 5, 15 and 45 s apart, while the update's deadline allows it; a wrong image, HTTP 4xx or a write
-  into the update slot that fails never. The result is still `failed` / `ota_rejected`, now with a message that says
-  why, such as "The download failed 4 times: no connection to the server". Before the restart for an update, once
-  `onOta` has heard RESTARTING, the reports return `false`, and what they took and couldn't send yet goes to flash.
+  connection to Nivalo, downloads with no other secure connection open and connects again after, so an original ESP32
+  without PSRAM no longer runs out of memory for it. A try that finds no connection, breaks off or stalls, meets a
+  server error (HTTP 5xx) or has no memory is tried again from the start, up to three more times, 5, 15 and 45 s
+  apart, while the update's deadline allows it; a wrong image, HTTP 4xx or a write into the update slot that fails
+  never. The result is still `failed` / `ota_rejected`, now with a message that says why, such as "The download failed
+  4 times: no connection to the server". Before the restart for an update, once `onOta` has heard RESTARTING, the
+  reports return `false`, and what they took and couldn't send yet goes to flash.
 - **An original ESP32 without PSRAM has memory for one secure connection at a time,** and Nivalo's is that one: an
   HTTPS request of the sketch's own beside it fails, and the core words that as "Certificate verification failed".
   Use an ESP32-S3 or C3, or let Nivalo call the address.
@@ -60,6 +62,9 @@ A sketch written for 1.x builds and runs unchanged: nothing in `Nivalo.h` or `Ni
   longer links; a USB-only build may keep it.
 - After an update, `loop()` has to call `Nivalo.loop()` regularly: without a check of your own, the new version is
   kept once the board has reached Nivalo and `loop()` has run for 10 s.
-- While an update downloads, the board is offline to Nivalo, and the console shows it so; nobody can call a function
-  meanwhile.
+- While an update downloads, the board has no connection to Nivalo; the console shows it as updating, and nobody can
+  call a function meanwhile.
+- Once `onOta` has heard RESTARTING, `telemetry()`, `publish()`, `state()` and `reportChanges()` return `false`.
+- An original ESP32 without PSRAM that runs 1.1.0 can't take an update over the air: its download runs out of memory
+  beside Nivalo's connection. Install 2.0.0 over USB once; from 2.0.0 on it updates over the air.
 - On an original ESP32 the free memory the board reports is lower than in 1.x: only what a sketch and TLS can use.
