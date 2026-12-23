@@ -2894,10 +2894,13 @@ images composed and refused for staging, the 4 MB kits' r1 packs refusing
 their production images (too large for the 1,280 KiB slots), and each chip
 target's product-bound production image composed into its chip pack and
 refused for staging (`docs/board-packs.md`, "Validation").
-The PlatformIO cache keeps PlatformIO's whole folder: the platform, its installed
-packages and PlatformIO's build cache, so unchanged objects are not compiled again.
-It is saved right after the builds every run makes, the pack checks' objects after
-those checks. The bridge example
+CI caches PlatformIO's folder (the platform and the packages the builds use, keyed by
+the `platformio.ini` files) and PlatformIO's build cache, so unchanged objects are not
+compiled again: one entry for the builds every run makes and one for the pack checks,
+keyed by the sources the builds compile. Only runs on `main` save an entry, right after
+its builds, and an objects entry keeps only what its builds read or wrote. So every
+branch starts from main's newest objects, and the cache stays within GitHub's 10 GB.
+The bridge example
 (`examples/Esp32Stm32Bridge`) doesn't build with this core, and CI doesn't build it. Every other example environment
 (the staging and NodeMCU builds), the Arduino-sketch build and the clean-cache
 registry archive builds,
