@@ -1,8 +1,9 @@
 """One check run of checks_runs.json: a virtual program in check mode against its checks file.
 
-python verify_check_run.py <program> <checks_runs.json> <run>: runs the program twice with NIVALO_VIRTUAL_CHECKS set
-to the run's file. Each time the results (the "check {...}" lines on stderr, as the program writes them without a
-board channel) must be exactly the run's, in order, and end the run. Prints the real time each run took.
+python verify_check_run.py <program folder> <checks_runs.json> <run>: runs the run's program twice with
+NIVALO_VIRTUAL_CHECKS set to the run's file. Each time the results (the "check {...}" lines on stderr, as the
+program writes them without a board channel) must be exactly the run's, in order, and end the run. Prints the real
+time each run took.
 """
 from __future__ import annotations
 
@@ -28,8 +29,9 @@ def results(program: str, checks: Path) -> tuple[list, float, str]:
 
 
 def main() -> int:
-    program, runs_file, name = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
+    folder, runs_file, name = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
     run = json.loads(runs_file.read_text(encoding="utf-8"))[name]
+    program = str(folder / run["program"])
     checks = runs_file.parent / run["checks"]
     expected = run["results"]
     answers = []

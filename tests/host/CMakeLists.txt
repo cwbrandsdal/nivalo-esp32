@@ -834,8 +834,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
     nivalo_virtual_dialect(nivalo_virtual_adafruit)
     # The two proofs, each also built wrong on purpose: the fan example (BME280 on Wire) and the Temperature lesson
     # (an analog pin), with their checks files. checks_runs.json has every run's results; each run goes twice and
-    # must answer the same both times. A program that opens a socket isn't checked. The BME280 and BMP280 models give
-    # the real drivers the file's values over their whole ranges.
+    # must answer the same both times. A program that opens a socket isn't checked, nor one that reads a sensor the
+    # file doesn't place, and a million rounds of loop() end a run as notFinished. The BME280 and BMP280 models give
+    # the real drivers the file's values over their whole ranges, and a call runs through the SDK's dispatcher.
     nivalo_virtual_program(nivalo_checks_fan LIBRARY nivalo_virtual_esp32c3_production
                            SOURCES checks_fan_sketch.cpp LINK nivalo_virtual_adafruit)
     foreach(broken 1 2 3)
@@ -857,6 +858,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
                            SOURCES checks_socket_sketch.cpp)
     nivalo_virtual_program(nivalo_checks_bosch LIBRARY nivalo_virtual_esp32c3_production
                            SOURCES checks_bosch_sketch.cpp LINK nivalo_virtual_adafruit)
+    nivalo_virtual_program(nivalo_checks_call LIBRARY nivalo_virtual_esp32c3_production SOURCES checks_call_sketch.cpp)
     if(Python3_FOUND)
         add_test(NAME nivalo_checks_examples
             COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/verify_checks_examples.py"
@@ -864,10 +866,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
         set_tests_properties(nivalo_checks_examples PROPERTIES
             PASS_REGULAR_EXPRESSION "checks examples: ok" FAIL_REGULAR_EXPRESSION "FAILED")
         foreach(run fan fan_broken_1 fan_broken_2 fan_broken_3 temperature temperature_threshold temperature_pin
-                    temperature_never_read socket bosch)
+                    temperature_never_read socket bosch call rounds no_sensor)
             add_test(NAME nivalo_checks_${run}
                 COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/verify_check_run.py"
-                    $<TARGET_FILE:nivalo_checks_${run}> "${CMAKE_CURRENT_SOURCE_DIR}/checks_runs.json" ${run})
+                    $<TARGET_FILE_DIR:nivalo_checks_fan> "${CMAKE_CURRENT_SOURCE_DIR}/checks_runs.json" ${run})
             set_tests_properties(nivalo_checks_${run} PROPERTIES
                 ENVIRONMENT "NIVALO_VIRTUAL_BOARD_SOCKET="
                 PASS_REGULAR_EXPRESSION "check run ${run}: ok" FAIL_REGULAR_EXPRESSION "FAILED" TIMEOUT 60)
