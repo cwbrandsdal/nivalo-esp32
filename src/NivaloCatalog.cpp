@@ -44,25 +44,40 @@ bool liveCaseTwin(const NivaloCatalogSettings &settings, const char *name)
     return false;
 }
 
-// As appendRetired(), within the settings' own budget, after the live ones are in. At the 17th the oldest goes: its
-// remove has gone out with every refresh since it was retired, and the server goes by the names in the poll (section
-// 20.5 step 2). Never a live setting's case twin, which a case-only rename sends with it; false only when every one is.
+// Section 12.4's room for retired names, one rule for both records (variables and functions; settings): room names at
+// most. Given the historical names still retired, oldest first, and how many the present change retires, it says which
+// historical ones go so that all fit: the oldest first of those that aren't a live name's case twin of their kind, then
+// the oldest of the rest. Their removes went out with every refresh since they were retired, and the server keeps the
+// tombstones (section 12.2). A name the present change retires never goes: false when those alone don't fit. keep[h]
+// is true on entry for each historical name and cleared for each that goes; twin[h] says whether it is a live name's
+// case twin.
+bool makeRoomForRetired(bool *keep, const bool *twin, size_t historical, size_t present, size_t room)
+{
+    if (present > room)
+    {
+        return false;
+    }
+    size_t excess = historical + present > room ? historical + present - room : 0U;
+    for (int pass = 0; pass < 2 && excess > 0U; pass++)
+    {
+        for (size_t h = 0U; h < historical && excess > 0U; h++)
+        {
+            if (keep[h] && (pass == 1 || !twin[h]))
+            {
+                keep[h] = false;
+                excess--;
+            }
+        }
+    }
+    return true;
+}
+
+// Within the settings' own room, which makeRoomForRetired() has made.
 bool appendRetiredSetting(NivaloCatalogSettings &settings, const char *name)
 {
     if (settings.retiredCount == NivaloCatalogMaxRetiredSettings)
     {
-        size_t oldest = 0U;
-        while (oldest < settings.retiredCount && liveCaseTwin(settings, settings.retired[oldest].name))
-        {
-            oldest++;
-        }
-        if (oldest == settings.retiredCount)
-        {
-            return false;
-        }
-        memmove(&settings.retired[oldest], &settings.retired[oldest + 1U],
-                (settings.retiredCount - oldest - 1U) * sizeof(settings.retired[0]));
-        settings.retiredCount--;
+        return false;
     }
     memcpy(settings.retired[settings.retiredCount++].name, name, strlen(name) + 1U);
     return true;
@@ -102,8 +117,19 @@ bool isLive(const NivaloCatalogState &state, uint8_t kind, const char *name)
     return false;
 }
 
-// Every retirement stays: dropping one before it was reported would leave the name live on the
-// server, where absence means no change. False when the budget is exhausted.
+bool liveCaseTwinOfKind(const NivaloCatalogState &state, const NivaloCatalogName &entry)
+{
+    for (size_t i = 0U; i < state.liveCount; i++)
+    {
+        if (state.live[i].kind == entry.kind && nivaloAsciiCaseEqual(state.live[i].name, entry.name))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Within the room, which makeRoomForRetired() has made.
 bool appendRetired(NivaloCatalogState &state, const NivaloCatalogName &entry)
 {
     if (state.retiredCount == NivaloCatalogMaxRetired)
@@ -289,10 +315,34 @@ NivaloCatalogDecision nivaloPlanCatalog(const NivaloCatalogSource &source, const
             memcpy(nextSettings->live[nextSettings->liveCount++].name, source.capabilityName(i),
                    strlen(source.capabilityName(i)) + 1U);
         }
-        for (size_t i = 0U; storedSettings != NULL && i < storedSettings->retiredCount; i++)
+        // The historical names still retired, oldest first, then the ones this change retires, within the room
+        // (makeRoomForRetired()). At most 16 settings are live, so the present change always fits.
+        const NivaloCatalogSettingName *historical[NivaloCatalogMaxRetiredSettings] = {};
+        bool keep[NivaloCatalogMaxRetiredSettings] = {};
+        bool twin[NivaloCatalogMaxRetiredSettings] = {};
+        size_t historicalCount = 0U;
+        size_t present = 0U;
+        for (size_t i = 0U; storedSettings != NULL && i < storedSettings->retiredCount && i < NivaloCatalogMaxRetiredSettings;
+             i++)
         {
-            if (!settingLive(*nextSettings, storedSettings->retired[i].name) &&
-                !appendRetiredSetting(*nextSettings, storedSettings->retired[i].name))
+            if (!settingLive(*nextSettings, storedSettings->retired[i].name))
+            {
+                historical[historicalCount] = &storedSettings->retired[i];
+                keep[historicalCount] = true;
+                twin[historicalCount++] = liveCaseTwin(*nextSettings, storedSettings->retired[i].name);
+            }
+        }
+        for (size_t i = 0U; storedSettings != NULL && i < storedSettings->liveCount; i++)
+        {
+            present += settingLive(*nextSettings, storedSettings->live[i].name) ? 0U : 1U;
+        }
+        if (!makeRoomForRetired(keep, twin, historicalCount, present, NivaloCatalogMaxRetiredSettings))
+        {
+            return NIVALO_CATALOG_REFUSED;
+        }
+        for (size_t h = 0U; h < historicalCount; h++)
+        {
+            if (keep[h] && !appendRetiredSetting(*nextSettings, historical[h]->name))
             {
                 return NIVALO_CATALOG_REFUSED;
             }
@@ -382,10 +432,33 @@ NivaloCatalogDecision nivaloPlanCatalog(const NivaloCatalogSource &source, const
     }
     if (stored != NULL)
     {
-        for (size_t i = 0U; i < stored->retiredCount; i++)
+        // The historical names still retired, oldest first, then the ones this change retires, within the room
+        // (makeRoomForRetired()). Up to 20 are live, so a change can retire more than there is room for: refused.
+        const NivaloCatalogName *historical[NivaloCatalogMaxRetired] = {};
+        bool keep[NivaloCatalogMaxRetired] = {};
+        bool twin[NivaloCatalogMaxRetired] = {};
+        size_t historicalCount = 0U;
+        size_t present = 0U;
+        for (size_t i = 0U; i < stored->retiredCount && i < NivaloCatalogMaxRetired; i++)
         {
-            if (!isLive(state, stored->retired[i].kind, stored->retired[i].name) &&
-                !appendRetired(state, stored->retired[i]))
+            if (!isLive(state, stored->retired[i].kind, stored->retired[i].name))
+            {
+                historical[historicalCount] = &stored->retired[i];
+                keep[historicalCount] = true;
+                twin[historicalCount++] = liveCaseTwinOfKind(state, stored->retired[i]);
+            }
+        }
+        for (size_t i = 0U; i < stored->liveCount; i++)
+        {
+            present += isLive(state, stored->live[i].kind, stored->live[i].name) ? 0U : 1U;
+        }
+        if (!makeRoomForRetired(keep, twin, historicalCount, present, NivaloCatalogMaxRetired))
+        {
+            return NIVALO_CATALOG_REFUSED;
+        }
+        for (size_t h = 0U; h < historicalCount; h++)
+        {
+            if (keep[h] && !appendRetired(state, *historical[h]))
             {
                 return NIVALO_CATALOG_REFUSED;
             }

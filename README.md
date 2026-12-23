@@ -2210,12 +2210,16 @@ and 12 variables; supported variable types are signed and unsigned `int`/`long`,
 library compares the registered definitions with the catalog it reported last
 (revision, digest and names are kept in NVS): an unchanged catalog keeps its
 revision, any changed definition, rename or removal advances it and is stored
-before it is published. Removed names are kept as tombstones (at most 16) and
-re-sent as removes; a case-only rename always travels as its remove and upsert
-pair. A change that cannot be represented, more than 16 retired names or a
-live name with two retired case twins (renaming one name twice by case only),
-is refused: nothing is stored or published, the stored history stays, and the
-device logs it. A stored catalog that cannot be read is never treated as a
+before it is published. Removed names are kept as tombstones and re-sent as
+removes; a case-only rename always travels as its remove and upsert pair. There
+is room for 16 removed variables and functions, and 16 removed settings: when it
+is full the oldest go first (of them, first those that aren't a live name's case
+twin), never one the change at hand removes; their removes went out with every
+refresh since, and the server keeps them. A change that cannot be represented,
+one that by itself removes more than 16 variables and functions, or a live name
+with two retired case twins (renaming one name twice by case only), is refused:
+nothing is stored or published, the stored history stays, and the device logs
+it. A stored catalog that cannot be read is never treated as a
 first enrollment or written over; the refresh is retried while connected, as is
 any refresh that did not complete. After every birth and on
 `requestDefinitions` the whole catalog is published in packets of at most 8
