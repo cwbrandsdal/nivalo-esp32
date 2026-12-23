@@ -419,16 +419,18 @@ void NivaloDevice::sleepNow()
         return;
     }
 #if defined(ESP_PLATFORM) && !defined(NIVALO_VIRTUAL_BOARD)
-    // 6. A start that ends in this sleep without network time: the stored readings get their times from the clock
-    // kept through the SDK's own sleep (19.2 step 2), now and only while it may be off by at most five minutes; above
-    // that the next start counts them as lost (`clock`), as before. The kept clock dates nothing else.
+    // 6. The last look at the clock, after the last question and the drain: one reading decides both what dates this
+    // start's stored readings and what RTC memory keeps (NivaloKeptClock::lastLook()). Network time that came in the
+    // meantime dates them; without it, the clock kept through the SDK's own sleep, while it may be off by at most five
+    // minutes (19.2 step 2); otherwise the next start counts them as lost (`clock`), as before. The kept clock dates
+    // nothing else.
+    NivaloKeptClock::Look last;
     {
+        uint8_t firmware[8];
+        firmwareId(firmware);
         const NivaloClockReading clock = nivaloReadSystemClock();
-        int64_t keptUtcMs = 0;
-        if (keptClock().dates(clock.valid, esp_clk_rtc_time(), &keptUtcMs))
-        {
-            _spool.settle(true, keptUtcMs, monotonicUs() / 1000LL);
-        }
+        last = keptClock().lastLook(clock.valid, clock.utcMs, esp_clk_rtc_time(), firmware);
+        _spool.settle(last.dates, last.utcMs, clock.monotonicUs / 1000LL);
     }
 #endif
     // 7. Sleep. The timer counts from where it was armed: what is left of it, at least a second (the board then
@@ -443,13 +445,9 @@ void NivaloDevice::sleepNow()
 #elif defined(ESP_PLATFORM)
     (void)esp_sleep_enable_timer_wakeup((uint64_t)leftMs * 1000ULL);
     (void)WiFi.disconnect(true, false);
-    // What the next start takes of the clock: UTC and the RTC clock now, network time's or the kept clock carried on.
-    {
-        const NivaloClockReading clock = nivaloReadSystemClock();
-        uint8_t firmware[8];
-        firmwareId(firmware);
-        keptClockMemory = keptClock().keep(clock.valid, clock.utcMs, esp_clk_rtc_time(), firmware);
-    }
+    // What the next start takes of the clock, from the last look: UTC and the RTC clock then, network time's or the
+    // kept clock carried on.
+    keptClockMemory = last.record;
     sleptBySdk = SleptMagic;
     esp_deep_sleep_start();
 #endif

@@ -1,12 +1,15 @@
 // The clock a board keeps through its own sleep (#171; NivaloKeptClock.h, protocol 19.2 step 2), on the readings log
 // and the flash model, over several starts of one board. Each start does what NivaloDeviceSleep.cpp does: RTC
 // memory taken before anything else, network time (when it comes) for every pass, and at the end in the SDK's own
-// sleep the kept clock for the readings (the settle), then RTC memory's record. The rules:
+// sleep one last look at the clock (NivaloKeptClock::lastLook()), whose answer settles the readings, as the spool's
+// settle does, and is RTC memory's record. The rules:
 // - K2: a kept clock only after the SDK's own deep sleep, with the same firmware and a sound record, used once;
-// - K3: how far off it may be adds up over every start without network time, back to 0 only with network time, and
-//   above five minutes the start's readings are counted as lost (`clock`), as before;
-// - K4: no batch carries a time ahead of the board's valid clock: a reading dated ahead waits until it is there;
-// - K5: a start that gets network time dates its readings by that.
+// - K3: how far off it may be adds up over every start without network time (also for a slow clock), back to 0 only
+//   with network time, and above five minutes the start's readings are counted as lost (`clock`), as before;
+// - K4: no batch carries a time a kept clock put ahead of the board's valid clock: it waits until the clock is there;
+// - K5: a start that gets network time, even during the drain before its sleep, dates its readings by that;
+// - K6: a time further ahead than a kept clock can put it waits for nothing: it goes as before, and so does what
+//   comes after it.
 #include "flash_model.h"
 #include "stored_test_support.h"
 
@@ -91,25 +94,27 @@ struct Board
         if (clockValid) log.clock(utcMs, monotonicMs);
     }
     // A reading offered to flash now: with its UTC while the clock is valid, else its time since the start.
-    void reading(long id)
+    void reading(long id) { readingAt(id, clockValid, clockValid ? utcMs : monotonicMs); }
+    void readingAt(long id, bool dated, int64_t atMs)
     {
-        taken[id] = utcMs;
+        taken[id] = dated ? atMs : utcMs;
         const std::string text = std::to_string(id);
         NivaloLogReading r;
-        r.dated = clockValid;
-        r.atMs = clockValid ? utcMs : monotonicMs;
+        r.dated = dated;
+        r.atMs = atMs;
         r.name = "temp";
         r.unit = "C";
         r.text = text.c_str();
         r.textLength = text.size();
         STORED_CHECK(log.capture(r, monotonicMs) == NIVALO_LOG_STORED, "reading " << id << " stored");
     }
-    // The end in the SDK's own sleep (NivaloDevice::sleepNow()): the kept clock dates this start's readings, then
-    // what was still queued goes in (the settle), then RTC memory's record, then the sleep itself.
+    // The end in the SDK's own sleep (NivaloDevice::sleepNow()): the last look at the clock, then the settle with its
+    // answer (as NivaloSpool::settle(): the clock, then what was still queued, then the log's settle), then RTC
+    // memory's record from the same look, then the sleep itself.
     void sleep(int64_t ms, long queued = -1)
     {
-        int64_t keptUtcMs = 0;
-        if (kept.dates(clockValid, rtcUs, &keptUtcMs)) log.clock(keptUtcMs, monotonicMs);
+        const NivaloKeptClock::Look last = kept.lastLook(clockValid, utcMs, rtcUs, firmware);
+        if (last.dates) log.clock(last.utcMs, monotonicMs);
         if (queued >= 0)
         {
             // Queued while the clock wasn't valid: its time since the start, dated as it goes into the log.
@@ -124,7 +129,7 @@ struct Board
             STORED_CHECK(log.capture(r, monotonicMs) != NIVALO_LOG_REFUSED, "queued reading " << queued << " taken");
         }
         log.settle(monotonicMs);
-        rtcMemory = kept.keep(clockValid, utcMs, rtcUs, firmware);
+        rtcMemory = last.record;
         run(ms);
     }
     // A deep sleep of the sketch's own: RTC memory as the start left it.
@@ -257,6 +262,24 @@ int main()
         STORED_CHECK(drained.times.count(4) == 0U && lost(drained) == 1U,
                      "the one beyond 5 minutes is counted lost: " << lost(drained) << ", "
                                                                   << drained.times.count(4) << " arrived");
+        ++checked;
+    }
+    {
+        storedtest::context() = "a slow clock: the bound counts what it measured as 95 % of the time (K3)";
+        Board board;
+        // 104 minutes go by and the clock measures 98.8: it is 5.2 minutes behind, beyond the bound of five.
+        board.rtcPermille = 950;
+        board.start(false);
+        board.networkTime();
+        board.sleep(104 * Minute);
+        board.start(true);
+        board.reading(2);
+        board.sleep(10 * Minute);
+        board.start(true);
+        board.networkTime();
+        const Drained drained = drain(board);
+        STORED_CHECK(drained.times.empty() && lost(drained) == 1U,
+                     "counted lost: " << lost(drained) << "; off by " << offBy(board, drained, 2) << " ms");
         ++checked;
     }
     {
@@ -399,7 +422,7 @@ int main()
         ++checked;
     }
     {
-        storedtest::context() = "network time that came just before the sleep dates the start's readings (K5)";
+        storedtest::context() = "network time that came during the drain dates the start's readings (K5)";
         Board board;
         board.rtcPermille = 1020;
         board.start(false);
@@ -407,10 +430,9 @@ int main()
         board.sleep(10 * Minute);
         board.start(true);
         board.reading(2);
-        // The clock became valid after the last pass that took note of it: the settle before the sleep dates by it.
         board.pass(3000);
+        // Network time came during the drain, after the last pass: the last look dates the start's readings by it.
         board.clockValid = true;
-        board.log.clock(board.utcMs, board.monotonicMs);
         board.sleep(10 * Minute, 4);
         board.start(true);
         board.networkTime();
@@ -442,6 +464,33 @@ int main()
         STORED_CHECK(drained.times.size() == 3U && offBy(board, drained, 2) == 0 && offBy(board, drained, 3) == 0 &&
                          offBy(board, drained, 4) == 0,
                      drained.times.size() << " of 3; reading 4 off by " << offBy(board, drained, 4) << " ms");
+        ++checked;
+    }
+    {
+        storedtest::context() = "a reading an hour ahead goes as before, and the one behind it too (K6)";
+        Board board;
+        board.start(false);
+        board.networkTime();
+        // Dated by a network clock that was wrong once.
+        board.readingAt(1, true, board.utcMs + 60 * Minute);
+        board.pass(1000);
+        board.reading(2);
+        const Drained drained = drain(board);
+        STORED_CHECK(drained.times.size() == 2U && offBy(board, drained, 2) == 0,
+                     drained.times.size() << " of 2 sent");
+        ++checked;
+    }
+    {
+        storedtest::context() = "a reading in 2100 is counted as a gap, and the one behind it goes (K6)";
+        Board board;
+        board.start(false);
+        board.networkTime();
+        board.readingAt(1, true, 4102444800000LL);
+        board.pass(1000);
+        board.reading(2);
+        const Drained drained = drain(board);
+        STORED_CHECK(drained.times.size() == 1U && offBy(board, drained, 2) == 0 && lost(drained) == 1U,
+                     drained.times.size() << " sent, " << lost(drained) << " counted");
         ++checked;
     }
     return storedtest::finish("nivalo_kept_clock_tests", checked);

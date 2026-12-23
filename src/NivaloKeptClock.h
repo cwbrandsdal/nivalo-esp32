@@ -66,8 +66,10 @@ public:
         if (!kept() || rtcUs == 0U || rtcUs < _record.rtcUs) return false;
         const int64_t elapsedMs = (int64_t)((rtcUs - _record.rtcUs) / 1000ULL);
         *utcMs = _record.utcMs + elapsedMs;
-        // Rounded up: the bound never comes out smaller than the error over that time.
-        *offMs = _record.offMs + (elapsedMs * (int64_t)NivaloSleep::ClockErrorPermille + 999) / 1000;
+        // The error on measured time: a clock slow by p per mille measured only 1000 - p of what went by, so the
+        // bound is p / (1000 - p) of what it measured, rounded up.
+        const int64_t p = (int64_t)NivaloSleep::ClockErrorPermille;
+        *offMs = _record.offMs + (elapsedMs * p + (1000 - p) - 1) / (1000 - p);
         *keptMs = _record.keptMs + elapsedMs;
         return true;
     }
@@ -84,13 +86,33 @@ public:
         return had;
     }
 
-    // The end of a start, right before the SDK's own deep sleep: UTC now by the kept clock, for this start's stored
-    // readings, only without network time in this start and while it may be off by at most five minutes.
-    bool dates(bool clockValid, uint64_t rtcUs, int64_t *utcMs) const
+    // The last look before the SDK's own deep sleep, after the last question and the drain: one reading of the clock
+    // (clockValid, utcMs at rtcUs) decides both what dates this start's stored readings and what RTC memory keeps.
+    struct Look
     {
-        int64_t offMs = 0;
-        int64_t keptMs = 0;
-        return !clockValid && read(rtcUs, utcMs, &offMs, &keptMs) && offMs <= MostOffMs;
+        // The readings settle with utcMs as their clock: network time's, else the kept clock's (only without network
+        // time in this start) while it may be off by at most five minutes; with neither, dates is false and they wait
+        // as before.
+        bool dates = false;
+        int64_t utcMs = 0;
+        NivaloKeptClockRecord record = {};
+    };
+    Look lastLook(bool clockValid, int64_t utcMs, uint64_t rtcUs, const uint8_t firmware[8]) const
+    {
+        Look look;
+        look.record = keep(clockValid, utcMs, rtcUs, firmware);
+        if (clockValid)
+        {
+            look.dates = true;
+            look.utcMs = utcMs;
+        }
+        else
+        {
+            int64_t offMs = 0;
+            int64_t keptMs = 0;
+            look.dates = read(rtcUs, &look.utcMs, &offMs, &keptMs) && offMs <= MostOffMs;
+        }
+        return look;
     }
 
     // RTC memory's record right before the SDK's own deep sleep: with a valid clock (network time in this start), its
