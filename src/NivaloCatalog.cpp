@@ -306,9 +306,15 @@ size_t nivaloEncodeCatalog(const NivaloCatalogState &state, uint8_t *output, siz
             put((uint8_t)entry.name[i]);
         }
     };
+    // Version 2 names its identity after the header (36 zero bytes when it has none); version 1 didn't.
     put('N');
     put('C');
-    put(1U);
+    put(2U);
+    const size_t ownerLength = strnlen(state.owner, 36U);
+    for (size_t i = 0U; i < 36U; i++)
+    {
+        put(i < ownerLength ? (uint8_t)state.owner[i] : 0U);
+    }
     for (int i = 0; i < 4; i++)
     {
         put((uint8_t)(state.revision >> (8 * i)));
@@ -338,7 +344,7 @@ size_t nivaloEncodeCatalog(const NivaloCatalogState &state, uint8_t *output, siz
 bool nivaloDecodeCatalog(const uint8_t *data, size_t length, NivaloCatalogState *state)
 {
     if (data == NULL || state == NULL || length < 3U + 4U + 32U + 2U + 4U || data[0] != 'N' || data[1] != 'C' ||
-        data[2] != 1U)
+        (data[2] != 1U && data[2] != 2U) || (data[2] == 2U && length < 3U + 36U + 4U + 32U + 2U + 4U))
     {
         return false;
     }
@@ -351,6 +357,16 @@ bool nivaloDecodeCatalog(const uint8_t *data, size_t length, NivaloCatalogState 
     const size_t end = length - 4U;
     size_t position = 3U;
     NivaloCatalogState decoded;
+    if (data[2] == 2U)
+    {
+        memcpy(decoded.owner, data + position, 36U);
+        decoded.owner[36] = '\0';
+        position += 36U;
+        if (decoded.owner[0] != '\0' && !nivaloIsUuid(decoded.owner))
+        {
+            return false;
+        }
+    }
     for (int i = 0; i < 4; i++)
     {
         decoded.revision |= (uint32_t)data[position++] << (8 * i);

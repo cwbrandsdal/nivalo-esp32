@@ -108,7 +108,7 @@ bool NivaloConnection::reserve(uint16_t bufferBytes)
 bool NivaloConnection::configure(const char *host, uint16_t port, const char *clientId,
                                  const char *username, const char *password,
                                  const char *commandsFilter, const char *otaFilter, const char *availabilityTopic,
-                                 NivaloWillBuilder willBuilder, void *willContext)
+                                 NivaloWillBuilder willBuilder, void *willContext, const char *xDownTopic)
 {
     _willBuilder = NULL;
     // Whoever configures the connection (NivaloDevice, or a sketch calling this directly), a
@@ -125,7 +125,7 @@ bool NivaloConnection::configure(const char *host, uint16_t port, const char *cl
     }
     if (!copied(_host, host) || !copied(_clientId, clientId) || !copied(_username, username) ||
         !copied(_password, password) || !copied(_commandsFilter, commandsFilter) || !copied(_otaFilter, otaFilter) ||
-        !copied(_availabilityTopic, availabilityTopic))
+        !copied(_availabilityTopic, availabilityTopic) || !copied(_xDownTopic, xDownTopic == NULL ? "" : xDownTopic))
     {
         return false;
     }
@@ -166,9 +166,10 @@ void NivaloConnection::service(unsigned long now)
     (void)esp_task_wdt_reset();
     const bool commands = _mqtt.subscribe(_commandsFilter.c_str(), 1);
     const bool ota = commands && _mqtt.subscribe(_otaFilter.c_str(), 1);
-    if (!ota)
+    const bool xDown = ota && (_xDownTopic.length() == 0U || _mqtt.subscribe(_xDownTopic.c_str(), 1));
+    if (!xDown)
     {
-        // Without both subscriptions the device would announce a session it cannot serve.
+        // Without every subscription the device would announce a session it cannot serve.
         _mqtt.disconnect();
         fail(nowMs, SubscribeFailed);
         return;

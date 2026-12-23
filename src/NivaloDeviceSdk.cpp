@@ -186,7 +186,7 @@ bool NivaloDevice::sealCatalog()
     {
         // Damaged or unreadable is not a first enrollment: read again, never write over it.
         NivaloCatalogState stored;
-        _catalogRead = _store.loadCatalog(&stored);
+        _catalogRead = _store.loadCatalog(_deviceId.c_str(), &stored);
         if (_catalogRead == NIVALO_STORE_OK)
         {
             _catalog = stored;
@@ -213,8 +213,11 @@ bool NivaloDevice::sealCatalog()
         _catalogUnreportable = true;
         return false;
     }
-    // A new revision is durable before any packet carries it.
-    if (decision == NIVALO_CATALOG_CHANGED && !_store.writeCatalog(next))
+    // A new revision is durable before any packet carries it; the record names this identity (section
+    // 15), and one from before v1.2, which names none, is named at its first start.
+    const bool untagged = strcmp(next.owner, _deviceId.c_str()) != 0;
+    memcpy(next.owner, _deviceId.c_str(), sizeof(next.owner));
+    if ((decision == NIVALO_CATALOG_CHANGED || untagged) && !_store.writeCatalog(next))
     {
         _log.line(NIVALO_LOG_WARNING, "device: capability catalog revision could not be stored; retrying");
         return false;
@@ -234,6 +237,12 @@ NivaloRefreshOutcome NivaloDevice::publishCatalog()
     {
         // A refused or invalid catalog stays so until the firmware changes: no retries.
         _catalogRefreshPending = !_catalogUnreportable;
+        if (_catalogUnreportable && _pollAfterCatalog)
+        {
+            // Nothing more can be sent: the next poll goes anyway.
+            _pollAfterCatalog = false;
+            _poller.ask();
+        }
         return NIVALO_REFRESH_NOT_STARTED;
     }
     DefinitionsPublisher publisher(
@@ -245,6 +254,12 @@ NivaloRefreshOutcome NivaloDevice::publishCatalog()
     if (nivaloRefreshCatalog(_sdkRegistry, _catalog, NivaloTelemetryBatch::PayloadCapacity, publisher))
     {
         _catalogRefreshPending = false;
+        if (_pollAfterCatalog)
+        {
+            // A welcome asked for it: the next poll says it is out (section 18.2 step 4).
+            _pollAfterCatalog = false;
+            _poller.ask();
+        }
         return NIVALO_REFRESH_COMPLETE;
     }
     _log.line(NIVALO_LOG_WARNING, "device: capability refresh incomplete; retrying");

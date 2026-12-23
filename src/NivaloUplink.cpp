@@ -1,5 +1,6 @@
 #include "NivaloUplink.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "NivaloJsonStrict.h"
@@ -64,7 +65,118 @@ void writeEpoch(NivaloJsonWriter &writer, const char *kind, const char *status, 
 }
 
 bool validEpoch(const NivaloEpoch &epoch) { return epoch.boot > 0U && epoch.connection > 0U; }
+
+const char *const FeatureNames[NivaloFeatureCount] = {"settings", "sleep", "store", "trial"};
+
+// The SDK's version: 1-24 bytes of letters, digits and ._+-
+bool validSdkVersion(const char *value)
+{
+    const size_t length = value == NULL ? 0U : strlen(value);
+    if (length == 0U || length > 24U) return false;
+    for (size_t i = 0U; i < length; i++)
+    {
+        const char c = value[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+              c == '+' || c == '-'))
+            return false;
+    }
+    return true;
+}
+
+bool validCrash(const NivaloCrashRecord &crash)
+{
+    return nivaloIsUuid(crash.id) && crash.boot > 0U && crash.cause <= NIVALO_CRASH_WATCHDOG &&
+           (crash.image[0] == '\0' || nivaloIsLowerHex(crash.image, 64U)) &&
+           (crash.task[0] == '\0' || nivaloIsCrashTask(crash.task)) && crash.pcCount <= NivaloCrashMaxPc;
+}
+
+bool validExtension(const NivaloBirthExtension &x)
+{
+    return (x.reset == NULL || nivaloIsToken(x.reset)) && (x.sdk == NULL || validSdkVersion(x.sdk)) &&
+           (x.commit == NULL || nivaloIsLowerHex(x.commit, 40U)) && (x.image == NULL || nivaloIsLowerHex(x.image, 64U)) &&
+           (x.flash == NULL || nivaloIsToken(x.flash)) && (x.crash == NULL || validCrash(*x.crash));
+}
+
+void writeExtension(NivaloJsonWriter &writer, const NivaloBirthExtension &x)
+{
+    writer.beginObject();
+    writer.key("features");
+    writer.beginArray();
+    for (uint8_t i = 0U; i < NivaloFeatureCount; i++)
+    {
+        if ((x.features & (1U << i)) != 0U) writer.string(FeatureNames[i]);
+    }
+    writer.endArray();
+    if (x.hasCmd)
+    {
+        writer.key("cmd");
+        writer.uint(x.cmd);
+    }
+    const char *const texts[][2] = {{"reset", x.reset}, {"sdk", x.sdk}, {"commit", x.commit}, {"image", x.image},
+                                    {"flash", x.flash}};
+    for (const auto &text : texts)
+    {
+        if (text[1] == NULL) continue;
+        writer.key(text[0]);
+        writer.string(text[1]);
+    }
+    if (x.trial != 0U)
+    {
+        writer.key("trial");
+        writer.uint(x.trial);
+    }
+    if (x.crash != NULL)
+    {
+        const NivaloCrashRecord &crash = *x.crash;
+        writer.key("crash");
+        writer.beginObject();
+        writer.key("id");
+        writer.string(crash.id);
+        writer.key("boot");
+        writer.uint(crash.boot);
+        if (crash.image[0] != '\0')
+        {
+            writer.key("image");
+            writer.string(crash.image);
+        }
+        writer.key("cause");
+        writer.string(nivaloCrashCauseName(crash.cause));
+        if (crash.task[0] != '\0')
+        {
+            writer.key("task");
+            writer.string(crash.task);
+        }
+        if (crash.pcCount > 0U)
+        {
+            writer.key("pc");
+            writer.beginArray();
+            for (uint8_t i = 0U; i < crash.pcCount; i++)
+            {
+                char address[9];
+                snprintf(address, sizeof(address), "%08lx", (unsigned long)crash.pc[i]);
+                writer.string(address);
+            }
+            writer.endArray();
+        }
+        if (crash.missed != 0U)
+        {
+            writer.key("missed");
+            writer.uint(crash.missed);
+        }
+        writer.endObject();
+    }
+    writer.endObject();
+}
 } // namespace
+
+uint8_t nivaloFeatureBit(const char *name)
+{
+    for (uint8_t i = 0U; name != NULL && i < NivaloFeatureCount; i++)
+    {
+        if (strcmp(name, FeatureNames[i]) == 0) return (uint8_t)(1U << i);
+    }
+    return 0U;
+}
 
 bool nivaloValidFirmwareInfo(const NivaloFirmwareInfo &firmware)
 {
@@ -87,13 +199,17 @@ uint32_t nivaloReportableOtaSlot(uint32_t partitionBytes)
 
 size_t nivaloBuildEnvelope(const char *deviceId, const char *messageId, int64_t sentAtMs, const char *correlationId,
                            const NivaloFirmwareInfo *firmware, const char *payload, size_t payloadLength,
-                           char *output, size_t capacity)
+                           char *output, size_t capacity, const NivaloEnvelopeExtras *extras, size_t maxBytes)
 {
     char sentAt[NivaloV11::UtcCapacity];
+    const NivaloBirthExtension *x = extras != NULL ? extras->x : NULL;
+    const NivaloEpoch *session = extras != NULL ? extras->session : NULL;
+    // x only beside the birth's firmware (x-placement); a session only without either (session-placement).
     if (!nivaloIsUuid(deviceId) || !nivaloIsUuid(messageId) || !nivaloFormatUtc(sentAtMs, sentAt, sizeof(sentAt)) ||
         (correlationId != NULL && !nivaloIsUuid(correlationId)) ||
         (firmware != NULL && !nivaloValidFirmwareInfo(*firmware)) || payload == NULL || payloadLength == 0U ||
-        payload[0] != '{')
+        payload[0] != '{' || (x != NULL && (firmware == NULL || !validExtension(*x))) ||
+        (session != NULL && (firmware != NULL || correlationId != NULL || !validEpoch(*session))))
     {
         return 0U;
     }
@@ -155,11 +271,26 @@ size_t nivaloBuildEnvelope(const char *deviceId, const char *messageId, int64_t 
         }
         writer.endObject();
     }
+    if (x != NULL)
+    {
+        writer.key("x");
+        writeExtension(writer, *x);
+    }
+    if (session != NULL)
+    {
+        writer.key("session");
+        writer.beginObject();
+        writer.key("boot");
+        writer.uint(session->boot);
+        writer.key("connection");
+        writer.uint(session->connection);
+        writer.endObject();
+    }
     writer.key("payload");
     writer.raw(payload, payloadLength);
     writer.endObject();
     const size_t length = finish(writer);
-    if (length == 0U || length > NivaloV11::MaxUplinkBytes)
+    if (length == 0U || length > maxBytes || length > NivaloV11::MaxUplinkBytes)
     {
         return 0U;
     }
@@ -206,6 +337,22 @@ size_t nivaloBirthPayload(const NivaloEpoch &epoch, char *output, size_t capacit
     writeEpoch(writer, "birth", "online", epoch);
     writer.key("seq");
     writer.uint(0U);
+    writer.endObject();
+    return finish(writer);
+}
+
+size_t nivaloPollPayload(const NivaloPoll &poll, char *output, size_t capacity)
+{
+    if (poll.q == 0U)
+    {
+        return 0U;
+    }
+    NivaloJsonWriter writer(output, capacity);
+    writer.beginObject();
+    writer.key("kind");
+    writer.string("poll");
+    writer.key("q");
+    writer.uint(poll.q);
     writer.endObject();
     return finish(writer);
 }

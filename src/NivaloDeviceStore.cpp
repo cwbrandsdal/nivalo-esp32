@@ -11,6 +11,7 @@ const char JournalKey[] = "journal";
 const char PendingKey[] = "otaPending";
 const char FloorKey[] = "otaFloor";
 const char CatalogKey[] = "catalog";
+const char CrashKey[] = "crash";
 
 NivaloStoreRead readStatus(esp_err_t error)
 {
@@ -157,19 +158,24 @@ bool NivaloDeviceStore::writePending(const NivaloPendingRecord &pending)
     return length > 0U && writeBlob(PendingKey, blob, length);
 }
 
-bool NivaloDeviceStore::clearPending()
+bool NivaloDeviceStore::eraseKey(const char *key)
 {
     if (!_opened)
     {
         return false;
     }
-    const esp_err_t erased = nvs_erase_key(_handle, PendingKey);
+    const esp_err_t erased = nvs_erase_key(_handle, key);
     if ((erased != ESP_OK && erased != ESP_ERR_NVS_NOT_FOUND) || !commit())
     {
         return false;
     }
     size_t length = 0U;
-    return nvs_get_blob(_handle, PendingKey, NULL, &length) == ESP_ERR_NVS_NOT_FOUND;
+    return nvs_get_blob(_handle, key, NULL, &length) == ESP_ERR_NVS_NOT_FOUND;
+}
+
+bool NivaloDeviceStore::clearPending()
+{
+    return eraseKey(PendingKey);
 }
 
 NivaloStoreRead NivaloDeviceStore::loadFloor(const char *productId, uint32_t *floor)
@@ -225,6 +231,57 @@ NivaloStoreRead NivaloDeviceStore::loadCatalog(NivaloCatalogState *state)
     }
     delete[] blob;
     return result;
+}
+
+NivaloStoreRead NivaloDeviceStore::loadCatalog(const char *deviceId, NivaloCatalogState *state)
+{
+    NivaloCatalogState stored;
+    const NivaloStoreRead read = loadCatalog(&stored);
+    if (read != NIVALO_STORE_OK)
+    {
+        return read;
+    }
+    if (stored.owner[0] != '\0' && (deviceId == NULL || strcmp(stored.owner, deviceId) != 0))
+    {
+        // Another identity's catalog counts as none (section 15).
+        return NIVALO_STORE_MISSING;
+    }
+    *state = stored;
+    return NIVALO_STORE_OK;
+}
+
+NivaloStoreRead NivaloDeviceStore::loadCrash(const char *deviceId, NivaloCrashRecord *crash)
+{
+    uint8_t blob[NivaloCrashBlobBytes];
+    size_t length = 0U;
+    const NivaloStoreRead read = readBlob(CrashKey, blob, sizeof(blob), &length);
+    if (read != NIVALO_STORE_OK)
+    {
+        return read;
+    }
+    NivaloCrashRecord stored;
+    if (!nivaloDecodeCrash(blob, length, &stored))
+    {
+        return NIVALO_STORE_CORRUPT;
+    }
+    if (deviceId == NULL || strcmp(stored.owner, deviceId) != 0)
+    {
+        return NIVALO_STORE_MISSING;
+    }
+    *crash = stored;
+    return NIVALO_STORE_OK;
+}
+
+bool NivaloDeviceStore::writeCrash(const NivaloCrashRecord &crash)
+{
+    uint8_t blob[NivaloCrashBlobBytes];
+    const size_t length = nivaloEncodeCrash(crash, blob, sizeof(blob));
+    return length > 0U && writeBlob(CrashKey, blob, length);
+}
+
+bool NivaloDeviceStore::clearCrash()
+{
+    return eraseKey(CrashKey);
 }
 
 bool NivaloDeviceStore::writeCatalog(const NivaloCatalogState &state)
@@ -313,9 +370,34 @@ bool NivaloDeviceStore::initializeIdentity(const char *deviceId)
         return false;
     }
     const bool keep = journalRead == NIVALO_STORE_OK && strcmp(journal.deviceId, deviceId) == 0;
-    if (!keep && !writeJournal(nivaloFreshJournal(deviceId)))
+    if (!keep)
     {
-        return false;
+        // Before the new identity, what would otherwise outlive a reset between the two steps below: a
+        // catalog from before v1.2 names no identity and would count as the new one's, so it is named
+        // for the journal it was written under; a damaged one, or one whose identity can't be read, no
+        // identity can use, so it goes now.
+        NivaloCatalogState catalog;
+        const NivaloStoreRead catalogRead = loadCatalog(&catalog);
+        const bool earlierIdentity = journalRead == NIVALO_STORE_OK && nivaloIsUuid(journal.deviceId);
+        if (catalogRead == NIVALO_STORE_UNREADABLE)
+        {
+            return false;
+        }
+        if (catalogRead == NIVALO_STORE_OK && catalog.owner[0] == '\0' && earlierIdentity)
+        {
+            memcpy(catalog.owner, journal.deviceId, sizeof(catalog.owner));
+            if (!writeCatalog(catalog)) return false;
+        }
+        else if ((catalogRead == NIVALO_STORE_OK && catalog.owner[0] == '\0') || catalogRead == NIVALO_STORE_CORRUPT)
+        {
+            if (!eraseKey(CatalogKey)) return false;
+        }
+        // The new identity first (the record that decides), then what belonged to the earlier one.
+        if (!writeJournal(nivaloFreshJournal(deviceId)) || !eraseKey(CatalogKey) || !eraseKey(CrashKey) ||
+            !clearPending())
+        {
+            return false;
+        }
     }
     if (bootRead != NIVALO_STORE_OK && !writeBoot(0U))
     {

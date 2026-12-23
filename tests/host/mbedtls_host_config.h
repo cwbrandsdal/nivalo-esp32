@@ -20,5 +20,11 @@
 #define MBEDTLS_BASE64_C
 #define MBEDTLS_MD_C
 #define MBEDTLS_SHA256_C
+// PSA Crypto, which the SDK's SHA-256 (NivaloSha256.h) and key-type check go through on Mbed TLS 4,
+// with the random generator it needs.
+#define MBEDTLS_PSA_CRYPTO_C
+#define MBEDTLS_ENTROPY_C
+#define MBEDTLS_CTR_DRBG_C
+#define MBEDTLS_AES_C
 
 #endif

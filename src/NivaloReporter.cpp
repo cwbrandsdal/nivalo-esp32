@@ -100,6 +100,15 @@ void NivaloLogLines::post(const char *text)
 
 void NivaloReporter::follow(const NivaloReporterSession &session)
 {
+    if (session.welcomes != _welcomes)
+    {
+        // A welcome: every variable's present value goes, from the next service() (section 12.6).
+        _welcomes = session.welcomes;
+        memset(_hasBaseline, 0, sizeof(_hasBaseline));
+        _retry = true;
+        _retryAtMs = session.nowMs;
+        _retryDelayMs = RetryFirstMs;
+    }
     if (session.generation == _generation)
     {
         return;

@@ -32,6 +32,8 @@ DEVICE_RELEASE_SCRIPTS = (
     "browser_flash_artifact.py",
     "browser_flash_platformio.py",
     "inspect_firmware_image.py",
+    # library.json's build script.
+    "nivalo_sdk_commit.py",
     "render_template.py",
 )
 # The starter template's reference kits (templates/platformio, README "Starter template"). The

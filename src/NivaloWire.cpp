@@ -189,6 +189,32 @@ bool nivaloIsLayoutId(const char *value)
     return true;
 }
 
+bool nivaloIsToken(const char *value)
+{
+    if (value == NULL) return false;
+    const size_t length = strlen(value);
+    if (length == 0U || length > 16U || value[0] < 'a' || value[0] > 'z' || value[length - 1U] == '-') return false;
+    for (size_t index = 1U; index < length; ++index)
+    {
+        const char c = value[index];
+        if (!((c >= 'a' && c <= 'z') || isDigit(c) || c == '-')) return false;
+    }
+    return true;
+}
+
+bool nivaloIsKind(const char *value)
+{
+    if (value == NULL) return false;
+    const size_t length = strlen(value);
+    if (length == 0U || length > 32U || value[0] < 'a' || value[0] > 'z') return false;
+    for (size_t index = 1U; index < length; ++index)
+    {
+        const char c = value[index];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || isDigit(c))) return false;
+    }
+    return true;
+}
+
 bool nivaloIsName(const char *value)
 {
     if (value == NULL)
@@ -350,7 +376,7 @@ bool nivaloParseUtc(const char *value, int64_t *epochMs)
         }
         millis = digits(value + 20, 3U);
     }
-    if (year < 2020 || year > 2037 || month < 1 || month > 12 || day < 1 || hour < 0 || hour > 23 ||
+    if (year < 2020 || year > NivaloV11::MaxYear || month < 1 || month > 12 || day < 1 || hour < 0 || hour > 23 ||
         minute < 0 || minute > 59 || second < 0 || second > 59 || millis < 0)
     {
         return false;
@@ -377,7 +403,7 @@ bool nivaloFormatUtc(int64_t epochMs, char *output, size_t capacity)
     const int64_t msOfDay = epochMs % 86400000LL;
     int year, month, day;
     civilFromDays(days, &year, &month, &day);
-    if (year < 2020 || year > 2037)
+    if (year < 2020 || year > NivaloV11::MaxYear)
     {
         return false;
     }
@@ -692,6 +718,8 @@ bool NivaloTopics::configure(const char *deviceId)
     snprintf(_availability, sizeof(_availability), "%savailability", _prefix);
     snprintf(_commandsFilter, sizeof(_commandsFilter), "%scommands/+", _prefix);
     snprintf(_otaFilter, sizeof(_otaFilter), "%sota/+", _prefix);
+    snprintf(_xUp, sizeof(_xUp), "%sx/up", _prefix);
+    snprintf(_xDown, sizeof(_xDown), "%sx/down", _prefix);
     return true;
 }
 

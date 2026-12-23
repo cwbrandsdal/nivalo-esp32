@@ -7,6 +7,7 @@
 #include "NivaloInvocation.h"
 #include "NivaloMqttFramer.h"
 #include "NivaloSession.h"
+#include "NivaloUplink.h"
 #include "v11_test_support.h"
 
 #include <cstring>
@@ -652,11 +653,168 @@ int invocationCases()
     checked++;
     return checked;
 }
+// --- v1.2: the poll and the welcome (fixtures/v1.2/vectors/session.json, the device's side) ----------
+
+std::string featureNames(uint8_t features)
+{
+    static const char *const Names[] = {"settings", "sleep", "store", "trial"};
+    std::string names;
+    for (unsigned i = 0U; i < 4U; i++)
+        if ((features & (1U << i)) != 0U) names += std::string(names.empty() ? "" : ",") + Names[i];
+    return names;
+}
+
+std::string listed(JsonVariantConst array)
+{
+    std::string names;
+    for (JsonVariantConst item : array.as<JsonArrayConst>()) names += std::string(names.empty() ? "" : ",") + str(item);
+    return names;
+}
+
+// A welcome as the server publishes it on x/down, through the device's parser.
+bool parsedWelcome(JsonObjectConst step, NivaloWelcome *welcome)
+{
+    std::string payload;
+    serializeJson(step["welcome"], payload);
+    const std::string envelope =
+        std::string("{\"schema\":\"nivalo.iot.v1.1\",\"messageId\":\"33333333-3333-4333-8333-3333000000aa\",\"deviceId\":\"") +
+        DeviceId + "\",\"sentAt\":\"2026-11-24T12:00:05Z\",\"session\":{\"boot\":" +
+        std::to_string(step["session"][0].as<uint32_t>()) + ",\"connection\":" +
+        std::to_string(step["session"][1].as<uint32_t>()) + "},\"payload\":" + payload + "}";
+    NivaloTopics topics;
+    topics.configure(DeviceId);
+    return nivaloParseXDown(topics, topics.xDown(), reinterpret_cast<const uint8_t *>(envelope.data()), envelope.size(),
+                            welcome) == NIVALO_XDOWN_WELCOME;
+}
+
+// What the device publishes now: the poll the poller says is due, after the birth before its first welcome.
+std::string sendDue(NivaloPoller &poller, int64_t nowMs)
+{
+    switch (poller.due(nowMs))
+    {
+    case NivaloPoller::SEND_NEW:
+    {
+        const uint32_t q = poller.nextQ();
+        poller.opened(nowMs);
+        return "poll " + std::to_string(q);
+    }
+    case NivaloPoller::REPEAT_WITH_BIRTH:
+        poller.repeated(nowMs);
+        return "birth,poll " + std::to_string(poller.q());
+    case NivaloPoller::REPEAT:
+        poller.repeated(nowMs);
+        return "poll " + std::to_string(poller.q());
+    default:
+        return "";
+    }
+}
+
+int pollCases()
+{
+    std::unique_ptr<DynamicJsonDocument> document = loadFixture("fixtures/v1.2/vectors/session.json");
+    int checked = 0;
+
+    context() = "session.json schedules.poll: when an unanswered poll goes again";
+    {
+        NivaloPoller poller;
+        NivaloEpoch epoch;
+        epoch.boot = 8U;
+        epoch.connection = 1U;
+        poller.start(epoch, 0U);
+        V11_CHECK(sendDue(poller, 0) == "poll 1", "first poll");
+        std::string repeats;
+        for (int64_t ms = 1; ms <= 110000; ms++)
+            if (!sendDue(poller, ms).empty()) repeats += std::string(repeats.empty() ? "" : ",") + std::to_string(ms / 1000);
+        std::string expected;
+        for (JsonVariantConst offset : (*document)["schedules"]["poll"]["offsets"].as<JsonArrayConst>())
+            expected += std::string(expected.empty() ? "" : ",") + std::to_string(offset.as<int>());
+        V11_CHECK(repeats == expected, repeats << " instead of " << expected);
+        checked++;
+    }
+
+    for (JsonObjectConst testCase : (*document)["device"].as<JsonArrayConst>())
+    {
+        context() = std::string("session.json device ") + str(testCase["id"]) + ": " + str(testCase["description"]);
+        uint8_t offered = 0U;
+        for (JsonVariantConst name : testCase["offered"].as<JsonArrayConst>()) offered |= nivaloFeatureBit(str(name));
+        NivaloPoller poller;
+        int64_t nowMs = 0;
+        int stepIndex = 0;
+        for (JsonObjectConst step : testCase["steps"].as<JsonArrayConst>())
+        {
+            const std::string action = str(step["do"]);
+            JsonObjectConst expect = step["expect"];
+            std::string sent;
+            nowMs += 1000;
+            if (action == "connect")
+            {
+                NivaloEpoch epoch;
+                epoch.boot = step["epoch"][0].as<uint32_t>();
+                epoch.connection = step["epoch"][1].as<uint32_t>();
+                poller.start(epoch, offered);
+                sent = "birth," + sendDue(poller, nowMs);
+            }
+            else if (action == "repeat")
+            {
+                // Past the longest gap: the open poll is due again.
+                nowMs += 30000;
+                sent = sendDue(poller, nowMs);
+            }
+            else if (action == "ask")
+            {
+                poller.ask();
+                sent = sendDue(poller, nowMs);
+            }
+            else if (action == "welcome")
+            {
+                NivaloWelcome welcome;
+                V11_CHECK(parsedWelcome(step, &welcome), "step " << stepIndex << ": the welcome didn't parse");
+                const bool counted = poller.take(welcome);
+                V11_CHECK(counted == (std::string(str(expect["result"])) == "counted"),
+                          "step " << stepIndex << ": " << (counted ? "counted" : "ignored"));
+            }
+            if (expect.containsKey("sent"))
+                V11_CHECK(sent == listed(expect["sent"]), "step " << stepIndex << " sent " << sent);
+            if (expect.containsKey("features"))
+                V11_CHECK(featureNames(poller.features()) == listed(expect["features"]),
+                          "step " << stepIndex << " uses " << featureNames(poller.features()));
+            if (expect.containsKey("work"))
+            {
+                const char *work = poller.work() == NIVALO_WORK_NONE ? "none" : poller.work() == NIVALO_WORK_SLEEP ? "sleep" : "wait";
+                V11_CHECK(std::string(work) == str(expect["work"]), "step " << stepIndex << " work " << work);
+            }
+            stepIndex++;
+        }
+        checked++;
+    }
+
+    context() = "a welcome of the right connection for the open poll counts once, and nothing after a stop";
+    {
+        NivaloPoller poller;
+        NivaloEpoch epoch;
+        epoch.boot = 8U;
+        epoch.connection = 3U;
+        poller.start(epoch, NIVALO_FEATURE_STORE);
+        (void)sendDue(poller, 0);
+        NivaloWelcome welcome;
+        welcome.session = epoch;
+        welcome.q = 1U;
+        welcome.features = NIVALO_FEATURE_STORE | NIVALO_FEATURE_SLEEP;
+        V11_CHECK(poller.take(welcome) && poller.features() == NIVALO_FEATURE_STORE, "counted, offered features only");
+        V11_CHECK(!poller.take(welcome), "the same welcome again closes nothing");
+        V11_CHECK(poller.due(100000) == NivaloPoller::NOTHING, "no poll without a reason after the welcome");
+        poller.stop();
+        V11_CHECK(poller.features() == 0U && poller.due(200000) == NivaloPoller::NOTHING, "a stopped connection uses nothing");
+        checked++;
+    }
+    return checked;
+}
 } // namespace
 
 int main()
 {
     int checked = sessionCases();
+    checked += pollCases();
     checked += framerCases();
     checked += filterCases();
     checked += sessionStampCases();

@@ -3,14 +3,38 @@
 #include "NivaloSessionEnvironment.h"
 
 #include <esp_ota_ops.h>
+#include <esp_system.h>
 #include <esp_task_wdt.h>
+#include <new>
 #include <stdlib.h>
+#if !defined(NIVALO_VIRTUAL_BOARD)
+#include <esp_app_desc.h>
+#include <esp_core_dump.h>
+#endif
 
 #include "NivaloWatchdog.h"
 
 namespace
 {
 static constexpr size_t MqttPacketBufferSize = 4096U;
+}
+
+// Why this boot started, as the birth's x.reset says it (section 3).
+static const char *resetReasonToken()
+{
+    switch (esp_reset_reason())
+    {
+    case ESP_RST_POWERON: return "power-on";
+    case ESP_RST_SW: return "software";
+    case ESP_RST_PANIC: return "panic";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT: return "watchdog";
+    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_DEEPSLEEP: return "deep-sleep";
+    case ESP_RST_EXT: return "external";
+    default: return "unknown";
+    }
 }
 
 static bool copied(String &target, const char *source)
@@ -388,7 +412,7 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
 
     if (!_connection.configure(_mqttHost.c_str(), _mqttPort, _clientId.c_str(), _username.c_str(), _password.c_str(),
                                _topics.commandsFilter(), _topics.otaFilter(), _topics.availability(),
-                               &NivaloDevice::buildWill, this))
+                               &NivaloDevice::buildWill, this, SpeaksV12 ? _topics.xDown() : NULL))
     {
         if (_connection.endpointRefused())
             return startFailed(NIVALO_START_PERMANENT,
@@ -415,6 +439,20 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
                            bootRead == NIVALO_STORE_MISSING   ? "missing"
                            : bootRead == NIVALO_STORE_CORRUPT ? "damaged"
                                                               : "exhausted");
+    }
+    // What every birth of this boot reports in x (section 3, v1.2).
+    _resetReason = resetReasonToken();
+    _flashFamily = nivaloRunningOnOctalFlash() ? "octal" : "quad";
+#if !defined(NIVALO_VIRTUAL_BOARD)
+    if (esp_app_get_elf_sha256(_imageSha256, sizeof(_imageSha256)) != 64 || !nivaloIsLowerHex(_imageSha256, 64U))
+    {
+        _imageSha256[0] = '\0';
+    }
+#endif
+    // A crash since the last start, from the core dump, before anything else of this start.
+    if (SpeaksV12)
+    {
+        takeCrash(boot);
     }
     if (!_store.writeBoot(boot + 1U))
     {
@@ -486,7 +524,7 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     _otaAcceptedSeq = _otaReportedSeq;
     NivaloCatalogState catalog;
     _catalogReady = false;
-    _catalogRead = _store.loadCatalog(&catalog);
+    _catalogRead = _store.loadCatalog(_deviceId.c_str(), &catalog);
     if (_catalogRead == NIVALO_STORE_OK)
     {
         _catalog = catalog;
@@ -507,6 +545,107 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     _log.state(NIVALO_LOG_INFO, "MQTT: connecting to %s:%u as device %s", _mqttHost.c_str(), (unsigned)_mqttPort,
                _deviceId.c_str());
     return true;
+}
+
+void NivaloDevice::takeCrash(uint32_t lastBoot)
+{
+    // The kept crash of this identity, until a welcome names it (section 8.2); one of another identity
+    // counts as none (section 15).
+    _hasCrash = _store.loadCrash(_deviceId.c_str(), &_crash) == NIVALO_STORE_OK;
+#if !defined(NIVALO_VIRTUAL_BOARD)
+    // A dump the core wrote when the program crashed (on by default: every layout has its partition). A
+    // blank or missing partition reads as not found; a damaged dump still says that a crash happened.
+    const esp_err_t check = esp_core_dump_image_check();
+    if (check != ESP_OK && check != ESP_ERR_INVALID_CRC && check != ESP_ERR_INVALID_SIZE)
+    {
+        return;
+    }
+    NivaloCrashRecord crash;
+    if (_hasCrash)
+    {
+        // One is kept already: this one is only counted.
+        crash = _crash;
+        crash.missed = crash.missed < 0xFFFFFFFFUL ? crash.missed + 1U : crash.missed;
+    }
+    else
+    {
+        memcpy(crash.owner, _deviceId.c_str(), sizeof(crash.owner));
+        nextMessageId(crash.id);
+        // The boot of the last start before this one: the start that crashed, unless the crash came
+        // before the device started in its boot.
+        crash.boot = lastBoot > 0U ? lastBoot : 1U;
+        char reason[96] = {0};
+        if (check == ESP_OK && esp_core_dump_get_panic_reason(reason, sizeof(reason)) == ESP_OK)
+        {
+            String text(reason);
+            text.toLowerCase();
+            crash.cause = text.indexOf("wdt") >= 0 || text.indexOf("watchdog") >= 0 ? NIVALO_CRASH_WATCHDOG
+                                                                                     : NIVALO_CRASH_PANIC;
+        }
+        else
+        {
+            const esp_reset_reason_t reset = esp_reset_reason();
+            crash.cause = reset == ESP_RST_PANIC ? NIVALO_CRASH_PANIC
+                          : reset == ESP_RST_INT_WDT || reset == ESP_RST_TASK_WDT || reset == ESP_RST_WDT
+                              ? NIVALO_CRASH_WATCHDOG
+                              : NIVALO_CRASH_UNKNOWN;
+        }
+        esp_core_dump_summary_t *summary = check == ESP_OK ? new (std::nothrow) esp_core_dump_summary_t() : NULL;
+        if (summary != NULL && esp_core_dump_get_summary(summary) == ESP_OK)
+        {
+            // The core keeps the first characters of the crashed program's ELF SHA-256: when they are the
+            // running program's, it is this one.
+            const char *prefix = reinterpret_cast<const char *>(summary->app_elf_sha256);
+            const size_t prefixLength = strnlen(prefix, sizeof(summary->app_elf_sha256));
+            if (_imageSha256[0] != '\0' && prefixLength >= 8U && strncmp(prefix, _imageSha256, prefixLength) == 0)
+            {
+                memcpy(crash.image, _imageSha256, sizeof(crash.image));
+            }
+            char task[sizeof(summary->exc_task) + 1U] = {0};
+            memcpy(task, summary->exc_task, sizeof(summary->exc_task));
+            const char *name = strcmp(task, "loopTask") == 0 ? "loop" : task;
+            if (nivaloIsCrashTask(name))
+            {
+                snprintf(crash.task, sizeof(crash.task), "%s", name);
+            }
+            crash.pc[crash.pcCount++] = summary->exc_pc;
+#if defined(__XTENSA__)
+            for (uint32_t i = 0U; i < summary->exc_bt_info.depth && i < 16U && crash.pcCount < NivaloCrashMaxPc; i++)
+            {
+                if (summary->exc_bt_info.bt[i] != crash.pc[crash.pcCount - 1U])
+                {
+                    crash.pc[crash.pcCount++] = summary->exc_bt_info.bt[i];
+                }
+            }
+#else
+            // RISC-V: the core keeps no backtrace, only the return address.
+            if (summary->ex_info.ra != 0U && summary->ex_info.ra != summary->exc_pc)
+            {
+                crash.pc[crash.pcCount++] = summary->ex_info.ra;
+            }
+#endif
+        }
+        delete summary;
+    }
+    // The short record is durable before the dump goes: a power cut between them counts the crash
+    // again at the next start, never loses it.
+    if (!_store.writeCrash(crash))
+    {
+        _log.line(NIVALO_LOG_WARNING, "device: a crash could not be recorded; trying again at the next start");
+        return;
+    }
+    _crash = crash;
+    const bool first = !_hasCrash;
+    _hasCrash = true;
+    (void)esp_core_dump_image_erase();
+    if (first)
+    {
+        _log.line(NIVALO_LOG_WARNING, "device: the program crashed (%s%s%s); Nivalo is told when it connects",
+                  nivaloCrashCauseName(crash.cause), crash.task[0] != '\0' ? " in " : "", crash.task);
+    }
+#else
+    (void)lastBoot;
+#endif
 }
 
 void NivaloDevice::reportOtaOutcome()
