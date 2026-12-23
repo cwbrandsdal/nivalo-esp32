@@ -7,7 +7,7 @@
 //
 // NIVALO_SDK_USB_CDC=1: the SDK starts the ESP32-S2's USB itself, after giving its CDC a receive queue
 // for a whole request. That needs a core that starts no USB before setup(): CDC, MSC and DFU on boot
-// off, since any of them makes the core call USB.begin() first (Arduino-ESP32 2.0.17, USB.h's
+// off, since any of them makes the core call USB.begin() first (Arduino-ESP32 4.0.0, USB.h's
 // ARDUINO_USB_ON_BOOT and main.cpp), and TinyUSB (ARDUINO_USB_MODE=0), the S2's only USB.
 
 #if defined(NIVALO_SDK_USB_CDC) && NIVALO_SDK_USB_CDC

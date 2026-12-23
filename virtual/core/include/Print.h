@@ -1,7 +1,8 @@
-// Arduino's Print and Printable, as in Arduino-ESP32 2.0.17, for the virtual board.
+// Arduino's Print and Printable, as in Arduino-ESP32 4.0.0, for the virtual board.
 #ifndef Print_h
 #define Print_h
 
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <time.h>
@@ -37,6 +38,8 @@ public:
     virtual int availableForWrite() { return 0; }
 
     size_t printf(const char *format, ...) __attribute__((format(printf, 2, 3)));
+    size_t printf(const __FlashStringHelper *ifsh, ...);
+    size_t vprintf(const char *format, va_list arg);
 
     size_t print(const __FlashStringHelper *);
     size_t print(const String &);

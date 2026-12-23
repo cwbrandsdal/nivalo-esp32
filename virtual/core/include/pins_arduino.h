@@ -1,4 +1,4 @@
-// The board variant's pin names: the same numbers as the Arduino-ESP32 2.0.17 variant the board recipe
+// The board variant's pin names: the same numbers as the Arduino-ESP32 4.0.0 variant the board recipe
 // builds with (esp32 for esp32dev, esp32s2 for esp32-s2-saola-1, esp32s3 for esp32-s3-devkitc-1, esp32c3 for
 // esp32-c3-devkitm-1, feather_esp32 for the Feather kit's recipe).
 #ifndef Pins_Arduino_h
@@ -39,6 +39,7 @@ static const uint8_t A11 = 12;
 static const uint8_t A12 = 13;
 static const uint8_t A13 = 35;
 static const uint8_t BATT_MONITOR = 35;
+#define BAT_VOLT_PIN BATT_MONITOR
 static const uint8_t DAC1 = 25;
 static const uint8_t DAC2 = 26;
 #elif defined(CONFIG_IDF_TARGET_ESP32)
@@ -70,7 +71,7 @@ static const uint8_t DAC1 = 25;
 static const uint8_t DAC2 = 26;
 #elif defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3)
 #if defined(CONFIG_IDF_TARGET_ESP32S2)
-#define PIN_NEOPIXEL 18
+#define PIN_RGB_LED 18
 static const uint8_t SS = 34;
 static const uint8_t MOSI = 35;
 static const uint8_t MISO = 37;
@@ -78,14 +79,14 @@ static const uint8_t SCK = 36;
 static const uint8_t DAC1 = 17;
 static const uint8_t DAC2 = 18;
 #else
-#define PIN_NEOPIXEL 48
+#define PIN_RGB_LED 48
 static const uint8_t SS = 10;
 static const uint8_t MOSI = 11;
 static const uint8_t MISO = 13;
 static const uint8_t SCK = 12;
 #endif
 // The kit's RGB LED: digitalWrite() lights it white or turns it off.
-static const uint8_t LED_BUILTIN = SOC_GPIO_PIN_COUNT + PIN_NEOPIXEL;
+static const uint8_t LED_BUILTIN = SOC_GPIO_PIN_COUNT + PIN_RGB_LED;
 #define BUILTIN_LED LED_BUILTIN
 #define LED_BUILTIN LED_BUILTIN
 #define RGB_BUILTIN LED_BUILTIN
@@ -115,8 +116,8 @@ static const uint8_t A17 = 18;
 static const uint8_t A18 = 19;
 static const uint8_t A19 = 20;
 #elif defined(CONFIG_IDF_TARGET_ESP32C3)
-#define PIN_NEOPIXEL 8
-static const uint8_t LED_BUILTIN = SOC_GPIO_PIN_COUNT + PIN_NEOPIXEL;
+#define PIN_RGB_LED 8
+static const uint8_t LED_BUILTIN = SOC_GPIO_PIN_COUNT + PIN_RGB_LED;
 #define BUILTIN_LED LED_BUILTIN
 #define LED_BUILTIN LED_BUILTIN
 #define RGB_BUILTIN LED_BUILTIN

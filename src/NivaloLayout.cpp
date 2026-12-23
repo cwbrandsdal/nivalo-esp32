@@ -4,8 +4,8 @@
 
 namespace
 {
-// The layouts the SDK knows. min4m-v1: the pinned core's min_spiffs.csv (framework-arduinoespressif32
-// 3.20017.241212, tools/partitions) as its build rule writes it, the same bytes on every chip: nvs,
+// The layouts the SDK knows. min4m-v1: the core's min_spiffs.csv (tools/partitions) as its build rule
+// writes it, the same bytes on every chip: nvs,
 // otadata, two 0x1e0000-byte OTA slots, a 128 KiB SPIFFS and coredump in 4 MiB. Every chip target's
 // pack installs it (board-packs/<target>-min4m-r1/partitions.bin), and so did featheresp32-r2 and
 // esp32-c3-devkitm-1-r2, whose devices report it too.

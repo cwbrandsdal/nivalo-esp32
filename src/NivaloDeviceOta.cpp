@@ -1,4 +1,4 @@
-// OTA install of specs/cloud-mqtt-v1.1.md section 11.4 on Arduino-ESP32 2.0.17 (ESP-IDF 4.4).
+// OTA install of specs/cloud-mqtt-v1.1.md section 11.4 on Arduino-ESP32 4.0.0 (ESP-IDF 6.1).
 //
 // The image streams over certificate-validating HTTPS, without redirects, straight into the
 // inactive application slot while its SHA-256 and embedded identity are computed; its first 32 bytes
@@ -10,6 +10,7 @@
 
 #include "NivaloDevice.h"
 #include "NivaloChip.h"
+#include "NivaloOtaBegin.h"
 #include "NivaloStagedImage.h"
 #include "NivaloUpdateCheck.h"
 
@@ -142,7 +143,9 @@ void NivaloDevice::reportOtaAck(const NivaloAck &ack)
                                                                                            : _ota.committedFloor));
             break;
         case NIVALO_OTA_PRECHECK_SIZE:
-            snprintf(reason, sizeof(reason), "%lu bytes do not fit the %lu-byte update slot",
+            snprintf(reason, sizeof(reason),
+                     "this board's update slot is too small for firmware built with this SDK (%lu bytes, the slot "
+                     "holds %lu); install it once over USB",
                      (unsigned long)_working.manifest.sizeBytes, (unsigned long)_ota.maxImageBytes);
             break;
         case NIVALO_OTA_PRECHECK_ORIGIN:
@@ -198,7 +201,8 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
     if (target == NULL || target->size < manifest.sizeBytes)
     {
-        _log.line(NIVALO_LOG_WARNING, "OTA: the image does not fit the update slot");
+        _log.line(NIVALO_LOG_WARNING, "OTA: this board's update slot is too small for firmware built with this SDK; "
+                                      "install it once over USB");
         return NIVALO_DOWNLOAD_REJECTED;
     }
     // On a measured layout the update goes only to its other OTA slot (NivaloLayout.h). Whether the image
@@ -257,7 +261,11 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         return NIVALO_DOWNLOAD_REJECTED;
     }
     esp_ota_handle_t handle = 0;
-    if (esp_ota_begin(target, manifest.sizeBytes, &handle) != ESP_OK)
+    // A begin that fails after handing out its handle (a failed erase) is aborted, so the next update can begin.
+    const size_t size = manifest.sizeBytes;
+    if (!nivaloOtaBegin(
+            &handle, [target, size](esp_ota_handle_t *opened) { return esp_ota_begin(target, size, opened) == ESP_OK; },
+            [](esp_ota_handle_t opened) { return esp_ota_abort(opened); }))
     {
         delete[] chunk;
         _log.line(NIVALO_LOG_WARNING, "OTA: the update slot could not be prepared");

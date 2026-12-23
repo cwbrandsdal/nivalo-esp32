@@ -9,7 +9,7 @@ on (Publication switch).
 
 | Package | PlatformIO name | Source metadata version | Release tag |
 |---|---|---|---|
-| Device library | `NivaloDevice` | `1.0.0` | `v1.0.0` |
+| Device library | `NivaloDevice` | `1.1.0` | `v1.1.0` |
 | Maintained DAP fork | `Nivalo Adafruit DAP` | `1.8.3-nivalo.2` | `dap-v1.8.3-nivalo.2` |
 
 Tags are immutable release identities. Never move or reuse one. Version changes
@@ -17,10 +17,11 @@ must update `library.json`, `library.properties` and the boot banner's
 `NIVALO_LIBRARY_VERSION` in `src/NivaloConsole.h`; DAP changes must also update
 `fork-manifest.json`. The release validator rejects mismatches.
 
-`1.0.0` is the facade release (`Nivalo.h`, the starter template, Hello as the
-`Esp32Only` default). It is not published to the PlatformIO Registry yet (owner
-decision); until it is, a release is taken from GitHub at its commit (Release
-from GitHub).
+`1.1.0` builds on Arduino-ESP32 4.0.0 (the pioarduino platform 61.04.00,
+PlatformIO 6.2.0); `1.0.0`, on Arduino-ESP32 2.0.17, is the facade release
+(`Nivalo.h`, the starter template, Hello as the `Esp32Only` default). Neither
+is published to the PlatformIO Registry yet (owner decision); until then, a
+release is taken from GitHub at its commit (Release from GitHub).
 
 The device package intentionally does not declare DAP as an unconditional
 dependency because standalone devices do not compile the bridge. Registry users
@@ -129,8 +130,8 @@ Pull-request CI runs the registry staging validator and the packer/verifier
 unit tests but does not build archives. The release workflow packs both release
 candidates and builds clean consumers from those exact archives: the
 standalone example's default (Hello), the
-archived starter template exactly as shipped on each chip target and reference kit, and a bridge
-with the maintained DAP package. The archived template resolves its SDK from
+archived starter template exactly as shipped on each chip target and reference kit. The bridge
+example isn't built: it doesn't build with this SDK's core. The archived template resolves its SDK from
 GitHub at the stamped commit; every kit's build must have resolved exactly that
 commit (PlatformIO's record and the clone it built, unchanged) and the archive's
 version, and each image is inspected by the archived inspector. The release workflow also builds every repository

@@ -37,7 +37,7 @@ enum EntryType : uint8_t
     TypeBlob
 };
 
-// ESP-IDF 4.4.7's limit for a string value, its terminating zero included.
+// ESP-IDF 6.1.1's limit for a string value, its terminating zero included.
 const size_t StringMaxBytes = 4000U;
 
 struct Entry
@@ -514,7 +514,7 @@ bool nivaloVirtualStoreEmptyAtStart()
     return s.emptyAtStart;
 }
 
-// --- Preferences (Arduino-ESP32 2.0.17's, on the NVS above) ----------------------------------------------------------
+// --- Preferences (Arduino-ESP32 4.0.0's, on the NVS above) -----------------------------------------------------------
 
 bool Preferences::begin(const char *name, bool readOnly, const char *partition_label)
 {

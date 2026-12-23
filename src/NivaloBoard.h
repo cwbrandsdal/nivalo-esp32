@@ -34,8 +34,8 @@
 #endif
 
 // The chip target, as ESP-IDF names it: what the image runs on, checked against the chip at boot
-// and reported in every birth (firmware.chipTarget). The pinned Arduino-ESP32 2.0.17 builds for
-// these four; a host build has none.
+// and reported in every birth (firmware.chipTarget). The SDK builds for these four; a host build
+// has none.
 #if defined(CONFIG_IDF_TARGET_ESP32)
 #define NIVALO_CHIP_TARGET "esp32"
 #elif defined(CONFIG_IDF_TARGET_ESP32S2)

@@ -286,7 +286,7 @@ uint32_t esp_random(void)
 uint32_t esp_get_free_heap_size(void) { return ESP.getFreeHeap(); }
 uint32_t esp_get_free_internal_heap_size(void) { return ESP.getFreeHeap(); }
 uint32_t esp_get_minimum_free_heap_size(void) { return ESP.getMinFreeHeap(); }
-const char *esp_get_idf_version(void) { return "v4.4.7-virtual"; }
+const char *esp_get_idf_version(void) { return "v6.1.1-virtual"; }
 
 void esp_chip_info(esp_chip_info_t *out)
 {

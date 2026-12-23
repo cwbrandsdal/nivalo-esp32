@@ -1,4 +1,4 @@
-// ESP-IDF's error codes, with the values of ESP-IDF 4.4.7 (esp_err.h, nvs.h), so code that compares them
+// ESP-IDF's error codes, with the values of ESP-IDF 6.1.1 (esp_err.h, nvs.h, esp_ota_ops.h), so code that compares them
 // behaves as on the board.
 #ifndef NIVALO_VIRTUAL_ESP_ERR_H
 #define NIVALO_VIRTUAL_ESP_ERR_H
