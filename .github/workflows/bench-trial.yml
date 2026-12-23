@@ -35,7 +35,9 @@ jobs:
       - name: Build the bench sketches
         env:
           TARGETS: esp32s3 esp32c3
-        run: bash .github/bench-trial/build.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/images"
+        run: |
+          bash .github/bench-trial/build.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/images"
+          python .github/bench-trial/trailer.py "$RUNNER_TEMP/images" 0
       # The way the bench's own images are made: as releases of a product (CI's test product), rising from 7.
       - name: Build them as releases of a product
         env:
@@ -44,6 +46,7 @@ jobs:
           bash .github/bench-trial/build.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/product" 00000000-0000-4000-8000-000000000001 7
           test "$(cat "$RUNNER_TEMP/product/01-first-check-no-esp32s3/identity.txt")" = "security version 7, version label bench-01-first-check-no"
           test "$(cat "$RUNNER_TEMP/product/12-power-cut-first-start-esp32s3/identity.txt")" = "security version 18, version label bench-12-power-cut-first-start"
+          python .github/bench-trial/trailer.py "$RUNNER_TEMP/product" 1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bench-trial-images
