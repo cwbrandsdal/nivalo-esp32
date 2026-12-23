@@ -33,10 +33,19 @@ to Arduino-ESP32 4.0.0, was a step on the way).
 - **Retired names:** removing functions, variables or settings never gets stuck. A board keeps 16 retired variables
   and functions and 16 retired settings; when that is full the oldest go, never one the change you just made removes.
   Before, a board whose list was full refused every further change.
-- **Updates over the air:** the download runs alone, on every chip. The board ends its connection to Nivalo for it,
-  which gives an original ESP32 the memory TLS needs, and connects again after. A download that fails for want of a
-  connection or memory, or on a server error, is tried again up to three more times, and the result says why it
-  failed.
+- **Updates over the air:** the download runs alone, on every chip: once the update is accepted, the board ends its
+  connection to Nivalo, downloads with no other secure connection open and connects again after. A try that finds no
+  connection, breaks off or stalls, meets a server error (HTTP 5xx) or has no memory is tried again from the start, up
+  to three more times, 5, 15 and 45 s apart, while the update's deadline allows it; a wrong image, HTTP 4xx or a write
+  into the update slot that fails never. The result is still `failed` / `ota_rejected`, now with a message that says
+  why, such as "The download failed 4 times: no connection to the server". Before the restart for an update, once
+  `onOta` has heard RESTARTING, the reports return `false`, and what they took and couldn't send yet goes to flash.
+- **An original ESP32 without PSRAM has memory for one secure connection at a time,** and Nivalo's is that one: an
+  HTTPS request of the sketch's own beside it fails, and the core words that as "Certificate verification failed".
+  Use an ESP32-S3 or C3, or let Nivalo call the address.
+- **Memory figures** in the board's health, its runtime telemetry and the service line count what a sketch and TLS
+  can use: internal RAM that takes single bytes. On an original ESP32 they used to count instruction RAM too, which
+  takes only whole 32-bit words.
 
 ### Coming from 1.x
 
@@ -51,4 +60,6 @@ A sketch written for 1.x builds and runs unchanged: nothing in `Nivalo.h` or `Ni
   longer links; a USB-only build may keep it.
 - After an update, `loop()` has to call `Nivalo.loop()` regularly: without a check of your own, the new version is
   kept once the board has reached Nivalo and `loop()` has run for 10 s.
-- While an update downloads, the board is offline to Nivalo, and the console shows it so.
+- While an update downloads, the board is offline to Nivalo, and the console shows it so; nobody can call a function
+  meanwhile.
+- On an original ESP32 the free memory the board reports is lower than in 1.x: only what a sketch and TLS can use.
