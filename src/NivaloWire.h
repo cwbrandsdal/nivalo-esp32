@@ -210,6 +210,8 @@ public:
     // v1.2: the poll goes up on x/up, the welcome comes down on x/down (a filter of its own exact topic).
     const char *xUp() const { return _xUp; }
     const char *xDown() const { return _xDown; }
+    // v1.2: stored readings go up on x/stored (section 19).
+    const char *xStored() const { return _xStored; }
     // commands/{id}/ack or ota/{id}/ack.
     bool ack(NivaloOperationClass operationClass, const char *operationId, char *output, size_t capacity) const;
     // Exactly nivalo/v1.1/devices/{deviceId}/commands/{uuid} or .../ota/{uuid}.
@@ -227,6 +229,7 @@ private:
     char _otaFilter[80] = {0};
     char _xUp[80] = {0};
     char _xDown[80] = {0};
+    char _xStored[80] = {0};
 };
 
 #endif

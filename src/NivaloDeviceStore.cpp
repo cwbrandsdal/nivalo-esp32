@@ -531,6 +531,9 @@ NivaloIdentityAdmission NivaloDeviceStore::admitDeveloperFixture(const char *dev
     return admit(deviceId, true);
 }
 
+// The readings log of a new identity starts over (NivaloSpool.cpp sets it on a board; NULL on the host).
+bool (*nivaloStartOverReadings)(const char *deviceId) = NULL;
+
 bool NivaloDeviceStore::initializeIdentity(const char *deviceId)
 {
     if (!begin() || !nivaloIsUuid(deviceId))
@@ -583,10 +586,13 @@ bool NivaloDeviceStore::initializeIdentity(const char *deviceId)
             cleared = eraseKey(CatalogKey);
         }
         delete catalog;
-        // The new identity first (the record that decides), then what belonged to the earlier one. The settings'
-        // names and the settings name their identity, so a cut before they are erased leaves nothing usable.
+        // The new identity first (the record that decides), then what belonged to the earlier one: its catalog, its
+        // crash, its settings' names and settings, and its stored readings (which a start cut short starts over at the
+        // next start too). The settings' names and the settings name their identity, so a cut before they are erased
+        // leaves nothing usable.
         if (!cleared || !writeJournal(nivaloFreshJournal(deviceId)) || !eraseKey(CatalogKey) || !eraseKey(CrashKey) ||
-            !eraseKey(CatalogSettingsKey) || !eraseKey(SettingsKeys[0]) || !eraseKey(SettingsKeys[1]))
+            !eraseKey(CatalogSettingsKey) || !eraseKey(SettingsKeys[0]) || !eraseKey(SettingsKeys[1]) ||
+            (nivaloStartOverReadings != NULL && !nivaloStartOverReadings(deviceId)))
         {
             return false;
         }

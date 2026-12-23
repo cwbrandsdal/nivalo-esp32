@@ -191,6 +191,7 @@ add_library(nivalo_v11 STATIC
     ../../src/NivaloInvocation.cpp
     ../../src/NivaloUrlHost.cpp
     ../../src/NivaloTrialGuard.cpp
+    ../../src/NivaloReadingsLog.cpp
 )
 target_include_directories(nivalo_v11 PUBLIC ../../src "${NIVALO_HOST_INCLUDE}")
 target_compile_features(nivalo_v11 PUBLIC cxx_std_11)
@@ -211,6 +212,18 @@ foreach(name wire execution ota catalog uplink claim session)
     nivalo_warnings(nivalo_v11_${name}_tests)
     add_test(NAME nivalo_v11_${name}_tests COMMAND nivalo_v11_${name}_tests)
 endforeach()
+
+# Stored readings (section 19): the protocol's device vectors on the readings log, on a model of NOR flash, and
+# a day of outages with the power cut at every write and erase.
+foreach(name stored stored_cuts stored_log)
+    add_executable(nivalo_v12_${name}_tests test_v12_${name}.cpp)
+    target_link_libraries(nivalo_v12_${name}_tests PRIVATE nivalo_v11)
+    target_compile_definitions(nivalo_v12_${name}_tests PRIVATE NIVALO_PROTOCOL_DIR="${NIVALO_PROTOCOL_DIR}")
+    nivalo_warnings(nivalo_v12_${name}_tests)
+    add_test(NAME nivalo_v12_${name}_tests COMMAND nivalo_v12_${name}_tests)
+endforeach()
+# The rule tests also run the spool on the flash model.
+target_sources(nivalo_v12_stored_log_tests PRIVATE ../../src/NivaloSpool.cpp)
 
 # Updates on trial (v1.2, section 11.5): fixtures/v1.2/vectors/trial.json through the executor, the trial guard,
 # the image descriptor scanner and the update check, on a model of the board's slots and boot loader.
@@ -808,6 +821,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
         PASS_REGULAR_EXPRESSION "settings offline: ok"
         FAIL_REGULAR_EXPRESSION "FAILED"
         TIMEOUT 20)
+    # These five build a target of this build tree, so they take turns when ctest runs tests side by side.
+    set_tests_properties(nivalo_virtual_preset_mismatch nivalo_virtual_preset_header_first nivalo_virtual_spi_after_sdk
+        nivalo_virtual_spi_hidden nivalo_virtual_setting_type PROPERTIES RESOURCE_LOCK nivalo_build_tree)
 
     # The virtual provisioning never re-seeds a store that held this device's history: after enrolment the boot
     # counter is lost, or the boot counter and the journal, and a second begin() must end as state lost.

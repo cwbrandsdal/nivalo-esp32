@@ -103,14 +103,22 @@ public:
     virtual bool writePollSettings(NivaloJsonWriter &writer) const = 0;
 };
 
-// A poll as the device sends it on x/up: q numbers the connection's polls from 1, and settings, when the device
-// offers them and has a catalog revision, are its present settings. Later parts add the spool and backBy.
+// A poll as the device sends it on x/up: q numbers the connection's polls from 1; settings, when the device offers
+// them and has a catalog revision, are its present settings; spool: where the stored readings are (19.2 step 8), once
+// a stream exists. A later part adds backBy.
 struct NivaloPoll
 {
     uint32_t q = 0U;
     const NivaloPollSettings *settings = NULL;
+    bool hasSpool = false;
+    char spoolStream[37] = {0};
+    uint32_t spoolErased = 0U;
+    uint64_t spoolTotal = 0U;
 };
 
+// The largest poll this SDK builds, with its NUL: q 4294967295, settings at their largest (cat and rev 2147483647,
+// values of 1,024 bytes, a refusal naming 16 settings of 24 bytes) and a spool with the largest erased and total.
+static const size_t NivaloPollPayloadCapacity = 1844U;
 size_t nivaloPollPayload(const NivaloPoll &poll, char *output, size_t capacity);
 
 // --- ACK (section 10.5) ------------------------------------------------------------------------

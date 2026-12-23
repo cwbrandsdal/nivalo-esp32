@@ -258,9 +258,48 @@ void NivaloReporter::scheduleRetry(uint32_t nowMs)
     _retryDelayMs = _retryDelayMs >= RetryMaxMs / 2U ? RetryMaxMs : _retryDelayMs * 2U;
 }
 
+bool NivaloReporter::storeChanges(const NivaloSdkRegistry &variables, const NivaloReporterSession &session)
+{
+    const size_t count = variables.variableCount() < NIVALO_MAX_REGISTERED_VARIABLES
+                             ? variables.variableCount()
+                             : NIVALO_MAX_REGISTERED_VARIABLES;
+    bool all = true;
+    for (size_t index = 0U; index < count; ++index)
+    {
+        WireValue value;
+        uint8_t digest[DigestBytes];
+        if (!readWireValue(variables, index, &value) || !digestOf(value, digest)) continue;
+        if (_hasBaseline[index] && memcmp(_digest[index], digest, DigestBytes) == 0) continue;
+        const NivaloRegisteredVariable &variable = variables.variableAt(index);
+        const char *unit = variable.unit.length() > 0U ? variable.unit.c_str() : NULL;
+        // Thinned or not kept: it stays due, and the latest value follows later (online, or offered again).
+        const bool kept = value.numeric ? session.offline(session.offlineContext, variable.name.c_str(), &value.number,
+                                                          NULL, unit, session.clockValid, session.utcMs)
+                                        : session.offline(session.offlineContext, variable.name.c_str(), NULL,
+                                                          value.text, unit, session.clockValid, session.utcMs);
+        if (kept)
+        {
+            memcpy(_digest[index], digest, DigestBytes);
+            _hasBaseline[index] = true;
+        }
+        all = all && kept;
+    }
+    return all;
+}
+
 bool NivaloReporter::reportChanges(const NivaloSdkRegistry &variables, const NivaloReporterSession &session)
 {
     follow(session);
+    if (!session.usable && session.offline != NULL)
+    {
+        // Offline: changed variables go to flash (section 19); what wasn't kept follows on this identity.
+        const bool kept = storeChanges(variables, session);
+        if (!kept && !_retry)
+        {
+            scheduleRetry(session.nowMs);
+        }
+        return kept;
+    }
     const Snapshot result =
         session.usable && session.clockValid ? snapshot(variables, session) : SNAPSHOT_REFUSED;
     if (result == SNAPSHOT_REFUSED)
@@ -283,6 +322,11 @@ bool NivaloReporter::addReading(const char *name, const double *value, const cha
     follow(session);
     if (!session.usable || !session.clockValid || !validReading(name, value, raw, unit))
     {
+        // Offline: a valid reading goes to flash instead, when the device keeps readings (section 19.2 step 1).
+        if (!session.usable && session.offline != NULL && validReading(name, value, raw, unit))
+        {
+            return session.offline(session.offlineContext, name, value, raw, unit, session.clockValid, session.utcMs);
+        }
         return false;
     }
     for (int attempt = 0; attempt < 2; ++attempt)
@@ -391,7 +435,20 @@ void NivaloReporter::service(const NivaloSdkRegistry &variables, const NivaloRep
     {
         (void)postBatch();
     }
-    if (_retry && session.usable && session.clockValid && static_cast<int32_t>(session.nowMs - _retryAtMs) >= 0)
+    if (_retry && !session.usable && session.offline != NULL && static_cast<int32_t>(session.nowMs - _retryAtMs) >= 0)
+    {
+        // Offline: what changed is offered to flash again, at the retry's pace.
+        if (storeChanges(variables, session))
+        {
+            _retry = false;
+            _retryDelayMs = RetryFirstMs;
+        }
+        else
+        {
+            scheduleRetry(session.nowMs);
+        }
+    }
+    else if (_retry && session.usable && session.clockValid && static_cast<int32_t>(session.nowMs - _retryAtMs) >= 0)
     {
         if (snapshot(variables, session) == SNAPSHOT_REFUSED)
         {

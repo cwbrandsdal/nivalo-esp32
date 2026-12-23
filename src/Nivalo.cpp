@@ -116,6 +116,8 @@ public:
     uint32_t welcomes() const { return _welcomes.load(std::memory_order_acquire); }
     NivaloHandoff &handoff() { return _handoff; }
     NivaloLogLines &logLines() { return _logLines; }
+    // The readings kept while offline: offer() from the sketch's task (NivaloSpool.h).
+    NivaloSpool &spool() { return _device.spool(); }
     // Updates on trial: the question the sketch's check answers now (0: none), set by this task; its answer and
     // the sketch's progress, set on the sketch's task (Nivalo.loop()) and taken here.
     uint32_t trialQuestion() const { return _trialQuestion.load(std::memory_order_acquire); }
@@ -184,6 +186,8 @@ static_assert((int)NivaloTrial::Wait == NIVALO_TRIAL_NOT_YET && (int)NivaloTrial
 int setupButtonPin = -1;
 // Nivalo.offerWifiScan(): written on the sketch's task before begin(), read by the service task it then starts.
 bool wifiScanOffered = true;
+// Nivalo.keepReadings(): any time; the service's spool takes it at start and on every later call.
+std::atomic<uint32_t> keptSeconds{NivaloSpool::DefaultKeepSeconds};
 char refusedName[48] = {0};
 // Nivalo.setting() (README, "Settings"): made by the first declaration, given its block by begin() and handed to
 // the device, never deleted. Its values reach the sketch's variables in Nivalo.loop(), on the sketch's task. Only
@@ -200,6 +204,7 @@ bool settingsChangedAtBegin = false;
 bool Service::adopt(const NivaloSdkRegistry *registered)
 {
     _device.handOffInvocations(_handoff);
+    _device.spool().keep(keptSeconds.load(std::memory_order_acquire));
     // The settings the sketch declared (none taken: nothing is offered for them).
     if (settings != NULL && settings->declared() > 0U)
     {
@@ -303,10 +308,15 @@ void Service::run()
     // what isn't as it should be of the serial ports it serves. The loop still answers the CLI over
     // USB, so the board can be identified.
     const bool provisioned = _provisioning.begin(config);
+    // Readings are kept from the start, before Wi-Fi and the clock (section 19): the stored identity's log, once
+    // storage has decided what this board is. A claimed board begins here without a network (its saved
+    // credentials: begin() is true as Wi-Fi starts); a start that failed (an unreadable claim record, a claim that
+    // couldn't be finished) begins the log only at the device's start.
+    _device.keepReadings(provisioned ? _provisioning.credentials().deviceId.c_str() : NULL);
     // Settings (README, "Settings"): the values this identity's board kept, for the sketch before Wi-Fi and the clock
-    // (section 20.4 step 4), once storage has decided what this board is, and only when its saved session is this
-    // build's (one of the other environment's is kept unused). Only read: the device's start reads them again and
-    // writes what it must, and on trial nothing until the image is kept. Nivalo.begin() waits for this.
+    // (section 20.4 step 4), at the same moment, and only when its saved session is this build's (one of the other
+    // environment's is kept unused). Only read: the device's start reads them again and writes what it must, and on
+    // trial nothing until the image is kept. Nivalo.begin() waits for this.
     _device.readSettings(provisioned && _provisioning.storedSession() == NivaloSessionEnvironment::USE
                              ? _provisioning.credentials().deviceId.c_str()
                              : NULL);
@@ -352,6 +362,9 @@ void Service::run()
         if (_policy.running())
         {
             applyCompletions();
+            // Stored batches wait while a live message does (section 19.2 step 5).
+            NivaloReporter *current = reporter.load(std::memory_order_acquire);
+            _device.setLiveWaiting(current != NULL && current->waiting());
             _device.loop();
         }
         else
@@ -360,6 +373,8 @@ void Service::run()
             _device.serviceTrial();
         }
         _trialQuestion.store(_device.trialQuestion(), std::memory_order_release);
+        // Readings offered while offline go to flash, whether the device runs or not.
+        _device.keepReadings(NULL);
         publish();
         deliverReports();
         // Blocks until the next tick, so the idle task (watched on the ESP32 and S3) and, on the C3,
@@ -508,6 +523,15 @@ NivaloReporterSession sketchSession()
     session.clockValid = now.valid;
     session.utcMs = now.utcMs;
     session.nowMs = millis();
+    if (service != NULL)
+    {
+        // Offline, a reading goes to flash instead (section 19).
+        session.offline = [](void *, const char *name, const double *value, const char *raw, const char *unit,
+                             bool clockValid, int64_t utcMs) {
+            return service != NULL &&
+                   service->spool().offer(name, value, raw, unit, clockValid, utcMs, esp_timer_get_time() / 1000LL);
+        };
+    }
     return session;
 }
 
@@ -815,6 +839,12 @@ bool NivaloClass::setupButton(int pin)
     if (service != NULL || pin < -1 || (pin >= 0 && (pin >= (int)GPIO_NUM_MAX || !GPIO_IS_VALID_GPIO(pin)))) return false;
     setupButtonPin = pin;
     return true;
+}
+
+void NivaloClass::keepReadings(uint32_t seconds)
+{
+    keptSeconds.store(seconds, std::memory_order_release);
+    if (service != NULL) service->spool().keep(seconds);
 }
 
 bool NivaloClass::offerWifiScan(bool offer)

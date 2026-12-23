@@ -351,6 +351,19 @@ size_t nivaloPollPayload(const NivaloPoll &poll, char *output, size_t capacity)
             return 0U;
         }
     }
+    if (poll.hasSpool)
+    {
+        if (!nivaloIsUuid(poll.spoolStream)) return 0U;
+        writer.key("spool");
+        writer.beginObject();
+        writer.key("stream");
+        writer.string(poll.spoolStream);
+        writer.key("erased");
+        writer.uint(poll.spoolErased);
+        writer.key("total");
+        writer.uint(poll.spoolTotal);
+        writer.endObject();
+    }
     writer.endObject();
     return finish(writer);
 }

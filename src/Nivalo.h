@@ -186,6 +186,9 @@ public:
     /// scanner as its own. A sketch that runs Wi-Fi scans itself passes false: scans are then answered busy and Add
     /// device takes a typed network name. True by default. False after begin, which changes nothing.
     bool offerWifiScan(bool offer);
+    /// Readings taken while offline are kept in flash and sent once the board is back (protocol v1.2, README
+    /// "Readings kept while offline"): at most one per name every `seconds` (60 by default). 0 keeps none. Any time.
+    void keepReadings(uint32_t seconds);
     /// Start the service. True means started locally. Setup or connection may still be pending.
     bool begin();
     /// Service one ready sketch callback and bounded local work, then return.

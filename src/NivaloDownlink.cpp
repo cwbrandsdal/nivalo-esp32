@@ -739,6 +739,12 @@ NivaloXDownOutcome nivaloParseXDown(const NivaloTopics &topics, const char *topi
     {
         return NIVALO_XDOWN_DROPPED;
     }
+    // saved.schema.json: a stream (UUID) and through (uint32); members it doesn't know are ignored.
+    const bool isSaved = strcmp(kind, "saved") == 0;
+    if (isSaved && (!nivaloValidUuidValue(body["stream"]) || !integerIn(body["through"], 0, 4294967295LL)))
+    {
+        return NIVALO_XDOWN_DROPPED;
+    }
     // firmware-placement, session-placement (required here), x-placement.
     if (has(members, "firmware") || !has(members, "session") || has(members, "x"))
     {
@@ -787,13 +793,19 @@ NivaloXDownOutcome nivaloParseXDown(const NivaloTopics &topics, const char *topi
         }
         return NIVALO_XDOWN_SETTINGS;
     }
-    if (!isWelcome)
-    {
-        // saved is taken by the part that brings stored readings.
-        return NIVALO_XDOWN_IGNORED;
-    }
     welcome->session.boot = envelope["session"]["boot"].as<uint32_t>();
     welcome->session.connection = envelope["session"]["connection"].as<uint32_t>();
+    if (isSaved)
+    {
+        memcpy(welcome->savedStream, text(body["stream"]), sizeof(welcome->savedStream) - 1U);
+        welcome->savedThrough = body["through"].as<uint32_t>();
+        return NIVALO_XDOWN_SAVED;
+    }
+    if (!isWelcome)
+    {
+        // A kind this version knows and doesn't take from the server.
+        return NIVALO_XDOWN_IGNORED;
+    }
     welcome->q = body["q"].as<uint32_t>();
     for (JsonVariantConst feature : body["features"].as<JsonArrayConst>())
     {
