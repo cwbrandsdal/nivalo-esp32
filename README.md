@@ -1017,27 +1017,27 @@ waits for it, at most three seconds, once per start (not at all after
 `Nivalo.sleepFor(seconds)` returns at once. The board sleeps once Nivalo has
 nothing for it: no function or update running, no settings on their way to the
 sketch, not on trial, and Nivalo's answer is that it may go. Settings Nivalo
-sends just then are written, copied into your variables and reported first;
-if that doesn't happen within the minute, they come again at the next wake. It wakes `seconds` after the
-call: 5 s to 7 days, and a value outside that is limited to it, with one
-console line. You may call it again: the latest value counts, the same value
-again keeps the time, and `sleepFor(0)` takes it back; a change that comes
-while the board is saying goodbye counts from the next start. Once the board
-has decided to go, `telemetry()`, `publish()`, `state()` and `reportChanges()`
-return false: nothing reported then would be sent. What you report before
-`sleepFor()` is sent first, so report first, then call it. A sketch that
-reports on every pass anyway still sleeps: the sleep waits only for what was
-reported before the first call, and the queue of four messages refuses the
-rest, as it does for any sketch, but every reading taken meanwhile counts
-toward the plan.
+sends just then are written, copied into your variables and reported first; if
+that doesn't happen within the minute, they come again at the next wake. It
+wakes `seconds` after the call: 5 s to 7 days, and a value outside that is
+limited to it, with one console line. You may call it again: the latest value
+counts, the same value again keeps the time, and `sleepFor(0)` takes it back;
+a change that comes while the board is saying goodbye counts from the next
+start. Once the board has decided to go, `telemetry()`, `publish()`, `state()`
+and `reportChanges()` return false: nothing reported then would be sent. What
+you report before `sleepFor()` is sent first, so report first, then call it. A
+sketch that reports on every pass anyway still sleeps: the sleep waits only
+for what was reported before the first call, and the queue of four messages
+refuses the rest, as it does for any sketch, but every reading taken meanwhile
+counts toward the plan.
 
 While the board sleeps, Nivalo shows it as asleep until it is due back, and
 keeps what a person asks for "when it wakes" until then. Readings kept in
 flash go first, batch after batch while Nivalo confirms them, for at most a
 minute after the welcome; the rest waits for the next start. A board that
 can't reach Nivalo (no Wi-Fi, no network time, Nivalo away) still sleeps, a
-minute after the call or after its last message from Nivalo, so a router that
-is off doesn't empty a battery; what it measured is written to flash before it
+minute after the call, after its last message from Nivalo or after the end of
+a function or an update, so a router that is off doesn't empty a battery; what it measured is written to flash before it
 goes, and so are readings still waiting to be sent. Events and states still
 waiting are not kept (only readings have a store): one console line says how
 many. A board without a claim, or with setup open, doesn't sleep. The virtual
@@ -3300,7 +3300,7 @@ builds against one immutable ESP32 commit, avoiding a circular CI dependency.
 ## Registry metadata
 
 `library.json` (PlatformIO) and `library.properties` (Arduino Library Manager)
-describe release 1.1.0 and its dependencies; the boot banner's
+describe release 2.0.0 and its dependencies; the boot banner's
 `NIVALO_LIBRARY_VERSION` (`src/NivaloConsole.h`) must match them. They are ready
 for a later reviewed publication workflow; this repository change does not
 publish externally, and until then a release is taken from GitHub at its commit

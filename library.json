@@ -1,6 +1,6 @@
 {
   "name": "NivaloDevice",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "description": "ESP32 library for Nivalo IoT: the Nivalo starter API (Nivalo.h) for standalone sketches, and the full device and bridge API (NivaloDevice.h).",
   "keywords": [
     "nivalo",

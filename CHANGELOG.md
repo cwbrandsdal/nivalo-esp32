@@ -1,0 +1,70 @@
+# Changelog
+
+## 2.0.0
+
+Protocol v1.2, for anyone who writes sketches. The first release since 1.0.0 that you could take (1.1.0, the move
+to Arduino-ESP32 4.0.0, was a step on the way).
+
+- **Arduino-ESP32 4.0.0** (pioarduino 61.04.00): the SDK, its board profiles and the starter template build with this
+  core.
+- **ESP32-C6:** a fifth chip, with its chip pack `esp32c6-min4m-r1`, a preset for the ESP32-C6-DevKitC-1 and the
+  virtual board.
+- **Why the board restarted, and crashes:** every start tells Nivalo why the board restarted, and a crash arrives
+  with the task and the code addresses it happened in, also when the network was down at the time.
+- **Updates on trial:** after an update the new version is kept only once, within five minutes, it has reached Nivalo
+  and your check (`Nivalo.onTrial()`) has said yes, or without one `loop()` has run for 10 s; otherwise, or when it
+  hangs or crashes, the board goes back to the version before by itself.
+- **Settings:** `Nivalo.setting()` makes a variable a setting whose value you choose in the console, for one device
+  or a whole product, kept on the board and there again after a restart; `Nivalo.onSettings()` tells you when values
+  changed.
+- **What a function changed:** `.reports("light")` on a function's options shows that variable as the control's
+  position in the console.
+- **Readings kept while offline:** readings taken without a network go to flash with their own time and arrive later,
+  in order, once; `Nivalo.keepReadings()` sets how many. A reading taken offline right after `Nivalo.begin()` waits
+  for the store to open, at most three seconds, once per start.
+- **Sleep:** `Nivalo.sleepFor(seconds)` lets a board on a battery measure, report and sleep between measurements;
+  Nivalo shows it as asleep until it is due back, and keeps what you ask for "when it wakes". Every wait for Nivalo
+  ends a minute after the latest of the call, the start, Nivalo's last message and the end of a function or an
+  update, so a board that can't reach Nivalo still sleeps. Once the board has decided to go, `telemetry()`,
+  `publish()`, `state()` and `reportChanges()` return `false`: nothing reported then would be sent.
+- **Check mode for virtual boards:** a `checks.txt` drives a virtual board's inputs, sensors and clock and answers
+  one result per line, so a sketch can be tested without a board. A sketch's own timers (`esp_timer`) run in checks
+  too, each callback at its time; a periodic timer runs at most every 50 µs on the virtual board, as on the board.
+- **Every `Nivalo.log()` line** is printed, also one that repeats the line before.
+- **Retired names:** removing functions, variables or settings never gets stuck. A board keeps 16 retired variables
+  and functions and 16 retired settings; when that is full the oldest go, never one the change you just made removes.
+  Before, a board whose list was full refused every further change.
+- **Updates over the air:** the download runs alone, on every chip: once the update is accepted, the board ends its
+  connection to Nivalo, downloads with no other secure connection open and connects again after, so an original ESP32
+  without PSRAM no longer runs out of memory for it. A try that finds no connection, breaks off or stalls, meets a
+  server error (HTTP 5xx) or has no memory is tried again from the start, up to three more times, 5, 15 and 45 s
+  apart, while the update's deadline allows it; a wrong image, HTTP 4xx or a write into the update slot that fails
+  never. The result is still `failed` / `ota_rejected`, now with a message that says why, such as "The download failed
+  4 times: no connection to the server". Before the restart for an update, once `onOta` has heard RESTARTING, the
+  reports return `false`, and what they took and couldn't send yet goes to flash.
+- **An original ESP32 without PSRAM has memory for one secure connection at a time,** and Nivalo's is that one: an
+  HTTPS request of the sketch's own beside it fails, and the core words that as "Certificate verification failed".
+  Use an ESP32-S3 or C3, or let Nivalo call the address.
+- **Memory figures** in the board's health, its runtime telemetry and the service line count what a sketch and TLS
+  can use: internal RAM that takes single bytes. On an original ESP32 they used to count instruction RAM too, which
+  takes only whole 32-bit words.
+
+### Coming from 1.x
+
+A sketch written for 1.x builds and runs unchanged: nothing in `Nivalo.h` or `NivaloDevice.h` was removed
+(`NivaloDevice::shutdown()` now takes an optional argument). What behaves differently:
+
+- `Nivalo.telemetry()` and a changed variable now return `true` while offline when the reading is kept in flash, and
+  `false` only when it isn't.
+- A sketch with files of its own (SPIFFS, LittleFS, FAT) calls its file system's `begin()` before `Nivalo.begin()`,
+  so the SDK leaves the partition to it; `Nivalo.keepReadings(0)` keeps no readings at all.
+- With a product identity the SDK defines Arduino's `verifyRollbackLater()`, so a sketch that defines its own no
+  longer links; a USB-only build may keep it.
+- After an update, `loop()` has to call `Nivalo.loop()` regularly: without a check of your own, the new version is
+  kept once the board has reached Nivalo and `loop()` has run for 10 s.
+- While an update downloads, the board has no connection to Nivalo; the console shows it as updating, and nobody can
+  call a function meanwhile.
+- Once `onOta` has heard RESTARTING, `telemetry()`, `publish()`, `state()` and `reportChanges()` return `false`.
+- An original ESP32 without PSRAM that runs 1.1.0 can't take an update over the air: its download runs out of memory
+  beside Nivalo's connection. Install 2.0.0 over USB once; from 2.0.0 on it updates over the air.
+- On an original ESP32 the free memory the board reports is lower than in 1.x: only what a sketch and TLS can use.

@@ -215,7 +215,7 @@ public:
         case NIVALO_DOWNLOAD_FAILURE_MEMORY: return "no memory for the download";
         case NIVALO_DOWNLOAD_FAILURE_REFUSED: return "the server refused it";
         case NIVALO_DOWNLOAD_FAILURE_IMAGE: return "the image doesn't match the signed update";
-        case NIVALO_DOWNLOAD_FAILURE_SLOT: return "the update slot couldn't be prepared";
+        case NIVALO_DOWNLOAD_FAILURE_SLOT: return "the update slot couldn't be written";
         case NIVALO_DOWNLOAD_FAILURE_NONE:
         default: return "it failed";
         }
