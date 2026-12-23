@@ -110,8 +110,8 @@ namespace
 char allowedHost[128] = {0};
 uint16_t allowedPort = 0U;
 
-// A connect or a write waits at most the client's timeout (Stream::setTimeout, which the SDK sets), so a relay
-// that stops reading or a full listen queue never stalls the service until its watchdog restarts the board.
+// A connect or a write waits at most the client's connection timeout (setConnectionTimeout(), which the SDK sets),
+// so a relay that stops reading or a full listen queue never stalls the service until its watchdog restarts the board.
 const unsigned long DefaultTimeoutMs = 30000UL;
 
 std::chrono::steady_clock::time_point deadlineIn(unsigned long timeoutMs)
@@ -135,7 +135,7 @@ void nivaloVirtualAllowBroker(const char *host, uint16_t port)
     allowedPort = port;
 }
 
-WiFiClientSecure::WiFiClientSecure() {}
+WiFiClientSecure::WiFiClientSecure() { _connectionTimeoutMs = (uint32_t)DefaultTimeoutMs; }
 WiFiClientSecure::~WiFiClientSecure() { stop(); }
 
 int WiFiClientSecure::connect(IPAddress, uint16_t)
@@ -170,7 +170,7 @@ int WiFiClientSecure::connect(const char *host, uint16_t port)
     memcpy(address.sun_path, path, strlen(path) + 1U);
     // A Unix socket whose listen queue is full refuses a non-blocking connect with EAGAIN: try again until the
     // deadline. One that is in progress completes when the socket turns writable.
-    const std::chrono::steady_clock::time_point deadline = deadlineIn(getTimeout());
+    const std::chrono::steady_clock::time_point deadline = deadlineIn(connectionTimeout());
     for (;;)
     {
         if (::connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0) break;
@@ -213,7 +213,7 @@ size_t WiFiClientSecure::write(const uint8_t *buf, size_t size)
     if (_socket < 0 || buf == nullptr) return 0U;
     // Every byte by the deadline, or the connection closes: a packet cut short leaves the stream unusable, so the
     // caller (PubSubClient) sees fewer bytes than it wrote and connects again.
-    const std::chrono::steady_clock::time_point deadline = deadlineIn(getTimeout());
+    const std::chrono::steady_clock::time_point deadline = deadlineIn(connectionTimeout());
     size_t sent = 0;
     while (sent < size)
     {

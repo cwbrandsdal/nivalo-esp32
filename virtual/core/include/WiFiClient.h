@@ -25,8 +25,15 @@ public:
     void stop() override {}
     uint8_t connected() override { return 0; }
     operator bool() override { return false; }
-    void setTimeout(uint32_t seconds) { Stream::setTimeout(seconds * 1000UL); }
+    // As Arduino-ESP32 4.0.0's: the connect, and each write after it, waits at most this (milliseconds). A stream's
+    // read timeout (Stream::setTimeout()) is another.
+    void setConnectionTimeout(uint32_t milliseconds) { _connectionTimeoutMs = milliseconds; }
+    uint32_t connectionTimeout() const { return _connectionTimeoutMs; }
     int setNoDelay(bool) { return 0; }
+
+protected:
+    // NetworkClient's default; NetworkClientSecure's is 30 s.
+    uint32_t _connectionTimeoutMs = 3000U;
 };
 
 #endif

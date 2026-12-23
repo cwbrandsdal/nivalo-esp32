@@ -470,6 +470,14 @@ nivalo_warnings(nivalo_update_check_tests)
 add_test(NAME nivalo_update_check_tests COMMAND nivalo_update_check_tests)
 # How a download is written into its slot (NivaloStagedImage.h): its first block, with the image header,
 # stays erased until the image is accepted.
+# A failed esp_ota_begin() is aborted, so the next update of the slot can begin on the same start.
+add_executable(nivalo_ota_begin_tests test_ota_begin.cpp)
+target_include_directories(nivalo_ota_begin_tests PRIVATE ../../src)
+target_compile_features(nivalo_ota_begin_tests PRIVATE cxx_std_11)
+nivalo_warnings(nivalo_ota_begin_tests)
+add_test(NAME nivalo_ota_begin_tests COMMAND nivalo_ota_begin_tests)
+set_tests_properties(nivalo_ota_begin_tests PROPERTIES PASS_REGULAR_EXPRESSION "ota begin: ok" FAIL_REGULAR_EXPRESSION "FAILED")
+
 add_executable(nivalo_staged_image_tests test_staged_image.cpp)
 target_include_directories(nivalo_staged_image_tests PRIVATE ../../src)
 target_compile_features(nivalo_staged_image_tests PRIVATE cxx_std_11)

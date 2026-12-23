@@ -2367,12 +2367,26 @@ bool NivaloProvisioning::claimServiceAllowed()
     return false;
 }
 
+// The claim's key, nonce and MQTT credential come from esp_fill_random(), which ESP-IDF makes a true random source
+// only while the radio runs. A USB claim can come before any radio started (no setup Wi-Fi on a fresh board): the
+// station starts first, joining a network comes later, and without a running radio nothing is made.
+bool NivaloProvisioning::radioRunsForSecrets()
+{
+    if (WiFi.getMode() == WIFI_MODE_NULL) (void)WiFi.mode(WIFI_STA);
+    // getMode() answers WIFI_MODE_NULL until esp_wifi_start() has succeeded.
+    if (WiFi.getMode() != WIFI_MODE_NULL) return true;
+    _log.line(NIVALO_LOG_ERROR, "claim: the radio couldn't start, and without it the board has no true random source "
+                                "for the claim's keys; nothing was made or stored");
+    return false;
+}
+
 bool NivaloProvisioning::createPendingAttempt(const String &claimCode, const String &ssidValue, const String &wifiPasswordValue)
 {
     // The attempt belongs to this image's claim service for good (NivaloProvisioningBoot::admitPendingClaim()).
     String claimOrigin;
     if (!NivaloBuild::claimUrlAllowed(_config.claimUrl) ||
         !NivaloCredentialRecords::claimOrigin(_config.claimUrl, claimOrigin)) return false;
+    if (!radioRunsForSecrets()) return false;
     NivaloClaimKey key;
     unsigned char publicPem[512], privatePem[512];
     int result = key.generate() && key.publicPem(publicPem, sizeof(publicPem)) &&
@@ -2491,7 +2505,7 @@ bool NivaloProvisioning::exchangeClaim()
     static const char TooSlow[] = "Claim service too slow: no complete answer within 40 s";
     LimitedTlsClient tls(ClaimExchangeLimitMs);
     tls.setCACert(_config.claimCaCertificate == NULL ? NivaloConnection::defaultCaCertificate() : _config.claimCaCertificate);
-    tls.setTimeout(NivaloTcpConnectTimeoutS);
+    tls.setConnectionTimeout(NivaloTcpConnectTimeoutMs);
     tls.setHandshakeTimeout(NivaloTlsHandshakeTimeoutS);
     HTTPClient http; http.setConnectTimeout(5000); http.setTimeout(5000); http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
     _attemptFailure = NivaloClaimFailureFailed;
@@ -2580,7 +2594,7 @@ bool NivaloProvisioning::verifyExistingIdentity()
     }
     WiFiClientSecure tls;
     tls.setCACert(_pending.mqttCaCertificate.length() > 0U ? _pending.mqttCaCertificate.c_str() : NivaloConnection::defaultCaCertificate());
-    tls.setTimeout(NivaloTcpConnectTimeoutS);
+    tls.setConnectionTimeout(NivaloTcpConnectTimeoutMs);
     tls.setHandshakeTimeout(NivaloTlsHandshakeTimeoutS);
     PubSubClient mqtt(tls);
     mqtt.setServer(_pending.mqttHost.c_str(), _pending.mqttPort);
