@@ -21,7 +21,7 @@ const NivaloLayout *measureLayout()
     if (table == NULL) return NULL;
     uint8_t digest[32] = {0};
     const bool read = esp_flash_read(NULL, table, NivaloPartitionTableOffset, NivaloPartitionTableBytes) == ESP_OK &&
-                      mbedtls_sha256_ret(table, NivaloPartitionTableBytes, digest, 0) == 0;
+                      mbedtls_sha256(table, NivaloPartitionTableBytes, digest, 0) == 0;
     delete[] table;
     if (!read) return NULL;
     return nivaloMeasuredLayout(digest, nivaloAppPartition(esp_ota_get_running_partition()),

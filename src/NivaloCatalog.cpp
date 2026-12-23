@@ -218,7 +218,7 @@ NivaloCatalogDecision nivaloPlanCatalog(const NivaloCatalogSource &source, const
     }
     mbedtls_sha256_context sha;
     mbedtls_sha256_init(&sha);
-    bool ok = mbedtls_sha256_starts_ret(&sha, 0) == 0;
+    bool ok = mbedtls_sha256_starts(&sha, 0) == 0;
     for (size_t k = 0U; ok && k < count; k++)
     {
         const size_t i = order[k];
@@ -227,14 +227,14 @@ NivaloCatalogDecision nivaloPlanCatalog(const NivaloCatalogSource &source, const
         NivaloJsonWriter writer(definition, OpCapacity);
         source.writeDefinition(i, writer);
         const uint8_t zero = 0U;
-        ok = !writer.failed() && nivaloIsName(name) && mbedtls_sha256_update_ret(&sha, &kind, 1U) == 0 &&
-             mbedtls_sha256_update_ret(&sha, reinterpret_cast<const uint8_t *>(name), strlen(name)) == 0 &&
-             mbedtls_sha256_update_ret(&sha, &zero, 1U) == 0 &&
-             mbedtls_sha256_update_ret(&sha, reinterpret_cast<const uint8_t *>(writer.c_str()), writer.length()) == 0 &&
-             mbedtls_sha256_update_ret(&sha, &zero, 1U) == 0;
+        ok = !writer.failed() && nivaloIsName(name) && mbedtls_sha256_update(&sha, &kind, 1U) == 0 &&
+             mbedtls_sha256_update(&sha, reinterpret_cast<const uint8_t *>(name), strlen(name)) == 0 &&
+             mbedtls_sha256_update(&sha, &zero, 1U) == 0 &&
+             mbedtls_sha256_update(&sha, reinterpret_cast<const uint8_t *>(writer.c_str()), writer.length()) == 0 &&
+             mbedtls_sha256_update(&sha, &zero, 1U) == 0;
     }
     uint8_t digest[32];
-    ok = ok && mbedtls_sha256_finish_ret(&sha, digest) == 0;
+    ok = ok && mbedtls_sha256_finish(&sha, digest) == 0;
     mbedtls_sha256_free(&sha);
     delete[] definition;
     if (!ok)

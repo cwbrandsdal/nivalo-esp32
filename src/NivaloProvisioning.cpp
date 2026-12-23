@@ -46,7 +46,7 @@ using namespace NivaloCredentialRecords;
 static bool sha256Text(const String &value, String &output)
 {
     uint8_t digest[32] = {0};
-    if (mbedtls_sha256_ret(
+    if (mbedtls_sha256(
             reinterpret_cast<const unsigned char *>(value.c_str()),
             value.length(), digest, 0) != 0) return false;
     char encoded[65] = {0};
@@ -2394,15 +2394,15 @@ bool NivaloProvisioning::createPendingAttempt(const String &claimCode, const Str
     if(result==0) credentialBase64[credentialLength]='\0';
     String credential=(char*)credentialBase64; credential.replace("+","-"); credential.replace("/","_"); credential.replace("=","");
     uint8_t credentialHash[32] = {0}; char credentialHashText[65] = {0};
-    if(result==0) result=mbedtls_sha256_ret((const unsigned char*)credential.c_str(),credential.length(),credentialHash,0);
+    if(result==0) result=mbedtls_sha256((const unsigned char*)credential.c_str(),credential.length(),credentialHash,0);
     for(size_t i=0;i<32;i++) snprintf(credentialHashText+i*2,3,"%02x",credentialHash[i]);
     uint32_t a=esp_random(),b=esp_random(),c=esp_random(),d=esp_random(); char attempt[37];
     snprintf(attempt,sizeof(attempt),"%08lx-%04lx-%04lx-%04lx-%04lx%08lx",(unsigned long)a,(unsigned long)(b>>16),
         (unsigned long)((b&0x0fff)|0x4000),(unsigned long)(((c>>16)&0x3fff)|0x8000),(unsigned long)(c&0xffff),(unsigned long)d);
     String manifest = String("NIVALO-DEVICE-CLAIM-V1\n") + attempt + "\n" + claimCode + "\n" + hardwareId() + "\n" + nonceText + "\n" + credentialHashText + "\n";
     uint8_t hash[32], der[80]; size_t derLength=0, base64Length=0; unsigned char base64[128];
-    if (result == 0) result = mbedtls_sha256_ret((const unsigned char *)manifest.c_str(), manifest.length(), hash, 0);
-    if (result == 0) result = mbedtls_pk_sign(&key, MBEDTLS_MD_SHA256, hash, sizeof(hash), der, &derLength, mbedtls_ctr_drbg_random, &random);
+    if (result == 0) result = mbedtls_sha256((const unsigned char *)manifest.c_str(), manifest.length(), hash, 0);
+    if (result == 0) result = mbedtls_pk_sign(&key, MBEDTLS_MD_SHA256, hash, sizeof(hash), der, sizeof(der), &derLength, mbedtls_ctr_drbg_random, &random);
     if (result == 0) result = mbedtls_base64_encode(base64, sizeof(base64), &base64Length, der, derLength);
     if (result == 0) {
         base64[base64Length]='\0'; _claimAttempt.wifiSsid=ssidValue; _claimAttempt.wifiPassword=wifiPasswordValue;

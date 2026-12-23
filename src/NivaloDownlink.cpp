@@ -396,7 +396,7 @@ NivaloDownlinkOutcome nivaloParseDownlink(const NivaloTopics &topics, const char
         return NIVALO_DOWNLINK_DROPPED;
     }
     // The fingerprint covers the payload value exactly as received, before anything is copied.
-    if (mbedtls_sha256_ret(payload + scan.payloadOffset, scan.payloadLength, operation->fingerprint, 0) != 0)
+    if (mbedtls_sha256(payload + scan.payloadOffset, scan.payloadLength, operation->fingerprint, 0) != 0)
     {
         return NIVALO_DOWNLINK_DROPPED;
     }
