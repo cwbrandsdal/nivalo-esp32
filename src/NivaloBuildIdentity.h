@@ -40,6 +40,14 @@
 //                               (NIVALO_PORTABLE_TARGET=1) its chip target (esp32, esp32s2, esp32s3,
 //                               esp32c3); NUL padded; empty otherwise.
 //         108  check            FNV-1a-32, little endian, of bytes 0-107
+// The trailer (protocol v1.2 section 11.4) follows extension 1, read only by a device that installs the image:
+//         112  magic[8]         4E 56 4C 46 A1 5C 0E 93
+//         120  version          1
+//         121  features         bit 0: the image handles updates on trial (it never confirms itself; the SDK
+//                               does, after its trial). Set for an image with a product identity on a core that
+//                               calls Arduino's verifyRollbackLater() (NIVALO_IMAGE_HANDLES_TRIAL below).
+//         122  reserved[2]      0
+//         124  check            FNV-1a-32, little endian, of bytes 0-123
 //
 // Light on purpose (no NivaloOtaPolicy.h, which brings ArduinoJson): the identity's translation unit
 // is the one compiled for every build.
@@ -78,6 +86,21 @@
 
 #include "NivaloBuildConfig.h"
 
+#if defined(ESP_PLATFORM) && !defined(NIVALO_VIRTUAL_BOARD)
+#include <sdkconfig.h>
+#endif
+
+// This image handles updates on trial: it can update over the air (a product identity), and its core calls
+// verifyRollbackLater() at the start, under the same condition as Arduino's call in initArduino()
+// (CONFIG_APP_ROLLBACK_ENABLE, esp32-hal-misc.c). A USB-only image doesn't get the SDK's hook, so a sketch may keep
+// its own there.
+#if defined(ESP_PLATFORM) && !defined(NIVALO_VIRTUAL_BOARD) && defined(CONFIG_APP_ROLLBACK_ENABLE) && \
+    defined(NIVALO_SECURITY_VERSION) && (NIVALO_SECURITY_VERSION) > 0
+#define NIVALO_IMAGE_HANDLES_TRIAL 1
+#else
+#define NIVALO_IMAGE_HANDLES_TRIAL 0
+#endif
+
 struct NivaloImageDescriptorLayout
 {
     uint8_t magic[16];
@@ -91,10 +114,16 @@ struct NivaloImageDescriptorLayout
     uint8_t reserved;
     char boardProfile[32];
     uint8_t extensionCheck[4];
+    uint8_t trailerMagic[8];
+    uint8_t trailerVersion;
+    uint8_t trailerFeatures;
+    uint8_t trailerReserved[2];
+    uint8_t trailerCheck[4];
 };
 // The descriptor proper is NivaloImageDescriptorBytes (NivaloOtaPolicy.h) long.
 static_assert(offsetof(NivaloImageDescriptorLayout, extensionMagic) == 64U, "descriptor layout");
-static_assert(sizeof(NivaloImageDescriptorLayout) == 64U + 48U, "descriptor extension layout");
+static_assert(offsetof(NivaloImageDescriptorLayout, trailerMagic) == 64U + 48U, "descriptor extension layout");
+static_assert(sizeof(NivaloImageDescriptorLayout) == 64U + 48U + 16U, "descriptor trailer layout");
 
 // A chip target's pack (docs/board-packs.md, "Chip packs") takes an image whose field is that chip
 // target, which only the four reviewed recipes write (NIVALO_PORTABLE_TARGET); a board profile's pack
@@ -112,8 +141,13 @@ namespace
 {
 #define NIVALO_IMAGE_MAGIC 0x4E, 0x56, 0x4C, 0x4F, 0xD3, 0x9A, 0x2B, 0xE1, 0x77, 0x05, 0xC6, 0x8F, 0x31, 0xB4, 0x6D, 0x10
 #define NIVALO_IMAGE_EXTENSION_MAGIC 0x4E, 0x56, 0x4C, 0x58, 0x8E, 0x31, 0xC7, 0x5A
+#define NIVALO_IMAGE_TRAILER_MAGIC 0x4E, 0x56, 0x4C, 0x46, 0xA1, 0x5C, 0x0E, 0x93
 constexpr uint8_t Magic[16] = {NIVALO_IMAGE_MAGIC};
 constexpr uint8_t ExtensionMagic[8] = {NIVALO_IMAGE_EXTENSION_MAGIC};
+constexpr uint8_t TrailerMagic[8] = {NIVALO_IMAGE_TRAILER_MAGIC};
+constexpr uint8_t TrailerVersion = 1U;
+// Bit 0: the image handles updates on trial.
+constexpr uint8_t TrailerFeatures = NIVALO_IMAGE_HANDLES_TRIAL ? 1U : 0U;
 constexpr uint32_t Version = (uint32_t)(NIVALO_BUILD_SECURITY_VERSION);
 constexpr uint8_t ExtensionVersion = 1U;
 // A release profile's environment, which also fixes its origin and firmware keys
@@ -171,6 +205,24 @@ constexpr uint32_t extensionCheckOf(uint32_t hash, size_t index)
 }
 
 constexpr uint32_t ExtensionCheck = extensionCheckOf(2166136261UL, 0U);
+
+// Byte `index` of the descriptor with its extension and trailer, up to the trailer's check.
+constexpr uint8_t trailedByte(size_t index)
+{
+    return index < 108U   ? fullByte(index)
+           : index < 112U ? (uint8_t)((ExtensionCheck >> (8U * (index - 108U))) & 0xFFU)
+           : index < 120U ? TrailerMagic[index - 112U]
+           : index == 120U ? TrailerVersion
+           : index == 121U ? TrailerFeatures
+                           : (uint8_t)0U;
+}
+
+constexpr uint32_t trailerCheckOf(uint32_t hash, size_t index)
+{
+    return index == 124U ? hash : trailerCheckOf(step(hash, trailedByte(index)), index + 1U);
+}
+
+constexpr uint32_t TrailerCheck = trailerCheckOf(2166136261UL, 0U);
 } // namespace
 
 // External linkage and an escaping address keep exactly one copy of the descriptor in the image.
@@ -189,7 +241,27 @@ __attribute__((used)) const NivaloImageDescriptorLayout nivaloImageDescriptor = 
     0U,
     NIVALO_IMAGE_BOARD_PROFILE,
     {(uint8_t)(ExtensionCheck & 0xFFU), (uint8_t)((ExtensionCheck >> 8U) & 0xFFU),
-     (uint8_t)((ExtensionCheck >> 16U) & 0xFFU), (uint8_t)((ExtensionCheck >> 24U) & 0xFFU)}};
+     (uint8_t)((ExtensionCheck >> 16U) & 0xFFU), (uint8_t)((ExtensionCheck >> 24U) & 0xFFU)},
+    {NIVALO_IMAGE_TRAILER_MAGIC},
+    TrailerVersion,
+    TrailerFeatures,
+    {0U, 0U},
+    {(uint8_t)(TrailerCheck & 0xFFU), (uint8_t)((TrailerCheck >> 8U) & 0xFFU), (uint8_t)((TrailerCheck >> 16U) & 0xFFU),
+     (uint8_t)((TrailerCheck >> 24U) & 0xFFU)}};
+
+#if NIVALO_IMAGE_HANDLES_TRIAL
+// Updates on trial (protocol v1.2 section 11.5), which the trailer above says this image handles. Arduino calls
+// this first in initArduino(), before NVS, the network and setup(), and marks the image valid itself only when it
+// returns false. nivaloTrialStart() (NivaloTrial.cpp) starts the five minutes of an image the boot loader holds
+// unconfirmed and returns true for it, so only the SDK confirms it. Defined here, beside the descriptor, so an
+// image that says it handles the trial always has it; a sketch with a product identity that defines its own fails
+// to link (README, "Updates on trial").
+extern "C" bool nivaloTrialStart(void);
+extern "C" bool verifyRollbackLater(void)
+{
+    return nivaloTrialStart();
+}
+#endif
 
 // Declared in NivaloOtaPolicy.h.
 const uint8_t *nivaloRunningImageDescriptorBytes()
