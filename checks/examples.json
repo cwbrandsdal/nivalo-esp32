@@ -1,0 +1,135 @@
+{
+  "description": "Checks files (grammar.md) and what they mean. A file that is read gives its statements in order, comments left out; one that is refused gives its one error. Every reader of checks files answers each case exactly so.",
+  "statementShapes": {
+    "checks": "{line, kind:'checks', version}",
+    "sensor": "{line, kind:'sensor', sensor, part, address:'0x76'}",
+    "start, set": "{line, kind, input}: input is {kind:'pin', pin, level} | {kind:'analog', pin, millivolts} | {kind:'field', sensor, field, value, unit}",
+    "release": "{line, kind:'release', pin}",
+    "advance": "{line, kind:'advance', ms}",
+    "call": "{line, kind:'call', function, arguments}",
+    "within": "{line, kind:'within', ms, expect}: expect is {kind:'pin', pin, level} | {kind:'read', sensor} | {kind:'callSucceeded'} | {kind:'value', name, value[, tolerance]}",
+    "for": "{line, kind:'for', ms, expect}: expect is {kind:'pinStays', pin, level} | {kind:'notRead', sensor}"
+  },
+  "accepted": [
+    {
+      "name": "the fan example",
+      "text": "checks 1\nsensor room bme280 at 0x76\nstart room.temperature 25 C\nwithin 2s pin 4 is low\nset room.temperature 27 C\nfor 59s pin 4 stays low\nwithin 61s pin 4 is high\nwithin 61s fan is true\nset room.temperature 26 C\nwithin 61s pin 4 is low\n",
+      "statements": [
+        {"line": 1, "kind": "checks", "version": 1},
+        {"line": 2, "kind": "sensor", "sensor": "room", "part": "bme280", "address": "0x76"},
+        {"line": 3, "kind": "start", "input": {"kind": "field", "sensor": "room", "field": "temperature", "value": 25, "unit": "C"}},
+        {"line": 4, "kind": "within", "ms": 2000, "expect": {"kind": "pin", "pin": 4, "level": "low"}},
+        {"line": 5, "kind": "set", "input": {"kind": "field", "sensor": "room", "field": "temperature", "value": 27, "unit": "C"}},
+        {"line": 6, "kind": "for", "ms": 59000, "expect": {"kind": "pinStays", "pin": 4, "level": "low"}},
+        {"line": 7, "kind": "within", "ms": 61000, "expect": {"kind": "pin", "pin": 4, "level": "high"}},
+        {"line": 8, "kind": "within", "ms": 61000, "expect": {"kind": "value", "name": "fan", "value": true}},
+        {"line": 9, "kind": "set", "input": {"kind": "field", "sensor": "room", "field": "temperature", "value": 26, "unit": "C"}},
+        {"line": 10, "kind": "within", "ms": 61000, "expect": {"kind": "pin", "pin": 4, "level": "low"}}
+      ]
+    },
+    {
+      "name": "the Temperature lesson on the Feather preset (a TMP36 on GPIO 34)",
+      "text": "checks 1\n# 770 mV is 27 C for a TMP36\nstart analog 34 770 mV\nwithin 2s temperature is 27 +- 0.1\nset analog 34 1000 mV\nwithin 301s temperature is 50 +- 0.1\n",
+      "statements": [
+        {"line": 1, "kind": "checks", "version": 1},
+        {"line": 3, "kind": "start", "input": {"kind": "analog", "pin": 34, "millivolts": 770}},
+        {"line": 4, "kind": "within", "ms": 2000, "expect": {"kind": "value", "name": "temperature", "value": 27, "tolerance": 0.1}},
+        {"line": 5, "kind": "set", "input": {"kind": "analog", "pin": 34, "millivolts": 1000}},
+        {"line": 6, "kind": "within", "ms": 301000, "expect": {"kind": "value", "name": "temperature", "value": 50, "tolerance": 0.1}}
+      ]
+    },
+    {
+      "name": "every kind of line",
+      "text": "checks 1\nsensor air bmp280 at 0x77\nstart pin 12 high\nstart air.pressure 1013.25 hPa\nset pin 12 low\nrelease pin 12\nadvance 500ms\ncall setLight {\"on\": true, \"level\": 3}\nwithin 2s call succeeded\nwithin 1m light is \"on\"\nwithin 1m count is -3.5 +- 0.25\nwithin 1h flag is null\nwithin 2s air was read\nfor 10s air is not read\nfor 5m pin 13 stays high\nset analog 1 0 mV\nwithin 1s pin 0 is low\n",
+      "statements": [
+        {"line": 1, "kind": "checks", "version": 1},
+        {"line": 2, "kind": "sensor", "sensor": "air", "part": "bmp280", "address": "0x77"},
+        {"line": 3, "kind": "start", "input": {"kind": "pin", "pin": 12, "level": "high"}},
+        {"line": 4, "kind": "start", "input": {"kind": "field", "sensor": "air", "field": "pressure", "value": 1013.25, "unit": "hPa"}},
+        {"line": 5, "kind": "set", "input": {"kind": "pin", "pin": 12, "level": "low"}},
+        {"line": 6, "kind": "release", "pin": 12},
+        {"line": 7, "kind": "advance", "ms": 500},
+        {"line": 8, "kind": "call", "function": "setLight", "arguments": {"on": true, "level": 3}},
+        {"line": 9, "kind": "within", "ms": 2000, "expect": {"kind": "callSucceeded"}},
+        {"line": 10, "kind": "within", "ms": 60000, "expect": {"kind": "value", "name": "light", "value": "on"}},
+        {"line": 11, "kind": "within", "ms": 60000, "expect": {"kind": "value", "name": "count", "value": -3.5, "tolerance": 0.25}},
+        {"line": 12, "kind": "within", "ms": 3600000, "expect": {"kind": "value", "name": "flag", "value": null}},
+        {"line": 13, "kind": "within", "ms": 2000, "expect": {"kind": "read", "sensor": "air"}},
+        {"line": 14, "kind": "for", "ms": 10000, "expect": {"kind": "notRead", "sensor": "air"}},
+        {"line": 15, "kind": "for", "ms": 300000, "expect": {"kind": "pinStays", "pin": 13, "level": "high"}},
+        {"line": 16, "kind": "set", "input": {"kind": "analog", "pin": 1, "millivolts": 0}},
+        {"line": 17, "kind": "within", "ms": 1000, "expect": {"kind": "pin", "pin": 0, "level": "low"}}
+      ]
+    },
+    {
+      "name": "comments, blank lines, tabs, CRLF and no final line end",
+      "text": "# before the header\r\nchecks 1\r\n\r\n  # a comment\r\n\tset pin 2 high\r\nwithin\t2s   pin 3 is high",
+      "statements": [
+        {"line": 2, "kind": "checks", "version": 1},
+        {"line": 5, "kind": "set", "input": {"kind": "pin", "pin": 2, "level": "high"}},
+        {"line": 6, "kind": "within", "ms": 2000, "expect": {"kind": "pin", "pin": 3, "level": "high"}}
+      ]
+    },
+    {
+      "name": "inputs only: read, nothing to check",
+      "text": "checks 1\nset pin 5 high\nadvance 1s\n",
+      "statements": [
+        {"line": 1, "kind": "checks", "version": 1},
+        {"line": 2, "kind": "set", "input": {"kind": "pin", "pin": 5, "level": "high"}},
+        {"line": 3, "kind": "advance", "ms": 1000}
+      ]
+    },
+    {
+      "name": "the longest sketch time: exactly 6 hours",
+      "text": "checks 1\nadvance 5h\nwithin 1h x is 1\nfor 1m pin 4 stays low\n",
+      "statements": [
+        {"line": 1, "kind": "checks", "version": 1},
+        {"line": 2, "kind": "advance", "ms": 18000000},
+        {"line": 3, "kind": "within", "ms": 3600000, "expect": {"kind": "value", "name": "x", "value": 1}},
+        {"line": 4, "kind": "for", "ms": 60000, "expect": {"kind": "pinStays", "pin": 4, "level": "low"}}
+      ]
+    }
+  ],
+  "refused": [
+    {"name": "empty", "text": "", "error": {"line": 1, "column": 1, "error": "the first line must be \"checks 1\""}},
+    {"name": "another version", "text": "checks 2\n", "error": {"line": 1, "column": 1, "error": "the first line must be \"checks 1\""}},
+    {"name": "a word after the header", "text": "checks 1 2\n", "error": {"line": 1, "column": 1, "error": "the first line must be \"checks 1\""}},
+    {"name": "an unknown line", "text": "checks 1\nwithn 2s pin 4 is low\n", "error": {"line": 2, "column": 1, "error": "\"withn\" isn't a line of checks 1"}},
+    {"name": "no time", "text": "checks 1\nwithin pin 4 is low\n", "error": {"line": 2, "column": 8, "error": "expected a time such as 2s"}},
+    {"name": "no time of 0", "text": "checks 1\nwithin 0s pin 4 is low\n", "error": {"line": 2, "column": 8, "error": "expected a time such as 2s"}},
+    {"name": "a time over 6 hours", "text": "checks 1\nadvance 361m\n", "error": {"line": 2, "column": 9, "error": "expected a time such as 2s"}},
+    {"name": "left over", "text": "checks 1\nwithin 2s pin 4 is low now\n", "error": {"line": 2, "column": 24, "error": "\"now\" is left over"}},
+    {"name": "not high or low", "text": "checks 1\nset pin 4 up\n", "error": {"line": 2, "column": 11, "error": "expected high or low"}},
+    {"name": "a pin out of range", "text": "checks 1\nset pin 64 high\n", "error": {"line": 2, "column": 9, "error": "expected a pin number"}},
+    {"name": "release without pin", "text": "checks 1\nrelease 4\n", "error": {"line": 2, "column": 9, "error": "expected pin"}},
+    {"name": "a sensor after another kind of line", "text": "checks 1\nset pin 4 high\nsensor room bme280 at 0x76\n", "error": {"line": 3, "column": 1, "error": "sensor and start lines come first"}},
+    {"name": "a start after another kind of line", "text": "checks 1\nadvance 1s\nstart pin 4 high\n", "error": {"line": 3, "column": 1, "error": "sensor and start lines come first"}},
+    {"name": "a keyword as a sensor name", "text": "checks 1\nsensor pin bme280 at 0x76\n", "error": {"line": 2, "column": 8, "error": "expected a sensor name"}},
+    {"name": "an unknown part", "text": "checks 1\nsensor room bme999 at 0x76\n", "error": {"line": 2, "column": 13, "error": "\"bme999\" isn't a part checks know"}},
+    {"name": "a part not simulated yet", "text": "checks 1\nsensor amps ina219 at 0x40\n", "error": {"line": 2, "column": 13, "error": "ina219 isn't simulated yet"}},
+    {"name": "a BME280 elsewhere", "text": "checks 1\nsensor room bme280 at 0x40\n", "error": {"line": 2, "column": 23, "error": "bme280 is at 0x76 or 0x77"}},
+    {"name": "a BME280 on a pin", "text": "checks 1\nsensor room bme280 on pin 4\n", "error": {"line": 2, "column": 20, "error": "bme280 is on Wire, not on a pin"}},
+    {"name": "no address", "text": "checks 1\nsensor room bme280 at 76\n", "error": {"line": 2, "column": 23, "error": "expected an address such as 0x76"}},
+    {"name": "a name twice", "text": "checks 1\nsensor room bme280 at 0x76\nsensor room bmp280 at 0x77\n", "error": {"line": 3, "column": 8, "error": "\"room\" is already a sensor"}},
+    {"name": "an address twice", "text": "checks 1\nsensor room bme280 at 0x76\nsensor hall bmp280 at 0x76\n", "error": {"line": 3, "column": 23, "error": "0x76 already has a sensor"}},
+    {"name": "no such sensor", "text": "checks 1\nsensor room bme280 at 0x76\nstart rom.temperature 25 C\n", "error": {"line": 3, "column": 7, "error": "no sensor named \"rom\" above"}},
+    {"name": "no such field", "text": "checks 1\nsensor air bmp280 at 0x76\nstart air.humidity 40 %RH\n", "error": {"line": 3, "column": 7, "error": "bmp280 has no humidity"}},
+    {"name": "another unit", "text": "checks 1\nsensor room bme280 at 0x76\nstart room.temperature 25 F\n", "error": {"line": 3, "column": 27, "error": "temperature is in C"}},
+    {"name": "out of range", "text": "checks 1\nsensor room bme280 at 0x76\nstart room.temperature 90 C\n", "error": {"line": 3, "column": 24, "error": "90 C is outside -40 to 85"}},
+    {"name": "analog out of range", "text": "checks 1\nset analog 34 3500 mV\n", "error": {"line": 2, "column": 15, "error": "3500 mV is outside 0 to 3300"}},
+    {"name": "not a number", "text": "checks 1\nsensor room bme280 at 0x76\nstart room.temperature 2.5e1 C\n", "error": {"line": 3, "column": 24, "error": "expected a number"}},
+    {"name": "started twice", "text": "checks 1\nstart pin 4 high\nstart pin 4 low\n", "error": {"line": 3, "column": 7, "error": "\"pin 4\" is started twice"}},
+    {"name": "arguments that aren't an object", "text": "checks 1\ncall setLight [1]\n", "error": {"line": 2, "column": 15, "error": "the arguments must be a JSON object of at most 1,024 bytes"}},
+    {"name": "a key twice", "text": "checks 1\ncall setLight {\"a\": 1, \"a\": 2}\n", "error": {"line": 2, "column": 15, "error": "the arguments must be a JSON object of at most 1,024 bytes"}},
+    {"name": "no arguments", "text": "checks 1\ncall setLight\n", "error": {"line": 2, "column": 1, "error": "the arguments must be a JSON object of at most 1,024 bytes"}},
+    {"name": "call succeeded without a call", "text": "checks 1\nwithin 2s call succeeded\n", "error": {"line": 2, "column": 11, "error": "call succeeded needs a call above it"}},
+    {"name": "an unknown expectation", "text": "checks 1\nwithin 2s fan equals true\n", "error": {"line": 2, "column": 11, "error": "expected an expectation"}},
+    {"name": "an expectation after for", "text": "checks 1\nfor 10s fan is true\n", "error": {"line": 2, "column": 9, "error": "expected an invariant"}},
+    {"name": "not a value", "text": "checks 1\nwithin 2s fan is maybe\n", "error": {"line": 2, "column": 18, "error": "expected a value"}},
+    {"name": "a tolerance on a boolean", "text": "checks 1\nwithin 2s fan is true +- 1\n", "error": {"line": 2, "column": 23, "error": "\"+-\" is left over"}},
+    {"name": "a negative tolerance", "text": "checks 1\nwithin 2s t is 20 +- -1\n", "error": {"line": 2, "column": 22, "error": "expected a tolerance"}},
+    {"name": "a control character", "text": "checks 1\nset pin 4 high\u0001\n", "error": {"line": 2, "column": 1, "error": "the file isn't UTF-8 text"}},
+    {"name": "more than 6 hours", "text": "checks 1\nadvance 6h\nwithin 1s x is 1\n", "error": {"line": 1, "column": 1, "error": "the checks add up to more than 6 hours"}},
+    {"name": "129 lines", "text": "checks 1\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n", "error": {"line": 129, "column": 1, "error": "the file has more than 128 lines"}}
+  ]
+}
