@@ -414,6 +414,122 @@ std::string expectLive(const ServerCatalog &server, const std::string &kind, con
     return found->second.revision == revision ? "" : "revision " + std::to_string(found->second.revision);
 }
 
+std::string retiredList(const NivaloCatalogState &state)
+{
+    std::string list;
+    for (size_t i = 0U; i < state.retiredCount; i++) list += std::string(list.empty() ? "" : ",") + state.retired[i].name;
+    return list;
+}
+
+std::string retiredList(const NivaloCatalogSettings &settings)
+{
+    std::string list;
+    for (size_t i = 0U; i < settings.retiredCount; i++)
+        list += std::string(list.empty() ? "" : ",") + settings.retired[i].name;
+    return list;
+}
+
+Capability variable(const std::string &name)
+{
+    return Capability{NIVALO_KIND_VARIABLE, name, "{\"dataType\":\"number\",\"historyEnabled\":true,\"sortOrder\":0}"};
+}
+
+// Section 12.4: a board has room for 16 retired names of each record; when it is full the oldest go, first those that
+// aren't a live name's case twin, and never one the present change retires.
+int retiredRoomCases()
+{
+    int checked = 0;
+    context() = "sixteen names renamed in case only after a change that retired them all";
+    {
+        // A: Input1-Input16. B: period, which retires the sixteen. C: input1-input16 again, in lower case, which
+        // retires period: with room for 16, the oldest (Input1, a live name's twin, as all sixteen are) goes.
+        ServerCatalog server;
+        std::unique_ptr<NivaloCatalogState> stored;
+        size_t packets = 0;
+        Source a, b, c;
+        for (int i = 1; i <= 16; i++)
+        {
+            a.capabilities.push_back(variable("Input" + std::to_string(i)));
+            c.capabilities.push_back(variable("input" + std::to_string(i)));
+        }
+        b.capabilities.push_back(variable("period"));
+        report(a, stored, server, NIVALO_CATALOG_CHANGED, 1U, &packets);
+        report(b, stored, server, NIVALO_CATALOG_CHANGED, 2U, &packets);
+        report(c, stored, server, NIVALO_CATALOG_CHANGED, 3U, &packets);
+        std::string expected;
+        for (int i = 2; i <= 16; i++) expected += "Input" + std::to_string(i) + ",";
+        V11_CHECK(retiredList(*stored) == expected + "period", retiredList(*stored));
+        V11_CHECK(server.liveCount() == 16U && expectLive(server, "variable", "input1", 3).empty() &&
+                      expectLive(server, "variable", "Input1", 3) == "deleted" &&
+                      expectLive(server, "variable", "period", 3) == "deleted",
+                  server.snapshot());
+        checked++;
+    }
+
+    context() = "a full history: the oldest that isn't a live name's twin goes first";
+    {
+        // Alpha and b1-b15, then alpha and c (Alpha renamed in case, b1-b15 retired: 16), then alpha alone: c is the
+        // present change's, Alpha is alpha's twin, so b1 goes.
+        ServerCatalog server;
+        std::unique_ptr<NivaloCatalogState> stored;
+        size_t packets = 0;
+        Source first, second, third;
+        first.capabilities.push_back(variable("Alpha"));
+        for (int i = 1; i <= 15; i++) first.capabilities.push_back(variable("b" + std::to_string(i)));
+        second.capabilities = {variable("alpha"), variable("c")};
+        third.capabilities = {variable("alpha")};
+        report(first, stored, server, NIVALO_CATALOG_CHANGED, 1U, &packets);
+        report(second, stored, server, NIVALO_CATALOG_CHANGED, 2U, &packets);
+        report(third, stored, server, NIVALO_CATALOG_CHANGED, 3U, &packets);
+        std::string expected = "Alpha,";
+        for (int i = 2; i <= 15; i++) expected += "b" + std::to_string(i) + ",";
+        V11_CHECK(retiredList(*stored) == expected + "c", retiredList(*stored));
+        V11_CHECK(expectLive(server, "variable", "alpha", 3).empty() && expectLive(server, "variable", "c", 3) == "deleted",
+                  server.snapshot());
+        checked++;
+    }
+
+    context() = "a change that by itself retires more names than there is room for is refused";
+    {
+        // Up to 20 variables and functions are live: retiring 17 at once would need a name of this change to go.
+        Source many;
+        for (int i = 0; i < 17; i++) many.capabilities.push_back(variable("v" + std::to_string(i)));
+        NivaloCatalogState first, emptied;
+        V11_CHECK(nivaloPlanCatalog(many, NULL, &first) == NIVALO_CATALOG_CHANGED, "17 live names");
+        Source none;
+        V11_CHECK(nivaloPlanCatalog(none, &first, &emptied) == NIVALO_CATALOG_REFUSED,
+                  "17 retirements planned with room for " << NivaloCatalogMaxRetired);
+        many.capabilities.resize(1);
+        V11_CHECK(nivaloPlanCatalog(many, &first, &emptied) == NIVALO_CATALOG_CHANGED && emptied.retiredCount == 16U,
+                  "16 retirements fit");
+        checked++;
+    }
+
+    context() = "settings: the same rule beside the record";
+    {
+        // The same sequence with settings: A Input1-Input16, B period, C input1-input16 is planned, not refused.
+        const std::string definition = "{\"type\":\"number\",\"default\":0}";
+        Source a, b, c;
+        for (int i = 1; i <= 16; i++)
+        {
+            a.capabilities.push_back(Capability{NIVALO_KIND_SETTING, "Input" + std::to_string(i), definition});
+            c.capabilities.push_back(Capability{NIVALO_KIND_SETTING, "input" + std::to_string(i), definition});
+        }
+        b.capabilities.push_back(Capability{NIVALO_KIND_SETTING, "period", definition});
+        NivaloCatalogState recordA, recordB, recordC;
+        NivaloCatalogSettings namesA, namesB, namesC;
+        V11_CHECK(nivaloPlanCatalog(a, NULL, &recordA, NULL, &namesA) == NIVALO_CATALOG_CHANGED &&
+                      nivaloPlanCatalog(b, &recordA, &recordB, &namesA, &namesB) == NIVALO_CATALOG_CHANGED &&
+                      nivaloPlanCatalog(c, &recordB, &recordC, &namesB, &namesC) == NIVALO_CATALOG_CHANGED,
+                  "a settings history was refused");
+        std::string expected;
+        for (int i = 2; i <= 16; i++) expected += "Input" + std::to_string(i) + ",";
+        V11_CHECK(retiredList(namesC) == expected + "period" && namesC.liveCount == 16U, retiredList(namesC));
+        checked++;
+    }
+    return checked;
+}
+
 int plannerCases()
 {
     int checked = 0;
@@ -496,23 +612,6 @@ int plannerCases()
         checked++;
     }
 
-    context() = "M3: retiring more names than the tombstone budget is refused";
-    {
-        Source many;
-        for (int i = 0; i < 17; i++)
-            many.capabilities.push_back({NIVALO_KIND_VARIABLE, "v" + std::to_string(i),
-                                         "{\"dataType\":\"number\",\"historyEnabled\":true,\"sortOrder\":0}"});
-        NivaloCatalogState first, emptied;
-        V11_CHECK(nivaloPlanCatalog(many, NULL, &first) == NIVALO_CATALOG_CHANGED, "17 live names");
-        Source none;
-        V11_CHECK(nivaloPlanCatalog(none, &first, &emptied) == NIVALO_CATALOG_REFUSED,
-                  "17 retirements planned with room for " << NivaloCatalogMaxRetired);
-        many.capabilities.resize(1);
-        V11_CHECK(nivaloPlanCatalog(many, &first, &emptied) == NIVALO_CATALOG_CHANGED && emptied.retiredCount == 16U,
-                  "16 retirements fit");
-        checked++;
-    }
-
     context() = "full-size catalog";
     Source full;
     const std::string longText(120, 'x');
@@ -555,6 +654,7 @@ int main()
     context() = "fixture coverage";
     V11_CHECK(checked >= 20, "capability-merge cases not found");
     checked += plannerCases();
+    checked += retiredRoomCases();
 
     // Review of PR 143, round 2: no memory for the planner's buffer is a result of its own, tried again; the
     // stored state stays as it was.

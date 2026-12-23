@@ -167,6 +167,7 @@
     {"name": "empty", "text": "", "error": {"line": 1, "column": 1, "error": "the first line must be \"checks 1\""}},
     {"name": "another version", "text": "checks 2\n", "error": {"line": 1, "column": 1, "error": "the first line must be \"checks 1\""}},
     {"name": "a word after the header", "text": "checks 1 2\n", "error": {"line": 1, "column": 1, "error": "the first line must be \"checks 1\""}},
+    {"name": "a byte-order mark before the header", "text": "\ufeffchecks 1\nwithin 1s pin 4 is high\n", "error": {"line": 1, "column": 1, "error": "the first line must be \"checks 1\""}},
     {"name": "an unknown line", "text": "checks 1\nwithn 2s pin 4 is low\n", "error": {"line": 2, "column": 1, "error": "\"withn\" isn't a line of checks 1"}},
     {"name": "no time", "text": "checks 1\nwithin pin 4 is low\n", "error": {"line": 2, "column": 8, "error": "expected a time such as 2s"}},
     {"name": "no time of 0", "text": "checks 1\nwithin 0s pin 4 is low\n", "error": {"line": 2, "column": 8, "error": "expected a time such as 2s"}},

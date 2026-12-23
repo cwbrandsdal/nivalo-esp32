@@ -2281,12 +2281,16 @@ and 12 variables; supported variable types are signed and unsigned `int`/`long`,
 library compares the registered definitions with the catalog it reported last
 (revision, digest and names are kept in NVS): an unchanged catalog keeps its
 revision, any changed definition, rename or removal advances it and is stored
-before it is published. Removed names are kept as tombstones (at most 16) and
-re-sent as removes; a case-only rename always travels as its remove and upsert
-pair. A change that cannot be represented, more than 16 retired names or a
-live name with two retired case twins (renaming one name twice by case only),
-is refused: nothing is stored or published, the stored history stays, and the
-device logs it. A stored catalog that cannot be read is never treated as a
+before it is published. Removed names are kept as tombstones and re-sent as
+removes; a case-only rename always travels as its remove and upsert pair. There
+is room for 16 removed variables and functions, and 16 removed settings: when it
+is full the oldest go first (of them, first those that aren't a live name's case
+twin), never one the change at hand removes; their removes went out with every
+refresh since, and the server keeps them. A change that cannot be represented,
+one that by itself removes more than 16 variables and functions, or a live name
+with two retired case twins (renaming one name twice by case only), is refused:
+nothing is stored or published, the stored history stays, and the device logs
+it. A stored catalog that cannot be read is never treated as a
 first enrollment or written over; the refresh is retried while connected, as is
 any refresh that did not complete. After every birth and on
 `requestDefinitions` the whole catalog is published in packets of at most 8
@@ -2852,6 +2856,7 @@ and line 10 is `notChecked`, "line 7 failed".
 - **Starting one.** `NIVALO_VIRTUAL_CHECKS` names the file, which comes in as the identity does (Nivalo Build:
   `/in/checks.txt`). The whole file is checked before the sketch starts: one that can't run is a single answer with
   its line and column. Results are `C` records on the board channel (`check <JSON>` lines on stderr without one),
+  each at most 2,048 bytes (`seen` keeps 256 characters, `checks/grammar.md`),
   ending with `{"done":true,"atMs":…}`; the program ends once they have left, within the run's 120 seconds (else with
   status 3), and `nivalo-virtual-init` ends with it: a check is never started again. The device has the check's own identity and an empty store, every time.
 - **One thread, the check's clock.** `setup()`, `loop()` and the SDK's task take turns, and the clock jumps to what
@@ -2859,7 +2864,8 @@ and line 10 is `notChecked`, "line 7 failed".
   round. `millis()`, `micros()`, `esp_timer_get_time()`, the time of day (from 2026-01-01 00:00 UTC) and the sensors'
   conversion times follow it, so the same file and sketch give the same answer every time. `std::chrono` doesn't:
   checks move Arduino's clock and `time()`, not the C++ library's. At each moment the file goes first, then the
-  sketch, and a sketch that waits by reading the clock is stopped wherever the file has something due.
+  sketch, and a sketch that waits by reading the clock (also with `yield()` or `delay(0)` in its loop) gets there,
+  stopped wherever the file has something due: after a thousand reads at one moment each read takes 1 ms.
 - **No network.** Nivalo is answered inside the program: the device is connected a second after `Nivalo.begin()`,
   its values, states and events go to the checker (a reading as the sketch makes it, though the SDK sends it in a
   batch), and `call` runs a function through the SDK's dispatcher, with its checks. The program can't open a socket: a try ends the check, and a host that can't forbid them runs none.
