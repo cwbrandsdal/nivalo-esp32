@@ -70,13 +70,15 @@ enum NivaloCatalogDecision
     // The transition cannot be represented: the retired names would exceed the tombstone budget,
     // or a live name would have more than one retired case twin of its kind (an ambiguous
     // case-rename chain). Nothing is stored; the stored history stays as it is.
-    NIVALO_CATALOG_REFUSED = 3
+    NIVALO_CATALOG_REFUSED = 3,
+    // No memory for the planner's buffer: nothing was decided or stored; try again.
+    NIVALO_CATALOG_NO_MEMORY = 4
 };
 
 // Decides the revision for the current registrations. stored is NULL when nothing was persisted
 // (first enrollment); a catalog that could not be read must not be passed as NULL. next is built in
-// place and must not be stored; it holds a catalog only for UNCHANGED and CHANGED. A state is 2.4 KB:
-// keep it off a task's stack (a member, or the heap).
+// place and must not be stored, so stored and next must be two objects; next holds a catalog only for
+// UNCHANGED and CHANGED. A state is 2.4 KB: keep it off a task's stack (a member, or the heap).
 NivaloCatalogDecision nivaloPlanCatalog(const NivaloCatalogSource &source, const NivaloCatalogState *stored,
                                         NivaloCatalogState *next);
 

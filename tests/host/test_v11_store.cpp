@@ -941,9 +941,13 @@ int claimOrderCases()
         V11_CHECK(store.loadCatalog(DeviceId, &read) == NIVALO_STORE_OK, "A's own record from before v1.2");
         // B's configuration on A's board: the journal stays A's.
         V11_CHECK(store.loadCatalog(OtherDeviceId, &read) == NIVALO_STORE_MISSING, "adopted under another identity");
+        // A journal that can't be read now: the record is unreadable too (round 2), so the refresh reads again
+        // instead of writing a first revision over it, and the next read finds revision 5.
         nvs().unreadable.insert("nivalo-dev/journal");
-        V11_CHECK(store.loadCatalog(DeviceId, &read) == NIVALO_STORE_MISSING, "adopted without a journal that reads");
+        V11_CHECK(store.loadCatalog(DeviceId, &read) == NIVALO_STORE_UNREADABLE, "adopted or dropped without a journal that reads");
         nvs().unreadable.clear();
+        V11_CHECK(store.loadCatalog(DeviceId, &read) == NIVALO_STORE_OK && read.revision == 5U,
+                  "the record before v1.2 after the journal reads again");
         checked++;
     }
     nivaloTestEraseRawCrashDump = NULL;
