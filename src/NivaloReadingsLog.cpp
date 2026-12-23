@@ -1029,6 +1029,31 @@ NivaloLogStatus NivaloReadingsLog::open(const char *deviceIdIn, uint32_t boot)
         return _status == NIVALO_LOG_READY ? open(deviceId, boot) : _status;
     }
 
+    // The other control sector of an earlier log (a start-over whose wipe intent a cut stopped): wiped now, so
+    // nothing of an earlier identity stays.
+    {
+        const uint32_t other = 1U - _control;
+        uint8_t h[32];
+        if (classes[other] == CLASS_CONTROL && readHeader(other, h) && memcmp(h + 8, _logId, 8) != 0)
+        {
+            uint8_t payload[8];
+            put16(payload, (uint16_t)other);
+            payload[2] = 0xFFU;
+            payload[3] = 0xFFU;
+            put32(payload + 4, 0U);
+            if (!appendControl(REC_INTENT, INTENT_WIPE, payload, sizeof(payload)))
+            {
+                delete[] classes;
+                return _status;
+            }
+            _lastIntent = INTENT_WIPE;
+            _intentSector = other;
+            delete[] classes;
+            if (!finishWipe(other)) _status = NIVALO_LOG_UNUSABLE;
+            return _status == NIVALO_LOG_READY ? open(deviceId, boot) : _status;
+        }
+    }
+
     // The ring: the head is the highest sequence of this log; every sector from the tail to it must be ours.
     _hasHead = false;
     for (uint32_t sector = 2U; sector < _sectors; ++sector)

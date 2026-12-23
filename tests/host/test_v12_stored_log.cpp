@@ -6,12 +6,15 @@
 // - a record of a closed sector that doesn't check becomes a gap `storage` with the right count;
 // - a full ring still takes the clock record, so its undated readings get their time;
 // - a start-over with the power cut at every write and erase leaves nothing of the old identity;
-// - a sealed batch whose entries no longer check goes out as a gap `storage` with the same number and total.
+// - a sealed batch whose entries no longer check goes out as a gap `storage` with the same number and total;
+// - the batch on the way goes again on session.json's schedule (schedules.stored), waits while a live message does,
+//   and a new batch goes no sooner than a second after the last.
 #include "flash_model.h"
 #include "stored_test_support.h"
 
 #include <NivaloJournal.h>
 #include <NivaloReadingsLog.h>
+#include <NivaloSpool.h>
 #include <NivaloWire.h>
 
 #include <random>
@@ -348,6 +351,40 @@ int main()
         STORED_CHECK(again.n == first.n && again.total == first.total && document["gap"]["why"] == "storage" &&
                          document["gap"]["count"].as<uint64_t>() == first.total,
                      "the same n and total as a gap storage: " << std::string(body, again.length));
+        ++checked;
+    }
+
+    // --- the send schedule ---------------------------------------------------------------------------------------
+    {
+        storedtest::context() = "session.json schedules.stored";
+        std::unique_ptr<DynamicJsonDocument> document = storedtest::loadFixture("fixtures/v1.2/vectors/session.json");
+        NivaloStoredSchedule schedule;
+        STORED_CHECK(schedule.due(0, false) == NivaloStoredSchedule::NOTHING, "nothing before a welcome agreed store");
+        schedule.start();
+        STORED_CHECK(schedule.due(0, true) == NivaloStoredSchedule::NOTHING, "a live message first");
+        STORED_CHECK(schedule.due(0, false) == NivaloStoredSchedule::SEND_NEW, "the batch on the way goes at once");
+        schedule.sent(0);
+        std::vector<int64_t> repeats;
+        for (int64_t ms = 0; ms <= 95000; ms += 100)
+        {
+            if (schedule.due(ms, false) == NivaloStoredSchedule::REPEAT)
+            {
+                repeats.push_back(ms);
+                schedule.repeated(ms);
+            }
+        }
+        JsonArrayConst offsets = (*document)["schedules"]["stored"]["offsets"];
+        STORED_CHECK(repeats.size() == offsets.size(), repeats.size() << " repeats");
+        for (size_t i = 0U; i < repeats.size() && i < offsets.size(); ++i)
+            STORED_CHECK(repeats[i] == offsets[i].as<int64_t>() * 1000, "repeat " << i << " at " << repeats[i]);
+        schedule.erased();
+        STORED_CHECK(schedule.due(95000, false) == NivaloStoredSchedule::SEND_NEW, "the next batch after the receipt");
+        schedule.sent(95000);
+        schedule.erased();
+        STORED_CHECK(schedule.due(95500, false) == NivaloStoredSchedule::NOTHING, "at most one new batch a second");
+        STORED_CHECK(schedule.due(96000, false) == NivaloStoredSchedule::SEND_NEW, "a second later");
+        schedule.stop();
+        STORED_CHECK(schedule.due(97000, false) == NivaloStoredSchedule::NOTHING, "nothing once the connection ended");
         ++checked;
     }
 
