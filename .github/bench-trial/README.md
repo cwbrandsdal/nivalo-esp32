@@ -3,6 +3,8 @@
 The sketches in `sketches/`, built by `build.sh`, are the bench run for updates on
 trial (protocol v1.2, section 11.5; the SDK's README, "Updates on trial"). This
 folder and `.github/workflows/bench-trial.yml` are removed before #144 is merged.
+The board test takes the images built from the pull request's final code: the
+workflow's run on the commit with review round 3's fix (`sdk-commit.txt`).
 
 ## Images for a product
 

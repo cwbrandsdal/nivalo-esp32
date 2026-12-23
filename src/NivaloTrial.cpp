@@ -32,8 +32,8 @@ static_assert((uint32_t)ESP_OTA_IMG_PENDING_VERIFY == NivaloOtaStatePending &&
               "NivaloTrialGuard.h's OTA states are ESP-IDF's");
 
 // The boot loader's record of the running slot, from its two OTA data entries read straight from flash
-// (nivaloRecordFromEntries()). Settled only on a known answer: a factory or test slot, no OTA data, or no entry that
-// names the slot. A lookup or a read that fails is unreadable.
+// (nivaloRecordFromEntries()). Settled only on a known answer: a factory or test slot, no OTA data, no OTA slot, or
+// no entry that names the slot. A lookup or a read that fails is unreadable.
 NivaloImageRecord readRecord()
 {
     const esp_partition_t *running = esp_ota_get_running_partition();
@@ -75,8 +75,13 @@ NivaloImageRecord readRecord()
             return NIVALO_RECORD_UNREADABLE;
         }
     }
+    if (slots == 0U)
+    {
+        // No ota_0 (the lookup said so): ESP-IDF counts no slot either, so nothing goes back from this record.
+        return NIVALO_RECORD_SETTLED;
+    }
     esp_ota_select_entry_t raw[2];
-    if (slots == 0U || esp_partition_read(otadata, 0U, &raw[0], sizeof(raw[0])) != ESP_OK ||
+    if (esp_partition_read(otadata, 0U, &raw[0], sizeof(raw[0])) != ESP_OK ||
         esp_partition_read(otadata, otadata->erase_size, &raw[1], sizeof(raw[1])) != ESP_OK)
     {
         return NIVALO_RECORD_UNREADABLE;
