@@ -105,6 +105,9 @@ bool hasAdc(uint8_t pin)
     return false;
 #elif defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3)
     return pin >= 1U && pin <= 20U;
+#elif defined(CONFIG_IDF_TARGET_ESP32C6)
+    // ADC1 channels 0 to 6 (ESP-IDF 6.1.1's adc_channel.h).
+    return pin <= 6U;
 #else
     return pin <= 5U;
 #endif

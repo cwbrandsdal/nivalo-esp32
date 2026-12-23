@@ -85,6 +85,15 @@ target_compile_features(nivalo_cli_provisioning_policy_tests PRIVATE cxx_std_11)
 nivalo_warnings(nivalo_cli_provisioning_policy_tests)
 add_test(NAME nivalo_cli_provisioning_policy_tests COMMAND nivalo_cli_provisioning_policy_tests)
 
+# The board's identity from the chip's six factory bytes on every chip (the C6's default MAC is eight): the ESP32's
+# texts as boards were claimed with them, the C6's ID as the claim check takes it.
+add_executable(nivalo_hardware_id_tests test_hardware_id.cpp ../../src/NivaloHardwareId.cpp
+    ../../src/NivaloCliProvisioningPolicy.cpp)
+target_include_directories(nivalo_hardware_id_tests PRIVATE ../../src fakes/mac)
+target_compile_features(nivalo_hardware_id_tests PRIVATE cxx_std_11)
+nivalo_warnings(nivalo_hardware_id_tests)
+add_test(NAME nivalo_hardware_id_tests COMMAND nivalo_hardware_id_tests)
+
 add_executable(nivalo_cli_frame_tests
     test_cli_frame.cpp
     ../../src/NivaloCliFrame.cpp

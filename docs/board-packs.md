@@ -518,9 +518,21 @@ On each stock kit, with a factory image of each environment:
   - after the first MQTT connection, the console's `lowest free heap since
     boot` line shows the TLS headroom.
 - **ESP32-C6 (`esp32c6-min4m-r1`, on the ESP32-C6-DevKitC-1):**
+  - first: an update that restarts before it is confirmed goes back by itself
+    with the pack's loader. Only then does that loader join the proven ones
+    (`src/NivaloLayout.cpp`); until it has, a C6 offers `trial` only while it
+    runs one;
   - esptool reports an ESP32-C6, a revision from v0.0 to v0.99, and at least
     4 MiB of flash; the boot log shows DIO at 80 MHz;
+  - each port's identify answer has esptool's **base** MAC (not the eight-byte
+    one it also prints), and the hardware ID (`esp32-` and 12 hex digits) is
+    the same after a restart and after an update;
   - setup and a claim over each port, the first reply right after the port
-    opens;
-  - an update that restarts before it is confirmed goes back by itself with
-    the pack's loader; until then the SDK doesn't list that loader as proven.
+    opens, and setup over UART0 while the chip's own USB is plugged in and
+    nobody reads it;
+  - a `setup()` that hangs, and a power cut, while an update is on trial: the
+    old program goes back and its answer reaches Nivalo;
+  - a full program (settings, stored readings, functions, MQTT) through an
+    update's download, with the lowest free heap and largest block;
+  - the EN button gives the claim guard a new budget (power-on); a software
+    restart keeps the one used.

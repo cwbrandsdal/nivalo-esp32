@@ -106,13 +106,15 @@ function(nivalo_virtual_library target)
         ARDUINOJSON_USE_LONG_LONG=1
         ARDUINOJSON_USE_DOUBLE=1)
     # The PlatformIO board's own macro (its manifest's extra_flags), which the board profiles check, and the
-    # hardware name a virtual device reports in its birth. The C6 recipe's board (esp32-c6-devkitc-1) sets none, and
-    # no profile checks one there; the virtual board names it as boards.txt does.
-    set(board_macros esp32 ARDUINO_ESP32_DEV esp32s2 ARDUINO_ESP32S2_DEV esp32s3 ARDUINO_ESP32S3_DEV esp32c3 ARDUINO_ESP32C3_DEV
-        esp32c6 ARDUINO_ESP32C6_DEV)
+    # hardware name a virtual device reports in its birth. The C6 recipe's board (esp32-c6-devkitc-1) sets none, so
+    # neither does the virtual C6: a sketch takes the same branch as in its board build.
+    set(board_macros esp32 ARDUINO_ESP32_DEV esp32s2 ARDUINO_ESP32S2_DEV esp32s3 ARDUINO_ESP32S3_DEV esp32c3 ARDUINO_ESP32C3_DEV)
+    set(board_macro "")
     list(FIND board_macros ${ARG_CHIP} at)
-    math(EXPR at "${at} + 1")
-    list(GET board_macros ${at} board_macro)
+    if(at GREATER_EQUAL 0)
+        math(EXPR at "${at} + 1")
+        list(GET board_macros ${at} board_macro)
+    endif()
     set(names esp32 "ESP32" esp32s2 "ESP32-S2" esp32s3 "ESP32-S3" esp32c3 "ESP32-C3" esp32c6 "ESP32-C6")
     list(FIND names ${ARG_CHIP} at)
     math(EXPR at "${at} + 1")
@@ -127,7 +129,10 @@ function(nivalo_virtual_library target)
         endif()
         target_compile_definitions(${target}_settings INTERFACE ${ARG_BOARD}=1 ${board_macro}=1)
     else()
-        target_compile_definitions(${target}_settings INTERFACE NIVALO_PORTABLE_TARGET=1 ${board_macro}=1)
+        target_compile_definitions(${target}_settings INTERFACE NIVALO_PORTABLE_TARGET=1)
+        if(board_macro)
+            target_compile_definitions(${target}_settings INTERFACE ${board_macro}=1)
+        endif()
     endif()
     target_include_directories(${target}_settings INTERFACE
         "${NIVALO_VIRTUAL_DIR}/core/include"
