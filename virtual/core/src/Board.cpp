@@ -2,6 +2,8 @@
 // serial output, pin states and restarts out of the sandbox, restarts, and the service task's idle wait.
 #include <NivaloVirtualBoard.h>
 
+#include "../../check/CheckMode.h"
+
 #include <Arduino.h>
 #include <driver/gpio.h>
 #include <pins_arduino.h>
@@ -19,11 +21,16 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <sys/time.h>
+#include <time.h>
+
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace
 {
@@ -104,7 +111,7 @@ struct Pin
     bool dirty;
 };
 
-void show(Pin &pin)
+void show(int number, Pin &pin)
 {
     pin.pwmBits = 0U;
     if (pin.output && pin.channel >= 0)
@@ -132,10 +139,12 @@ void show(Pin &pin)
     }
     else if (pin.input)
     {
-        // Nothing outside drives an input until the editor can: it reads its pull.
+        // An input reads its pull, unless the checks file drives it (check mode).
         pin.mode = pin.pull == 1U ? NIVALO_VIRTUAL_PIN_INPUT_PULLUP
                                   : (pin.pull == 2U ? NIVALO_VIRTUAL_PIN_INPUT_PULLDOWN : NIVALO_VIRTUAL_PIN_INPUT);
-        pin.value = pin.pull == 1U ? 1U : 0U;
+        bool high = false;
+        if (nivaloCheckMode() && nivaloCheckDriven(number, &high)) pin.value = high ? 1U : 0U;
+        else pin.value = pin.pull == 1U ? 1U : 0U;
     }
     else
     {
@@ -192,26 +201,76 @@ public:
     // each pin from first to last. A pin whose shown state changed gets a record.
     template <typename Apply> void change(int first, int last, Apply apply)
     {
-        std::lock_guard<std::mutex> guard(_lock);
-        bool any = false;
-        for (int number = first; number <= last; ++number)
+        std::vector<int> changed;
         {
-            Pin &pin = _pins[number];
-            const NivaloVirtualPinMode mode = pin.mode;
-            const uint32_t value = pin.value;
-            const uint8_t bits = pin.pwmBits;
-            apply(number, pin);
-            show(pin);
-            if (pin.mode == mode && pin.value == value && pin.pwmBits == bits) continue;
-            pin.dirty = true;
-            any = true;
-            if (!_socketMode)
+            std::lock_guard<std::mutex> guard(_lock);
+            bool any = false;
+            for (int number = first; number <= last; ++number)
             {
-                fprintf(stderr, "[pin] GPIO%d %s %u\n", number, modeName(pin.mode), (unsigned)pin.value);
+                Pin &pin = _pins[number];
+                const NivaloVirtualPinMode mode = pin.mode;
+                const uint32_t value = pin.value;
+                const uint8_t bits = pin.pwmBits;
+                apply(number, pin);
+                show(number, pin);
+                if (pin.mode == mode && pin.value == value && pin.pwmBits == bits) continue;
+                pin.dirty = true;
+                any = true;
+                changed.push_back(number);
+                if (!_socketMode)
+                {
+                    fprintf(stderr, "[pin] GPIO%d %s %u\n", number, modeName(pin.mode), (unsigned)pin.value);
+                }
+            }
+            // A pin slot already scheduled sends this change too; the writer sleeps until then.
+            if (any && _socketMode && !_pinSlotScheduled) wakeWriter();
+        }
+        // Every change, before the channel's 20 ms coalescing: the checker sees each one at its time.
+        if (nivaloCheckMode())
+        {
+            for (int number : changed)
+            {
+                const Pin state = read(number);
+                nivaloCheckPinShown(number, state.mode, state.value);
             }
         }
-        // A pin slot already scheduled sends this change too; the writer sleeps until then.
-        if (any && _socketMode && !_pinSlotScheduled) wakeWriter();
+    }
+
+    // A check result: one 'C' record, never dropped; without a socket, a "check" line on stderr.
+    void result(const std::string &json)
+    {
+        if (!_socketMode)
+        {
+            fprintf(stderr, "check %s\n", json.c_str());
+            (void)fflush(stderr);
+            return;
+        }
+        std::lock_guard<std::mutex> guard(_lock);
+        _results.push_back(json);
+        wakeWriter();
+    }
+
+    // Before a check's program ends: what is queued gets up to waitMs to leave (a reader may connect late). False when
+    // check results are still queued then.
+    bool flush(uint64_t waitMs)
+    {
+        if (!_socketMode)
+        {
+            (void)fflush(stdout);
+            (void)fflush(stderr);
+            return true;
+        }
+        for (uint64_t waited = 0U; waited < waitMs; waited += 10U)
+        {
+            {
+                std::lock_guard<std::mutex> guard(_lock);
+                wakeWriter();
+                if (_results.empty() && _resultsInFlight == 0U && _serial.empty() && dirtyCount() == 0U) return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        std::lock_guard<std::mutex> guard(_lock);
+        return _results.empty() && _resultsInFlight == 0U;
     }
 
     Pin read(int number)
@@ -460,6 +519,13 @@ private:
                     appendRecord(batch, 'S', Note, sizeof(Note) - 1U);
                     budgetNoteIncluded = true;
                 }
+                _resultsInFlight = 0U;
+                for (const std::string &each : _results)
+                {
+                    if (batch.size() > 32U * 1024U) break;
+                    appendRecord(batch, 'C', each.data(), each.size());
+                    ++_resultsInFlight;
+                }
                 if (_dropped != 0U)
                 {
                     const uint32_t dropped = _dropped;
@@ -490,6 +556,11 @@ private:
             {
                 disconnect();
                 continue;
+            }
+            {
+                std::lock_guard<std::mutex> guard(_lock);
+                for (size_t sent = 0U; sent < _resultsInFlight && !_results.empty(); ++sent) _results.pop_front();
+                _resultsInFlight = 0U;
             }
             if (noticeIncluded) budget.noticeDelivered.store(1U);
             if (budgetNoteIncluded) _budgetReported = true;
@@ -526,6 +597,8 @@ private:
     // The writer sleeps until a pin slot it has scheduled; pin changes meanwhile don't wake it.
     bool _pinSlotScheduled;
     bool _budgetReported = false;
+    std::deque<std::string> _results;
+    size_t _resultsInFlight = 0U;
 };
 
 BoardChannel &channel()
@@ -558,6 +631,7 @@ extern std::atomic<bool> nivaloVirtualBrokerBuffered;
 
 uint64_t nivaloVirtualMicros()
 {
+    if (nivaloCheckMode()) return nivaloCheckNow();
     return (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() -
                                                                            startTime())
         .count();
@@ -681,12 +755,26 @@ int nivaloVirtualPinRead(int pin)
 
 uint16_t nivaloVirtualAnalogMillivolts(int pin)
 {
-    // A fixed, documented mid-scale reading until the editor can set one (README, "Virtual board").
-    return nivaloVirtualPinExists(pin) ? 1650U : 0U;
+    if (!nivaloVirtualPinExists(pin)) return 0U;
+    // The checks file's voltage in check mode; otherwise a fixed, documented mid-scale reading (README, "Virtual board").
+    uint16_t millivolts = 1650U;
+    if (nivaloCheckMode()) (void)nivaloCheckMillivolts(pin, &millivolts);
+    return millivolts;
 }
+
+// The pin's shown state again, after an input the checks file gives it changed.
+void nivaloVirtualPinRefresh(int pin)
+{
+    if (nivaloVirtualPinExists(pin)) channel().change(pin, pin, [](int, Pin &) {});
+}
+
+void nivaloVirtualCheckResult(const std::string &json) { channel().result(json); }
+bool nivaloVirtualChannelFlush(uint64_t waitMs) { return channel().flush(waitMs); }
 
 [[noreturn]] void nivaloVirtualExit(int code, const char *reason)
 {
+    // A check ends where the board would restart (or its store is gone).
+    if (nivaloCheckMode()) nivaloCheckRestart(reason);
     channel().restart(reason != NULL ? reason : "restart");
     (void)fflush(stdout);
     (void)fflush(stderr);
@@ -704,6 +792,11 @@ bool nivaloVirtualFirstStart()
 
 void nivaloServiceWake()
 {
+    if (nivaloCheckMode())
+    {
+        nivaloCheckWake();
+        return;
+    }
     std::call_once(wakeOnce, makeWakePipe);
     if (wakePipe[1] >= 0)
     {
@@ -714,6 +807,11 @@ void nivaloServiceWake()
 
 void nivaloServiceIdle(uint32_t maxMs)
 {
+    if (nivaloCheckMode())
+    {
+        nivaloCheckIdle((uint64_t)maxMs * 1000U);
+        return;
+    }
     std::call_once(wakeOnce, makeWakePipe);
     if (nivaloVirtualBrokerBuffered.load(std::memory_order_acquire)) return;
     pollfd fds[2];
@@ -746,4 +844,29 @@ void nivaloServiceIdle(uint32_t maxMs)
         {
         }
     }
+}
+
+// The time of day the program's own code reads (virtual/NivaloVirtual.cmake wraps time() and gettimeofday()): in check
+// mode the sketch's clock from 2026-01-01T00:00:00Z, otherwise the host's.
+extern "C" time_t __real_time(time_t *out);
+extern "C" int __real_gettimeofday(struct timeval *tv, void *tz);
+
+extern "C" time_t __wrap_time(time_t *out)
+{
+    if (!nivaloCheckMode()) return __real_time(out);
+    const time_t now = (time_t)((NivaloCheckEpochUs + (int64_t)nivaloCheckNow()) / 1000000LL);
+    if (out != NULL) *out = now;
+    return now;
+}
+
+extern "C" int __wrap_gettimeofday(struct timeval *tv, void *tz)
+{
+    if (!nivaloCheckMode()) return __real_gettimeofday(tv, tz);
+    if (tv != NULL)
+    {
+        const int64_t us = NivaloCheckEpochUs + (int64_t)nivaloCheckNow();
+        tv->tv_sec = (time_t)(us / 1000000LL);
+        tv->tv_usec = (suseconds_t)(us % 1000000LL);
+    }
+    return 0;
 }

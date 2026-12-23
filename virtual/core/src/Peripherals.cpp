@@ -3,6 +3,10 @@
 #include <Arduino.h>
 #include <NivaloVirtualBoard.h>
 
+#include <atomic>
+
+#include "../../check/CheckMode.h"
+
 #define NIVALO_VIRTUAL_SDK_INTERNAL_SERVERS 1
 #include <DNSServer.h>
 #include <WebServer.h>
@@ -20,6 +24,16 @@ HardwareSerial Serial0(0);
 HardwareSerial Serial1(1);
 EspClass ESP;
 SPIClass SPI;
+
+void nivaloVirtualSpiUsed()
+{
+    if (nivaloCheckMode()) nivaloCheckCannot("the sketch uses SPI, which checks don't simulate");
+    // Outside check mode the person reads it once on the serial view: nothing is on the bus, every byte reads 0.
+    static std::atomic<bool> told{false};
+    if (told.exchange(true)) return;
+    static const char line[] = "[virtual board] SPI: nothing is connected, every read gives 0\r\n";
+    nivaloVirtualSerialWrite(reinterpret_cast<const uint8_t *>(line), sizeof(line) - 1U);
+}
 const IPAddress INADDR_NONE(0, 0, 0, 0);
 
 void HardwareSerial::begin(unsigned long baud, uint32_t, int8_t, int8_t, bool, unsigned long, uint8_t) { _baud = baud; }

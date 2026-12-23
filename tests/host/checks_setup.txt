@@ -1,0 +1,4 @@
+checks 1
+sensor room bme280 at 0x76
+within 1s pin 4 is high
+for 1s room is not read

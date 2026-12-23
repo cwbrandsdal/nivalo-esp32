@@ -1,0 +1,3 @@
+checks 1
+start pin 4 low
+within 1s pin 4 is high

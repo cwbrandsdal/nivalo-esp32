@@ -2516,6 +2516,7 @@ for a recipe that is only compiled.
 | Start-up and time | `setup()`, then `loop()`. A `loop()` that returns at once is limited to 100 calls a second, which only a sketch busy-polling `millis()` notices. `millis()`/`micros()` count from the program's start and aren't cut to 32 bits: a run lasts at most an hour, so neither wraps, and a sketch's `unsigned long` (64-bit on the host) subtracts as on the board. `esp_timer_get_time()` is 64-bit microseconds. The host's clock is the time source: `configTime()` reports a synchronised clock at once and again every 15 minutes. |
 | FreeRTOS, `esp_timer`, the task watchdog | Tasks, delays (`delay()` is a FreeRTOS delay, as on the board), queues, mutexes, semaphores and notifications on threads, with 1 kHz tick semantics. A task that deletes itself ends its thread. One deleted by another task never takes an item, a semaphore or a notification again: it ends at once in a delay or notification wait, within a second on a queue or semaphore, otherwise at its next such call. A deleted task's record is freed (a thread that isn't a FreeRTOS task gives its record back when it ends), and as on FreeRTOS a deleted task's handle must not be used again: calls on one are refused until a new task reuses its memory. Timers run in deadline order on one thread. A watchdog that panics restarts the board. |
 | Pins and ADC | `pinMode`, `digitalWrite/Read`, `analogWrite` and `ledc*` keep a pin table of the GPIOs the chip has. Each pin keeps what the chip keeps: input and output enables, open drain, pulls, its output latch, and what drives it. As on the board, a digital write sets the latch, which drives the pin only while it is an output (and is applied when it becomes one); an input reads its pull until the editor can drive it, and a pin whose input is disabled reads 0. `gpio_set_direction` changes the enables and keeps the pulls, `gpio_reset_pin` disables both with the pull-up on, and every change is one step, so two tasks configuring and writing a pin at once end as on the board. The kits' RGB LED (`LED_BUILTIN` on the S2, S3 and C3 variants) shows as an output on its data GPIO, on while lit. LEDC follows the pinned HAL and driver: a pin is attached to one channel, and a new channel takes the timer of an attached pin with the same frequency and resolution, or a free one; the clock is the chip's (the 40 MHz XTAL on the S2, S3 and C3; on the ESP32, as its automatic choice, the 1 MHz REF_TICK, then 80 MHz APB, then RTC8M for low-speed channels) with the driver's divider range, so a frequency the board can't make is refused and the frequency returned is the board's; a channel drives only the pins routed to it now; `analogWrite`'s frequency and resolution apply to its outputs at once. ESP-IDF's `gpio_*` take physical GPIOs only and return ESP-IDF's errors. A call the board's HAL refuses has no effect, and one serial line says so, once per pin. `analogRead` gives mid-scale at the returned resolution (2048 at 12 bits; `analogReadResolution` takes 1 to 16; the ESP32's `analogSetWidth` sets sampling, not that) and `analogReadMilliVolts` 1650 mV, on the chip's ADC pins; others read 0. Interrupts are recorded. |
+| I²C | `Wire`, and `Wire1` on a chip with two buses, as the core's `TwoWire`. Nothing answers on them: every address is unanswered, and one serial line says so per address. In a check, the file's sensors answer on `Wire` (below). |
 | Serial | Every `Serial` object writes to the board channel. Nothing arrives on them. |
 | Wi-Fi and network | A connected station with a synthetic signal (−55 dBm). The SDK's broker connection is the only way out: a plain MQTT stream over the run's relay (`NIVALO_VIRTUAL_MQTT_SOCKET`), which holds the TLS session. It accepts only the identity's broker host and port, and a connect or a write waits at most the client's timeout, so a relay that stops reading closes the connection instead of stalling the device. `WiFiClient` and `HTTPClient` refuse at run time with one serial line. |
 | Storage | `nvs_*` and `Preferences` in one file (`NIVALO_VIRTUAL_STATE_FILE`), or in memory. As on the board, where every set and erase is written to flash before it returns, every change is written to the file (whole, to a temporary file, then renamed) before it returns, and `nvs_commit()` has nothing left to do. A change whose write fails changes nothing, for any handle. There is one partition, `nvs`: a named one is refused. A read-only open of a namespace that was never created fails, `nvs_flash_erase()` erases the file too, and a file that can't be read fails every read instead of passing for an empty store. |
@@ -2524,10 +2525,10 @@ for a recipe that is only compiled.
 | Firmware updates | None. The build has no product ID, so the SDK refuses every update before any download, and there is no flash, partition or layout. The birth names no chip target or layout. Its hardware is "Nivalo virtual ESP32" (or S2, S3, C3), and its version label is `virtual`. |
 | Restarts | `ESP.restart()`, `esp_restart()`, a watchdog or a crash ends the program. `nivalo-virtual-init` starts it again with the store as it was and tells the program it isn't the first start. The program reports a restart it asked for itself; init reports a crash or another exit on the board channel, before the next start. After 5 restarts within 60 s init gives up and says so there. A stop (SIGTERM or SIGINT to init) ends the program, and a start is released only after init's last look for one, so nothing starts after a stop. |
 
-**Not available**, as a compile error at the `#include`: `SPI.h`, `Wire.h`, `WiFiUdp.h`, `WebServer.h`, `DNSServer.h`, `esp_now.h`, `BLEDevice.h`, `Update.h` and `Adafruit_NeoPixel.h`, wherever the include stands (also after the SDK's own headers, which use some of them internally; `SPI` isn't declared through them either). Each says the board build still uses it. Anything else the virtual board doesn't define fails to compile where it's used. The core's log macros are empty, as at the board's `CORE_DEBUG_LEVEL` 0.
+**Not available**, as a compile error at the `#include`: `WiFiUdp.h`, `WebServer.h`, `DNSServer.h`, `esp_now.h`, `BLEDevice.h`, `Update.h` and `Adafruit_NeoPixel.h`, wherever the include stands (also after the SDK's own headers, which use some of them internally). Each says the board build still uses it. `SPI.h` is refused the same way in the sketch's own files, and `SPI` isn't declared through the SDK's headers. A library's header may include it (Adafruit BusIO's does, for sensors it also drives over I²C): then `SPI` exists, nothing is on its bus, every read gives 0, and one serial line says so. The GPIO register macros (`portOutputRegister` and the rest) give a register that drives no pin, said once on serial. Anything else the virtual board doesn't define fails to compile where it's used. The core's log macros are empty, as at the board's `CORE_DEBUG_LEVEL` 0.
 
 **The board channel** (`NIVALO_VIRTUAL_BOARD_SOCKET`, or stdout and stderr as text when unset) carries framed
-records: serial bytes, pin states, pin snapshots, restarts and dropped-serial counts. `virtual/core/include/NivaloVirtualBoard.h`
+records: serial bytes, pin states, pin snapshots, restarts, dropped-serial counts and check results. `virtual/core/include/NivaloVirtualBoard.h`
 defines them. Writes never block the sketch:
 - **Serial** can be dropped when the reader falls behind, and is cut at 8 MiB per run, across restarts, with one
   notice, which stays pending until a reader has taken it.
@@ -2548,6 +2549,7 @@ program under `/usr/bin/timeout --signal=KILL <limit>`, the run's hard backstop.
 `NIVALO_VIRTUAL_STATE_FILE`.
 
 The SDK itself changes only under `NIVALO_VIRTUAL_BOARD`, and board builds are unaffected:
+- the reporter's word to check mode about each reading it takes (`NivaloServiceWake.h`);
 - the service task's idle wait, which blocks until there's work instead of ticking at 1 kHz, and the wake-ups that end
   it (`NivaloServiceWake.h`: an outbox record, a handler's result, a log line);
 - the bridge's `SPI.h` include (declared for the bridge's own file only), and the setup access point's
@@ -2559,6 +2561,49 @@ The SDK itself changes only under `NIVALO_VIRTUAL_BOARD`, and board builds are u
 
 A Hello built from this branch and from `main` in the same path differs only in the 65 bytes of the embedded ELF
 hash, which moved line numbers change.
+
+### Checks
+
+A `checks.txt` says what a sketch should do, and the virtual board's **check mode** runs the sketch against it and
+answers one result per line. `checks/grammar.md` is the language, with the results and refusals, and
+`checks/examples.json` holds files with what each means:
+
+```text
+checks 1
+sensor room bme280 at 0x76
+start room.temperature 25 C
+within 2s pin 4 is low
+set room.temperature 27 C
+for 59s pin 4 stays low
+within 61s pin 4 is high
+within 61s fan is true
+set room.temperature 26 C
+within 61s pin 4 is low
+```
+
+A sketch that leaves the fan off answers `{"line":7,"state":"failed","atMs":61110,"seen":"pin 4 was still low after 61 s"}`,
+and line 10 is `notChecked`, "line 7 failed".
+
+- **Starting one.** `NIVALO_VIRTUAL_CHECKS` names the file, which comes in as the identity does (Nivalo Build:
+  `/in/checks.txt`). The whole file is checked before the sketch starts: one that can't run is a single answer with
+  its line and column. Results are `C` records on the board channel (`check <JSON>` lines on stderr without one),
+  ending with `{"done":true,"atMs":…}`; the program ends once they have left, within the run's 120 seconds (else with
+  status 3). The device has the check's own identity and an empty store, every time.
+- **One thread, the check's clock.** `setup()`, `loop()` and the SDK's task take turns, and the clock jumps to what
+  is due next: `delay(300000)` ends at once, 300 s later, and a `loop()` that polls without waiting gets 10 ms a
+  round. `millis()`, `micros()`, `esp_timer_get_time()`, the time of day (from 2026-01-01 00:00 UTC) and the sensors'
+  conversion times follow it, so the same file and sketch give the same answer every time. `std::chrono` doesn't:
+  checks move Arduino's clock and `time()`, not the C++ library's. At each moment the file goes first, then the
+  sketch, and a sketch that waits by reading the clock is stopped wherever the file has something due.
+- **No network.** Nivalo is answered inside the program: the device is connected a second after `Nivalo.begin()`,
+  its values, states and events go to the checker (a reading as the sketch makes it, though the SDK sends it in a
+  batch), and `call` runs a function through the SDK's dispatcher, with its checks. The program can't open a socket: a try ends the check, and a host that can't forbid them runs none.
+- **Inputs:** pins with the sketch's pulls, analog pins in millivolts, and BME280 and BMP280 chips on `Wire` at
+  register level, with their filter, read by the unchanged Adafruit libraries. A pin the file drives is never the
+  sketch's output.
+- **Said by name, never guessed:** the sketch's own tasks, timers or interrupts, SPI, `Wire1`, an address no sensor
+  answers, the GPIO registers and a restart end the check as `notChecked`; 120 real seconds or a million rounds of
+  `loop()` end it as `notFinished`. Wiring, power and timing need a real board.
 
 ## Host tests
 
@@ -2684,6 +2729,10 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   string, a repeated member) is refused and writes nothing, a sandbox's first start enrols from the identity's seed,
   a restart keeps the store (the boot counter the device advanced and a claim made before it included), and a
   restart that finds its catalog record or its whole store lost ends as state lost.
+  `nivalo_checks_examples` reads every file of `checks/examples.json` as it says, and each `nivalo_checks_<run>`
+  (`tests/host/checks_runs.json`) runs a sketch against a checks file twice and expects exactly its results both
+  times: the fan example and the Temperature lesson, each also broken on purpose (threshold, pin, never read), the
+  BME280 and BMP280 through the Adafruit libraries, a `call`, a socket, a missing sensor and the round limit.
   With `NIVALO_VIRTUAL_MATRIX` (off by default, so CI stays under its 5 minutes) every other recipe is compiled:
   Hello on the other chip targets, each with its kit's preset, and the Feather kit's legacy project. The lessons are
   nivalo-platform's, whose packaging check builds every template on every recipe;
@@ -2817,7 +2866,9 @@ ctest --test-dir build/host --output-on-failure
 ArduinoJson 6.21.6's single header is vendored under
 `tests/host/third_party/arduinojson`, and CMake checks its pinned SHA-256
 before anything compiles it, after any edit too. CMake downloads Mbed TLS 4.1.1
-with TF-PSA-Crypto 1.1.1 (the versions Arduino-ESP32 4.0.0 carries) by pinned SHA-256. The reference-model
+with TF-PSA-Crypto 1.1.1 (the versions Arduino-ESP32 4.0.0 carries) by pinned SHA-256, and for the check tests
+Adafruit BusIO 1.17.4, Adafruit Unified Sensor 1.1.15, the BME280 library 2.3.0 and the BMP280 library 3.0.0,
+the same way. The reference-model
 test needs Python with `jsonschema==4.25.1` and `rfc3339-validator==0.1.4`, and the claim key test
 `cryptography`, an independent implementation that checks the SDK's keys and signatures.
 

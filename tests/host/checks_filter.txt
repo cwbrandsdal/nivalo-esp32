@@ -1,0 +1,7 @@
+checks 1
+sensor room bme280 at 0x76
+start room.temperature 20 C
+advance 2s
+set room.temperature 40 C
+for 50ms pin 4 stays low
+within 2s pin 4 is high

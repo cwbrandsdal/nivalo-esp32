@@ -296,6 +296,7 @@ bool NivaloReporter::addReading(const char *name, const double *value, const cha
             const bool added = value != NULL ? _batch.addValue(name, *value, unit) : _batch.addRaw(name, raw, unit);
             if (added)
             {
+                NIVALO_VIRTUAL_READING(name, value, raw, session.utcMs);
                 if (fresh)
                 {
                     _batchSinceMs = session.nowMs;

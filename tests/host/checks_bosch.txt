@@ -1,0 +1,35 @@
+checks 1
+sensor room bme280 at 0x76
+sensor box bmp280 at 0x77
+start room.temperature -40 C
+start room.humidity 0 %RH
+start room.pressure 300 hPa
+start box.temperature 85 C
+start box.pressure 1100 hPa
+within 3s room was read
+within 3s box was read
+within 3s room_t is -40 +- 0.01
+within 3s room_h is 0 +- 0.01
+within 3s room_p is 300 +- 0.01
+within 3s box_t is 85 +- 0.01
+within 3s box_p is 1100 +- 0.01
+set room.temperature 85 C
+set room.humidity 100 %RH
+set room.pressure 1100 hPa
+set box.temperature -40 C
+set box.pressure 300 hPa
+within 3s room_t is 85 +- 0.01
+within 3s room_h is 100 +- 0.01
+within 3s room_p is 1100 +- 0.01
+within 3s box_t is -40 +- 0.01
+within 3s box_p is 300 +- 0.01
+set room.temperature 21.37 C
+set room.humidity 47.5 %RH
+set room.pressure 1013.25 hPa
+set box.temperature 21.37 C
+set box.pressure 1013.25 hPa
+within 3s room_t is 21.37 +- 0.01
+within 3s room_h is 47.5 +- 0.01
+within 3s room_p is 1013.25 +- 0.01
+within 3s box_t is 21.37 +- 0.01
+within 3s box_p is 1013.25 +- 0.01

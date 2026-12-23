@@ -1,0 +1,7 @@
+checks 1
+within 2s pin 4 is low
+call setFan {"on":true}
+within 3s call succeeded
+within 3s pin 4 is high
+call setFan {}
+within 3s call succeeded

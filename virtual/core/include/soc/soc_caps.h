@@ -10,6 +10,7 @@
 
 #if defined(CONFIG_IDF_TARGET_ESP32)
 #define SOC_CPU_CORES_NUM 2
+#define SOC_I2C_NUM 2
 #define SOC_GPIO_PIN_COUNT 40
 #define SOC_GPIO_VALID_GPIO_MASK                                                                                       \
     (0xFFFFFFFFFFULL & ~(0ULL | NIVALO_VIRTUAL_BIT(24) | NIVALO_VIRTUAL_BIT(28) | NIVALO_VIRTUAL_BIT(29) |               \
@@ -23,6 +24,7 @@
 #define SOC_LEDC_TIMER_BIT_WIDTH (20)
 #elif defined(CONFIG_IDF_TARGET_ESP32S2)
 #define SOC_CPU_CORES_NUM 1
+#define SOC_I2C_NUM 2
 #define SOC_GPIO_PIN_COUNT (47)
 #define SOC_GPIO_VALID_GPIO_MASK                                                                                       \
     (0x7FFFFFFFFFFFULL & ~(0ULL | NIVALO_VIRTUAL_BIT(22) | NIVALO_VIRTUAL_BIT(23) | NIVALO_VIRTUAL_BIT(24) |             \
@@ -33,6 +35,7 @@
 #define SOC_LEDC_TIMER_BIT_WIDTH (14)
 #elif defined(CONFIG_IDF_TARGET_ESP32S3)
 #define SOC_CPU_CORES_NUM 2
+#define SOC_I2C_NUM 2
 #define SOC_GPIO_PIN_COUNT (49)
 #define SOC_GPIO_VALID_GPIO_MASK                                                                                       \
     (0x1FFFFFFFFFFFFULL & ~(0ULL | NIVALO_VIRTUAL_BIT(22) | NIVALO_VIRTUAL_BIT(23) | NIVALO_VIRTUAL_BIT(24) |            \
@@ -43,6 +46,7 @@
 #define SOC_LEDC_TIMER_BIT_WIDTH (14)
 #elif defined(CONFIG_IDF_TARGET_ESP32C3)
 #define SOC_CPU_CORES_NUM 1
+#define SOC_I2C_NUM 1
 #define SOC_GPIO_PIN_COUNT (22)
 #define SOC_GPIO_VALID_GPIO_MASK ((1U << SOC_GPIO_PIN_COUNT) - 1)
 #define SOC_GPIO_VALID_OUTPUT_GPIO_MASK SOC_GPIO_VALID_GPIO_MASK
