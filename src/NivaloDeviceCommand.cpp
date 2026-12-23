@@ -6,15 +6,22 @@
 void NivaloDevice::mqttCallback(char *topic, byte *message, unsigned int length)
 {
     // v1.2's x/down: a welcome is copied out the same way and handled by processWelcome(), a receipt for stored
-    // readings by processSaved().
+    // readings by processSaved(); a set is checked here, while its names and texts are in the buffer
+    // (receiveSettings()).
     if (topic != NULL && strcmp(topic, _topics.xDown()) == 0)
     {
         NivaloWelcome welcome;
-        const NivaloXDownOutcome outcome = nivaloParseXDown(_topics, topic, message, length, &welcome);
+        // A set is read into the settings' own buffer: without settings, none is taken.
+        NivaloSettingsSet *set = _settings != NULL ? _settings->receiving() : NULL;
+        const NivaloXDownOutcome outcome = nivaloParseXDown(_topics, topic, message, length, &welcome, set);
         if (outcome == NIVALO_XDOWN_WELCOME && !_welcomeInboxFull)
         {
             _welcomeInbox = welcome;
             _welcomeInboxFull = true;
+        }
+        else if (outcome == NIVALO_XDOWN_SETTINGS)
+        {
+            receiveSettings(*set);
         }
         else if (outcome == NIVALO_XDOWN_SAVED && !_savedInboxFull)
         {

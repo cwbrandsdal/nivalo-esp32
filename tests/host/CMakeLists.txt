@@ -301,6 +301,15 @@ target_compile_definitions(nivalo_reporter_tests PRIVATE NIVALO_PROTOCOL_DIR="${
 nivalo_warnings(nivalo_reporter_tests)
 add_test(NAME nivalo_reporter_tests COMMAND nivalo_reporter_tests)
 
+# Settings (protocol v1.2 section 20): the protocol's settings vectors through NivaloSettings on the real store, each
+# set parsed off x/down; exact numbers; a power cut at every byte of a write; the values handed to a second task.
+add_executable(nivalo_v12_settings_tests test_v12_settings.cpp ../../src/NivaloSettings.cpp ../../src/NivaloDeviceStore.cpp)
+target_include_directories(nivalo_v12_settings_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
+target_link_libraries(nivalo_v12_settings_tests PRIVATE nivalo_v11 Threads::Threads)
+target_compile_definitions(nivalo_v12_settings_tests PRIVATE NIVALO_PROTOCOL_DIR="${NIVALO_PROTOCOL_DIR}")
+nivalo_warnings(nivalo_v12_settings_tests)
+add_test(NAME nivalo_v12_settings_tests COMMAND nivalo_v12_settings_tests)
+
 # The serial console and CLI replies on one shared, backpressured port: whole console lines only,
 # nothing of the console's once a CLI request starts; random interleavings.
 add_executable(nivalo_console_cli_tests test_console_cli.cpp)
@@ -720,6 +729,15 @@ if(Python3_FOUND)
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/../validate_v11_uplinks.py"
             --protocol "${NIVALO_PROTOCOL_DIR}" --samples "${NIVALO_UPLINK_SAMPLES}")
     set_tests_properties(nivalo_v11_uplink_reference_model PROPERTIES FIXTURES_REQUIRED nivalo_uplink_samples)
+    # Every poll the settings test builds, through the same model.
+    set(NIVALO_SETTINGS_SAMPLES "${CMAKE_CURRENT_BINARY_DIR}/settings-samples.json")
+    set_tests_properties(nivalo_v12_settings_tests PROPERTIES
+        ENVIRONMENT "NIVALO_SETTINGS_SAMPLES=${NIVALO_SETTINGS_SAMPLES}"
+        FIXTURES_SETUP nivalo_settings_samples)
+    add_test(NAME nivalo_v12_settings_reference_model
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/../validate_v11_uplinks.py"
+            --protocol "${NIVALO_PROTOCOL_DIR}" --samples "${NIVALO_SETTINGS_SAMPLES}" --routes x/up)
+    set_tests_properties(nivalo_v12_settings_reference_model PROPERTIES FIXTURES_REQUIRED nivalo_settings_samples)
 endif()
 
 # --- Virtual board (README, "Virtual board") ---------------------------------------------------------------------
@@ -773,7 +791,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
                            SOURCES virtual_spi_after_sdk.cpp)
     nivalo_virtual_program(nivalo_virtual_spi_hidden LIBRARY nivalo_virtual_esp32c3_production
                            SOURCES virtual_spi_hidden.cpp)
-    foreach(refused nivalo_virtual_preset_header_first nivalo_virtual_spi_after_sdk nivalo_virtual_spi_hidden)
+    # Settings as a sketch writes them compile (designated options, onSettings, reports); one of a type Nivalo.setting()
+    # doesn't take fails in the SDK's words.
+    nivalo_virtual_program(nivalo_virtual_settings LIBRARY nivalo_virtual_esp32c3_production SOURCES virtual_settings.cpp)
+    nivalo_virtual_program(nivalo_virtual_setting_type LIBRARY nivalo_virtual_esp32c3_production
+                           SOURCES virtual_setting_type.cpp)
+    foreach(refused nivalo_virtual_preset_header_first nivalo_virtual_spi_after_sdk nivalo_virtual_spi_hidden
+                    nivalo_virtual_setting_type)
         set_target_properties(${refused} ${refused}_sketch PROPERTIES EXCLUDE_FROM_ALL ON)
         add_test(NAME ${refused} COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}" --target ${refused}_sketch)
     endforeach()
@@ -783,9 +807,23 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
         PASS_REGULAR_EXPRESSION "SPI isn't available on the virtual device")
     # GCC quotes the name with ' or with typographic quotes, by locale.
     set_tests_properties(nivalo_virtual_spi_hidden PROPERTIES PASS_REGULAR_EXPRESSION "SPI[^ ]* was not declared")
-    # These four build a target of this build tree, so they take turns when ctest runs tests side by side.
+    set_tests_properties(nivalo_virtual_setting_type PROPERTIES
+        PASS_REGULAR_EXPRESSION "takes a variable of the sketch's own of type float, double, int, long, bool or String")
+    # A claimed board that restarts without a network has the values it kept on the line after Nivalo.begin(): the
+    # starter API on a v1.2 library (the virtual board's own speaks v1.1, which has no settings).
+    nivalo_virtual_library(nivalo_virtual_esp32c3_v12 CHIP esp32c3 ENVIRONMENT production)
+    target_compile_definitions(nivalo_virtual_esp32c3_v12_settings INTERFACE NIVALO_VIRTUAL_V12=1)
+    nivalo_virtual_program(nivalo_virtual_settings_offline LIBRARY nivalo_virtual_esp32c3_v12
+                           SOURCES virtual_settings_offline.cpp)
+    add_test(NAME nivalo_virtual_settings_offline COMMAND nivalo_virtual_settings_offline)
+    set_tests_properties(nivalo_virtual_settings_offline PROPERTIES
+        ENVIRONMENT "NIVALO_VIRTUAL_BOARD_SOCKET=;NIVALO_VIRTUAL_MQTT_SOCKET=;NIVALO_VIRTUAL_STATE_FILE=${CMAKE_CURRENT_BINARY_DIR}/virtual-settings-offline.bin;NIVALO_VIRTUAL_IDENTITY=${CMAKE_CURRENT_BINARY_DIR}/virtual-settings-offline.json"
+        PASS_REGULAR_EXPRESSION "settings offline: ok"
+        FAIL_REGULAR_EXPRESSION "FAILED"
+        TIMEOUT 20)
+    # These five build a target of this build tree, so they take turns when ctest runs tests side by side.
     set_tests_properties(nivalo_virtual_preset_mismatch nivalo_virtual_preset_header_first nivalo_virtual_spi_after_sdk
-        nivalo_virtual_spi_hidden PROPERTIES RESOURCE_LOCK nivalo_build_tree)
+        nivalo_virtual_spi_hidden nivalo_virtual_setting_type PROPERTIES RESOURCE_LOCK nivalo_build_tree)
 
     # The virtual provisioning never re-seeds a store that held this device's history: after enrolment the boot
     # counter is lost, or the boot counter and the journal, and a second begin() must end as state lost.

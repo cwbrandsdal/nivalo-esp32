@@ -601,6 +601,12 @@ void loop() { Nivalo.loop(); }
   on the console and returns `false` without starting anything, so the
   application's catalog is never published without a function the sketch
   registered. After `begin()`, registrations are refused.
+- **What it changed.** `NivaloFunctionOptions("Light",
+  NivaloDanger::Operational, R"({"on":true})").reports("light")` names the
+  variable that shows what the function changed. The console shows that
+  variable's newest reading as the control's position, with its age, and none
+  without one; report the variable after the function changes it
+  (`reportChanges()`). It only shows: it allows no call that wasn't allowed.
 - **Arguments.** `NivaloArgs` reads top-level fields with exact,
   case-sensitive keys. It takes only an actual JSON value of the requested
   type:
@@ -885,6 +891,84 @@ Usage per organization and UTC month is `ceil(readings / 16) + events + state
 observations`. Heartbeats, definitions and command ACKs are free, so an idle
 sketch costs nothing. Debounce inputs, sample slowly, and report variables with
 `reportChanges()` after transitions rather than on every pass.
+
+### Settings
+
+A setting says how the board behaves from now on, such as how often it
+measures. It is a variable of the sketch with a default; its value is chosen in
+the console, for the device or for the whole product, and kept on the board:
+
+```cpp
+float interval = 60;   // the default; holds the present value from here on
+
+void configure() { /* e.g. restart a timer with the new interval */ }
+
+void setup() {
+    Nivalo.setting("interval", interval, {.min = 5, .max = 600, .unit = "s", .label = "Measure every"});
+    Nivalo.onSettings(configure);   // optional
+    Nivalo.begin();
+}
+
+void loop() {
+    // ... use interval ...
+    Nivalo.loop();
+}
+```
+
+- **Declare** before `begin()`: a `float`, `double`, `int`, `long`, `bool` or
+  `String` variable of static lifetime (a global), at most 16 of them. Any
+  other type doesn't compile. A name is 1-24 letters, digits and `_.-`,
+  starting with a letter, and no two settings differ only in letter case. The
+  options, all optional and in this order: `min` and `max` (numbers only; an
+  `int` or `long` gets the range it can hold if you give none), a `unit` of up
+  to 32 bytes (numbers only), a `label` of up to 48. A `String` holds 0-64
+  bytes without control characters. A variable is one setting only. A
+  declaration that isn't valid, a 17th, a second one on the same variable, or
+  one whose default would take all the defaults past 1,024 bytes is refused:
+  `setting()` returns `false`, `begin()` says why on the serial console, and
+  the sketch goes on without it, its variable at the default.
+- **Read** the variable as any other. It changes only inside `Nivalo.loop()`,
+  every setting of a set at once, never in the middle of your `loop()`'s own
+  code: call `Nivalo.loop()` at its end. Don't assign it yourself; the next
+  value Nivalo takes replaces yours. A number keeps the exact decimal it was
+  given: a `float` holds the nearest value it can (0.1 is 0.1f), and the board
+  reports 0.1. A `float`'s default is its shortest decimal (`100.1f` is 100.1,
+  so `.min = 100.1` takes it). A number has at most six decimals: a finer
+  default is rounded to them, and the variable holds that rounded value from
+  the start. An `int` or `long` takes whole numbers only.
+- **`onSettings(callback)`** is called from `Nivalo.loop()` right after values
+  changed, to configure the sketch from them (also in the first
+  `Nivalo.loop()` when `begin()` put the values the board kept into the
+  variables). It is told, nothing more: Nivalo never calls a function because
+  a setting changed, and never repeats a missed action. Something to do once
+  is a function.
+- **Where the values come from.** After a restart the variables hold the
+  values the board kept on the line after `Nivalo.begin()`, also without Wi-Fi
+  or network time: the service reads them first, and `begin()` waits for that
+  up to a second (a sketch without settings doesn't wait); when the hand-over
+  takes longer, they come with the first `Nivalo.loop()`. Online, the server
+  sends its values as one set; the board takes it whole, writes it, and only
+  then does the sketch see it; Nivalo shows it as taken once the sketch has
+  copied it. A set that comes before the sketch has copied the one before
+  replaces it, so the sketch may skip one: a setting is a state, not an event.
+  A set it refuses (a value of the wrong type or out of range, a name it
+  doesn't declare or one missing) changes nothing; the console line and the
+  console in the browser say why. A power cut during a write leaves the set
+  before it. Without a server that answers polls the board keeps what it has,
+  the defaults on a new board.
+- **After an update.** New firmware keeps each value its own declaration still
+  takes (the same type, within its range) and starts the others at their
+  defaults; a removed setting is dropped. This also holds when an update goes
+  back to the version before. While a new version is on trial (Updates on
+  trial) it takes no new values and writes none: they come once it is kept. A new claim starts from the sketch's defaults:
+  values belong to the device identity, never to the next owner.
+
+Each declaration takes about 380 bytes of heap, and `begin()` adds 2.5 KB for
+reading and writing a set; nothing is allocated for settings after that, and a `String`
+setting's buffer is reserved for 64 bytes, so a new value never allocates
+either. A sketch without settings makes none, offers
+none, and writes nothing for them. The virtual board speaks protocol v1.1,
+which has no settings: there they keep their defaults.
 
 ## Configuration
 

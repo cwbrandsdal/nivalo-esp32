@@ -36,7 +36,9 @@ const char JournalKey[] = "journal";
 const char PendingKey[] = "otaPending";
 const char FloorKey[] = "otaFloor";
 const char CatalogKey[] = "catalog";
+const char CatalogSettingsKey[] = "catalogSet";
 const char CrashKey[] = "crash";
+const char *const SettingsKeys[2] = {"settings0", "settings1"};
 const char TrialReasonKey[] = "otaTrial";
 // Written and removed again by checkWrite(); no version reads it.
 const char TrialCheckKey[] = "otaTrialCheck";
@@ -337,24 +339,85 @@ NivaloStoreRead NivaloDeviceStore::loadCatalog(const char *deviceId, NivaloCatal
     return NIVALO_STORE_OK;
 }
 
+NivaloStoreRead NivaloDeviceStore::loadCatalogSettings(const char *deviceId, NivaloCatalogSettings *settings)
+{
+    uint8_t *blob = new (std::nothrow) uint8_t[NivaloCatalogSettingsBlobBytes];
+    if (blob == NULL)
+    {
+        return NIVALO_STORE_UNREADABLE;
+    }
+    size_t length = 0U;
+    NivaloStoreRead result = readBlob(CatalogSettingsKey, blob, NivaloCatalogSettingsBlobBytes, &length);
+    if (result == NIVALO_STORE_OK && !nivaloDecodeCatalogSettings(blob, length, settings))
+    {
+        result = NIVALO_STORE_CORRUPT;
+    }
+    delete[] blob;
+    if (result == NIVALO_STORE_OK && (deviceId == NULL || strcmp(settings->owner, deviceId) != 0))
+    {
+        // Another identity's names count as none (section 15).
+        return NIVALO_STORE_MISSING;
+    }
+    return result;
+}
+
+NivaloStoreRead NivaloDeviceStore::findCatalogSettings()
+{
+    size_t length = 0U;
+    return _opened ? readStatus(nvs_get_blob(_handle, CatalogSettingsKey, NULL, &length)) : NIVALO_STORE_UNREADABLE;
+}
+
+NivaloStoreRead NivaloDeviceStore::loadSettings(uint8_t slot, uint8_t *data, size_t capacity, size_t *length)
+{
+    return slot < 2U ? readBlob(SettingsKeys[slot], data, capacity, length) : NIVALO_STORE_UNREADABLE;
+}
+
+bool NivaloDeviceStore::writeSettings(uint8_t slot, const uint8_t *data, size_t length)
+{
+    return slot < 2U && writeBlob(SettingsKeys[slot], data, length);
+}
+
 NivaloCatalogDecision NivaloDeviceStore::commitCatalog(const char *deviceId, const NivaloCatalogSource &source,
                                                       const NivaloCatalogState *stored, NivaloCatalogState *next,
-                                                      bool *storeFailed)
+                                                      bool *storeFailed, const NivaloCatalogSettings *storedSettings,
+                                                      NivaloCatalogSettings *nextSettings)
 {
     *storeFailed = false;
-    const NivaloCatalogDecision decision = nivaloPlanCatalog(source, stored, next);
+    const NivaloCatalogDecision decision = nivaloPlanCatalog(source, stored, next, storedSettings, nextSettings);
     if (decision != NIVALO_CATALOG_CHANGED && decision != NIVALO_CATALOG_UNCHANGED)
     {
         return decision;
+    }
+    // The settings' names beside the record change too (a new one, one retired), or are there for the first time.
+    bool besides = false;
+    if (nextSettings != NULL)
+    {
+        memcpy(nextSettings->owner, deviceId, sizeof(nextSettings->owner));
+        const bool same = storedSettings != NULL && memcmp(storedSettings, nextSettings, sizeof(*nextSettings)) == 0;
+        const bool none = storedSettings == NULL && nextSettings->liveCount == 0U && nextSettings->retiredCount == 0U;
+        besides = !same && !none;
     }
     // A record from before v1.2 names no identity: its first start names it.
     const bool named = strcmp(next->owner, deviceId) == 0;
     memcpy(next->owner, deviceId, sizeof(next->owner));
     const bool store = decision == NIVALO_CATALOG_CHANGED || !named;
-    if (store && _catalogHeld)
+    if ((store || besides) && _catalogHeld)
     {
-        // On trial: nothing is stored or published until the image is confirmed.
+        // On trial: nothing is stored or published until the image is confirmed, the settings' names neither.
         return NIVALO_CATALOG_HELD;
+    }
+    if (besides)
+    {
+        // The names beside the record first: a cut before the record plans them again, the same way.
+        uint8_t *blob = new (std::nothrow) uint8_t[NivaloCatalogSettingsBlobBytes];
+        const size_t length = blob == NULL ? 0U : nivaloEncodeCatalogSettings(*nextSettings, blob, NivaloCatalogSettingsBlobBytes);
+        const bool written = length > 0U && writeBlob(CatalogSettingsKey, blob, length);
+        delete[] blob;
+        if (!written)
+        {
+            *storeFailed = true;
+            return NIVALO_CATALOG_INVALID;
+        }
     }
     if (store && !writeCatalog(*next))
     {
@@ -524,8 +587,11 @@ bool NivaloDeviceStore::initializeIdentity(const char *deviceId)
         }
         delete catalog;
         // The new identity first (the record that decides), then what belonged to the earlier one: its catalog, its
-        // crash and its stored readings (which a start cut short starts over at the next start too).
+        // crash, its settings' names and settings, and its stored readings (which a start cut short starts over at the
+        // next start too). The settings' names and the settings name their identity, so a cut before they are erased
+        // leaves nothing usable.
         if (!cleared || !writeJournal(nivaloFreshJournal(deviceId)) || !eraseKey(CatalogKey) || !eraseKey(CrashKey) ||
+            !eraseKey(CatalogSettingsKey) || !eraseKey(SettingsKeys[0]) || !eraseKey(SettingsKeys[1]) ||
             (nivaloStartOverReadings != NULL && !nivaloStartOverReadings(deviceId)))
         {
             return false;

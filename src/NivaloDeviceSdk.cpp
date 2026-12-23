@@ -45,13 +45,37 @@ bool NivaloDevice::function(const char *name, NivaloFunctionHandler handler)
 
 bool NivaloDevice::function(const char *name, NivaloFunctionHandler handler, const NivaloFunctionMetadata &metadata)
 {
-    return _sdkRegistry.addFunction(name, handler, metadata);
+    // reports is v1.2's (section 12.6): a device that speaks v1.1 leaves it out of its catalog.
+    NivaloFunctionMetadata spoken = metadata;
+    spoken.reports = SpeaksV12 ? metadata.reports : NULL;
+    return _sdkRegistry.addFunction(name, handler, spoken);
 }
 
 bool NivaloDevice::function(const char *name, NivaloSketchAdapter adapter, NivaloSketchHandler handler,
                             const NivaloFunctionMetadata &metadata)
 {
-    return _sdkRegistry.addSketchFunction(name, adapter, handler, metadata);
+    NivaloFunctionMetadata spoken = metadata;
+    spoken.reports = SpeaksV12 ? metadata.reports : NULL;
+    return _sdkRegistry.addSketchFunction(name, adapter, handler, spoken);
+}
+
+void NivaloDevice::useSettings(NivaloDeviceSettings *settings)
+{
+    if (!SpeaksV12 || settings == NULL || settings->capabilityCount() == 0U)
+    {
+        return;
+    }
+    _settings = settings;
+    _sdkRegistry.attachSettings(settings);
+}
+
+void NivaloDevice::readSettings(const char *deviceId)
+{
+    // The store opened here stays open for the device's start, on this same task.
+    if (_settings != NULL && deviceId != NULL && deviceId[0] != '\0' && _store.begin())
+    {
+        _settings->start(_store, deviceId);
+    }
 }
 
 void NivaloDevice::handOffInvocations(NivaloHandoff &handoff)
@@ -194,23 +218,74 @@ bool NivaloDevice::sealCatalog()
             return false;
         }
     }
+    // v1.2: the settings' names beside the record (NivaloCatalog.h), when there are any: the sketch's, or an earlier
+    // sketch's, which are retired then. Like the record, names that can't be read (or a lookup that failed) are never
+    // taken as none, which would lose a rename's remove: the refresh waits and tries again.
+    NivaloCatalogSettings *nextSettings = NULL;
+    bool settingsStored = false;
+    const NivaloStoreRead named = !SpeaksV12                                       ? NIVALO_STORE_MISSING
+                                  : _settings != NULL || _catalogSettings != NULL ? NIVALO_STORE_OK
+                                                                                   : _store.findCatalogSettings();
+    if (named == NIVALO_STORE_UNREADABLE)
+    {
+        _log.line(NIVALO_LOG_WARNING, "device: stored settings' names unreadable; refresh deferred");
+        return false;
+    }
+    if (named == NIVALO_STORE_OK)
+    {
+        if (_catalogSettings == NULL)
+        {
+            _catalogSettings = new (std::nothrow) NivaloCatalogSettings;
+        }
+        nextSettings = new (std::nothrow) NivaloCatalogSettings;
+        if (_catalogSettings == NULL || nextSettings == NULL)
+        {
+            delete nextSettings;
+            _log.line(NIVALO_LOG_WARNING, "device: no memory to plan the capability catalog; retrying");
+            return false;
+        }
+        const NivaloStoreRead read = _catalogRead == NIVALO_STORE_OK
+                                         ? _store.loadCatalogSettings(_deviceId.c_str(), _catalogSettings)
+                                         : NIVALO_STORE_MISSING;
+        if (read == NIVALO_STORE_UNREADABLE || read == NIVALO_STORE_CORRUPT)
+        {
+            delete nextSettings;
+            _log.line(NIVALO_LOG_WARNING, "device: stored settings' names unreadable; refresh deferred");
+            return false;
+        }
+        settingsStored = read == NIVALO_STORE_OK;
+    }
     // A new revision is durable before any packet carries it; the record names this identity (section 15). The
     // planned state is 2.4 KB: on the heap, never on the stack of the task that runs this (the sketch's, for
     // NivaloDevice used directly).
     NivaloCatalogState *next = new (std::nothrow) NivaloCatalogState;
     if (next == NULL)
     {
+        delete nextSettings;
         _log.line(NIVALO_LOG_WARNING, "device: no memory to plan the capability catalog; retrying");
         return false;
     }
     bool storeFailed = false;
-    const NivaloCatalogDecision decision = _store.commitCatalog(
-        _deviceId.c_str(), _sdkRegistry, _catalogRead == NIVALO_STORE_OK ? &_catalog : NULL, next, &storeFailed);
+    const NivaloCatalogDecision decision =
+        _store.commitCatalog(_deviceId.c_str(), _sdkRegistry, _catalogRead == NIVALO_STORE_OK ? &_catalog : NULL, next,
+                             &storeFailed, settingsStored ? _catalogSettings : NULL, nextSettings);
     if (decision == NIVALO_CATALOG_CHANGED || decision == NIVALO_CATALOG_UNCHANGED)
     {
         _catalog = *next;
+        if (nextSettings != NULL)
+        {
+            *_catalogSettings = *nextSettings;
+        }
     }
     delete next;
+    delete nextSettings;
+    if (_catalogSettings != NULL && _settings == NULL && _catalogSettings->liveCount == 0U &&
+        _catalogSettings->retiredCount == 0U)
+    {
+        // Nothing to name: a sketch without settings keeps no memory for them.
+        delete _catalogSettings;
+        _catalogSettings = NULL;
+    }
     if (storeFailed)
     {
         _log.line(NIVALO_LOG_WARNING, "device: capability catalog revision could not be stored; retrying");
@@ -243,6 +318,11 @@ bool NivaloDevice::sealCatalog()
     _catalogRead = NIVALO_STORE_OK;
     _catalogReady = true;
     _sdkRegistry.seal();
+    // v1.2: the settings of this catalog revision, written before any poll reports them (section 20.4 step 5).
+    if (_settings != NULL)
+    {
+        _settings->catalog(_catalog.revision);
+    }
     return true;
 }
 
@@ -263,7 +343,7 @@ NivaloRefreshOutcome NivaloDevice::publishCatalog()
             return device.publishEnvelope(device._topics.definitions(), payload, length, NULL, NULL, false);
         },
         this);
-    if (nivaloRefreshCatalog(_sdkRegistry, _catalog, NivaloTelemetryBatch::PayloadCapacity, publisher))
+    if (nivaloRefreshCatalog(_sdkRegistry, _catalog, NivaloTelemetryBatch::PayloadCapacity, publisher, _catalogSettings))
     {
         _catalogRefreshPending = false;
         if (_pollAfterCatalog)
