@@ -104,6 +104,7 @@ void NivaloReporter::follow(const NivaloReporterSession &session)
     {
         // A welcome: every variable's present value goes, from the next service() (section 12.6).
         _welcomes = session.welcomes;
+        _snapshotOwed = true;
         memset(_hasBaseline, 0, sizeof(_hasBaseline));
         _retry = true;
         _retryAtMs = session.nowMs;
@@ -251,6 +252,17 @@ NivaloReporter::Snapshot NivaloReporter::snapshot(const NivaloSdkRegistry &varia
     return SNAPSHOT_POSTED;
 }
 
+void NivaloReporter::snapshotTaken()
+{
+    if (!_snapshotOwed)
+    {
+        return;
+    }
+    _snapshotOwed = false;
+    _snapshotMark.store(_outbox.postedCount(), std::memory_order_release);
+    _snapshotWelcomes.store(_welcomes, std::memory_order_release);
+}
+
 void NivaloReporter::scheduleRetry(uint32_t nowMs)
 {
     _retry = true;
@@ -274,6 +286,7 @@ bool NivaloReporter::reportChanges(const NivaloSdkRegistry &variables, const Niv
     }
     _retry = false;
     _retryDelayMs = RetryFirstMs;
+    snapshotTaken();
     return result != SNAPSHOT_TOO_LARGE;
 }
 
@@ -385,6 +398,12 @@ bool NivaloReporter::state(const char *name, const char *valueJson, const Nivalo
 void NivaloReporter::service(const NivaloSdkRegistry &variables, const NivaloReporterSession &session)
 {
     follow(session);
+    if (_sleepBatchWaiting.load(std::memory_order_relaxed) && (_batch.readings() == 0U || postBatch()))
+    {
+        // The request's batch is out: the sleep poll waits for the outbox as it is now.
+        _sleepMark.store(_outbox.postedCount(), std::memory_order_release);
+        _sleepBatchWaiting.store(false, std::memory_order_release);
+    }
     const bool atLimit = _batch.samples() >= NivaloV11::MaxSamples || _batch.readings() >= NivaloV11::MaxReadings;
     if (_batch.readings() > 0U &&
         (atLimit || static_cast<uint32_t>(session.nowMs - _batchSinceMs) >= FlushAfterMs))
@@ -401,8 +420,44 @@ void NivaloReporter::service(const NivaloSdkRegistry &variables, const NivaloRep
         {
             _retry = false;
             _retryDelayMs = RetryFirstMs;
+            snapshotTaken();
         }
     }
+}
+
+void NivaloReporter::sleepCalled(bool first, const NivaloReporterSession &session)
+{
+    follow(session);
+    const bool posted = _batch.readings() == 0U || postBatch();
+    if (!first)
+    {
+        return;
+    }
+    if (posted)
+    {
+        _sleepMark.store(_outbox.postedCount(), std::memory_order_release);
+    }
+    _sleepBatchWaiting.store(!posted, std::memory_order_release);
+}
+
+bool NivaloReporter::sleepHeld(uint32_t firstWelcome) const
+{
+    const uint32_t taken = _outbox.takenCount();
+    if (_sleepBatchWaiting.load(std::memory_order_acquire) ||
+        static_cast<int32_t>(taken - _sleepMark.load(std::memory_order_acquire)) < 0)
+    {
+        return true;
+    }
+    // Before the connection's first welcome there is no sleep poll to hold.
+    if (firstWelcome == 0U)
+    {
+        return false;
+    }
+    if (static_cast<int32_t>(_snapshotWelcomes.load(std::memory_order_acquire) - firstWelcome) < 0)
+    {
+        return true;
+    }
+    return static_cast<int32_t>(taken - _snapshotMark.load(std::memory_order_acquire)) < 0;
 }
 
 void NivaloReporter::deliver(uint32_t generation, bool connected, Publish publish, void *context)

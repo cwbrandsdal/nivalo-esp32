@@ -24,11 +24,14 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <ctype.h>
+#include <stddef.h>
 #include <esp_attr.h>
 #include <esp_flash_encrypt.h>
 #include <esp_mac.h>
 #include <esp_partition.h>
 #include <esp_system.h>
+#include <lwip/dns.h>
+#include <lwip/tcpip.h>
 #include <esp_task_wdt.h>
 #include <esp_wifi.h>
 #include <mbedtls/base64.h>
@@ -108,6 +111,100 @@ bool sameManualCredentials(const NivaloRuntimeCredentials &a, const NivaloRuntim
     return a.wifiSsid == b.wifiSsid && a.wifiPassword == b.wifiPassword && a.deviceId == b.deviceId &&
            a.mqttHost == b.mqttHost && a.mqttPort == b.mqttPort && a.mqttClientId == b.mqttClientId &&
            a.mqttUsername == b.mqttUsername && a.mqttPassword == b.mqttPassword && a.environment == b.environment;
+}
+
+// The last join of the board's own network, kept in RTC memory across a deep sleep (lost at power-up): with its
+// channel and access point the next start's join skips the scan of every channel. A record of another network name,
+// or one whose check fails (what power-up leaves there), counts as none; a failed join forgets it, so a moved access
+// point costs one slow start, not every one.
+struct FastJoin
+{
+    uint32_t magic;
+    uint32_t ssidHash;
+    uint8_t channel;
+    uint8_t bssid[6];
+    uint8_t reserved;
+    uint32_t check;
+};
+RTC_DATA_ATTR FastJoin fastJoin;
+const uint32_t FastJoinMagic = 0x314A464EUL;
+
+uint32_t fnv1a(const uint8_t *bytes, size_t length)
+{
+    uint32_t hash = 2166136261UL;
+    for (size_t i = 0U; i < length; i++)
+    {
+        hash ^= bytes[i];
+        hash *= 16777619UL;
+    }
+    return hash;
+}
+
+uint32_t fastJoinCheck(const FastJoin &record)
+{
+    return fnv1a(reinterpret_cast<const uint8_t *>(&record), offsetof(FastJoin, check));
+}
+
+uint32_t ssidHash(const char *ssid)
+{
+    return fnv1a(reinterpret_cast<const uint8_t *>(ssid), strlen(ssid));
+}
+
+void fastJoinForget()
+{
+    fastJoin = FastJoin();
+}
+
+void fastJoinRemember(const char *ssid, uint8_t channel, const uint8_t *bssid)
+{
+    if (ssid == NULL || ssid[0] == '\0' || bssid == NULL || channel == 0U || channel > 14U)
+    {
+        fastJoinForget();
+        return;
+    }
+    FastJoin record = FastJoin();
+    record.magic = FastJoinMagic;
+    record.ssidHash = ssidHash(ssid);
+    record.channel = channel;
+    memcpy(record.bssid, bssid, sizeof(record.bssid));
+    record.check = fastJoinCheck(record);
+    fastJoin = record;
+}
+
+bool fastJoinRecall(const char *ssid, uint8_t *channel, uint8_t bssid[6])
+{
+    const FastJoin record = fastJoin;
+    if (ssid == NULL || record.magic != FastJoinMagic || record.check != fastJoinCheck(record) ||
+        record.ssidHash != ssidHash(ssid) || record.channel == 0U || record.channel > 14U)
+    {
+        return false;
+    }
+    *channel = record.channel;
+    memcpy(bssid, record.bssid, sizeof(record.bssid));
+    return true;
+}
+
+// The broker's address, looked up while network time is asked for: lwIP keeps the answer, so the MQTT connection's
+// own lookup finds it at once. The answer itself is dropped; a failed lookup costs nothing (the connection asks
+// again).
+char prefetchHost[256];
+
+void prefetchFound(const char *, const ip_addr_t *, void *) {}
+
+void prefetchLookup(void *)
+{
+    ip_addr_t address;
+    (void)dns_gethostbyname(prefetchHost, &address, prefetchFound, NULL);
+}
+
+void prefetchAddress(const char *host)
+{
+    if (host == NULL || host[0] == '\0' || strlen(host) >= sizeof(prefetchHost))
+    {
+        return;
+    }
+    memcpy(prefetchHost, host, strlen(host) + 1U);
+    (void)tcpip_callback(prefetchLookup, NULL);
 }
 } // namespace
 
@@ -611,7 +708,14 @@ void NivaloProvisioning::startWifi(const String &ssid, const String &password)
     if (joiningForClaim()) nivaloWifiPower().startClaim();
     else nivaloWifiPower().startStored();
     beginWifiAttempt();
-    WiFi.begin(ssid.c_str(), password.c_str());
+    // The board's own network, on the channel and access point of its last join (fastJoinRecall()); a full scan
+    // without one.
+    uint8_t channel = 0U;
+    uint8_t bssid[6];
+    if (!joiningForClaim() && fastJoinRecall(ssid.c_str(), &channel, bssid))
+        WiFi.begin(ssid.c_str(), password.c_str(), channel, bssid);
+    else
+        WiFi.begin(ssid.c_str(), password.c_str());
     nivaloWifiPowerApply();
     _state = NIVALO_PROVISIONING_CONNECTING_WIFI; _stateStartedAt = millis();
     _wifiLostAt = 0U; _timeSyncFailures = 0U; _timeSyncRetryAt = 0U;
@@ -810,6 +914,15 @@ bool NivaloProvisioning::clockPermitsTls() const
 
 void NivaloProvisioning::startTimeSync(bool resetAttempts)
 {
+    if (resetAttempts)
+    {
+        // Joined: the channel and access point for the next start's join, and the broker's address looked up while
+        // network time is asked for, so the MQTT connection finds it ready.
+        const unsigned long now = millis();
+        if (_wifiJoinedAtMs == 0U) _wifiJoinedAtMs = now != 0U ? now : 1U;
+        fastJoinRemember(WiFi.SSID().c_str(), (uint8_t)WiFi.channel(), WiFi.BSSID());
+        prefetchAddress(_credentials.mqttHost.c_str());
+    }
     if (resetAttempts) _timeSyncFailures = 0U;
     _timeSyncRetryAt = 0U;
     _timeSyncWaitingToRetry = false;
@@ -993,6 +1106,8 @@ void NivaloProvisioning::loop()
         {
             reportWifiFailure();
             wifiJoinFailed();
+            // A moved access point costs this one slow start: the next join scans.
+            fastJoinForget();
             failClaim(NivaloClaimFailureWifiFailed);
             startOutagePortal();
         }
@@ -1015,6 +1130,7 @@ void NivaloProvisioning::loop()
         _wifiLostAt = 0U;
         if (clockPermitsTls())
         {
+            if (_timeValidAtMs == 0U) _timeValidAtMs = now != 0U ? now : 1U;
             continueAfterTimeSync();
         }
         else if (_timeSyncWaitingToRetry)
@@ -1235,6 +1351,7 @@ void NivaloProvisioning::serviceOutagePortal()
         // decided now; a running setup access point waits at full power.
         _wifiAttempting = false;
         wifiJoinFailed();
+        fastJoinForget();
         if (_portalRunning) nivaloWifiPowerFull();
         _wifiRetryDelayMs = _wifiRetryDelayMs >= _config.wifiRetryMaximumMs / 2U ? _config.wifiRetryMaximumMs
                                                                                   : _wifiRetryDelayMs * 2U;
@@ -2153,6 +2270,17 @@ bool NivaloProvisioning::fromSetupNetwork()
     const uint32_t remote = client.remoteIP();
     return ap != 0U && mask != 0U && local == ap && remote != ap && (remote & mask) == (ap & mask);
 }
+bool NivaloProvisioning::personSetupOpen() const
+{
+    return (_portalRunning && !_outagePortal) || _state == NIVALO_PROVISIONING_CLAIMING ||
+           _pendingClaimCode.length() > 0U || _cli.busy();
+}
+
+bool NivaloProvisioning::outageAccessPointJoined() const
+{
+    return _outagePortal && _portalRunning && WiFi.softAPgetStationNum() > 0;
+}
+
 void NivaloProvisioning::enterSetupMode()
 {
     // The setup button: refused while the board may hold a claim its storage can't confirm (#82).

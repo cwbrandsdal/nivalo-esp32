@@ -8,6 +8,11 @@ bool idle(const NivaloSleepFacts &facts)
 {
     return !facts.busy && !facts.resultUnsent && !facts.writingSet && !facts.readingsUnsent;
 }
+
+int64_t later(int64_t a, int64_t b)
+{
+    return a > b ? a : b;
+}
 } // namespace
 
 void NivaloSleep::begin(int64_t nowMs)
@@ -30,8 +35,13 @@ NivaloSleep::Limited NivaloSleep::request(uint32_t seconds, int64_t nowMs)
     }
     if (seconds != 0U && _seconds == 0U)
     {
-        // A new request: its minute without a connection counts from here, not from each repeated call.
+        // A new request: its wait for Nivalo counts from here, not from each repeated call.
         _requestedAtMs = nowMs;
+    }
+    if (seconds != _seconds)
+    {
+        // A new value counts from its own call; the same value again keeps the rhythm.
+        _setAtMs = nowMs;
     }
     _seconds = seconds;
     return limited;
@@ -39,14 +49,15 @@ NivaloSleep::Limited NivaloSleep::request(uint32_t seconds, int64_t nowMs)
 
 int64_t NivaloSleep::wakeAtMs(int64_t nowMs) const
 {
-    const int64_t planned = (int64_t)_seconds * 1000LL;
+    const int64_t planned = _setAtMs + (int64_t)_seconds * 1000LL;
     return planned - nowMs >= ShortestSleepMs ? planned : nowMs + ShortestSleepMs;
 }
 
 int64_t NivaloSleep::timerBefore(int64_t nowMs) const
 {
-    // At the clock's worst the sleep lasts timer * (1 + error), and the start after it needs the join allowance.
-    const int64_t room = _backByAtMs - nowMs - JoinAllowanceMs;
+    // The text's only limit: at the clock's worst the sleep lasts timer * (1 + error) and still ends before backBy.
+    // The time the next start needs was given when backBy was chosen.
+    const int64_t room = _backByAtMs - nowMs;
     if (room <= 0)
     {
         return 0;
@@ -57,7 +68,7 @@ int64_t NivaloSleep::timerBefore(int64_t nowMs) const
     {
         timer = planned;
     }
-    return timer >= 1000 ? timer : 0;
+    return timer > 0 ? timer : 0;
 }
 
 void NivaloSleep::clearPoll()
@@ -66,16 +77,28 @@ void NivaloSleep::clearPoll()
     _q = 0U;
 }
 
+NivaloSleep::Action NivaloSleep::goWithout(const NivaloSleepFacts &facts)
+{
+    clearPoll();
+    _endBackByUtcMs = 0;
+    _timerMs = wakeAtMs(facts.nowMs) - facts.nowMs;
+    return facts.connected ? END_AND_SLEEP : SLEEP_SILENT;
+}
+
 NivaloSleep::Action NivaloSleep::decide(const NivaloSleepFacts &facts)
 {
     const int64_t now = facts.nowMs;
+    // Never asleep where a person needs it awake, on trial, or before the start.
+    const bool never = !facts.claimed || facts.setupOpen || facts.outageAccessPointJoined || facts.onTrial ||
+                       _begunAtMs < 0;
+    // The board's own work: it holds the board however long it takes.
+    const bool ownWork = facts.busy || facts.writingSet;
     if (_phase == GRANTED)
     {
         // Only that answer lets the board go (8.5 item 2), and only if it is still so: asked for, nothing begun since
-        // the poll, and backBy far enough ahead. A result or readings that came after the poll go out before the end.
+        // the poll, and backBy not here yet. A result or readings that came after the poll go out before the end.
         const int64_t timer = timerBefore(now);
-        const bool go = _seconds != 0U && facts.claimed && !facts.setupOpen && !facts.onTrial && facts.connected &&
-                        !facts.busy && !facts.writingSet && timer > 0;
+        const bool go = _seconds != 0U && !never && facts.connected && !ownWork && timer > 0;
         clearPoll();
         if (!go)
         {
@@ -85,7 +108,7 @@ NivaloSleep::Action NivaloSleep::decide(const NivaloSleepFacts &facts)
         _timerMs = timer;
         return END_AND_SLEEP;
     }
-    if (_seconds == 0U || !facts.claimed || facts.setupOpen || facts.onTrial || _begunAtMs < 0)
+    if (_seconds == 0U || never)
     {
         // An open sleep poll stays known: should its grant still come, the board starts a new connection.
         if (_phase != OPEN)
@@ -94,79 +117,71 @@ NivaloSleep::Action NivaloSleep::decide(const NivaloSleepFacts &facts)
         }
         return STAY;
     }
-    if (!facts.connected || !facts.welcomed)
+    const bool online = facts.connected && facts.welcomed;
+    if (online && facts.sleepAgreed)
     {
-        // No connection Nivalo has welcomed (no Wi-Fi, no network time, no answer): after a minute the board sleeps
-        // without a word, and keeps its rhythm. What runs on the board itself finishes first.
-        const int64_t from = _requestedAtMs > _begunAtMs ? _requestedAtMs : _begunAtMs;
-        if (now - from < OfflineAfterMs || facts.busy || facts.writingSet)
+        if (_phase == OPEN)
         {
-            return STAY;
+            if (now - _openedAtMs < AnswerWaitMs || ownWork)
+            {
+                return STAY;
+            }
+            // No welcome within 15 s of the poll's first send: the end with backBy tells the sleep all the same (8.5
+            // item 4). Once backBy is here, the board stays, in a new connection.
+            const int64_t timer = timerBefore(now);
+            clearPoll();
+            if (timer == 0)
+            {
+                return RECONNECT;
+            }
+            _endBackByUtcMs = _backByUtcMs;
+            _timerMs = timer;
+            return END_AND_SLEEP;
         }
+        if (_phase == ANSWERED)
+        {
+            // wait, or no sleep granted: the board handles what comes and asks again once quiet (8.5 item 3).
+            if (now - later(_answeredAtMs, _lastDownlinkMs) < QuietMs)
+            {
+                return STAY;
+            }
+            clearPoll();
+        }
+        if (facts.clockValid && !facts.pollOpen && idle(facts))
+        {
+            // backBy: the planned wake, the join allowance and the clock's error over the sleep, up to a whole
+            // second, and never more than 7 days after the poll's sentAt (read after this, so the floor keeps it
+            // within).
+            const int64_t sleepMs = wakeAtMs(now) - now;
+            int64_t backBy = facts.utcMs + sleepMs + JoinAllowanceMs + sleepMs * (int64_t)ClockErrorPermille / 1000LL;
+            backBy = (backBy + 999LL) / 1000LL * 1000LL;
+            const int64_t latest = (facts.utcMs + (int64_t)MaximumSeconds * 1000LL) / 1000LL * 1000LL;
+            if (backBy > latest)
+            {
+                backBy = latest;
+            }
+            _backByUtcMs = backBy;
+            _backByAtMs = now + (backBy - facts.utcMs);
+            _phase = ASKED;
+            return POLL;
+        }
+        // Not possible now: asked again once it is.
         clearPoll();
-        _endBackByUtcMs = 0;
-        _timerMs = wakeAtMs(now) - now;
-        return SLEEP_SILENT;
     }
-    if (!facts.sleepAgreed)
+    else if (online && !facts.pollOpen && idle(facts))
     {
         // This connection's server doesn't take sleep: the board may still sleep, and is offline to it, as in v1.1.
-        if (!idle(facts) || facts.pollOpen)
-        {
-            return STAY;
-        }
-        clearPoll();
-        _endBackByUtcMs = 0;
-        _timerMs = wakeAtMs(now) - now;
-        return END_AND_SLEEP;
+        return goWithout(facts);
     }
-    if (_phase == OPEN)
+    // Nothing lets the board go yet. Every wait for Nivalo ends a minute after the latest of the request, the start
+    // and the last message from the server (no Wi-Fi, no network time, a server away, a receipt that doesn't come);
+    // only the board's own work holds it longer.
+    const int64_t from = later(later(_requestedAtMs, _begunAtMs), _lastDownlinkMs);
+    if (now - from < GiveUpAfterMs || ownWork)
     {
-        if (now - _openedAtMs < AnswerWaitMs || facts.busy || facts.writingSet)
-        {
-            return STAY;
-        }
-        // No welcome within 15 s of the poll's first send: the end with backBy tells the sleep all the same (8.5
-        // item 4). With backBy too close for that, the board stays, in a new connection.
-        const int64_t timer = timerBefore(now);
-        clearPoll();
-        if (timer == 0)
-        {
-            return RECONNECT;
-        }
-        _endBackByUtcMs = _backByUtcMs;
-        _timerMs = timer;
-        return END_AND_SLEEP;
-    }
-    if (_phase == ANSWERED)
-    {
-        // wait, or no sleep granted: the board handles what comes and asks again once quiet (8.5 item 3).
-        const int64_t last = _answeredAtMs > _lastDownlinkMs ? _answeredAtMs : _lastDownlinkMs;
-        if (now - last < QuietMs)
-        {
-            return STAY;
-        }
-        clearPoll();
-    }
-    if (!facts.clockValid || facts.pollOpen || !idle(facts))
-    {
-        clearPoll();
         return STAY;
     }
-    // backBy: the planned wake, the join allowance and the clock's error over the sleep, up to a whole second, and
-    // never more than 7 days after the poll's sentAt (read after this, so the floor keeps it within).
-    const int64_t sleepMs = wakeAtMs(now) - now;
-    int64_t backBy = facts.utcMs + sleepMs + JoinAllowanceMs + sleepMs * (int64_t)ClockErrorPermille / 1000LL;
-    backBy = (backBy + 999LL) / 1000LL * 1000LL;
-    const int64_t latest = (facts.utcMs + (int64_t)MaximumSeconds * 1000LL) / 1000LL * 1000LL;
-    if (backBy > latest)
-    {
-        backBy = latest;
-    }
-    _backByUtcMs = backBy;
-    _backByAtMs = now + (backBy - facts.utcMs);
-    _phase = ASKED;
-    return POLL;
+    return goWithout(facts);
 }
 
 void NivaloSleep::polled(uint32_t q, int64_t nowMs)

@@ -3,9 +3,11 @@
 
 // Sleep (specs/cloud-mqtt-v1.1.md section 8.5, v1.2): when a board whose sketch asked to sleep (Nivalo.sleepFor())
 // may go, what it tells Nivalo first, and how long it sleeps. A sleep is a deep sleep with a timer, and the program
-// starts over at the wake: the interval counts from this start, so the next start is due at this one plus the
-// interval, whatever the time awake took. Arduino-free: the device's service task drives it once per pass
-// (NivaloDevice::serviceSleep()), and the host tests drive it directly.
+// starts over at the wake. The next start is due the interval after the call that set it: the same value again
+// keeps that rhythm, another value counts from its own call. Every wait for Nivalo ends: a minute after the latest of
+// the request, the start and the last message from the server, the board goes, with a plain end when it has a
+// connection and silently without one; only its own work holds it longer. Arduino-free: the device's service task
+// drives it once per pass (NivaloDevice::serviceSleep()), and the host tests drive it directly.
 
 #include <stdint.h>
 
@@ -16,9 +18,12 @@ struct NivaloSleepFacts
 {
     // Monotonic ms since this start (the wake, after a sleep).
     int64_t nowMs = 0;
-    // A claimed board (it has its device identity) with no setup open: without both it never sleeps.
+    // A claimed board (it has its device identity) with no setup a person opened: without both it never sleeps.
     bool claimed = false;
     bool setupOpen = false;
+    // The access point a claimed board opens by itself while its saved network stays away has a station joined:
+    // somebody is changing the network, so it stays. Without a station that access point doesn't hold it.
+    bool outageAccessPointJoined = false;
     // The clock of section 9: only with it does a board ask for a sleep (8.5 item 1).
     bool clockValid = false;
     int64_t utcMs = 0;
@@ -42,6 +47,20 @@ struct NivaloSleepFacts
     bool onTrial = false;
 };
 
+// What the starter API's service tells the device of a sleep, each pass (NivaloDevice::sleepContext()).
+struct NivaloSleepContext
+{
+    // It has a device identity; a person opened setup; a station joined the access point the board opened by itself.
+    bool claimed = false;
+    bool setupOpen = false;
+    bool outageAccessPointJoined = false;
+    // What the sketch reported before it asked isn't delivered yet (NivaloReporter::sleepHeld()).
+    bool readingsHeld = false;
+    // For the console's line before a sleep (ms since this start, -1: not yet): the Wi-Fi join and network time.
+    int64_t wifiJoinedMs = -1;
+    int64_t timeValidMs = -1;
+};
+
 class NivaloSleep
 {
 public:
@@ -52,20 +71,23 @@ public:
     static const int64_t AnswerWaitMs = 15000;
     // After wait (or none): the board polls again once this has passed without a downlink (8.5 item 3).
     static const int64_t QuietMs = 5000;
-    // A claimed board without a welcomed connection this long after the call (or the device's start, if later)
-    // sleeps without a word: a battery isn't emptied because a router is off.
-    static const int64_t OfflineAfterMs = 60000;
-    // The next start must reach Nivalo before backBy: backBy is the planned wake plus what the start needs from its
-    // wake to its birth at the server (Wi-Fi, network time, TLS and MQTT: a few seconds in ordinary use, bench figures
-    // to come), plus the slow clock's error over the sleep (a few percent, uncalibrated RC oscillator).
+    // Every wait for Nivalo ends this long after the latest of the request, the start and the last message from the
+    // server: a battery isn't emptied because a router is off or the server away.
+    static const int64_t GiveUpAfterMs = 60000;
+    // backBy, as the poll asks for it: the planned wake, plus what the next start needs from its wake to its birth at
+    // the server (Wi-Fi, network time, TLS and MQTT: a few seconds in ordinary use; the bench measures it), plus the
+    // slow clock's error over the sleep. The error stays at 5 % until the bench has measured the RC clock's real one
+    // over an hour (then twice that, at most 5 %); the timer never runs past backBy at that error.
     static const int64_t JoinAllowanceMs = 20000;
     static const uint32_t ClockErrorPermille = 50U;
     // The shortest timer: a start that took longer than its interval sleeps this long, so the board never wakes at
     // once again.
     static const int64_t ShortestSleepMs = 5000;
 
-    // The device's start (Nivalo.begin()) at nowMs: a request made before it counts its minute from here.
+    // The start (Nivalo.begin(), or NivaloDevice::begin() for the device used directly) at nowMs: a request made
+    // before it waits for Nivalo from here.
     void begin(int64_t nowMs);
+    bool begun() const { return _begunAtMs >= 0; }
 
     enum Limited
     {
@@ -74,10 +96,13 @@ public:
         RAISED,
         LOWERED
     };
-    // The sketch's call at nowMs. 0 takes the request back; anything else is the interval, in seconds, from this
-    // start to the next. The latest call counts; calling again with the same value changes nothing.
+    // The sketch's call at nowMs. 0 takes the request back; anything else is the interval, in seconds, from this call
+    // to the next start. The latest call counts; calling again with the same value changes nothing.
     Limited request(uint32_t seconds, int64_t nowMs);
     uint32_t requestedSeconds() const { return _seconds; }
+    // The sleep poll's grant is in: the board goes, and the welcome that brought it starts no snapshot of the
+    // variables (12.6).
+    bool granted() const { return _phase == GRANTED; }
 
     enum Action
     {
@@ -126,22 +151,27 @@ private:
         GRANTED
     };
 
-    // When the next start is due (monotonic ms of this start): the interval from the start, or ShortestSleepMs from
-    // now when that has passed.
+    // When the next start is due (monotonic ms of this start): the interval after the call that set it, or
+    // ShortestSleepMs from now when that has passed.
     int64_t wakeAtMs(int64_t nowMs) const;
-    // The timer for a sleep beginning at nowMs that must end in time for backBy (monotonic _backByAtMs): the planned
-    // wake, and never later than the join allowance and the clock's error allow. Below 1 s: too close, 0.
+    // The timer for a sleep beginning at nowMs that must end before backBy (monotonic _backByAtMs) at the clock's
+    // worst: the planned wake, or less. 0 once backBy is here.
     int64_t timerBefore(int64_t nowMs) const;
+    // Going without the server's grant: a plain end with a connection, silently without one.
+    Action goWithout(const NivaloSleepFacts &facts);
     void clearPoll();
 
     uint32_t _seconds = 0U;
+    // The first call of this request (from 0 to a value), and the call that set its present value.
     int64_t _requestedAtMs = 0;
+    int64_t _setAtMs = 0;
     int64_t _begunAtMs = -1;
     Phase _phase = IDLE;
     uint32_t _q = 0U;
     int64_t _openedAtMs = 0;
     int64_t _answeredAtMs = 0;
-    int64_t _lastDownlinkMs = 0;
+    // The last message from the server, on any connection of this start; -1 before the first.
+    int64_t _lastDownlinkMs = -1;
     // The sleep poll's backBy: as sent (UTC ms) and as the monotonic time it stands for at this start.
     int64_t _backByUtcMs = 0;
     int64_t _backByAtMs = 0;

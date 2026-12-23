@@ -886,6 +886,41 @@ observations`. Heartbeats, definitions and command ACKs are free, so an idle
 sketch costs nothing. Debounce inputs, sample slowly, and report variables with
 `reportChanges()` after transitions rather than on every pass.
 
+### Sleep
+
+After the wake the program starts over from `setup()`, as with any deep sleep.
+A board on a battery measures, reports and sleeps:
+
+```cpp
+void loop() {
+    Nivalo.loop();
+    Nivalo.telemetry("temperature", readTemperature(), "C");
+    Nivalo.sleepFor(15 * 60);  // back in 15 minutes
+}
+```
+
+`Nivalo.sleepFor(seconds)` returns at once. The board sleeps once Nivalo has
+nothing for it: no function or update running, no settings being written, not
+on trial, and Nivalo's answer is that it may go. It wakes `seconds` after the
+call: 5 s to 7 days, and a value outside that is limited to it, with one
+console line. You may call it on every pass: the latest value counts, the same
+value again keeps the time, and `sleepFor(0)` takes it back. What you report
+before `sleepFor()` is sent first, so report first, then call it.
+
+While the board sleeps, Nivalo shows it as asleep until it is due back, and
+keeps what a person asks for "when it wakes" until then. A board that can't
+reach Nivalo (no Wi-Fi, no network time, Nivalo away) still sleeps, a minute
+after the call or after its last message from Nivalo, so a router that is off
+doesn't empty a battery. A board without a claim, or with setup open, doesn't
+sleep. The virtual board doesn't sleep either, and says so once.
+
+The SDK adds only the timer: a pin your sketch set as a wake source still wakes
+the board. A sleeping board with its own USB (S2, S3, C3) disappears from the
+computer; to flash it, hold BOOT while you plug it in, or send the update over
+the air: it waits for the wake. Before it sleeps, the console prints one line
+with what the time awake went to, in ms since the start: Wi-Fi, network time,
+online, the first welcome, the sleep poll and the grant.
+
 ## Configuration
 
 Copy the example config in an example project:
@@ -1956,6 +1991,17 @@ every variable, so the console shows fresh values after a reconnect. A platform
 that doesn't answer polls costs one retained birth and one small poll every
 30 s; the board works as before. Dates run to the end of 2099, in 64-bit time.
 The virtual board speaks v1.1.
+
+**Sleep** (section 8.5, `Nivalo.sleepFor()`). Every birth on a board offers
+`sleep`. Before a sleep the board polls with `backBy`, when it will be back:
+the planned wake, 20 s for the next start to reach Nivalo, and 5 % of the sleep
+for the slow clock. Only Nivalo's `sleep` with that `backBy`, or no answer
+within 15 s, lets it go; then the retained end carries the same `backBy`, and
+the timer ends before `backBy` even if the clock runs 5 % slow. After `wait`
+(or `none`) it asks again once 5 s have passed without a message. A board whose
+connection didn't agree `sleep` sleeps with a plain end. The board keeps the
+last join's channel and access point in RTC memory, so a start after a sleep
+skips the Wi-Fi scan; a failed join forgets them.
 
 **Crashes.** The core writes a core dump to flash when the program crashes
 (every layout has the partition). At the next start the SDK keeps a short

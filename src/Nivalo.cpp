@@ -152,6 +152,8 @@ private:
     std::atomic<uint32_t> _trialAnswer{0U};
     std::atomic<uint32_t> _trialLoopMs{0U};
     uint32_t _trialLoopTaken = 0U;
+    uint32_t _sleepTaken = 0U;
+    void takeSleep();
 };
 
 // Set once the service task exists. Read and written on the sketch's task only.
@@ -168,6 +170,10 @@ bool registrationRefused = false;
 NivaloOtaCallback otaCallback = nullptr;
 // Nivalo.onTrial(): written on the sketch's task before begin(), and read there (Nivalo.loop() runs it).
 NivaloTrialCheck trialCheck = nullptr;
+// Nivalo.sleepFor(): the latest value, written on the sketch's task (also before begin()) and taken by the service on
+// each pass; the sketch's task also keeps the last one it saw, for a request's first call.
+std::atomic<uint32_t> sleepSeconds{0U};
+uint32_t sleepAsked = 0U;
 // The last question the check gave a final answer to (Nivalo.loop()). Sketch's task only.
 uint32_t trialAnswered = 0U;
 static_assert((int)NivaloTrial::Wait == NIVALO_TRIAL_NOT_YET && (int)NivaloTrial::Good == NIVALO_TRIAL_GOOD &&
@@ -318,6 +324,7 @@ void Service::run()
             break;
         }
         takeTrialSignals();
+        takeSleep();
         if (_policy.running())
         {
             applyCompletions();
@@ -325,12 +332,16 @@ void Service::run()
         }
         else
         {
-            // Not started (no network yet, say): the trial's deadline runs all the same.
+            // Not started (no network yet, say): the trial's deadline runs all the same, and a board that can't
+            // reach Nivalo still sleeps.
             _device.serviceTrial();
+            _device.serviceSleep();
         }
         _trialQuestion.store(_device.trialQuestion(), std::memory_order_release);
         publish();
         deliverReports();
+        // A sleep decided in this pass: the sketch's messages went out just now, then the end, then the sleep.
+        if (_device.sleepDue()) _device.sleepNow();
         // Blocks until the next tick, so the idle task (watched on the ESP32 and S3) and, on the C3,
         // the sketch's task run in between. On the virtual board: until there is work, at most 50 ms.
 #if defined(NIVALO_VIRTUAL_BOARD)
@@ -413,6 +424,26 @@ void Service::takeTrialSignals()
         _trialLoopTaken = loopMs;
         _device.trialLoopSeen((int64_t)loopMs);
     }
+}
+
+// The sketch's sleep: its latest value, and what only this task knows of it (NivaloSleepContext).
+void Service::takeSleep()
+{
+    const uint32_t seconds = sleepSeconds.load(std::memory_order_acquire);
+    if (seconds != _sleepTaken)
+    {
+        _sleepTaken = seconds;
+        _device.sleepFor(seconds);
+    }
+    NivaloSleepContext context;
+    context.claimed = _provisioning.claimed();
+    context.setupOpen = _provisioning.personSetupOpen();
+    context.outageAccessPointJoined = _provisioning.outageAccessPointJoined();
+    NivaloReporter *current = reporter.load(std::memory_order_acquire);
+    context.readingsHeld = current != NULL && current->sleepHeld(_device.firstWelcomeOfConnection());
+    context.wifiJoinedMs = _provisioning.wifiJoinedAtMs() != 0U ? (int64_t)_provisioning.wifiJoinedAtMs() : -1;
+    context.timeValidMs = _provisioning.timeValidAtMs() != 0U ? (int64_t)_provisioning.timeValidAtMs() : -1;
+    _device.sleepContext(context);
 }
 
 void Service::publish()
@@ -716,6 +747,17 @@ bool NivaloClass::onOta(NivaloOtaCallback callback)
 {
     otaCallback = callback;
     return true;
+}
+
+void NivaloClass::sleepFor(uint32_t seconds)
+{
+    // What was reported before goes first: the pending batch now, and the first call of a request marks what the
+    // sleep poll waits for (NivaloReporter.h).
+    NivaloReporter *current = reporter.load(std::memory_order_relaxed);
+    if (current != NULL && seconds != 0U) current->sleepCalled(sleepAsked == 0U, sketchSession());
+    sleepAsked = seconds;
+    sleepSeconds.store(seconds, std::memory_order_release);
+    NIVALO_SERVICE_WAKE();
 }
 
 bool NivaloClass::onTrial(NivaloTrialCheck check)

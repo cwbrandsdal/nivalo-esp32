@@ -13,7 +13,9 @@
 // - a snapshot copies no String (so no allocation can fail in it), and a String without a buffer
 //   is skipped, never read;
 // - literal text stays literal; a refused publish keeps its place;
-// - the outbox and the log lines between two real threads.
+// - the outbox and the log lines between two real threads;
+// - before a sleep (protocol v1.2 section 8.5), what was reported before the request goes first, and what comes
+//   on later passes never holds the board.
 
 #include "NivaloJsonStrict.h"
 #include "NivaloReporter.h"
@@ -973,6 +975,93 @@ int noCopies()
     checked++;
     return checked;
 }
+
+// --- Sleep (protocol v1.2 section 8.5) ------------------------------------------------------------
+
+NivaloReporterSession welcomedOnline(uint32_t ms, uint32_t welcomes)
+{
+    NivaloReporterSession session = online(ms);
+    session.welcomes = welcomes;
+    return session;
+}
+
+int sleepHold()
+{
+    context() = "sleep: the beginner's loop reports and asks to sleep on every pass";
+    int checked = 0;
+    {
+        Variables variables;
+        std::unique_ptr<NivaloReporter> reporter = makeReporter();
+        Sink sink;
+        // The first pass is offline: the reading is refused, the request starts with nothing to wait for.
+        reporter->service(variables.registry, offline(0U));
+        V11_CHECK(!reporter->telemetry("t", 21.5, "C", offline(0U)), "a reading taken offline");
+        reporter->sleepCalled(true, offline(0U));
+        V11_CHECK(!reporter->sleepHeld(0U), "held with nothing reported");
+        // Online, after the connection's first welcome: the snapshot follows it, and holds the sleep poll until it
+        // is delivered.
+        V11_CHECK(reporter->sleepHeld(1U), "the snapshot after the first welcome didn't hold before it was taken");
+        reporter->service(variables.registry, welcomedOnline(1000U, 1U));
+        V11_CHECK(reporter->telemetry("t", 21.5, "C", welcomedOnline(1000U, 1U)), "the reading");
+        reporter->sleepCalled(false, welcomedOnline(1000U, 1U));
+        V11_CHECK(reporter->sleepHeld(1U), "the snapshot didn't hold before it was delivered");
+        // Delivered: the snapshot, and the reading this pass's call posted.
+        reporter->deliver(1U, true, publishTo, &sink);
+        V11_CHECK(sink.sent.size() == 2U && !reporter->sleepHeld(1U), "held after both were out");
+        // Later passes post their reading at once, and never hold the board before it is delivered.
+        for (uint32_t ms = 1250U; ms < 3000U; ms += 250U)
+        {
+            reporter->service(variables.registry, welcomedOnline(ms, 1U));
+            V11_CHECK(reporter->telemetry("t", 21.5 + ms, "C", welcomedOnline(ms, 1U)), "reading at " << ms);
+            reporter->sleepCalled(false, welcomedOnline(ms, 1U));
+            V11_CHECK(!reporter->sleepHeld(1U), "held by the reading at " << ms);
+            reporter->deliver(1U, true, publishTo, &sink);
+        }
+        // Each call posted its reading at once (no 5 s wait for company): every one is out.
+        const std::vector<Reading> readings = readingsOf(sink.sent);
+        V11_CHECK(countNamed(readings, "t") == 8U, countNamed(readings, "t") << " readings of t");
+        checked++;
+    }
+    context() = "sleep: the request's first call posts the pending batch at once and waits for it";
+    {
+        Variables variables;
+        std::unique_ptr<NivaloReporter> reporter = makeReporter();
+        Sink sink;
+        reporter->service(variables.registry, welcomedOnline(0U, 1U));
+        drain(*reporter, sink);
+        sink.sent.clear();
+        V11_CHECK(!reporter->sleepHeld(1U), "held after the snapshot was out");
+        V11_CHECK(reporter->telemetry("t", 1.0, "C", welcomedOnline(100U, 1U)), "the reading");
+        reporter->sleepCalled(true, welcomedOnline(100U, 1U));
+        V11_CHECK(reporter->sleepHeld(1U), "the request's reading didn't hold the sleep poll");
+        drain(*reporter, sink);
+        V11_CHECK(sink.sent.size() == 1U && !reporter->sleepHeld(1U), "the reading wasn't posted at once");
+        checked++;
+    }
+    context() = "sleep: a full outbox: the request's batch waits for room, and the sleep poll for it";
+    {
+        Variables variables;
+        std::unique_ptr<NivaloReporter> reporter = makeReporter();
+        Sink sink;
+        reporter->service(variables.registry, welcomedOnline(0U, 1U));
+        drain(*reporter, sink);
+        for (unsigned i = 0U; i < NivaloReporter::OutboxCapacity; ++i)
+        {
+            V11_CHECK(reporter->publish("e", "1", "info", welcomedOnline(10U, 1U)), "event " << i);
+        }
+        V11_CHECK(reporter->telemetry("t", 1.0, "C", welcomedOnline(20U, 1U)), "the reading");
+        reporter->sleepCalled(true, welcomedOnline(20U, 1U));
+        V11_CHECK(reporter->sleepHeld(1U), "not held by a batch without room");
+        drain(*reporter, sink);
+        V11_CHECK(reporter->sleepHeld(1U), "the batch that waits for room didn't hold");
+        reporter->service(variables.registry, welcomedOnline(30U, 1U));
+        V11_CHECK(reporter->sleepHeld(1U), "the posted batch didn't hold before it was delivered");
+        drain(*reporter, sink);
+        V11_CHECK(!reporter->sleepHeld(1U) && countNamed(readingsOf(sink.sent), "t") == 1U, "the batch");
+        checked++;
+    }
+    return checked;
+}
 } // namespace
 
 int main()
@@ -993,5 +1082,6 @@ int main()
     checked += refusedReadingKeepsLastTime();
     checked += noCopies();
     checked += twoThreads();
+    checked += sleepHold();
     return finish("reporter", checked);
 }

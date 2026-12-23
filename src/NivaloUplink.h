@@ -93,8 +93,8 @@ size_t nivaloHeartbeatPayload(const NivaloEpoch &epoch, uint32_t seq, const Niva
 // A graceful end (shutdown) before a sleep carries backBy, when the device will be back (UTC ms, 8.5); the Will never
 // does. 0: none.
 size_t nivaloEndPayload(const NivaloEpoch &epoch, bool shutdown, char *output, size_t capacity, int64_t backByMs = 0);
-// The largest end, with its NUL: both epoch numbers at 4294967295 and a backBy.
-static const size_t NivaloEndPayloadCapacity = 128U;
+// The largest end, with its NUL: both epoch numbers at 4294967295 and a backBy (132 bytes).
+static const size_t NivaloEndPayloadCapacity = 136U;
 
 // --- Poll (section 18, v1.2) --------------------------------------------------------------------
 
@@ -109,6 +109,8 @@ struct NivaloPoll
 };
 
 size_t nivaloPollPayload(const NivaloPoll &poll, char *output, size_t capacity);
+// The largest poll this SDK builds, with its NUL: q 4294967295 and a backBy (66 bytes).
+static const size_t NivaloPollPayloadCapacity = 72U;
 
 // --- ACK (section 10.5) ------------------------------------------------------------------------
 

@@ -332,9 +332,8 @@ int onlyWhenNothingIsLeftCases()
         (void)sleep.request(5U, 0);
         const int64_t backBy = asked(sleep, 2U, 1000);
         sleep.welcomed(welcomeOf(2U, "sleep", backBy), 1500);
-        // backBy is the planned wake (5 s), the join allowance and the error: past it less the allowance, no time
-        // is left for a sleep.
-        const int64_t late = 1000 + (backBy - (Noon + 1000)) - NivaloSleep::JoinAllowanceMs;
+        // backBy itself is the limit: once it is here, no sleep ends before it.
+        const int64_t late = 1000 + (backBy - (Noon + 1000));
         V11_CHECK(sleep.decide(ready(late)) == NivaloSleep::RECONNECT, "went too late");
         checked++;
     }
@@ -419,18 +418,21 @@ int offlineCases()
         // A call on every pass doesn't move the minute.
         (void)sleep.request(900U, 61999);
         facts.nowMs = 62000;
-        V11_CHECK(sleep.decide(facts) == NivaloSleep::SLEEP_SILENT && sleep.timerMs() == 900000 - 62000,
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::SLEEP_SILENT && sleep.timerMs() == 2000 + 900000 - 62000,
                   "didn't go silently, or lost the rhythm: " << sleep.timerMs());
         checked++;
     }
-    context() = "S3: connected but not welcomed (the server away) counts as no connection";
+    context() = "S3: connected but never welcomed (the server away): a plain end after the minute";
     {
         NivaloSleep sleep;
         sleep.begin(0);
         (void)sleep.request(900U, 0);
-        NivaloSleepFacts facts = ready(60000);
+        NivaloSleepFacts facts = ready(59999);
         facts.welcomed = false;
-        V11_CHECK(sleep.decide(facts) == NivaloSleep::SLEEP_SILENT, "stayed for a server that is away");
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "went within the minute");
+        facts.nowMs = 60000;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::END_AND_SLEEP && sleep.endBackByMs() == 0,
+                  "stayed for a server that is away, or told a sleep it wasn't granted");
         checked++;
     }
     context() = "S3: the minute counts from the device's start when the call came before it";
@@ -510,14 +512,170 @@ int backByCases()
         V11_CHECK(sleep.decide(ready(nowMs + 300)) == NivaloSleep::END_AND_SLEEP, "didn't go");
         const int64_t timer = sleep.timerMs();
         const int64_t worst = timer + timer * (int64_t)NivaloSleep::ClockErrorPermille / 1000LL;
-        V11_CHECK(Noon + nowMs + 300 + worst + NivaloSleep::JoinAllowanceMs <= backBy,
-                  "late at the clock's worst: timer " << timer);
+        V11_CHECK(Noon + nowMs + 300 + worst <= backBy, "past backBy at the clock's worst: timer " << timer);
+        // Below 7 days, backBy leaves the next start its join allowance after the planned wake.
+        V11_CHECK(interval == NivaloSleep::MaximumSeconds ||
+                      backBy - (Noon + nowMs + 300 + timer) >= NivaloSleep::JoinAllowanceMs,
+                  "no room to join: " << (backBy - (Noon + nowMs + 300 + timer)));
         // The rhythm: the next start is due at this start plus the interval (from the start, not from the sleep),
         // unless that is beyond what backBy allows.
         const int64_t fromStart = (int64_t)interval * 1000LL - (nowMs + 300);
         const int64_t planned = fromStart >= NivaloSleep::ShortestSleepMs ? fromStart : NivaloSleep::ShortestSleepMs;
         V11_CHECK(timer <= planned && (interval == NivaloSleep::MaximumSeconds || timer == planned),
                   "timer " << timer << " for a planned " << planned);
+        checked++;
+    }
+    return checked;
+}
+
+// The coordinator's answer to the first step: the interval from the call, every wait for Nivalo ends, backBy as the
+// timer's only limit, and the outage access point.
+int answerToFirstStepCases()
+{
+    int checked = 0;
+    context() = "the interval counts from the call: an hour asked after three hours awake is an hour";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        const int64_t threeHours = 3LL * 3600000LL;
+        (void)sleep.request(3600U, threeHours);
+        const int64_t backBy = asked(sleep, 2U, threeHours + 1000);
+        sleep.welcomed(welcomeOf(2U, "sleep", backBy), threeHours + 1500);
+        V11_CHECK(sleep.decide(ready(threeHours + 1500)) == NivaloSleep::END_AND_SLEEP &&
+                      sleep.timerMs() == 3600000 - 1500,
+                  "timer " << sleep.timerMs());
+        checked++;
+    }
+    context() = "the same value again keeps the rhythm; another value counts from its own call";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        (void)sleep.request(900U, 50000);
+        NivaloSleepFacts facts = ready(60000);
+        facts.sleepAgreed = false;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::END_AND_SLEEP && sleep.timerMs() == 900000 - 60000,
+                  "a repeated call moved the wake: " << sleep.timerMs());
+        // "Seconds until the next quarter", asked on every pass: the wake stays on the quarter.
+        NivaloSleep quarter;
+        quarter.begin(0);
+        (void)quarter.request(890U, 10000);
+        (void)quarter.request(880U, 20000);
+        facts.nowMs = 30000;
+        V11_CHECK(quarter.decide(facts) == NivaloSleep::END_AND_SLEEP && quarter.timerMs() == 900000 - 30000,
+                  "timer " << quarter.timerMs());
+        checked++;
+    }
+    context() = "every wait ends: a poll of the connection that is never answered";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        sleep.downlink(2000);
+        NivaloSleepFacts facts = ready(61999);
+        facts.pollOpen = true;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "gave up within a minute of the last message");
+        facts.nowMs = 62000;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::END_AND_SLEEP && sleep.endBackByMs() == 0,
+                  "kept waiting for an answer, or told a sleep it wasn't granted");
+        checked++;
+    }
+    context() = "every wait ends: a receipt that doesn't come";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        sleep.downlink(5000);
+        NivaloSleepFacts facts = ready(64999);
+        facts.readingsUnsent = true;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "gave up too early");
+        facts.nowMs = 65000;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::END_AND_SLEEP && sleep.endBackByMs() == 0, "kept waiting");
+        checked++;
+    }
+    context() = "every wait ends: a clock that never gets valid, without a connection";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        NivaloSleepFacts facts = ready(60000);
+        facts.connected = false;
+        facts.welcomed = false;
+        facts.clockValid = false;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::SLEEP_SILENT, "kept waiting for the clock");
+        checked++;
+    }
+    context() = "a short drop after a long time awake isn't a silent sleep at once";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        NivaloSleepFacts facts = ready(300000);
+        facts.readingsUnsent = true;
+        sleep.downlink(300000);
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "went with readings unsent");
+        sleep.connectionEnded();
+        facts.connected = false;
+        facts.welcomed = false;
+        facts.nowMs = 300600;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "slept at once after the drop");
+        facts.nowMs = 360000;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::SLEEP_SILENT, "didn't go a minute after the last message");
+        checked++;
+    }
+    context() = "the board's own work and the server's wait hold it longer than a minute";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        NivaloSleepFacts facts = ready(120000);
+        facts.connected = false;
+        facts.busy = true;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "went while busy");
+        facts.busy = false;
+        facts.writingSet = true;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "went while writing a set");
+        // wait after wait, two minutes long: each answer is a message, so the board stays and asks again.
+        NivaloSleep waiting;
+        waiting.begin(0);
+        (void)waiting.request(900U, 0);
+        // Each round: the sleep poll, wait 200 ms later, and the next poll once 5 s have passed without a downlink;
+        // asked() checks that the board asks again every time instead of going.
+        uint32_t q = 2U;
+        int64_t answeredAt = 0;
+        for (int64_t at = 1000; at < 121000; at = answeredAt + NivaloSleep::QuietMs)
+        {
+            (void)asked(waiting, q, at);
+            answeredAt = at + 200;
+            waiting.welcomed(welcomeOf(q, "wait", 0), answeredAt);
+            q++;
+        }
+        V11_CHECK(waiting.decide(ready(answeredAt + 1000)) == NivaloSleep::STAY, "went while the server said wait");
+        checked++;
+    }
+    context() = "backBy is the timer's only limit: 15 s without an answer still sleeps a short interval";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(5U, 0);
+        const int64_t backBy = asked(sleep, 2U, 1000);
+        V11_CHECK(sleep.decide(ready(16000)) == NivaloSleep::END_AND_SLEEP && sleep.endBackByMs() == backBy &&
+                      sleep.timerMs() == NivaloSleep::ShortestSleepMs,
+                  "timer " << sleep.timerMs());
+        checked++;
+    }
+    context() = "the outage access point holds the board only with a station joined";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        NivaloSleepFacts facts = ready(60000);
+        facts.connected = false;
+        facts.welcomed = false;
+        facts.outageAccessPointJoined = true;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "slept while somebody changes the network");
+        facts.outageAccessPointJoined = false;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::SLEEP_SILENT, "the outage access point alone held it");
         checked++;
     }
     return checked;
@@ -535,5 +693,6 @@ int main()
     checked += onlyWhenNothingIsLeftCases();
     checked += offlineCases();
     checked += backByCases();
+    checked += answerToFirstStepCases();
     return finish("sleep", checked);
 }

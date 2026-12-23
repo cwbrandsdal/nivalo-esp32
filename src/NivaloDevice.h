@@ -27,6 +27,7 @@
 #include "NivaloOtaPolicy.h"
 #include "NivaloSdkRegistry.h"
 #include "NivaloSession.h"
+#include "NivaloSleep.h"
 #include "NivaloStatusPixel.h"
 #include "NivaloAckQueue.h"
 #include "NivaloReporter.h"
@@ -210,8 +211,9 @@ public:
     bool completeFunction(uint32_t token, NivaloFunctionOutcome outcome);
 
     // --- Session --------------------------------------------------------------------------------
-    // Publishes the retained graceful end and disconnects.
-    void shutdown();
+    // Publishes the retained graceful end and disconnects. backByMs: before a sleep, when the device will be back
+    // (UTC ms, section 8.5); 0 for none.
+    void shutdown(int64_t backByMs = 0);
     bool clockValid() const;
     // No downlink is accepted until the device is re-claimed (journal missing, corrupt or
     // unwritable), or the boot counter is missing so no session can start.
@@ -272,6 +274,24 @@ public:
     // failed, so that the five minutes end the same way without a network (the starter API calls it while the
     // device isn't running).
     void serviceTrial();
+
+    // --- Sleep (v1.2, specs/cloud-mqtt-v1.1.md section 8.5; README "Sleep") --------------------------------------
+    // sleepFor(seconds) returns at once: the board goes into deep sleep with a timer once Nivalo has nothing for it,
+    // and wakes seconds after this call (5 s to 7 days). After the wake the program starts over. The latest call
+    // counts, the same value again keeps the time; 0 takes it back. On the task that runs loop(). The virtual board
+    // doesn't sleep.
+    void sleepFor(uint32_t seconds);
+    // The starter API's service (Nivalo.cpp), each pass before loop(): what only it knows. With it, loop() leaves the
+    // sleep itself to the caller (sleepDue(), sleepNow()), which delivers the sketch's messages first.
+    void sleepContext(const NivaloSleepContext &context);
+    // The sleep's turn, which loop() takes too: also while the device isn't started (no network, no network time),
+    // so that a board that can't reach Nivalo still sleeps.
+    void serviceSleep();
+    // A sleep is decided; sleepNow() ends the connection as decided and sleeps (on a board it doesn't return).
+    bool sleepDue() const { return _sleepGo != NivaloSleep::STAY; }
+    void sleepNow();
+    // The present connection's first welcome, as a count of welcomes(); 0 before it.
+    uint32_t firstWelcomeOfConnection() const { return _connectionFirstWelcome; }
 
     void loop();
 
@@ -466,6 +486,20 @@ private:
     void *_trialCheckContext = NULL;
     void startTrial();
     void goBackUnstarted();
+    // v1.2 (section 8.5): the sketch's sleep, and what the starter API tells of it.
+    NivaloSleep _sleep;
+    NivaloSleep::Action _sleepGo = NivaloSleep::STAY;
+    bool _sleepExternal = false;
+    NivaloSleepContext _sleepContext;
+    bool _sleepSaidVirtual = false;
+    uint32_t _connectionFirstWelcome = 0U;
+    // For the console's line before a sleep (ms since this start, -1: not yet): online, the first welcome, the
+    // sleep poll and its grant.
+    int64_t _sleepOnlineMs = -1;
+    int64_t _sleepWelcomedMs = -1;
+    int64_t _sleepPolledMs = -1;
+    int64_t _sleepGrantedMs = -1;
+    void connectionEnded();
     NivaloBirthExtension _birthX;
     NivaloCrashRecord _birthCrash;
     char _birthMessageId[37] = {0};
