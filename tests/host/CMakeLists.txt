@@ -800,6 +800,106 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
         FAIL_REGULAR_EXPRESSION "FAILED"
         TIMEOUT 20)
 
+    # --- Checks (README, "Checks") ---
+    # The checks file reader, on every file of checks/examples.json: what each means, or why it is refused.
+    add_executable(nivalo_checks_read_tool checks_read_tool.cpp ../../virtual/check/CheckFile.cpp)
+    target_include_directories(nivalo_checks_read_tool PRIVATE ../../virtual/check)
+    nivalo_warnings(nivalo_checks_read_tool)
+    # The Adafruit BME280 and BMP280 drivers, unchanged, on the virtual board's Wire: check mode's sensor models are
+    # proven through the real libraries. Their example sketches are dropped, as PubSubClient's.
+    FetchContent_Declare(adafruit_busio
+        URL https://github.com/adafruit/Adafruit_BusIO/archive/refs/tags/1.17.4.tar.gz
+        URL_HASH SHA256=59efa3acd5466e381c1b0313d5f0e824832db1bb24e4e328667e12b7d235d56d
+        PATCH_COMMAND ${CMAKE_COMMAND} -E remove_directory examples
+        SOURCE_SUBDIR do-not-add DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_Declare(adafruit_sensor
+        URL https://github.com/adafruit/Adafruit_Sensor/archive/refs/tags/1.1.15.tar.gz
+        URL_HASH SHA256=1763c21c969a74d69e4d29082c7458a2d474d51e5ad0e2c4803dda8e1c372d9a
+        PATCH_COMMAND ${CMAKE_COMMAND} -E remove_directory examples
+        SOURCE_SUBDIR do-not-add DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_Declare(adafruit_bme280
+        URL https://github.com/adafruit/Adafruit_BME280_Library/archive/refs/tags/2.3.0.tar.gz
+        URL_HASH SHA256=0dce42a4de868fdbf8792f710634679818aab6a3600b6acdecad907357db5379
+        PATCH_COMMAND ${CMAKE_COMMAND} -E remove_directory examples
+        SOURCE_SUBDIR do-not-add DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_Declare(adafruit_bmp280
+        URL https://github.com/adafruit/Adafruit_BMP280_Library/archive/refs/tags/3.0.0.tar.gz
+        URL_HASH SHA256=54018faa0cb89ef25b54c79b1ab274e4010e9b2e41632446c72ac6ceed8f1241
+        PATCH_COMMAND ${CMAKE_COMMAND} -E remove_directory examples
+        SOURCE_SUBDIR do-not-add DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_MakeAvailable(adafruit_busio adafruit_sensor adafruit_bme280 adafruit_bmp280)
+    add_library(nivalo_virtual_adafruit OBJECT
+        "${adafruit_busio_SOURCE_DIR}/Adafruit_BusIO_Register.cpp"
+        "${adafruit_busio_SOURCE_DIR}/Adafruit_GenericDevice.cpp"
+        "${adafruit_busio_SOURCE_DIR}/Adafruit_I2CDevice.cpp"
+        "${adafruit_busio_SOURCE_DIR}/Adafruit_SPIDevice.cpp"
+        "${adafruit_sensor_SOURCE_DIR}/Adafruit_Sensor.cpp"
+        "${adafruit_bme280_SOURCE_DIR}/Adafruit_BME280.cpp"
+        "${adafruit_bmp280_SOURCE_DIR}/Adafruit_BMP280.cpp")
+    target_include_directories(nivalo_virtual_adafruit PUBLIC "${adafruit_busio_SOURCE_DIR}"
+        "${adafruit_sensor_SOURCE_DIR}" "${adafruit_bme280_SOURCE_DIR}" "${adafruit_bmp280_SOURCE_DIR}")
+    target_link_libraries(nivalo_virtual_adafruit PRIVATE nivalo_virtual_esp32c3_production)
+    target_compile_options(nivalo_virtual_adafruit PRIVATE -w)
+    nivalo_virtual_dialect(nivalo_virtual_adafruit)
+    # The two proofs, each also built wrong on purpose: the fan example (BME280 on Wire) and the Temperature lesson
+    # (an analog pin), with their checks files. checks_runs.json has every run's results; each run goes twice and
+    # must answer the same both times. A program that opens a socket isn't checked, nor one that reads a sensor the
+    # file doesn't place, and a million rounds of loop() end a run as notFinished. The BME280 and BMP280 models give
+    # the real drivers the file's values over their whole ranges, and a call runs through the SDK's dispatcher.
+    nivalo_virtual_program(nivalo_checks_fan LIBRARY nivalo_virtual_esp32c3_production
+                           SOURCES checks_fan_sketch.cpp LINK nivalo_virtual_adafruit)
+    foreach(broken 1 2 3)
+        nivalo_virtual_program(nivalo_checks_fan_broken_${broken} LIBRARY nivalo_virtual_esp32c3_production
+                               SOURCES checks_fan_sketch.cpp DEFINES FAN_BROKEN=${broken} LINK nivalo_virtual_adafruit)
+    endforeach()
+    nivalo_virtual_program(nivalo_checks_temperature LIBRARY nivalo_virtual_esp32c3_production
+                           PRESET NIVALO_PRESET_ESP32_C3_DEVKITM_1 SOURCES checks_temperature_sketch.cpp)
+    nivalo_virtual_program(nivalo_checks_temperature_threshold LIBRARY nivalo_virtual_esp32c3_production
+                           PRESET NIVALO_PRESET_ESP32_C3_DEVKITM_1 SOURCES checks_temperature_sketch.cpp
+                           DEFINES LESSON_BROKEN=1)
+    nivalo_virtual_program(nivalo_checks_temperature_pin LIBRARY nivalo_virtual_esp32c3_production
+                           PRESET NIVALO_PRESET_ESP32_C3_DEVKITM_1 SOURCES checks_temperature_sketch.cpp
+                           DEFINES LESSON_SENSOR_PIN=4)
+    nivalo_virtual_program(nivalo_checks_temperature_never_read LIBRARY nivalo_virtual_esp32c3_production
+                           PRESET NIVALO_PRESET_ESP32_C3_DEVKITM_1 SOURCES checks_temperature_sketch.cpp
+                           DEFINES LESSON_BROKEN=3)
+    nivalo_virtual_program(nivalo_checks_socket LIBRARY nivalo_virtual_esp32c3_production
+                           SOURCES checks_socket_sketch.cpp)
+    nivalo_virtual_program(nivalo_checks_bosch LIBRARY nivalo_virtual_esp32c3_production
+                           SOURCES checks_bosch_sketch.cpp LINK nivalo_virtual_adafruit)
+    nivalo_virtual_program(nivalo_checks_call LIBRARY nivalo_virtual_esp32c3_production SOURCES checks_call_sketch.cpp)
+    # When things happen (checks_timing_sketch.cpp): setup() at 0, the file before the sketch at one moment, a busy
+    # wait, a pin the file drives, a fade's interrupt, an exact value; and the BME280's filter.
+    foreach(timing 1 2 3 4 5 6)
+        nivalo_virtual_program(nivalo_checks_timing_${timing} LIBRARY nivalo_virtual_esp32c3_production
+                               SOURCES checks_timing_sketch.cpp DEFINES TIMING=${timing})
+    endforeach()
+    nivalo_virtual_program(nivalo_checks_filter LIBRARY nivalo_virtual_esp32c3_production
+                           SOURCES checks_filter_sketch.cpp LINK nivalo_virtual_adafruit)
+    if(Python3_FOUND)
+        add_test(NAME nivalo_checks_examples
+            COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/verify_checks_examples.py"
+                $<TARGET_FILE:nivalo_checks_read_tool> "${CMAKE_CURRENT_SOURCE_DIR}/../../checks/examples.json")
+        set_tests_properties(nivalo_checks_examples PROPERTIES
+            PASS_REGULAR_EXPRESSION "checks examples: ok" FAIL_REGULAR_EXPRESSION "FAILED")
+        foreach(run fan fan_broken_1 fan_broken_2 fan_broken_3 temperature temperature_threshold temperature_pin
+                    temperature_never_read socket bosch call rounds no_sensor setup advance spin driven released fade
+                    exact report_time filter long_word)
+            add_test(NAME nivalo_checks_${run}
+                COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/verify_check_run.py"
+                    $<TARGET_FILE_DIR:nivalo_checks_fan> "${CMAKE_CURRENT_SOURCE_DIR}/checks_runs.json" ${run})
+            set_tests_properties(nivalo_checks_${run} PROPERTIES
+                ENVIRONMENT "NIVALO_VIRTUAL_BOARD_SOCKET="
+                PASS_REGULAR_EXPRESSION "check run ${run}: ok" FAIL_REGULAR_EXPRESSION "FAILED" TIMEOUT 60)
+        endforeach()
+        # A board channel whose reader comes 3 s after the check is done still gets every result.
+        add_test(NAME nivalo_checks_late_reader
+            COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/verify_check_channel.py"
+                $<TARGET_FILE:nivalo_checks_timing_1> "${CMAKE_CURRENT_SOURCE_DIR}/checks_setup.txt")
+        set_tests_properties(nivalo_checks_late_reader PROPERTIES
+            PASS_REGULAR_EXPRESSION "check channel: ok" FAIL_REGULAR_EXPRESSION "FAILED" TIMEOUT 60)
+    endif()
+
     # The store's durability rules: it holds the SDK's boot counter and journal, so a restart must find exactly the
     # writes that succeeded.
     add_executable(nivalo_virtual_storage_tests test_virtual_storage.cpp

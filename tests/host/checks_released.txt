@@ -1,0 +1,5 @@
+checks 1
+start pin 4 low
+advance 1s
+release pin 4
+within 1ms pin 4 is high

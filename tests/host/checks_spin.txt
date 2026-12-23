@@ -1,0 +1,4 @@
+checks 1
+advance 50ms
+set pin 3 high
+within 100ms pin 4 is high

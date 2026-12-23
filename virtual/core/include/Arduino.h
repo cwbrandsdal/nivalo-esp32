@@ -102,6 +102,16 @@
 #define digitalPinToInterrupt(p) ((((uint8_t)p) < SOC_GPIO_PIN_COUNT) ? (p) : -1)
 #define digitalPinHasPWM(p) (((uint8_t)p) < SOC_GPIO_PIN_COUNT)
 
+// The GPIO registers, as the core names them for libraries that drive pins directly (Adafruit BusIO's software SPI).
+// The virtual board has none: each points at a word of its own that drives nothing. In check mode asking for one
+// ends the check, which can't follow such pins; otherwise the serial view says so once.
+#define digitalPinToPort(pin) (((pin) > 31) ? 1 : 0)
+#define digitalPinToBitMask(pin) (1UL << (((pin) > 31) ? ((pin) - 32) : (pin)))
+#define portOutputRegister(port) nivaloVirtualPortRegister(port)
+#define portInputRegister(port) nivaloVirtualPortRegister(port)
+#define portModeRegister(port) nivaloVirtualPortRegister(port)
+extern "C" volatile uint32_t *nivaloVirtualPortRegister(int port);
+
 #define PROGMEM
 #define PGM_P const char *
 #define PSTR(s) (s)

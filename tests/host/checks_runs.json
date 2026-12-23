@@ -1,0 +1,228 @@
+{
+  "fan": {
+    "program": "nivalo_checks_fan",
+    "checks": "checks_fan.txt",
+    "results": [
+      {"line": 4, "state": "passed", "atMs": 110},
+      {"line": 6, "state": "passed", "atMs": 59110},
+      {"line": 7, "state": "passed", "atMs": 60110},
+      {"line": 8, "state": "passed", "atMs": 60120},
+      {"line": 10, "state": "passed", "atMs": 120110},
+      {"done": true, "atMs": 120110}
+    ]
+  },
+  "fan_broken_1": {
+    "program": "nivalo_checks_fan_broken_1",
+    "checks": "checks_fan.txt",
+    "results": [
+      {"line": 4, "state": "passed", "atMs": 110},
+      {"line": 6, "state": "passed", "atMs": 59110},
+      {"line": 7, "state": "failed", "atMs": 61110, "seen": "pin 4 was still low after 61 s"},
+      {"line": 8, "state": "failed", "atMs": 61110, "seen": "fan was false after 61 s"},
+      {"line": 10, "state": "notChecked", "seen": "line 7 failed"},
+      {"done": true, "atMs": 61110}
+    ]
+  },
+  "fan_broken_2": {
+    "program": "nivalo_checks_fan_broken_2",
+    "checks": "checks_fan.txt",
+    "results": [
+      {"line": 4, "state": "failed", "atMs": 2000, "seen": "pin 4 wasn't an output in 2 s"},
+      {"line": 6, "state": "notChecked", "seen": "line 4 failed"},
+      {"line": 7, "state": "notChecked", "seen": "line 4 failed"},
+      {"line": 8, "state": "notChecked", "seen": "line 4 failed"},
+      {"line": 10, "state": "notChecked", "seen": "line 4 failed"},
+      {"done": true, "atMs": 2000}
+    ]
+  },
+  "fan_broken_3": {
+    "program": "nivalo_checks_fan_broken_3",
+    "checks": "checks_fan.txt",
+    "results": [
+      {"line": 4, "state": "passed", "atMs": 110},
+      {"line": 6, "state": "passed", "atMs": 59110},
+      {"line": 7, "state": "failed", "atMs": 61110, "seen": "pin 4 was still low after 61 s"},
+      {"line": 8, "state": "failed", "atMs": 61110, "seen": "fan was false after 61 s"},
+      {"line": 10, "state": "notChecked", "seen": "line 7 failed"},
+      {"done": true, "atMs": 61110}
+    ]
+  },
+  "temperature": {
+    "program": "nivalo_checks_temperature",
+    "checks": "checks_temperature.txt",
+    "results": [
+      {"line": 4, "state": "passed", "atMs": 1000},
+      {"line": 6, "state": "passed", "atMs": 301000},
+      {"done": true, "atMs": 301000}
+    ]
+  },
+  "temperature_threshold": {
+    "program": "nivalo_checks_temperature_threshold",
+    "checks": "checks_temperature.txt",
+    "results": [
+      {"line": 4, "state": "passed", "atMs": 1000},
+      {"line": 6, "state": "failed", "atMs": 302000, "seen": "temperature was 25 after 301 s"},
+      {"done": true, "atMs": 302000}
+    ]
+  },
+  "temperature_pin": {
+    "program": "nivalo_checks_temperature_pin",
+    "checks": "checks_temperature.txt",
+    "results": [
+      {"line": 4, "state": "failed", "atMs": 10000, "seen": "temperature was 115 after 10 s"},
+      {"line": 6, "state": "notChecked", "seen": "line 4 failed"},
+      {"done": true, "atMs": 10000}
+    ]
+  },
+  "temperature_never_read": {
+    "program": "nivalo_checks_temperature_never_read",
+    "checks": "checks_temperature.txt",
+    "results": [
+      {"line": 4, "state": "failed", "atMs": 10000, "seen": "nothing named temperature was reported in 10 s"},
+      {"line": 6, "state": "notChecked", "seen": "line 4 failed"},
+      {"done": true, "atMs": 10000}
+    ]
+  },
+  "socket": {
+    "program": "nivalo_checks_socket",
+    "checks": "checks_socket.txt",
+    "results": [
+      {"line": 2, "state": "passed", "atMs": 0},
+      {"line": 3, "state": "notChecked", "seen": "the program opens network connections, which checks don't allow"},
+      {"done": true, "atMs": 1000}
+    ]
+  },
+  "bosch": {
+    "program": "nivalo_checks_bosch",
+    "checks": "checks_bosch.txt",
+    "results": [
+      {"line": 9, "state": "passed", "atMs": 1210},
+      {"line": 11, "state": "passed", "atMs": 1210},
+      {"line": 12, "state": "passed", "atMs": 1210},
+      {"line": 13, "state": "passed", "atMs": 1210},
+      {"line": 10, "state": "passed", "atMs": 1248},
+      {"line": 14, "state": "passed", "atMs": 1248},
+      {"line": 15, "state": "passed", "atMs": 1248},
+      {"line": 21, "state": "passed", "atMs": 2218},
+      {"line": 22, "state": "passed", "atMs": 2218},
+      {"line": 23, "state": "passed", "atMs": 2218},
+      {"line": 24, "state": "passed", "atMs": 2256},
+      {"line": 25, "state": "passed", "atMs": 2256},
+      {"line": 31, "state": "passed", "atMs": 3226},
+      {"line": 32, "state": "passed", "atMs": 3226},
+      {"line": 33, "state": "passed", "atMs": 3226},
+      {"line": 34, "state": "passed", "atMs": 3264},
+      {"line": 35, "state": "passed", "atMs": 3264},
+      {"done": true, "atMs": 3264}
+    ]
+  },
+  "call": {
+    "program": "nivalo_checks_call",
+    "checks": "checks_call.txt",
+    "results": [
+      {"line": 2, "state": "passed", "atMs": 0},
+      {"line": 5, "state": "passed", "atMs": 1100},
+      {"line": 4, "state": "passed", "atMs": 1100},
+      {"line": 7, "state": "failed", "atMs": 1110, "seen": "the call failed: handler_failed: on must be true or false"},
+      {"done": true, "atMs": 1110}
+    ]
+  },
+  "rounds": {
+    "program": "nivalo_checks_temperature",
+    "checks": "checks_rounds.txt",
+    "results": [
+      {"line": 4, "state": "notFinished", "atMs": 9999990, "seen": "the check ran out of rounds of loop() (1,000,000)"},
+      {"done": true, "atMs": 9999990}
+    ]
+  },
+  "no_sensor": {
+    "program": "nivalo_checks_fan",
+    "checks": "checks_no_sensor.txt",
+    "results": [
+      {"line": 3, "state": "notChecked", "seen": "nothing answers at 0x76. Add: sensor <name> <part> at 0x76"},
+      {"done": true, "atMs": 0}
+    ]
+  },
+  "setup": {
+    "program": "nivalo_checks_timing_1",
+    "checks": "checks_setup.txt",
+    "results": [
+      {"line": 4, "state": "failed", "atMs": 0, "seen": "room was read at 0 s"},
+      {"line": 3, "state": "passed", "atMs": 0},
+      {"done": true, "atMs": 0}
+    ]
+  },
+  "advance": {
+    "program": "nivalo_checks_timing_2",
+    "checks": "checks_advance.txt",
+    "results": [
+      {"line": 4, "state": "passed", "atMs": 100},
+      {"done": true, "atMs": 100}
+    ]
+  },
+  "spin": {
+    "program": "nivalo_checks_timing_3",
+    "checks": "checks_spin.txt",
+    "results": [
+      {"line": 4, "state": "passed", "atMs": 100},
+      {"done": true, "atMs": 100}
+    ]
+  },
+  "driven": {
+    "program": "nivalo_checks_timing_4",
+    "checks": "checks_driven.txt",
+    "results": [
+      {"line": 3, "state": "failed", "atMs": 1000, "seen": "pin 4 was driven by the file"},
+      {"done": true, "atMs": 1000}
+    ]
+  },
+  "released": {
+    "program": "nivalo_checks_timing_4",
+    "checks": "checks_released.txt",
+    "results": [
+      {"line": 5, "state": "passed", "atMs": 1000},
+      {"done": true, "atMs": 1000}
+    ]
+  },
+  "fade": {
+    "program": "nivalo_checks_timing_5",
+    "checks": "checks_fade.txt",
+    "results": [
+      {"line": 2, "state": "notChecked", "seen": "the sketch starts its own interrupt at the end of a fade on GPIO 4; checks run only setup() and loop()"},
+      {"done": true, "atMs": 10}
+    ]
+  },
+  "exact": {
+    "program": "nivalo_checks_timing_6",
+    "checks": "checks_exact.txt",
+    "results": [
+      {"line": 2, "state": "failed", "atMs": 3000, "seen": "clock was 1767225601 after 3 s"},
+      {"done": true, "atMs": 3000}
+    ]
+  },
+  "report_time": {
+    "program": "nivalo_checks_temperature",
+    "checks": "checks_report_time.txt",
+    "results": [
+      {"line": 3, "state": "passed", "atMs": 1000},
+      {"line": 5, "state": "passed", "atMs": 2000},
+      {"done": true, "atMs": 2000}
+    ]
+  },
+  "filter": {
+    "program": "nivalo_checks_filter",
+    "checks": "checks_filter.txt",
+    "results": [
+      {"line": 6, "state": "passed", "atMs": 2050},
+      {"line": 7, "state": "passed", "atMs": 2200},
+      {"done": true, "atMs": 2200}
+    ]
+  },
+  "long_word": {
+    "program": "nivalo_checks_fan",
+    "checks": "checks_long_word.txt",
+    "results": [
+      {"line": 2, "column": 1, "error": "\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" isn't a line of checks 1"}
+    ]
+  }
+}

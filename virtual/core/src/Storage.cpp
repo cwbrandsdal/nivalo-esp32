@@ -67,6 +67,9 @@ public:
     Store() : nextHandle(1U), readable(true), initialized(true), emptyAtStart(false)
     {
         const char *path = getenv("NIVALO_VIRTUAL_STATE_FILE");
+        // A check starts from an empty store every time (virtual/check/CheckMode.h): no file.
+        const char *checks = getenv("NIVALO_VIRTUAL_CHECKS");
+        if (checks != NULL && checks[0] != '\0') path = NULL;
         if (path != NULL && path[0] != '\0')
         {
             _path = path;

@@ -1,0 +1,2 @@
+checks 1
+within 100ms pin 5 is high

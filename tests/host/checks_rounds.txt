@@ -1,0 +1,4 @@
+checks 1
+# The Temperature lesson polls: each round of loop() gets 10 ms, so a million rounds end the run before 6 hours.
+start analog 3 750 mV
+within 6h temperature is 99
