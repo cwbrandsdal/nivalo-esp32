@@ -101,6 +101,17 @@ enum NivaloImageState
     NIVALO_IMAGE_CONFIRMED
 };
 
+// How far a trial's confirmation got (NivaloExecutor::confirmTrial()).
+enum NivaloConfirmation
+{
+    // A step before marking the image valid failed: nothing changed, try again.
+    NIVALO_CONFIRM_NOT_YET = 0,
+    // Marked valid, the floor committed, succeeded with confirmed journaled and ACKed, the pending record gone.
+    NIVALO_CONFIRM_DONE,
+    // Marked valid, then a write failed: the claim stays, and the next boot finishes it (11.4 step 4).
+    NIVALO_CONFIRM_MARKED_VALID
+};
+
 class NivaloExecutor;
 
 class NivaloExecutorPlatform
@@ -239,12 +250,14 @@ public:
     uint32_t trialSeq() const { return _trial ? _journal.seq : 0U; }
     // Confirms the trial, in order: the journal and the pending record can be read and written; the running
     // image is marked valid; the floor is committed; the journal holds succeeded with confirmed; the pending
-    // record is cleared; the result is ACKed. False when a step failed before the image was marked valid
-    // (nothing changed; try again), or after it (the next boot finishes it, 11.4 step 4).
-    bool confirmTrial();
-    // An unconfirmed image that isn't a Nivalo update's (installed some other way): once the journal can be
-    // read and written, it is marked valid.
+    // record is cleared; the result is ACKed.
+    NivaloConfirmation confirmTrial();
+    // An unconfirmed image without a trial of a known update (installed some other way, or its records can't
+    // be read): once the journal and the pending record can be read and written, it is marked valid.
     bool confirmWithoutJob();
+    // While an unconfirmed image's trial runs without a known update, nothing new starts (section 11.5 step 4):
+    // a redelivery is still answered from the journal.
+    void holdForTrial(bool hold) { _trialHold = hold; }
     // The trial failed: the reason is written beside the pending record if it can be, then the boot loader is
     // asked to go back. Doesn't return on hardware.
     void goBack(uint8_t reason);
@@ -364,6 +377,7 @@ private:
     ImageVerdict _imageVerdict = IMAGE_UNCHECKED;
     NivaloImageIdentity _runningImage;
     bool _trial = false;
+    bool _trialHold = false;
     bool _blocked = true;
     bool _busy = false;
     void (*_offeredCallback)(void *context) = NULL;

@@ -241,11 +241,11 @@ void NivaloExecutor::clearStalePending()
     }
 }
 
-bool NivaloExecutor::confirmTrial()
+NivaloConfirmation NivaloExecutor::confirmTrial()
 {
     if (!_trial || _blocked)
     {
-        return false;
+        return NIVALO_CONFIRM_NOT_YET;
     }
     // (c) of section 11.5 step 5: both records read back and take a write (each as it is) before the image is
     // kept, so the confirmation can be recorded.
@@ -254,36 +254,45 @@ bool NivaloExecutor::confirmTrial()
         strcmp(stored.sha256, _pending.sha256) != 0 || !_platform.writePending(_pending) ||
         !_platform.writeJournal(_journal))
     {
-        return false;
+        return NIVALO_CONFIRM_NOT_YET;
     }
     if (!_platform.markRunningValid())
     {
-        return false;
+        return NIVALO_CONFIRM_NOT_YET;
     }
-    // From here a reset finishes the rest at the next boot (reconcile(), the image now confirmed).
+    // From here a reset finishes the rest at the next boot (reconcile(), the image now confirmed). The claim
+    // stays busy until its result is durable.
     _trial = false;
     if (!commitFloor())
     {
-        return false;
+        return NIVALO_CONFIRM_MARKED_VALID;
     }
     NivaloJournal done = _journal;
     done.phase = NIVALO_PHASE_DONE;
     done.result = nivaloConfirmed();
     if (!persist(done))
     {
-        return false;
+        return NIVALO_CONFIRM_MARKED_VALID;
     }
     _busy = false;
     _token = 0U;
     _hasPending = !_platform.clearPending();
     (void)_platform.clearTrialReason();
     ack((NivaloOperationClass)done.operationClass, done.commandId, done.seq, done.result);
-    return true;
+    return NIVALO_CONFIRM_DONE;
 }
 
 bool NivaloExecutor::confirmWithoutJob()
 {
-    if (_trial || _blocked || _busy || !_platform.writeJournal(_journal))
+    if (_trial || _blocked || _busy)
+    {
+        return false;
+    }
+    // (c) as for a trial: the pending record (if there is one) and the journal read back and take a write.
+    NivaloPendingRecord stored;
+    const NivaloStoreRead read = _platform.readPending(&stored);
+    if (read == NIVALO_STORE_UNREADABLE || (read == NIVALO_STORE_OK && !_platform.writePending(stored)) ||
+        !_platform.writeJournal(_journal))
     {
         return false;
     }
@@ -362,9 +371,9 @@ void NivaloExecutor::deliver(const NivaloOperation &operation)
             _busy ? nivaloResult(NIVALO_ACK_RUNNING) : _journal.result);
         return;
     }
-    if (_busy)
+    if (_busy || _trialHold)
     {
-        // Not consumed; the server redelivers once this operation has ended.
+        // Not consumed; the server redelivers once this operation (or the image's trial) has ended.
         return;
     }
     if (!_platform.roomForResults() ||
