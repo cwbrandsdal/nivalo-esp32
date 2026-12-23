@@ -51,6 +51,8 @@ enum NivaloVirtualPinMode : uint8_t
 
 // Microseconds since the program started, on the monotonic clock; never wraps in practice.
 uint64_t nivaloVirtualMicros();
+// Host tests only: moves that clock on by us at once (outside check mode, which has its own).
+void nivaloVirtualAdvanceClockForTest(uint64_t us);
 // Opens the board channel; main() calls it before setup(), so every start is shown even if the sketch stays quiet.
 void nivaloVirtualBoardStart();
 

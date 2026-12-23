@@ -92,6 +92,11 @@ public:
     // The taking task only: nothing posted waits to be taken.
     bool empty() const { return _posted.load(std::memory_order_acquire) == _taken.load(std::memory_order_relaxed); }
 
+    // Either task: how many records were posted, and taken (or discarded), so far. They run freely and wrap; compare
+    // them as (int32_t)(a - b).
+    uint32_t postedCount() const { return _posted.load(std::memory_order_acquire); }
+    uint32_t takenCount() const { return _taken.load(std::memory_order_acquire); }
+
 private:
     Record _slots[Capacity];
     std::atomic<uint32_t> _posted;

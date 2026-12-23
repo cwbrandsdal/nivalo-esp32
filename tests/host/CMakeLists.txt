@@ -202,6 +202,7 @@ add_library(nivalo_v11 STATIC
     ../../src/NivaloTrialGuard.cpp
     ../../src/NivaloOtaDownload.cpp
     ../../src/NivaloReadingsLog.cpp
+    ../../src/NivaloSleep.cpp
 )
 target_include_directories(nivalo_v11 PUBLIC ../../src "${NIVALO_HOST_INCLUDE}")
 target_compile_features(nivalo_v11 PUBLIC cxx_std_11)
@@ -248,6 +249,14 @@ target_link_libraries(nivalo_v12_trial_tests PRIVATE nivalo_v11)
 target_compile_definitions(nivalo_v12_trial_tests PRIVATE NIVALO_PROTOCOL_DIR="${NIVALO_PROTOCOL_DIR}")
 nivalo_warnings(nivalo_v12_trial_tests)
 add_test(NAME nivalo_v12_trial_tests COMMAND nivalo_v12_trial_tests)
+
+# Sleep (v1.2, section 8.5): the poll's and the end's backBy against fixtures/v1.2/vectors/sleep.json, the device's
+# answer to each welcome those vectors give, and NivaloSleep's own rules.
+add_executable(nivalo_v12_sleep_tests test_v12_sleep.cpp)
+target_link_libraries(nivalo_v12_sleep_tests PRIVATE nivalo_v11)
+target_compile_definitions(nivalo_v12_sleep_tests PRIVATE NIVALO_PROTOCOL_DIR="${NIVALO_PROTOCOL_DIR}")
+nivalo_warnings(nivalo_v12_sleep_tests)
+add_test(NAME nivalo_v12_sleep_tests COMMAND nivalo_v12_sleep_tests)
 
 # The durable protocol state (NivaloDeviceStore) against a map-backed stand-in for the native NVS
 # API, so identity changes and unreadable records are exercised on the real store code.
@@ -310,6 +319,7 @@ add_executable(nivalo_reporter_tests
     test_reporter.cpp
     ../../src/NivaloReporter.cpp
     ../../src/NivaloSdkRegistry.cpp
+    ../../src/NivaloSpool.cpp
 )
 target_include_directories(nivalo_reporter_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
 target_link_libraries(nivalo_reporter_tests PRIVATE nivalo_v11 Threads::Threads)
@@ -869,6 +879,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
     set_tests_properties(nivalo_virtual_seed_runs PROPERTIES
         ENVIRONMENT "NIVALO_VIRTUAL_BOARD_SOCKET=;NIVALO_VIRTUAL_STATE_FILE=${CMAKE_CURRENT_BINARY_DIR}/virtual-seed-runs.bin;NIVALO_VIRTUAL_IDENTITY=${CMAKE_CURRENT_BINARY_DIR}/virtual-seed-runs.json"
         PASS_REGULAR_EXPRESSION "seed runs: ok"
+        FAIL_REGULAR_EXPRESSION "FAILED"
+        TIMEOUT 20)
+
+    # Sleep through the real NivaloDevice (v1.2, sections 8.5 and 19.2): a board that can't reach Nivalo has its reading
+    # in flash before it sleeps, and the next start finds it. The virtual board runs the sleep only in this test.
+    nivalo_virtual_program(nivalo_virtual_sleep_offline LIBRARY nivalo_virtual_esp32c3_production
+                           SOURCES virtual_sleep_offline.cpp)
+    add_test(NAME nivalo_virtual_sleep_offline COMMAND nivalo_virtual_sleep_offline)
+    set_tests_properties(nivalo_virtual_sleep_offline PROPERTIES
+        ENVIRONMENT "NIVALO_VIRTUAL_BOARD_SOCKET="
+        PASS_REGULAR_EXPRESSION "sleep offline: ok"
         FAIL_REGULAR_EXPRESSION "FAILED"
         TIMEOUT 20)
 

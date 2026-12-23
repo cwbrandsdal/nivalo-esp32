@@ -279,6 +279,39 @@ void NivaloSpool::service(bool clockValid, int64_t utcMs, int64_t monotonicMs)
     if (status != NIVALO_LOG_BLANK && status != NIVALO_LOG_READY) _usable.store(false, std::memory_order_release);
 }
 
+void NivaloSpool::settle(bool clockValid, int64_t utcMs, int64_t monotonicMs)
+{
+    // service() takes the whole queue (four).
+    service(clockValid, utcMs, monotonicMs);
+    if (_log != nullptr && _begun) _log->settle(monotonicMs);
+}
+
+bool NivaloSpool::store(const char *name, const double *value, const char *raw, const char *unit, int64_t atUtcMs,
+                        int64_t monotonicMs)
+{
+    if (_log == nullptr || !_begun || !offered() || name == nullptr) return false;
+    char text[32];
+    NivaloLogReading reading;
+    reading.dated = true;
+    reading.atMs = atUtcMs;
+    reading.name = name;
+    reading.unit = unit != nullptr && unit[0] != '\0' ? unit : nullptr;
+    if (value != nullptr)
+    {
+        if (!nivaloFormatDecimal(*value, text, sizeof(text))) return false;
+        reading.text = text;
+        reading.textLength = strlen(text);
+    }
+    else
+    {
+        if (raw == nullptr) return false;
+        reading.text = raw;
+        reading.textLength = strlen(raw);
+        reading.raw = true;
+    }
+    return _log->capture(reading, monotonicMs) != NIVALO_LOG_REFUSED;
+}
+
 bool NivaloSpool::pending() const { return _log != nullptr && _log->pending(); }
 
 bool NivaloSpool::batch(NivaloLogBatch *out)

@@ -5,6 +5,9 @@
 // from loop(): the executor never runs inside PubSubClient and the PUBACK goes out at once.
 void NivaloDevice::mqttCallback(char *topic, byte *message, unsigned int length)
 {
+    // A message from the server (section 8.5): after wait the next sleep poll waits for 5 s without one, and every
+    // wait for Nivalo counts from the last one.
+    _sleep.downlink(monotonicUs() / 1000LL);
     // v1.2's x/down: a welcome is copied out the same way and handled by processWelcome(), a receipt for stored
     // readings by processSaved(); a set is checked here, while its names and texts are in the buffer
     // (receiveSettings()).
@@ -66,6 +69,8 @@ void NivaloDevice::processInbox()
     _executorBusyLoop = true;
     _executor.deliver(_working);
     _executorBusyLoop = false;
+    // An update's download runs inside deliver(), where the sleep isn't decided: a sleep's minute counts from here.
+    _sleep.workSeen(monotonicUs() / 1000LL);
     drainAcks();
 }
 
