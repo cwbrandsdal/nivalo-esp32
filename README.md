@@ -948,7 +948,8 @@ void loop() {
 - **After an update.** New firmware keeps each value its own declaration still
   takes (the same type, within its range) and starts the others at their
   defaults; a removed setting is dropped. This also holds when an update goes
-  back to the version before. A new claim starts from the sketch's defaults:
+  back to the version before. While a new version is on trial (Updates on
+  trial) it takes no new values and writes none: they come once it is kept. A new claim starts from the sketch's defaults:
   values belong to the device identity, never to the next owner.
 
 Each declaration takes about 300 bytes of heap, and `begin()` adds 2.5 KB for
