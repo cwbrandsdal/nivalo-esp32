@@ -65,9 +65,13 @@ public:
 
     void configure(const NivaloLogConfig &config);
     bool enabled(NivaloLogLevel level) const;
-    // One event line, printf-style ("Nivalo " is prepended). Queued only.
+    // One event line, printf-style ("Nivalo " is prepended). Queued only, and not when it is the same as the
+    // last line queued, so a step that is retried and fails the same way prints once.
     void line(NivaloLogLevel level, const char *format, ...) __attribute__((format(printf, 3, 4)));
     void vline(NivaloLogLevel level, const char *format, va_list arguments) __attribute__((format(printf, 3, 0)));
+    // A line of the sketch's (Nivalo.log()), as line(), but queued also when it is the same as the last line:
+    // each one is something that happened. It still counts as the last line.
+    void sketchLine(NivaloLogLevel level, const char *format, ...) __attribute__((format(printf, 3, 4)));
     // The current phase: queued only when it differs from this console's previous phase, and again
     // after lines were dropped.
     void state(NivaloLogLevel level, const char *format, ...) __attribute__((format(printf, 3, 4)));
@@ -81,6 +85,8 @@ public:
     void pump();
 
 private:
+    void queueLine(NivaloLogLevel level, bool repeat, const char *format, va_list arguments)
+        __attribute__((format(printf, 4, 0)));
     void enqueue(NivaloLogLevel level, const char *text, bool repeat);
     void replay();
 
