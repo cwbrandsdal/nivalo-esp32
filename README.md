@@ -2612,7 +2612,14 @@ signature, chip, layout), HTTP 4xx or a write into the update slot that fails
 never. A verified image restarts the board
 as before; any other result connects again and is reported on that connection,
 still `failed` / `ota_rejected`, with a message that says what happened ("The
-download failed 4 times: no connection to the server").
+download failed 4 times: no connection to the server"). Before that restart
+(and before going back from a trial) the sketch's `onOta` callback hears
+RESTARTING; then its reports close (they return false from there on), and what
+it reported that isn't sent and the readings waiting for flash go to the store,
+so nothing it was told is kept is lost. An update is the board's own work for a
+sleep (`Nivalo.sleepFor()`), the waits between tries included: a board that
+asked to sleep downloads, restarts, tries the new version, and sleeps once its
+trial is over, a minute after the download at the earliest when it failed.
 
 The image then streams over certificate-validating HTTPS without redirects
 straight into the inactive slot; exactly `sizeBytes` bytes (an exact
@@ -2966,7 +2973,10 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   ending only once the acceptance has reached the broker or after 10 s, and a
   try's transfer (`NivaloImageTransfer`) on a fake stream and slot: a write into
   the slot that fails is one opening of the slot and one result, a stream that
-  closes, ends short or stalls is tried again;
+  closes, ends short or stalls is tried again; with the sleep (`NivaloSleep`): no
+  sleep while an update downloads, a minute from its end, a sleep poll that ends
+  with the download's connection; and before the restart after an update, every
+  reading the sketch was told is kept (`NivaloClosing.h`, on the flash model);
 - `nivalo_v11_catalog_tests`: a port of the reference merge proven against
   `vectors/capability-merge.json`, then fed the firmware's own refresh packets
   across releases (unchanged, changed, removed, renamed);

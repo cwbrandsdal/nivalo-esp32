@@ -237,7 +237,7 @@ endforeach()
 target_sources(nivalo_v12_stored_log_tests PRIVATE ../../src/NivaloSpool.cpp)
 
 # An update's download, alone (#172): the tries, the waits, the deadline, one result.
-add_executable(nivalo_ota_download_tests test_ota_download.cpp)
+add_executable(nivalo_ota_download_tests test_ota_download.cpp ../../src/NivaloSpool.cpp)
 target_link_libraries(nivalo_ota_download_tests PRIVATE nivalo_v11)
 nivalo_warnings(nivalo_ota_download_tests)
 add_test(NAME nivalo_ota_download_tests COMMAND nivalo_ota_download_tests)

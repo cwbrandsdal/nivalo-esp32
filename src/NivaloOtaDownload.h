@@ -99,6 +99,30 @@ public:
         COMPLETE
     };
 
+    // What a pass needs of the board (NivaloDevice::serviceDownload()).
+    class Host
+    {
+    public:
+        virtual ~Host() {}
+        virtual uint32_t nowMs() = 0;
+        // A PINGREQ on the connection.
+        virtual void sendPing() = 0;
+        // The graceful end, DISCONNECT, the connection held down; what the connection agreed and asked ends with it
+        // (the poller, a sleep poll, the trial's connection).
+        virtual void endConnection() = 0;
+        // One try, from the start: its outcome, why it failed and the HTTP status when the server answered one.
+        virtual NivaloDownloadOutcome tryOnce(NivaloDownloadFailure *why, int *httpStatus) = 0;
+        // The board's own work went on until nowMs (after every try, and at the end): a sleep's minute counts from
+        // the last of it (NivaloSleep::workSeen()).
+        virtual void worked(uint32_t nowMs) = 0;
+        // A try failed and the next comes after waitMs: the console's line.
+        virtual void retrying(NivaloDownloadFailure why, uint32_t waitMs) = 0;
+        // Over: the connection comes back and the executor gets outcome with message (empty for none).
+        virtual void complete(uint32_t token, NivaloDownloadOutcome outcome, const char *message) = 0;
+    };
+    // Each pass while active(): the next step on host. ackOut, lastInboundMs and permitted as for next().
+    void pass(Host &host, bool ackOut, uint32_t lastInboundMs, bool permitted);
+
     // The executor's download with token, right after the claim and its acceptance.
     void start(uint32_t token, uint32_t nowMs)
     {
@@ -108,6 +132,7 @@ public:
         _sinceMs = nowMs;
     }
     bool active() const { return _step != IDLE; }
+    // Under way from start() to COMPLETE, waits between tries included: the board's own work, for a sleep too.
     // Between start() and COMPLETE: the board has ended its connection for the download, or is about to.
     bool away() const { return _step == TRY || _step == WAIT || _step == OVER; }
     uint32_t token() const { return _token; }

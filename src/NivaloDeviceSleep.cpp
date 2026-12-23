@@ -175,7 +175,9 @@ NivaloSleepFacts NivaloDevice::sleepFacts()
     facts.storedWaiting = facts.welcomed && (_poller.features() & NIVALO_FEATURE_STORE) != 0U &&
                           (_spool.pending() || _spool.schedule().onTheWay());
     // An operation in the inbox is work the board has taken in: it runs before any sleep.
-    facts.busy = _sessionReady && (_executor.busy() || _inboxFull);
+    // An update's download is under way from its claim to its result, the waits between tries included, with the
+    // connection held down meanwhile (NivaloOtaDownload.h).
+    facts.busy = _sessionReady && (_executor.busy() || _inboxFull || _download.active());
     facts.resultUnsent = _acks.count() > 0U;
     // A set on its way to the sketch (section 20.4): written, copied by the sketch and reported first. At most the
     // minute of every wait: a set not reported then comes again at the next wake.

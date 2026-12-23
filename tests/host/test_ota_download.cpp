@@ -5,13 +5,27 @@
 // - Four tries at most, 5, 15 and 45 s apart; then the result says what failed.
 // - Every download ends in exactly one COMPLETE, so its result is always reported; the connection ends only after the
 //   acceptance has reached the broker, or after ConfirmMs.
+// - Joined with sleep (8.5): a sleep the sketch asked for never starts while an update downloads, the waits between
+//   tries included, and its minute counts from the download's end; a sleep poll ends with the connection the
+//   download ends. Before the planned restart after an update, what the sketch reported in its callback, what waited
+//   for flash and a report that passed the closing check just before the close are kept (NivaloClosing.h).
 // - A try's transfer (NivaloImageTransfer) says where it failed: a write into the slot that fails ends the download
 //   with one opening of the slot and one result; a stream that closes, ends short or stalls is tried again.
+#include "flash_model.h"
+
+#include <NivaloClosing.h>
 #include <NivaloOtaDownload.h>
+#include <NivaloReadingsLog.h>
+#include <NivaloSleep.h>
+#include <NivaloSpool.h>
 
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
+
+// The claim's hook, as NivaloDeviceStore.cpp defines it on a board (NivaloSpool.cpp sets it).
+bool (*nivaloStartOverReadings)(const char *deviceId) = nullptr;
 
 namespace
 {
@@ -116,6 +130,84 @@ NivaloDownloadOutcome download(Make make, int &openings, int &completes)
     }
     return download.outcome();
 }
+
+const char *const DeviceId = "99999999-9999-4999-8999-999999999999";
+const int64_t Base = 1795000000000LL;
+
+// The board's side of a download (NivaloDevice::serviceDownload()) with a sleep of its own: the connection ends with
+// the sleep's poll (connectionEnded()), the work tells the sleep, the first failTries tries fail (30 s each), and the
+// result comes back on a new connection when reconnects.
+struct JoinHost : NivaloOtaDownload::Host
+{
+    explicit JoinHost(NivaloSleep &s) : sleep(s) {}
+    NivaloSleep &sleep;
+    uint32_t now = 1000U;
+    bool connected = true;
+    bool agreed = false;
+    bool reconnects = false;
+    int failTries = 0;
+    int tries = 0;
+    bool completed = false;
+    NivaloDownloadOutcome outcome = NIVALO_DOWNLOAD_REJECTED;
+    uint32_t nowMs() override { return now; }
+    void sendPing() override {}
+    void endConnection() override
+    {
+        connected = false;
+        sleep.connectionEnded();
+    }
+    NivaloDownloadOutcome tryOnce(NivaloDownloadFailure *why, int *httpStatus) override
+    {
+        tries++;
+        now += 30000U;
+        *httpStatus = 0;
+        *why = tries <= failTries ? NIVALO_DOWNLOAD_FAILURE_CONNECTION : NIVALO_DOWNLOAD_FAILURE_NONE;
+        return tries <= failTries ? NIVALO_DOWNLOAD_REJECTED : NIVALO_DOWNLOAD_VERIFIED;
+    }
+    void worked(uint32_t at) override { sleep.workSeen((int64_t)at); }
+    void retrying(NivaloDownloadFailure, uint32_t) override {}
+    void complete(uint32_t, NivaloDownloadOutcome result, const char *) override
+    {
+        completed = true;
+        outcome = result;
+        connected = reconnects;
+    }
+    // As NivaloDevice::sleepFacts() has them: the download under way is the board's own work.
+    NivaloSleepFacts facts(const NivaloOtaDownload &download) const
+    {
+        NivaloSleepFacts facts;
+        facts.nowMs = now;
+        facts.claimed = true;
+        facts.clockValid = true;
+        facts.utcMs = Base + now;
+        facts.connected = connected;
+        facts.welcomed = connected;
+        facts.sleepAgreed = connected && agreed;
+        facts.busy = download.active();
+        return facts;
+    }
+};
+
+// The starter API's outbox: what the sketch reported and isn't delivered; keep() takes it to the store.
+struct Outbox
+{
+    explicit Outbox(NivaloSpool &s) : spool(s) {}
+    NivaloSpool &spool;
+    bool closed = false;
+    std::vector<std::string> pending;
+    bool report(const char *name, double)
+    {
+        if (closed) return false;
+        pending.push_back(name);
+        return true;
+    }
+    void keep()
+    {
+        const double value = 21.5;
+        for (const std::string &name : pending) (void)spool.store(name.c_str(), &value, nullptr, "C", Base, 0);
+        pending.clear();
+    }
+};
 
 // Runs passes until the next action that isn't NOTHING, at most maxMs on.
 NivaloOtaDownload::Action until(NivaloOtaDownload &download, uint32_t &now, uint32_t maxMs, bool permitted = true)
@@ -298,6 +390,100 @@ int main()
         CHECK(transferOn(longer).why == NIVALO_DOWNLOAD_FAILURE_IMAGE, "bytes after the image");
         FakePort exact;
         CHECK(transferOn(exact).complete() && exact.writes == 10, "the whole image, in its chunks");
+        ++checked;
+    }
+    {
+        // The sketch asked for a sleep; an update comes: the board downloads with its connection held down, the tries
+        // and their waits included, and never sleeps meanwhile; the minute counts from the download's end.
+        context = "a sleep asked for while an update downloads";
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(600U, 0);
+        JoinHost host(sleep);
+        host.failTries = 4;
+        NivaloOtaDownload download;
+        download.start(7U, host.now);
+        bool slept = false;
+        int64_t completedAt = -1;
+        int64_t sleptAt = -1;
+        for (int pass = 0; pass < 20000 && !slept; ++pass, host.now += 100U)
+        {
+            if (download.active()) download.pass(host, true, host.now, true);
+            if (host.completed && completedAt < 0) completedAt = host.now;
+            NivaloSleepFacts facts = host.facts(download);
+            const NivaloSleep::Action action = sleep.decide(facts);
+            if (action == NivaloSleep::END_AND_SLEEP || action == NivaloSleep::SLEEP_SILENT)
+            {
+                CHECK(!download.active(), "a sleep while the download is under way");
+                slept = sleep.lastLook(facts, action) == action;
+                if (slept) sleptAt = host.now;
+            }
+        }
+        CHECK(host.tries == 4 && host.completed && host.outcome == NIVALO_DOWNLOAD_REJECTED, "four tries, one result");
+        CHECK(slept && completedAt >= 0 && sleptAt - completedAt >= NivaloSleep::GiveUpAfterMs &&
+                  sleptAt - completedAt < NivaloSleep::GiveUpAfterMs + 1000,
+              "asleep a minute after the download's end, not before");
+        ++checked;
+    }
+    {
+        // A sleep poll is open on the connection when an update comes: it ends with the connection the download ends,
+        // and the new connection asks again instead of going on the old poll's backBy.
+        context = "a sleep poll open when the download ends the connection";
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(600U, 0);
+        JoinHost host(sleep);
+        host.agreed = true;
+        host.reconnects = true;
+        NivaloSleepFacts facts = host.facts(NivaloOtaDownload());
+        CHECK(sleep.decide(facts) == NivaloSleep::POLL, "the sleep poll");
+        sleep.polled(1U, host.now, true);
+        host.failTries = 4;
+        NivaloOtaDownload download;
+        download.start(7U, host.now);
+        bool stale = false;
+        bool askedAgain = false;
+        for (int pass = 0; pass < 20000 && !askedAgain; ++pass, host.now += 100U)
+        {
+            if (download.active()) download.pass(host, true, host.now, true);
+            facts = host.facts(download);
+            const NivaloSleep::Action action = sleep.decide(facts);
+            if (action == NivaloSleep::END_AND_SLEEP && sleep.endBackByMs() != 0) stale = true;
+            if (action == NivaloSleep::POLL && host.completed) askedAgain = true;
+        }
+        CHECK(!stale, "the old poll's backBy taken after the download");
+        CHECK(askedAgain, "a new sleep poll on the new connection");
+        ++checked;
+    }
+    {
+        // A planned restart after an update: what the sketch reported in its RESTARTING callback, what waited for flash,
+        // and a report that passed the closing check just before the close are all in the log after the restart; a
+        // report after the close is refused.
+        context = "the readings before a planned restart";
+        FlashModel flash(8U);
+        NivaloSpool spool;
+        spool.useFlash(&flash);
+        spool.begin(DeviceId, nullptr, nullptr);
+        Outbox outbox(spool);
+        const double value = 21.5;
+        CHECK(outbox.report("callback", value), "reported in the RESTARTING callback");
+        CHECK(spool.offer("queued", &value, nullptr, "C", true, Base, 1000), "queued for flash");
+        NivaloClosing closing;
+        closing.close = [](void *self) { static_cast<Outbox *>(self)->closed = true; };
+        closing.keep = [](void *self) { static_cast<Outbox *>(self)->keep(); };
+        closing.context = &outbox;
+        bool late = false;
+        nivaloCloseAndKeep(
+            closing, [&]() { spool.settle(true, Base + 2000, 2000); },
+            [&]() {
+                // Passed the check before the close, lands now.
+                outbox.pending.push_back("in flight");
+                late = spool.offerAs(spool.generation(), "offered", &value, nullptr, "C", true, Base + 3000, 3000);
+            });
+        CHECK(!outbox.report("after", value), "refused after the close");
+        NivaloReadingsLog log(flash, [](uint8_t *data, size_t length) { std::memset(data, 0x5A, length); });
+        CHECK(late && log.open(DeviceId) == NIVALO_LOG_READY && log.liveReadings() == 4U,
+              "every reading the sketch was told is kept");
         ++checked;
     }
     if (failures == 0)

@@ -519,47 +519,44 @@ void NivaloDevice::serviceDownload()
     {
         return;
     }
-    const uint32_t nowMs = (uint32_t)(monotonicUs() / 1000LL);
+    // The download's steps on this board (NivaloOtaDownload::pass()).
+    class Host : public NivaloOtaDownload::Host
+    {
+    public:
+        explicit Host(NivaloDevice &device) : _device(device) {}
+        uint32_t nowMs() override { return (uint32_t)(_device.monotonicUs() / 1000LL); }
+        void sendPing() override { (void)_device._connection.sendPing(); }
+        void endConnection() override { _device.endForDownload(); }
+        NivaloDownloadOutcome tryOnce(NivaloDownloadFailure *why, int *httpStatus) override
+        {
+            return _device.downloadFirmware(_device._downloadManifest, _device._downloadUrl, why, httpStatus);
+        }
+        void worked(uint32_t nowMs) override { _device._sleep.workSeen((int64_t)nowMs); }
+        void retrying(NivaloDownloadFailure why, uint32_t waitMs) override
+        {
+            _device._log.line(NIVALO_LOG_WARNING, "OTA: download failed (%s), trying again in %lu s",
+                              NivaloOtaDownload::describe(why), (unsigned long)(waitMs / 1000U));
+        }
+        void complete(uint32_t token, NivaloDownloadOutcome outcome, const char *message) override
+        {
+            // The connection comes back (a verified image restarts the board first); the result goes out on it,
+            // with what happened to the download.
+            if (message[0] != '\0')
+            {
+                memcpy(_device._otaMessage, message, sizeof(_device._otaMessage));
+                _device._otaMessageSeq = _device._downloadSeq;
+            }
+            _device._connection.hold(false);
+            (void)_device._executor.completeDownload(token, outcome);
+        }
+
+    private:
+        NivaloDevice &_device;
+    };
+    Host host(*this);
     // A fresh reading against the update's deadline only when a try is due or waited for.
     const bool permitted = !_download.away() || _executor.deadlinePermits();
-    switch (_download.next(nowMs, _acks.count() == 0U, (uint32_t)_connection.lastInboundMs(), permitted))
-    {
-    case NivaloOtaDownload::SEND_PING:
-        // Its answer comes after the acceptance's PUBLISH, which the broker then has.
-        (void)_connection.sendPing();
-        break;
-    case NivaloOtaDownload::END_CONNECTION:
-        endForDownload();
-        _download.ended();
-        break;
-    case NivaloOtaDownload::TRY_NOW:
-    {
-        NivaloDownloadFailure why = NIVALO_DOWNLOAD_FAILURE_NONE;
-        int httpStatus = 0;
-        const NivaloDownloadOutcome outcome = downloadFirmware(_downloadManifest, _downloadUrl, &why, &httpStatus);
-        _download.tried((uint32_t)(monotonicUs() / 1000LL), outcome, why, httpStatus);
-        if (outcome == NIVALO_DOWNLOAD_REJECTED && nivaloDownloadRetryable(why) &&
-            _download.tries() < NivaloOtaDownload::MaxTries)
-        {
-            _log.line(NIVALO_LOG_WARNING, "OTA: download failed (%s), trying again in %lu s",
-                      NivaloOtaDownload::describe(why), (unsigned long)(_download.waitMs() / 1000U));
-        }
-        break;
-    }
-    case NivaloOtaDownload::COMPLETE:
-        // The connection comes back (a verified image restarts the board first); the result goes out on it, with
-        // what happened to the download.
-        if (_download.message()[0] != '\0')
-        {
-            memcpy(_otaMessage, _download.message(), sizeof(_otaMessage));
-            _otaMessageSeq = _downloadSeq;
-        }
-        _connection.hold(false);
-        (void)_executor.completeDownload(_download.token(), _download.outcome());
-        break;
-    case NivaloOtaDownload::NOTHING:
-        break;
-    }
+    _download.pass(host, _acks.count() == 0U, (uint32_t)_connection.lastInboundMs(), permitted);
 }
 
 // The connection ends for the download: a graceful `end` (section 8.1), DISCONNECT, which gives the TLS client's
@@ -568,11 +565,14 @@ void NivaloDevice::serviceDownload()
 void NivaloDevice::endForDownload()
 {
     _log.line(NIVALO_LOG_INFO, "OTA: ending the MQTT connection for the download");
-    _poller.stop();
+    // What the connection agreed and asked ends with it, as at every end: the poller, a sleep poll or grant, the
+    // trial's connection.
+    connectionEnded();
     bool ended = false;
     if (_connection.connected() && clockValid())
     {
-        char payload[128];
+        // No backBy: a busy board names none (section 8.5).
+        char payload[NivaloEndPayloadCapacity];
         const size_t length = nivaloEndPayload(_epoch, true, payload, sizeof(payload));
         ended = length > 0U && publishEnvelope(_topics.availability(), payload, length, NULL, NULL, true);
     }
@@ -712,9 +712,17 @@ bool NivaloDevice::Platform::hashSlot(const esp_partition_t *slot, uint32_t size
 
 void NivaloDevice::Platform::restart()
 {
+    // After the sketch heard RESTARTING: what it was told is kept goes to flash, then the end.
+    _device.closeForRestart();
     _device.shutdown();
     delay(200);
     ESP.restart();
+}
+
+void NivaloDevice::closeForRestart()
+{
+    // A report that passed the closing check right before the close has these 100 ms to land.
+    nivaloCloseAndKeep(_closing, [this]() { settleReadings(); }, []() { delay(100); });
 }
 
 // --- Updates on trial (section 11.5; the chip's side is NivaloTrial.cpp) ---------------------------------------
@@ -765,6 +773,7 @@ bool NivaloDevice::Platform::bootRecordNamesRunning()
 void NivaloDevice::Platform::goBack()
 {
     _device._log.line(NIVALO_LOG_WARNING, "update: the new version failed its trial; going back to the previous one");
+    _device.closeForRestart();
     _device.shutdown();
     delay(200);
     nivaloTrialGoBack();

@@ -105,3 +105,37 @@ NivaloImageTransfer::Result NivaloImageTransfer::run(Port &port, uint32_t sizeBy
     if (port.available() > 0) result.why = NIVALO_DOWNLOAD_FAILURE_IMAGE;
     return result;
 }
+
+void NivaloOtaDownload::pass(Host &host, bool ackOut, uint32_t lastInboundMs, bool permitted)
+{
+    const uint32_t nowMs = host.nowMs();
+    switch (next(nowMs, ackOut, lastInboundMs, permitted))
+    {
+    case SEND_PING:
+        // Its answer comes after the acceptance's PUBLISH, which the broker then has.
+        host.sendPing();
+        break;
+    case END_CONNECTION:
+        host.endConnection();
+        ended();
+        break;
+    case TRY_NOW:
+    {
+        NivaloDownloadFailure why = NIVALO_DOWNLOAD_FAILURE_NONE;
+        int httpStatus = 0;
+        const NivaloDownloadOutcome outcome = host.tryOnce(&why, &httpStatus);
+        // A try blocks this task: the sleep hasn't seen the work since before it.
+        const uint32_t endedMs = host.nowMs();
+        tried(endedMs, outcome, why, httpStatus);
+        host.worked(endedMs);
+        if (_step == WAIT) host.retrying(why, waitMs());
+        break;
+    }
+    case COMPLETE:
+        host.worked(nowMs);
+        host.complete(_token, _outcome, _message);
+        break;
+    case NOTHING:
+        break;
+    }
+}

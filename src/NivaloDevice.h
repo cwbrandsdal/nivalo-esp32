@@ -23,6 +23,7 @@
 #include "NivaloLinkManager.h"
 #include "NivaloLayout.h"
 #include "NivaloLinkSpiTransport.h"
+#include "NivaloClosing.h"
 #include "NivaloOta.h"
 #include "NivaloOtaDownload.h"
 #include "NivaloOtaPolicy.h"
@@ -305,6 +306,9 @@ public:
     // The starter API's service (Nivalo.cpp), each pass before loop(): what only it knows. With it, loop() leaves the
     // sleep itself to the caller (sleepDue(), sleepNow()), which delivers the sketch's messages first.
     void sleepContext(const NivaloSleepContext &context);
+    // The starter API's service: how its reports close, and what its outbox holds goes to the store, before a planned
+    // restart (after an update, going back; NivaloClosing.h).
+    void closeBeforeRestart(const NivaloClosing &closing) { _closing = closing; }
     // The starter API's service, once at its start: the sleep starts with it, and the service carries it out.
     void sleepStart();
     // A request, or a sleep poll still out (NivaloSleep::engaged()).
@@ -542,6 +546,7 @@ private:
     NivaloSleep::Action _sleepGo = NivaloSleep::STAY;
     bool _sleepExternal = false;
     NivaloSleepContext _sleepContext;
+    NivaloClosing _closing;
     bool _sleepSaidVirtual = false;
     uint32_t _connectionFirstWelcome = 0U;
     // For the console's line before a sleep (ms since this start, -1: not yet): online, the first welcome, the
@@ -557,6 +562,8 @@ private:
     NivaloSleepFacts sleepFacts();
     void connectionEnded();
     void settleReadings();
+    // Before a planned restart: the sketch's reports close and what it was told is kept goes to flash (NivaloClosing).
+    void closeForRestart();
     NivaloBirthExtension _birthX;
     NivaloCrashRecord _birthCrash;
     char _birthMessageId[37] = {0};
