@@ -222,6 +222,8 @@ foreach(name stored stored_cuts stored_log)
     nivalo_warnings(nivalo_v12_${name}_tests)
     add_test(NAME nivalo_v12_${name}_tests COMMAND nivalo_v12_${name}_tests)
 endforeach()
+# The rule tests also run the spool on the flash model.
+target_sources(nivalo_v12_stored_log_tests PRIVATE ../../src/NivaloSpool.cpp)
 
 # Updates on trial (v1.2, section 11.5): fixtures/v1.2/vectors/trial.json through the executor, the trial guard,
 # the image descriptor scanner and the update check, on a model of the board's slots and boot loader.

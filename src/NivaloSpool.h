@@ -95,7 +95,17 @@ public:
 
     // The sketch's task: a reading the device can't send live (value, or raw text). True when it goes to flash.
     bool offer(const char *name, const double *value, const char *raw, const char *unit, bool clockValid,
-               int64_t utcMs, int64_t monotonicMs);
+               int64_t utcMs, int64_t monotonicMs)
+    {
+        return offerAs(generation(), name, value, raw, unit, clockValid, utcMs, monotonicMs);
+    }
+    // offer() for the identity of generation (read before anything else): false when the identity has changed
+    // since, also at the first begin(); nothing is thinned or queued then.
+    bool offerAs(uint32_t generation, const char *name, const double *value, const char *raw, const char *unit,
+                 bool clockValid, int64_t utcMs, int64_t monotonicMs);
+    uint32_t generation() const { return _generation.load(std::memory_order_acquire); }
+    // Test hook: begin() opens the log on this flash instead of the partition named spiffs (the caller keeps it).
+    void useFlash(NivaloLogFlash *flash) { _testFlash = flash; }
 
     // The service task, every pass: queued readings into the log, the clock, the open gap.
     void service(bool clockValid, int64_t utcMs, int64_t monotonicMs);
@@ -134,6 +144,7 @@ private:
 
     // Made at the first begin(): the partition and its log.
     NivaloLogFlash *_flash = nullptr;
+    NivaloLogFlash *_testFlash = nullptr;
     NivaloReadingsLog *_log = nullptr;
     NivaloMailbox<Slot, 4> _queue;
     std::atomic<uint32_t> _keepSeconds{DefaultKeepSeconds};

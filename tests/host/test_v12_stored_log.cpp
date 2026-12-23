@@ -10,6 +10,7 @@
 // - a sealed batch whose entries no longer check goes out as a gap `storage` with the same number and total;
 // - a version on trial that goes back leaves the previous program (format 1) where it left off: the same stream,
 //   erased number and total, the same batch on its way byte for byte, every reading once;
+// - an offer that began before the spool's first open is refused, not taken and dropped;
 // - the batch on the way goes again on session.json's schedule (schedules.stored), waits while a live message does,
 //   and a new batch goes no sooner than a second after the last.
 #include "flash_model.h"
@@ -25,6 +26,9 @@
 #include <set>
 #include <string>
 #include <vector>
+
+// The claim's hook, as NivaloDeviceStore.cpp defines it on a board (NivaloSpool.cpp sets it).
+bool (*nivaloStartOverReadings)(const char *deviceId) = nullptr;
 
 namespace
 {
@@ -947,6 +951,104 @@ int main()
         for (size_t i = 0U; inOrder && i < drained.values.size(); ++i)
             inOrder = drained.values[i] == (long)(first.total + i);
         STORED_CHECK(inOrder, drained.values.size() << " readings after the first batch's " << first.total);
+        ++checked;
+    }
+
+    // --- what the third review found ---------------------------------------------------------------------------------
+    {
+        storedtest::context() = "an offer that began before the spool's first open";
+        FlashModel flash(8U);
+        NivaloSpool spool;
+        spool.useFlash(&flash);
+        const uint32_t before = spool.generation();
+        spool.begin(OldDevice, nullptr, nullptr);
+        STORED_CHECK(spool.offered(), "store offered");
+        const double value = 21.5;
+        STORED_CHECK(!spool.offerAs(before, "temp", &value, nullptr, "C", true, Base, 1000), "refused, not taken");
+        spool.service(true, Base + 2000, 2000);
+        STORED_CHECK(!spool.pending(), "nothing stored");
+        STORED_CHECK(spool.offer("temp", &value, nullptr, "C", true, Base + 3000, 3000), "the next offer is taken");
+        spool.service(true, Base + 4000, 4000);
+        STORED_CHECK(spool.pending(), "and stored");
+        ++checked;
+    }
+    {
+        storedtest::context() = "a read fails while the earlier identity's control sector is wiped at a start";
+        FlashModel flash(8U);
+        NivaloReadingsLog log(flash, randomBytes);
+        log.open(OldDevice);
+        for (long i = 0; i < 5; ++i) store(log, i, true, Base + i * 1000);
+        uint8_t oldLogId[8];
+        memcpy(oldLogId, flash.raw() + 8, 8);
+        // The new log's checkpoint stands; the cut comes before the wipe's intent is written.
+        flash.cutWritesNothing = true;
+        flash.cutWrite = [&](uint32_t, const uint8_t *data, size_t length) {
+            return length == 16U && data[2] == 20U && data[3] == 4U;
+        };
+        bool cut = false;
+        try
+        {
+            log.startOver(NewDevice);
+        }
+        catch (const FlashModel::Cut &)
+        {
+            cut = true;
+        }
+        flash.cutWrite = nullptr;
+        flash.cutWritesNothing = false;
+        STORED_CHECK(cut && memcmp(flash.raw() + 8, oldLogId, 8) == 0, "cut with the old control sector left");
+        // The next start: the current control header's fourth read (the wipe's guard) fails once.
+        int reads = 0;
+        flash.failRead = [&](uint32_t address, size_t length) {
+            return address == FlashModel::SectorBytes && length == 32U && ++reads == 4;
+        };
+        NivaloReadingsLog next(flash, randomBytes);
+        const NivaloLogStatus status = next.open(NewDevice);
+        flash.failRead = nullptr;
+        STORED_CHECK(reads >= 4 && status != NIVALO_LOG_READY, "not ready before the wipe: " << (int)status);
+        NivaloReadingsLog later(flash, randomBytes);
+        STORED_CHECK(later.open(NewDevice) == NIVALO_LOG_READY && memcmp(flash.raw() + 8, oldLogId, 8) != 0,
+                     "the start after it wipes it");
+        ++checked;
+    }
+    {
+        storedtest::context() = "the head's header can't be read once while a reading is stored";
+        FlashModel flash(8U);
+        NivaloReadingsLog log(flash, randomBytes);
+        log.open(OldDevice);
+        for (long i = 0; i < 3; ++i) store(log, i, true, Base + i * 1000);
+        bool failed = false;
+        flash.failRead = [&](uint32_t address, size_t length) {
+            if (failed || address != 2U * FlashModel::SectorBytes || length != 32U) return false;
+            failed = true;
+            return true;
+        };
+        store(log, 3, true, Base + 3000);
+        flash.failRead = nullptr;
+        STORED_CHECK(failed && log.status() == NIVALO_LOG_READY, "the log stays");
+        STORED_CHECK(store(log, 4, true, Base + 4000) == NIVALO_LOG_STORED, "the next reading is stored");
+        const Drained drained = drain(log);
+        STORED_CHECK(drained.values.size() + gapCount(drained, "storage") == 5U && drained.values.size() >= 4U,
+                     drained.values.size() << " rows");
+        ++checked;
+    }
+    {
+        storedtest::context() = "the first header's read-back fails once";
+        FlashModel flash(8U);
+        NivaloReadingsLog log(flash, randomBytes);
+        STORED_CHECK(log.open(OldDevice) == NIVALO_LOG_BLANK, "blank");
+        bool failed = false;
+        flash.failRead = [&](uint32_t address, size_t length) {
+            if (failed || address != 0U || length != 32U) return false;
+            failed = true;
+            return true;
+        };
+        store(log, 0, true, Base);
+        flash.failRead = nullptr;
+        STORED_CHECK(failed, "the read-back failed");
+        STORED_CHECK(store(log, 1, true, Base + 1000) == NIVALO_LOG_STORED, "the next reading starts the log");
+        const Drained drained = drain(log);
+        STORED_CHECK(drained.values.size() == 1U && drained.values[0] == 1, drained.values.size() << " rows");
         ++checked;
     }
 

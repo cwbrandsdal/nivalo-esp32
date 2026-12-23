@@ -116,15 +116,20 @@ void NivaloSpool::begin(const char *deviceId, Say say, void *context)
     _deviceId[0] = '\0';
     if (_log == nullptr)
     {
-        PartitionFlash *flash = new (std::nothrow) PartitionFlash();
-        if (flash == nullptr) return;
-        if (!flash->find())
+        NivaloLogFlash *flash = _testFlash;
+        if (flash == nullptr)
         {
-            delete flash;
-            return;
+            PartitionFlash *partition = new (std::nothrow) PartitionFlash();
+            if (partition == nullptr) return;
+            if (!partition->find())
+            {
+                delete partition;
+                return;
+            }
+            _flash = partition;
+            flash = partition;
         }
-        _flash = flash;
-        _log = new (std::nothrow) NivaloReadingsLog(*_flash, randomBytes);
+        _log = new (std::nothrow) NivaloReadingsLog(*flash, randomBytes);
         if (_log == nullptr) return;
     }
 #if defined(ESP_PLATFORM) && !defined(NIVALO_VIRTUAL_BOARD)
@@ -152,8 +157,9 @@ void NivaloSpool::begin(const char *deviceId, Say say, void *context)
     }
 #endif
     _usable.store(status == NIVALO_LOG_BLANK || status == NIVALO_LOG_READY, std::memory_order_release);
-    // The log is this identity's once its owner is: a start-over that failed is tried again at the next begin().
-    if (!startOverFailed) copyDeviceId(_deviceId, deviceId);
+    // The log is this identity's once its owner is: a start-over or a repair that failed is tried again at the next
+    // begin() (the device's start).
+    if (!startOverFailed && status != NIVALO_LOG_UNUSABLE) copyDeviceId(_deviceId, deviceId);
     _begun = true;
     activeSpool = this;
 }
@@ -202,12 +208,14 @@ bool NivaloSpool::thinned(const char *name, int64_t monotonicMs)
     return false;
 }
 
-bool NivaloSpool::offer(const char *name, const double *value, const char *raw, const char *unit, bool clockValid,
-                        int64_t utcMs, int64_t monotonicMs)
+bool NivaloSpool::offerAs(uint32_t generation, const char *name, const double *value, const char *raw,
+                          const char *unit, bool clockValid, int64_t utcMs, int64_t monotonicMs)
 {
-    // Read before anything else: a change of identity after this makes service() drop the reading.
-    const uint32_t generation = _generation.load(std::memory_order_acquire);
     if (!offered() || name == nullptr) return false;
+    // generation was read before offered() (offer()): read again once the spool is seen usable, so an identity
+    // that changed in between, or began first, is never this reading's. A change after this makes service() drop
+    // it.
+    if (_generation.load(std::memory_order_acquire) != generation) return false;
     const size_t nameLength = strlen(name);
     const size_t unitLength = unit != nullptr ? strlen(unit) : 0U;
     char text[64];

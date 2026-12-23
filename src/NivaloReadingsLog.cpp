@@ -442,7 +442,9 @@ bool NivaloReadingsLog::appendRing(uint8_t type, uint8_t flags, const uint8_t *p
     if (!roomInHead(need, clockRecord)) return false;
     if (!guard(-1)) return false;
     uint8_t h[32];
-    if (!readHeader(ringSector(_headSeq), h) || memcmp(h, _headHeader, sizeof(h)) != 0)
+    // A header that can't be read ends this step; only one that reads and differs is the sketch's.
+    if (!readHeader(ringSector(_headSeq), h)) return false;
+    if (memcmp(h, _headHeader, sizeof(h)) != 0)
     {
         _status = NIVALO_LOG_NOT_OURS;
         return false;
@@ -659,10 +661,14 @@ bool NivaloReadingsLog::startLog()
     buildHeader(h, KindControl, _logId, 1U, 0xFFFFFFFFU, 0xFFFFFFFFU);
     if (!sectorBlank(0U, 0U))
     {
-        _status = NIVALO_LOG_NOT_OURS;
+        if (!_readFailed) _status = NIVALO_LOG_NOT_OURS;
         return false;
     }
+    // Started from right before the first write until the header stands: a try that failed in between is checked
+    // as a torn start next time, not taken for the sketch's data.
+    _sector0Dirty = true;
     if (!putHeader(0U, h, false)) return false;
+    _sector0Dirty = false;
     _control = 0U;
     _controlSeq = 1U;
     _controlEnd = HeaderBytes;
@@ -1210,6 +1216,7 @@ NivaloLogStatus NivaloReadingsLog::open(const char *deviceIdIn)
             if (!guard((int)other) || !appendControl(REC_INTENT, INTENT_WIPE, payload, sizeof(payload)))
             {
                 delete[] classes;
+                if (_status == NIVALO_LOG_READY) _status = NIVALO_LOG_UNUSABLE;
                 return _status;
             }
             _lastIntent = INTENT_WIPE;
