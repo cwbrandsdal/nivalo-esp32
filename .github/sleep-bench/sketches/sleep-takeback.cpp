@@ -22,7 +22,8 @@ void setup()
     Serial.printf("bench: wake %lu, cause %d\n", (unsigned long)wakes, (int)esp_sleep_get_wakeup_cause());
 #if CONFIG_IDF_TARGET_ESP32C3
     pinMode(2, INPUT_PULLUP);
-    esp_deep_sleep_enable_gpio_wakeup(1ULL << 2, ESP_GPIO_WAKEUP_GPIO_LOW);
+    // ESP-IDF 6 (the 4.0 core): the deep-sleep GPIO wake of the C3.
+    esp_sleep_enable_gpio_wakeup_on_hp_periph_powerdown(1ULL << 2, ESP_GPIO_WAKEUP_GPIO_LOW);
 #elif CONFIG_IDF_TARGET_ESP32C6
     pinMode(2, INPUT_PULLUP);
     esp_sleep_enable_ext1_wakeup(1ULL << 2, ESP_EXT1_WAKEUP_ANY_LOW);
