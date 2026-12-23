@@ -29,8 +29,6 @@ from pack_registry_archive import STAGE_MARKER  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = ("device", "dap")
 DEVICE_RELEASE_SCRIPTS = (
-    "browser_flash_artifact.py",
-    "browser_flash_platformio.py",
     "inspect_firmware_image.py",
     "render_template.py",
 )
@@ -187,25 +185,11 @@ def normalize_registry_bridge_config(path: Path, dap_owner: str, tree: Path = RO
 
 
 def ensure_device_stage(stage: Path, dap_owner: str, sdk_commit: str, tree: Path = ROOT) -> None:
-    browser_project = stage / "examples/Esp32Only"
-    browser_config = browser_project / "platformio.ini"
+    standalone_config = stage / "examples/Esp32Only/platformio.ini"
     bridge_config = stage / "examples/Esp32Stm32Bridge/platformio.ini"
-    expected_script = stage / "scripts/browser_flash_platformio.py"
-    expected_helper = stage / "scripts/browser_flash_artifact.py"
-    for required in (browser_config, bridge_config, expected_script, expected_helper):
+    for required in (standalone_config, bridge_config):
         if not required.is_file():
             raise ValueError(f"device stage is missing {required.relative_to(stage)}")
-
-    matches = re.findall(
-        r"^\s*extra_scripts\s*=\s*post:([^\s]+)\s*$",
-        browser_config.read_text(encoding="utf-8"),
-        flags=re.MULTILINE,
-    )
-    if len(matches) != 1:
-        raise ValueError("browser example must select exactly one post-build script")
-    selected_script = (browser_project / matches[0]).resolve()
-    if selected_script != expected_script.resolve():
-        raise ValueError("browser example post-build script does not resolve inside the package")
 
     bridge = bridge_config.read_text(encoding="utf-8")
     normalized_local_path = bridge.replace("\\", "/")
