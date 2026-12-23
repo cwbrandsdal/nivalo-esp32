@@ -861,6 +861,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
     add_executable(nivalo_checks_read_tool checks_read_tool.cpp ../../virtual/check/CheckFile.cpp)
     target_include_directories(nivalo_checks_read_tool PRIVATE ../../virtual/check)
     nivalo_warnings(nivalo_checks_read_tool)
+    # A result line stays within its reader's 2,048 bytes and valid JSON, whatever text the sketch puts into seen.
+    add_executable(nivalo_check_result_tests test_check_result.cpp ../../virtual/check/CheckRun.cpp
+        ../../virtual/check/CheckFile.cpp)
+    target_include_directories(nivalo_check_result_tests PRIVATE ../../virtual/check "${NIVALO_HOST_INCLUDE}")
+    set_target_properties(nivalo_check_result_tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS ON)
+    nivalo_warnings(nivalo_check_result_tests)
+    add_test(NAME nivalo_check_result_tests COMMAND nivalo_check_result_tests)
     # The Adafruit BME280 and BMP280 drivers, unchanged, on the virtual board's Wire: check mode's sensor models are
     # proven through the real libraries. Their example sketches are dropped, as PubSubClient's.
     FetchContent_Declare(adafruit_busio

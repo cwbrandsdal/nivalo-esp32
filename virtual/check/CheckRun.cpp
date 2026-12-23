@@ -49,6 +49,54 @@ bool decimalText(const std::string &text, double *value)
     *value = strtod(text.c_str(), NULL);
     return isfinite(*value) != 0;
 }
+
+// The bytes of the whole, well-formed UTF-8 character at text[i] (no overlong form, no surrogate, at most U+10FFFF), or
+// 0 when none starts there.
+size_t characterAt(const std::string &text, size_t i)
+{
+    const unsigned char first = (unsigned char)text[i];
+    if (first < 0x80U) return 1U;
+    size_t length = 0U;
+    unsigned char low = 0x80U, high = 0xBFU;
+    if (first >= 0xC2U && first <= 0xDFU) length = 2U;
+    else if (first >= 0xE0U && first <= 0xEFU)
+    {
+        length = 3U;
+        if (first == 0xE0U) low = 0xA0U;
+        if (first == 0xEDU) high = 0x9FU;
+    }
+    else if (first >= 0xF0U && first <= 0xF4U)
+    {
+        length = 4U;
+        if (first == 0xF0U) low = 0x90U;
+        if (first == 0xF4U) high = 0x8FU;
+    }
+    if (length == 0U || i + length > text.size()) return 0U;
+    const unsigned char second = (unsigned char)text[i + 1U];
+    if (second < low || second > high) return 0U;
+    for (size_t k = 2U; k < length; ++k)
+        if (((unsigned char)text[i + k] & 0xC0U) != 0x80U) return 0U;
+    return length;
+}
+
+// A result's seen (README, "Checks"): at most SeenCharacters characters, the last an ellipsis when the text was longer,
+// and each byte the sketch's text has outside a whole UTF-8 character a U+FFFD. JSON writes any character in at most
+// six bytes (\u001f), so a result line stays far below the 2,048 bytes its reader takes.
+std::string seenText(const std::string &text)
+{
+    static const size_t SeenCharacters = 256U;
+    std::string out;
+    size_t characters = 0U;
+    for (size_t i = 0U; i < text.size(); ++characters)
+    {
+        const size_t length = characterAt(text, i);
+        const size_t step = length == 0U ? 1U : length;
+        if (characters == SeenCharacters - 1U && i + step < text.size()) return out + "\xE2\x80\xA6";
+        out += length == 0U ? std::string("\xEF\xBF\xBD") : text.substr(i, length);
+        i += step;
+    }
+    return out;
+}
 } // namespace
 
 std::string seconds(uint64_t us)
@@ -297,7 +345,7 @@ void Run::emitResult(int line, const char *state, bool hasTime, uint64_t at, con
 {
     std::string json = format("{\"line\":%d,\"state\":\"%s\"", line, state);
     if (hasTime) json += format(",\"atMs\":%llu", (unsigned long long)(at / 1000U));
-    if (!seen.empty()) json += ",\"seen\":" + jsonString(seen);
+    if (!seen.empty()) json += ",\"seen\":" + jsonString(seenText(seen));
     _hooks.emit(json + "}");
 }
 

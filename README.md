@@ -2794,6 +2794,7 @@ and line 10 is `notChecked`, "line 7 failed".
 - **Starting one.** `NIVALO_VIRTUAL_CHECKS` names the file, which comes in as the identity does (Nivalo Build:
   `/in/checks.txt`). The whole file is checked before the sketch starts: one that can't run is a single answer with
   its line and column. Results are `C` records on the board channel (`check <JSON>` lines on stderr without one),
+  each at most 2,048 bytes (`seen` keeps 256 characters, `checks/grammar.md`),
   ending with `{"done":true,"atMs":…}`; the program ends once they have left, within the run's 120 seconds (else with
   status 3), and `nivalo-virtual-init` ends with it: a check is never started again. The device has the check's own identity and an empty store, every time.
 - **One thread, the check's clock.** `setup()`, `loop()` and the SDK's task take turns, and the clock jumps to what
