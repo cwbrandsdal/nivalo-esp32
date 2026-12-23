@@ -2536,7 +2536,9 @@ The SDK itself changes only under `NIVALO_VIRTUAL_BOARD`, and board builds are u
 - the bridge's `SPI.h` include (declared for the bridge's own file only), and the setup access point's
   `WebServer.h` and `DNSServer.h`;
 - a fixed-layout status pixel;
-- no chip target in the birth.
+- no chip target in the birth;
+- protocol v1.1: no `x` in the birth and no poll, unless a local run against a platform that answers polls
+  builds it with `-DNIVALO_VIRTUAL_V12=1` (Nivalo Build's relay refuses `x/up`).
 
 A Hello built from this branch and from `main` in the same path differs only in the 65 bytes of the embedded ELF
 hash, which moved line numbers change.

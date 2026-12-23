@@ -407,8 +407,9 @@ private:
     NivaloStatusPixel _statusPixel;
     NivaloPinMap _pins;
 
-    // v1.2 (section 18): the birth's x, the poll and the welcome. The virtual board speaks v1.1 for now.
-#if defined(NIVALO_VIRTUAL_BOARD)
+    // v1.2 (section 18): the birth's x, the poll and the welcome. The virtual board speaks v1.1 for now, unless a
+    // local run against a platform that answers polls builds it with NIVALO_VIRTUAL_V12=1.
+#if defined(NIVALO_VIRTUAL_BOARD) && !(defined(NIVALO_VIRTUAL_V12) && NIVALO_VIRTUAL_V12)
     static constexpr bool SpeaksV12 = false;
 #else
     static constexpr bool SpeaksV12 = true;
