@@ -11,16 +11,20 @@
 //   setup isn't served there, never through the core's CDC (which writes nothing with DTR low, and
 //   waits on a host that doesn't read) and never to UART0; UART0 gets the default output only while
 //   the SDK serves setup there.
+// - The console drops a line of the SDK's that is the same as the last one, but queues every line of the
+//   sketch's (Nivalo.log()), whose text still counts as the last line ("repeat", either build).
 
 #include "NivaloConsole.h"
 #include "NivaloOtaPolicy.h"
 #include "NivaloSerialPorts.h"
 #include "USB.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <string>
+#include <vector>
 
 FakeBoard board;
 ESPUSB USB;
@@ -305,6 +309,34 @@ void coreNoTask()
             "with setup on UART0 the default output isn't UART0, or a line for Serial went there: " + Serial0.wire);
 }
 #endif
+std::vector<std::string> sunk;
+void sinkLine(NivaloLogLevel, const char *line, void *) { sunk.push_back(line); }
+
+size_t linesWith(const char *text)
+{
+    return (size_t)std::count_if(sunk.begin(), sunk.end(),
+                                 [text](const std::string &line) { return line.find(text) != std::string::npos; });
+}
+
+// The same line twice: once from the SDK, twice from the sketch; the SDK's line right after the sketch's same text
+// stays hidden.
+void repeatedLines()
+{
+    NivaloConsole console;
+    NivaloLogConfig config;
+    config.sink = sinkLine;
+    console.configure(config);
+    console.line(NIVALO_LOG_INFO, "MQTT: connection lost (%s)", "timeout");
+    console.line(NIVALO_LOG_INFO, "MQTT: connection lost (%s)", "timeout");
+    console.sketchLine(NIVALO_LOG_INFO, "sketch: %s", "button pressed");
+    console.sketchLine(NIVALO_LOG_INFO, "sketch: %s", "button pressed");
+    console.line(NIVALO_LOG_INFO, "sketch: %s", "button pressed");
+    console.service();
+    require(linesWith("MQTT: connection lost") == 1U, "the SDK's repeated line wasn't dropped");
+    require(linesWith("sketch: button pressed") == 2U,
+            "the sketch's repeated line wasn't queued twice, or the SDK's same text after it wasn't dropped: " +
+                std::to_string(linesWith("sketch: button pressed")));
+}
 } // namespace
 
 unsigned long millis() { return now; }
@@ -318,15 +350,17 @@ const NivaloImageIdentity &nivaloRunningImageIdentity()
 int main(int argc, char **argv)
 {
     const std::string scenario = argc == 2 ? argv[1] : "";
+    if (scenario == "repeat")
+        repeatedLines();
 #if NIVALO_SERIAL_SDK_USB
-    if (scenario == "sized")
+    else if (scenario == "sized")
         sdkSized();
     else if (scenario == "small-queue")
         sdkSmallQueue();
     else if (scenario == "failed-start")
         sdkFailedStart();
 #elif NIVALO_SERIAL_CORE_TINYUSB
-    if (scenario == "served")
+    else if (scenario == "served")
         coreServed();
     else if (scenario == "no-queue")
         coreNoQueue();
