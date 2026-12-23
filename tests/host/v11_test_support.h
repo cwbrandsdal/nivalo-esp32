@@ -11,7 +11,7 @@
 #include <sstream>
 #include <string>
 
-#include <mbedtls/sha256.h>
+#include "NivaloSha256.h"
 
 namespace v11test
 {
@@ -101,7 +101,7 @@ inline std::string compact(JsonVariantConst value)
 inline std::string sha256Hex(const std::string &bytes)
 {
     unsigned char digest[32];
-    mbedtls_sha256_ret(reinterpret_cast<const unsigned char *>(bytes.data()), bytes.size(), digest, 0);
+    (void)nivaloSha256(bytes.data(), bytes.size(), digest);
     static const char hex[] = "0123456789abcdef";
     std::string output;
     for (unsigned char byte : digest)

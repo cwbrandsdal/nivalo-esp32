@@ -22,7 +22,7 @@ public:
     uint8_t getChipCores();
     uint32_t getCpuFreqMHz() { return 240U; }
     uint32_t getCycleCount();
-    const char *getSdkVersion() { return "v4.4.7-virtual"; }
+    const char *getSdkVersion() { return "v6.1.1-virtual"; }
     uint32_t getFlashChipSize() { return 4U * 1024U * 1024U; }
     uint32_t getFlashChipSpeed() { return 80000000U; }
     uint32_t getSketchSize();

@@ -11,11 +11,12 @@
 //   {"schema":...}*xxxx. The CLI verifies it before it reads any member, so a line that lost a
 //   piece of its middle, and is still JSON with the right request ID but a wrong value (a wrong MAC
 //   in an identify reply), is refused like any other damaged line.
-// - USB Serial/JTAG (HWCDC, Arduino-ESP32 2.0.17) loses bytes while the host is not reading: a
-//   write keeps what fits in its 256-byte buffer, a write while it thinks the host is gone drops the
-//   oldest queued bytes for the new ones, and a flush() that gets no progress drops everything
-//   queued. What a write returns says nothing about the bytes it reported written and later lost,
-//   so no reply can rely on how the one before it ended. A reply that lost bytes is a line the CLI
+// - USB Serial/JTAG (HWCDC, Arduino-ESP32 4.0.0) loses bytes while the host is not reading: a
+//   write keeps what fits in its 256-byte buffer and reports a short write once the host stops
+//   taking bytes, a write while it thinks the host is gone drops the oldest queued bytes for the
+//   new ones, and a flush() that finds the host gone drops everything queued. What a write
+//   returns says nothing about the bytes it reported written and later lost, so no reply can
+//   rely on how the one before it ended. A reply that lost bytes is a line the CLI
 //   skips: its check fails, or it carries another request's ID.
 // - Nothing else is written to the port between replies: the console writes nothing there once a
 //   CLI request has started on it (NivaloConsoleQueue.h), and every reply answers one.

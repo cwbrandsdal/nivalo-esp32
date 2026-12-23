@@ -2,7 +2,7 @@
 # compile has to fail with MESSAGE on one of its error lines (a warning with the same text, or a
 # failure for another reason, does not count). Run with cmake -P from tests/host/CMakeLists.txt.
 execute_process(
-    COMMAND "${COMPILER}" -std=c++11 -fsyntax-only "-I${INCLUDE}" "-D${PROBE}" "${SOURCE}"
+    COMMAND "${COMPILER}" -std=gnu++20 -fsyntax-only "-I${INCLUDE}" "-D${PROBE}" "${SOURCE}"
     RESULT_VARIABLE result
     OUTPUT_VARIABLE output
     ERROR_VARIABLE output)

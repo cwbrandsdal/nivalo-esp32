@@ -353,25 +353,27 @@ exactly its values: the PlatformIO board only selects the chip (`esp32dev`,
 address space, DIO at 80 MHz, the core's `min_spiffs.csv` (layout `min4m-v1`:
 two 1,920 KiB OTA slots), the `dio_qspi` libraries and no PSRAM, except on the
 ESP32-S2. 80 MHz is the
-clock flash runs at: the core's prebuilt SDK is configured for it, so a board
+clock flash runs at: the core's prebuilt libraries are configured for it, so a board
 whose flash can't take DIO at 80 MHz isn't one these targets serve. Nor is a
 board with octal flash (some ESP32-S3 modules): the browser's Add device
 refuses one, and a device on octal flash refuses a chip-target image over the
 air (Firmware updates). That refusal is the installed firmware's, so a board
 set up with an earlier SDK doesn't make it: update it over USB with a build
-for its octal flash before it takes updates over the air. Each pins
-the core package itself (`platform_packages`,
-`framework-arduinoespressif32 @ 3.20017.241212+sha.dcc1105b`), not only the
-platform. A board with more flash or PSRAM runs the same bytes.
+for its octal flash before it takes updates over the air. The platform is
+pinned by its release's URL, and that release pins the core and its libraries.
+The core starts PSRAM at boot only in a build with `BOARD_HAS_PSRAM` (without
+it, its `esp32-hal-psram.h` compiles the start out), and only the S2 recipe
+sets it: a board with more flash or PSRAM runs the same bytes. On an original
+ESP32, a build that does set it probes for PSRAM on GPIO16 and GPIO17 at boot.
 
 **Nivalo supports the ESP32-S2 only with PSRAM, and GPIO26 is reserved on
 every S2.** Once Wi-Fi runs, an S2 without PSRAM has about 28 KB of internal RAM
 left, with no free block above 14 KB. A TLS connection takes two 16 KiB record
-buffers (Arduino-ESP32 2.0.17's mbedTLS), so it can't start. The `esp32s2`
-recipe therefore sets `BOARD_HAS_PSRAM`, and Arduino starts the PSRAM at boot,
-before `setup()`: an S2R2 or S2FN4R2 chip, or a WROVER module. Wi-Fi, lwIP and
-larger buffers then go there, and about 92 KB of internal RAM stays free. The
-start probes the PSRAM's chip select, GPIO26, on every S2 board. A board without
+buffers in internal RAM (the core's Mbed TLS), so it can't start. The `esp32s2`
+recipe therefore sets `BOARD_HAS_PSRAM`, and the core starts the PSRAM at boot,
+before `setup()`: an S2R2 or S2FN4R2 chip, or a WROVER module. Wi-Fi, lwIP and other allocations above 4 KiB then go there,
+which leaves the internal RAM TLS needs. The start probes the PSRAM's chip
+select, GPIO26, on every S2 board. A board without
 PSRAM then has GPIO26 driven at boot and can't be claimed (the console says
 so), so GPIO26 is never a sketch's pin on an S2. The S2, S3 and
 C3 serve the setup protocol on UART0 and on the chip's own USB (Setup over
@@ -390,12 +392,19 @@ and keeps the earlier OTA rule. The flag compiles only without a board profile.
 A product-bound render needs `--board` (a chip target or a kit): a firmware
 identity belongs to one build. Without `--product-id` and `--security-version`, the render
 builds an image that installs over USB only. Every
-template environment pins Espressif32 7.0.1 (Arduino-ESP32 2.0.17), uses a
+template environment pins the pioarduino platform 61.04.00 (Arduino-ESP32 4.0.0), uses a
 partition table with two OTA slots (on every chip target and the 4 MB Feather
 and C3, the core's `min_spiffs.csv`: 1,920 KB each, beside a 128 KB SPIFFS the
 SDK doesn't use; on the S3 kit, `default_8MB.csv`: 3,264 KB each), stores
 credentials in plain NVS (stock boards have no flash encryption) and turns the
 status pixel off. Build and flash with `pio run -e <environment> -t upload`.
+
+**Windows.** Use PlatformIO 6.2.0 or later, and before the first build give it
+a short core folder, such as `setx PLATFORMIO_CORE_DIR C:\pio` (then open a new
+terminal): some of the core's library paths are over 200 characters, too long
+for Windows' 260-character limit under `%USERPROFILE%\.platformio`. Build from
+PowerShell or the Command Prompt, not Git Bash: ESP-IDF's tools refuse MSYS
+shells.
 
 `scripts/inspect_firmware_image.py <.pio/build/<environment>> --chip <esp32|esp32s2|esp32s3|esp32c3> [--product-id <id> --security-version <n>]`
 checks a build before anyone flashes it: an application image for that chip,
@@ -489,8 +498,8 @@ clean, erase it first (`pio run -e <environment> -t erase`).
   methods from the sketch's task (`setup()` and `loop()`).
 
 The service task is subscribed to the task watchdog from its first pass on,
-with a generous 120 s, which its device uses as well. Arduino-ESP32 2.0.17 has
-one timeout for every watched task. The subscription survives device starts
+with a generous 120 s, which its device uses as well. ESP-IDF's task watchdog
+has one timeout for every watched task. The subscription survives device starts
 that fail. It's fed on every pass, so only a hang resets the board, and USB
 doesn't go unanswered forever. A claim feeds it once more between its two
 network steps, so a sketch that watches its own provisioning task at 60 s
@@ -1246,7 +1255,7 @@ encryption eFuse alone does not count), unless `allowPlaintextNvs` is set.
 
 **The example's boards use plain NVS.** Stock original ESP32 Feathers and the
 ESP32-S3-DevKitC-1 run without flash encryption, and the
-Arduino-ESP32 2.0.17 prebuilt SDK cannot encrypt NVS at all, so every `Esp32Only` environment
+core's prebuilt libraries are built without NVS encryption, so every `Esp32Only` environment
 and the starter template build with `NIVALO_ALLOW_PLAINTEXT_NVS=1`. Anyone with physical access to a unit
 can read the Wi-Fi password, the MQTT credentials and the claim proof key from
 its flash. Recovery from a lost or tampered unit: revoke (retire) the device in
@@ -1471,9 +1480,11 @@ The requests:
   is answered `busy`, and the radio stays as the change left it. A scan starts
   only while Arduino's scanner has taken the completion of every scan before
   it (one of the board's, a sketch's, one that was ended or given up), and
-  only when the scan the core then reports is the one the board started (its
-  own channel time marks it; a sketch's scan begun at the same moment answers
-  `busy`), so no other scan's result can ever answer it; a scan counts as done only when the
+  only when the scan the core then reports is the one the board started (the
+  core's start mark and mode say so; a sketch's synchronous scan begun at the
+  same moment answers `busy`, while an asynchronous one can't be told apart,
+  one more reason a sketch that scans turns the offer off, below), so no other
+  scan's result answers it; a scan counts as done only when the
   core says it no longer runs, and its results are never freed while the radio
   may still be storing them. A completion Arduino loses on the way (its event
   allocation failed when the heap ran out) leaves scans refused until the
@@ -1574,12 +1585,13 @@ The requests:
   response is a line of its own; the CLI skips the empty line. USB Serial/JTAG
   (Arduino-ESP32's `HWCDC`) loses bytes while the host is not reading. A write
   keeps what fits in its 256-byte buffer, so every frame, at its longest, is
-  at most 256 bytes; the guarded identify reply is exactly 256. A write waits
-  while the host keeps taking bytes and gives up after about 100 ms without
-  progress. A write made while the driver thinks the host is gone drops the
-  oldest queued bytes to make room. A `flush()` (before the restart after a
-  provision) waits as long as the host makes progress, then drops everything
-  still queued, including bytes a write had reported written. A response can
+  at most 256 bytes; the guarded identify reply is exactly 256. The SDK writes
+  only what the buffer has room for, so none of its writes waits (a larger
+  write waits while the host keeps taking bytes, and returns short after about
+  2 s without progress). A write made while the driver thinks the host is gone
+  drops the oldest queued bytes to make room. A `flush()` waits while the host
+  makes progress, and once it finds the host gone drops everything still
+  queued, including bytes a write had reported written. A response can
   therefore reach the host cut short or with a piece missing, but the next
   one is a whole line all the same. The CLI skips a damaged line: its check
   fails, or it carries another request's ID. A piece lost from the middle can
@@ -1587,7 +1599,8 @@ The requests:
   digits); the check refuses it. A CRC-16 lets a damaged line through with a
   chance of about 2^-16, and the CLI's field checks still apply to it. The
   command is then run again. The claim response is not flushed: on this
-  driver a `flush()` with the host stalled drops it, and it held up the loop;
+  driver a `flush()` that finds the host gone drops it, and one with the host
+  stalled holds up the loop;
 - provisioning accepts only TLS ports `8883`/`8884`, a canonical device UUID,
   bounded identities, and an open or valid WPA passphrase. The request and all
   credential values are wiped from the line buffer and never echoed or logged.
@@ -1904,7 +1917,9 @@ ESP32-S2. It gets what the watchdog leaves after those 35 s, up to 30 s: 25 s
 at the default watchdog, 15 s at the minimum. The loop
 registers/resets the ESP task watchdog by default (60 seconds, at least 50,
 configurable through `NivaloDeviceConfig`) and feeds it before each blocking
-write; a `begin()` that fails unsubscribes the task again.
+write; a `begin()` that fails unsubscribes the task again. Below 90 seconds, a
+board whose network hands it several name servers that don't answer can
+restart before it connects: DNS alone can then take about 40 s.
 
 ## Telemetry, events and state
 
@@ -2316,7 +2331,8 @@ octal, or the running image was built for octal flash), or outside a measured
 firmware's: a board on an SDK from before one of them doesn't make it.
 
 What a refused download leaves in the slot matters because a bootloader
-fallback can start it: after a selected image stops loading, ESP-IDF 4.4 leaves
+fallback can start it: after a selected image stops loading, the board's loader (a pack's, from ESP-IDF 4.4, or
+the build's own, from 6.1, after a PlatformIO upload) leaves
 otadata selecting it, and the slots it tries before the running image depend on
 the partition table. A job refused before `esp_ota_begin()` (a wrong slot size,
 an HTTP error, a Content-Length that isn't `sizeBytes`) leaves the slot as it
@@ -2433,7 +2449,7 @@ a build-time patch.
 A sketch and this SDK compiled for Linux x86-64, so Nivalo Build can run the sketch as a **virtual device**
 before anyone owns a board (nivalo-platform#487). The sketch, the starter API, the device's executor, journal,
 catalog, uplinks and MQTT session are the real SDK. Only the board underneath is replaced, by `virtual/`:
-an MIT implementation of the Arduino-ESP32 2.0.17 surface the SDK and common sketches use.
+an MIT implementation of the Arduino-ESP32 4.0.0 surface the SDK and common sketches use.
 
 Build it with CMake (`virtual/NivaloVirtual.cmake`; the file's header lists the three dependencies). Each
 library is the SDK for one recipe and environment, and a program is a sketch linked against one:
@@ -2450,9 +2466,9 @@ The SDK compiles its environment, chip and board decisions into its own files, s
 - **A reference kit:** `BOARD NIVALO_BOARD_FEATHER_ESP32`, `NIVALO_BOARD_S3_DEVKITC_1_N8` or `NIVALO_BOARD_C3_DEVKITM_1`, for the lessons that build as their kit.
 
 A preset is a define for the sketch's files only, as in the board recipe. The chip's SoC constants are ESP-IDF
-4.4.7's, so a sketch's pin checks, and the SDK's refusal of a preset built for another chip, decide as they do for
+6.1.1's, so a sketch's pin checks, and the SDK's refusal of a preset built for another chip, decide as they do for
 the board, whatever order a sketch includes its headers in (the recipe defines `ESP_PLATFORM`, as the board's does).
-Everything compiles as exactly gnu++11, the board's dialect. `COMPILE_ONLY` builds a library without optimization,
+C++ compiles as gnu++20, the board's dialect. `COMPILE_ONLY` builds a library without optimization,
 for a recipe that is only compiled.
 
 **What a virtual device has:**
@@ -2461,7 +2477,7 @@ for a recipe that is only compiled.
 | --- | --- |
 | Start-up and time | `setup()`, then `loop()`. A `loop()` that returns at once is limited to 100 calls a second, which only a sketch busy-polling `millis()` notices. `millis()`/`micros()` count from the program's start and aren't cut to 32 bits: a run lasts at most an hour, so neither wraps, and a sketch's `unsigned long` (64-bit on the host) subtracts as on the board. `esp_timer_get_time()` is 64-bit microseconds. The host's clock is the time source: `configTime()` reports a synchronised clock at once and again every 15 minutes. |
 | FreeRTOS, `esp_timer`, the task watchdog | Tasks, delays (`delay()` is a FreeRTOS delay, as on the board), queues, mutexes, semaphores and notifications on threads, with 1 kHz tick semantics. A task that deletes itself ends its thread. One deleted by another task never takes an item, a semaphore or a notification again: it ends at once in a delay or notification wait, within a second on a queue or semaphore, otherwise at its next such call. A deleted task's record is freed (a thread that isn't a FreeRTOS task gives its record back when it ends), and as on FreeRTOS a deleted task's handle must not be used again: calls on one are refused until a new task reuses its memory. Timers run in deadline order on one thread. A watchdog that panics restarts the board. |
-| Pins and ADC | `pinMode`, `digitalWrite/Read`, `analogWrite` and `ledc*` keep a pin table of the GPIOs the chip has. Each pin keeps what the chip keeps: input and output enables, open drain, pulls, its output latch, and what drives it. As on the board, a digital write sets the latch, which drives the pin only while it is an output (and is applied when it becomes one); an input reads its pull until the editor can drive it, and a pin whose input is disabled reads 0. `gpio_set_direction` changes the enables and keeps the pulls, `gpio_reset_pin` disables both with the pull-up on, and every change is one step, so two tasks configuring and writing a pin at once end as on the board. The kits' RGB LED (`LED_BUILTIN` on the S2, S3 and C3 variants) shows as an output on its data GPIO, on while lit. LEDC follows the pinned driver: each pair of channels shares a timer; the clock is the chip's (the 40 MHz XTAL on the S2, S3 and C3; on the ESP32, as its automatic choice, the 1 MHz REF_TICK, then 80 MHz APB, then RTC8M for low-speed channels) with the driver's divider range, so a frequency the board can't make is refused and the frequency returned is the board's; a channel drives only the pins routed to it now; `analogWrite`'s frequency and resolution apply to its outputs at once. ESP-IDF's `gpio_*` take physical GPIOs only and return ESP-IDF's errors. A call the board's HAL refuses has no effect, and one serial line says so, once per pin. `analogRead` gives mid-scale at the returned resolution (2048 at 12 bits; `analogReadResolution` takes 1 to 16; the ESP32's `analogSetWidth` sets sampling, not that) and `analogReadMilliVolts` 1650 mV, on the chip's ADC pins; others read 0. Interrupts are recorded. |
+| Pins and ADC | `pinMode`, `digitalWrite/Read`, `analogWrite` and `ledc*` keep a pin table of the GPIOs the chip has. Each pin keeps what the chip keeps: input and output enables, open drain, pulls, its output latch, and what drives it. As on the board, a digital write sets the latch, which drives the pin only while it is an output (and is applied when it becomes one); an input reads its pull until the editor can drive it, and a pin whose input is disabled reads 0. `gpio_set_direction` changes the enables and keeps the pulls, `gpio_reset_pin` disables both with the pull-up on, and every change is one step, so two tasks configuring and writing a pin at once end as on the board. The kits' RGB LED (`LED_BUILTIN` on the S2, S3 and C3 variants) shows as an output on its data GPIO, on while lit. LEDC follows the pinned HAL and driver: a pin is attached to one channel, and a new channel takes the timer of an attached pin with the same frequency and resolution, or a free one; the clock is the chip's (the 40 MHz XTAL on the S2, S3 and C3; on the ESP32, as its automatic choice, the 1 MHz REF_TICK, then 80 MHz APB, then RTC8M for low-speed channels) with the driver's divider range, so a frequency the board can't make is refused and the frequency returned is the board's; a channel drives only the pins routed to it now; `analogWrite`'s frequency and resolution apply to its outputs at once. ESP-IDF's `gpio_*` take physical GPIOs only and return ESP-IDF's errors. A call the board's HAL refuses has no effect, and one serial line says so, once per pin. `analogRead` gives mid-scale at the returned resolution (2048 at 12 bits; `analogReadResolution` takes 1 to 16; the ESP32's `analogSetWidth` sets sampling, not that) and `analogReadMilliVolts` 1650 mV, on the chip's ADC pins; others read 0. Interrupts are recorded. |
 | Serial | Every `Serial` object writes to the board channel. Nothing arrives on them. |
 | Wi-Fi and network | A connected station with a synthetic signal (−55 dBm). The SDK's broker connection is the only way out: a plain MQTT stream over the run's relay (`NIVALO_VIRTUAL_MQTT_SOCKET`), which holds the TLS session. It accepts only the identity's broker host and port, and a connect or a write waits at most the client's timeout, so a relay that stops reading closes the connection instead of stalling the device. `WiFiClient` and `HTTPClient` refuse at run time with one serial line. |
 | Storage | `nvs_*` and `Preferences` in one file (`NIVALO_VIRTUAL_STATE_FILE`), or in memory. As on the board, where every set and erase is written to flash before it returns, every change is written to the file (whole, to a temporary file, then renamed) before it returns, and `nvs_commit()` has nothing left to do. A change whose write fails changes nothing, for any handle. There is one partition, `nvs`: a named one is refused. A read-only open of a namespace that was never created fails, `nvs_flash_erase()` erases the file too, and a file that can't be read fails every read instead of passing for an empty store. |
@@ -2610,8 +2626,12 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   that kit's pins, and a chip target without a preset defines no profile flag
   (Board presets);
 - `nivalo_firmware_trust_tests`: every key in `src/NivaloFirmwareTrust.cpp`,
-  current and previous, is an ECDSA P-256 public key the device's mbedtls
+  current and previous, is an ECDSA P-256 public key the device's Mbed TLS
   parses, with a unique key ID;
+- `nivalo_claim_key_tests`: the claim's key (`src/NivaloClaimKey.cpp`), checked
+  by Python's `cryptography`: each key is P-256, its private key is its public
+  key's, its signature of a claim text verifies with ECDSA and SHA-256 as the
+  platform checks it, and two keys differ;
 - the virtual board ("Virtual board", Linux only): `nivalo_virtual_hello` builds the SDK and Hello for the
   ESP32-C3 chip target (production); `nivalo_virtual_preset_mismatch` and `nivalo_virtual_preset_header_first`
   check that a preset of another chip fails with the SDK's own message, whatever the include order;
@@ -2756,47 +2776,58 @@ ctest --test-dir build/host --output-on-failure
 
 ArduinoJson 6.21.6's single header is vendored under
 `tests/host/third_party/arduinojson`, and CMake checks its pinned SHA-256
-before anything compiles it, after any edit too. CMake downloads mbedtls 2.28.7
-(the version bundled with Arduino-ESP32 2.0.17) by pinned SHA-256. The reference-model test needs
-Python with `jsonschema==4.25.1` and `rfc3339-validator==0.1.4`.
+before anything compiles it, after any edit too. CMake downloads Mbed TLS 4.1.1
+with TF-PSA-Crypto 1.1.1 (the versions Arduino-ESP32 4.0.0 carries) by pinned SHA-256. The reference-model
+test needs Python with `jsonschema==4.25.1` and `rfc3339-validator==0.1.4`, and the claim key test
+`cryptography`, an independent implementation that checks the SDK's keys and signatures.
 
 CI is one Linux job for pull requests and pushes to `main`: the host CTest
 suite against the pinned protocol commit (`NIVALO_PROTOCOL_REF`), the claim and
 DAP provenance checks, the Python tooling tests, Arduino Lint (specification),
 and cached PlatformIO builds of the standalone example (Hello on the Feather,
 `featheresp32`, inspected, and the advanced sketch's ESP32-S3 staging build
-`esp32-s3-devkitc-1-staging`), of the bridge (`featheresp32`) and of the four
+`esp32-s3-devkitc-1-staging`) and of the four
 chip targets from one render of the starter template
 (`scripts/render_template.py`, this checkout as the SDK), each inspected with
-`scripts/inspect_firmware_image.py` and its bootloader and partition table
-compared byte for byte with its chip pack's. When the packs' inputs differ from
+`scripts/inspect_firmware_image.py` and its partition table and OTA selector
+compared byte for byte with its chip pack's, and the S2's image must link the
+core's PSRAM start while the ESP32's and S3's must not. When the packs' inputs differ from
 the base (a pull request's base, or the previous head of a push to `main`; the
-same path filter for both), it also regenerates all nine board packs and
-compares each with the committed one, and runs the template's own checks: the
+same path filter for both), it also verifies all nine board packs, composes the
+template's images into them, and runs the template's own checks: the
 kit renders, the product-bound Feather composed for staging and production and
 refused for the other environment, the advanced sketch's
 `featheresp32-production` (inspected with its product identity) refused by
-the Feather packs and the ESP32 chip pack, the S3 and C3 kits' production
-images composed and refused for staging, each 4 MB kit's r2-built production
-image composed into its r1, and each chip target's product-bound production
-image composed into its chip pack and refused for staging
-(`docs/board-packs.md`, "Validation").
-The PlatformIO cache also keeps
-PlatformIO's build cache, so unchanged objects are not compiled again. Every other example environment
+the Feather's r2 pack and the ESP32 chip pack, the S3 and C3 kits' production
+images composed and refused for staging, the 4 MB kits' r1 packs refusing
+their production images (too large for the 1,280 KiB slots), and each chip
+target's product-bound production image composed into its chip pack and
+refused for staging (`docs/board-packs.md`, "Validation").
+The PlatformIO cache keeps PlatformIO's whole folder: the platform, its installed
+packages and PlatformIO's build cache, so unchanged objects are not compiled again.
+It is saved right after the builds every run makes, the pack checks' objects after
+those checks. The bridge example
+(`examples/Esp32Stm32Bridge`) doesn't build with this core, and CI doesn't build it. Every other example environment
 (the staging and NodeMCU builds), the Arduino-sketch build and the clean-cache
 registry archive builds,
 including the archived starter template built from GitHub at its stamped release
 commit, run in the `Registry release` workflow (see `docs/registry-release.md`).
 
-Repository builds pin Espressif32 7.0.1 and every external Arduino dependency
-to an exact version; the framework-provided `SD` library remains local to the
-pinned Espressif32 platform. The examples repository owns its cross-repository
+Repository builds pin PlatformIO 6.2.0, the pioarduino platform 61.04.00 by its
+release's URL, and every external Arduino dependency to an exact version; the
+framework-provided `SD` library remains local to the pinned platform. Checked by
+SHA-256: Mbed TLS for the host tests, the vendored ArduinoJson, Arduino Lint and
+the toolchain archives (the platform's toolchain packages name each archive's
+SHA-256, and the installer checks it). Pinned by URL or version only: the
+platform archive, the core and its prebuilt libraries, the toolchain packages
+themselves, PlatformIO and the CI's Python tools. The Python environment the
+platform installs for its build scripts takes PyPI packages by version range. The examples repository owns its cross-repository
 builds against one immutable ESP32 commit, avoiding a circular CI dependency.
 
 ## Registry metadata
 
 `library.json` (PlatformIO) and `library.properties` (Arduino Library Manager)
-describe release 1.0.0 and its dependencies; the boot banner's
+describe release 1.1.0 and its dependencies; the boot banner's
 `NIVALO_LIBRARY_VERSION` (`src/NivaloConsole.h`) must match them. They are ready
 for a later reviewed publication workflow; this repository change does not
 publish externally, and until then a release is taken from GitHub at its commit

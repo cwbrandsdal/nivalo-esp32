@@ -1,6 +1,6 @@
 // The virtual board's sdkconfig (README, "Virtual board"): the chip target a virtual program stands in for,
 // chosen by NIVALO_VIRTUAL_CHIP_<chip> (virtual/NivaloVirtual.cmake), and the few ESP-IDF settings the SDK
-// and sketches test. Values are those of Arduino-ESP32 2.0.17's prebuilt ESP-IDF 4.4.7 configuration.
+// and sketches test. Values are those of Arduino-ESP32 4.0.0's prebuilt ESP-IDF 6.1.1 configuration.
 #ifndef NIVALO_VIRTUAL_SDKCONFIG_H
 #define NIVALO_VIRTUAL_SDKCONFIG_H
 
@@ -34,9 +34,14 @@
 #endif
 
 #define CONFIG_FREERTOS_HZ 1000
+#if defined(CONFIG_FREERTOS_UNICORE)
+#define CONFIG_ARDUINO_RUNNING_CORE 0
+#else
 #define CONFIG_ARDUINO_RUNNING_CORE 1
+#endif
 #define CONFIG_ARDUINO_LOOP_STACK_SIZE 8192
+#define CONFIG_ESP_TASK_WDT_INIT 1
 #define CONFIG_ESP_TASK_WDT_TIMEOUT_S 5
-#define CONFIG_LWIP_MAX_SOCKETS 10
+#define CONFIG_LWIP_MAX_SOCKETS 16
 
 #endif

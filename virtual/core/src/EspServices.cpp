@@ -205,14 +205,17 @@ void watchdogTask()
 } // namespace
 
 extern "C" {
-esp_err_t esp_task_wdt_init(uint32_t timeout, bool panic)
+esp_err_t esp_task_wdt_reconfigure(const esp_task_wdt_config_t *config)
 {
+    if (config == nullptr) return ESP_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> guard(watchdogLock);
-    watchdogTimeoutS = timeout > 0U ? timeout : 1U;
-    watchdogPanics = panic;
+    watchdogTimeoutS = config->timeout_ms >= 1000U ? config->timeout_ms / 1000U : 1U;
+    watchdogPanics = config->trigger_panic;
     std::call_once(watchdogOnce, []() { std::thread(watchdogTask).detach(); });
     return ESP_OK;
 }
+
+esp_err_t esp_task_wdt_init(const esp_task_wdt_config_t *config) { return esp_task_wdt_reconfigure(config); }
 
 esp_err_t esp_task_wdt_deinit(void)
 {
@@ -283,7 +286,7 @@ uint32_t esp_random(void)
 uint32_t esp_get_free_heap_size(void) { return ESP.getFreeHeap(); }
 uint32_t esp_get_free_internal_heap_size(void) { return ESP.getFreeHeap(); }
 uint32_t esp_get_minimum_free_heap_size(void) { return ESP.getMinFreeHeap(); }
-const char *esp_get_idf_version(void) { return "v4.4.7-virtual"; }
+const char *esp_get_idf_version(void) { return "v6.1.1-virtual"; }
 
 void esp_chip_info(esp_chip_info_t *out)
 {

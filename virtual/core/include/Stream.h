@@ -1,4 +1,4 @@
-// Arduino's Stream, as in Arduino-ESP32 2.0.17, for the virtual board.
+// Arduino's Stream, the part the SDK and common sketches use (Arduino-ESP32 4.0.0's), for the virtual board.
 #ifndef Stream_h
 #define Stream_h
 

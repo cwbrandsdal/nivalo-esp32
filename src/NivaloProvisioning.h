@@ -298,6 +298,7 @@ private:
     void refuseOffSetupNetwork();
     bool exchangeClaim();
     bool verifyExistingIdentity();
+    bool radioRunsForSecrets();
     bool createPendingAttempt(const String &claimCode, const String &ssid, const String &wifiPassword);
     // claimUrl is a claim service this build may use (NivaloBuild::claimUrlAllowed()); says why not.
     bool claimServiceAllowed();
@@ -399,6 +400,8 @@ private:
     bool _scanAddedStation = false;
     // The scans finished when ours started (its completion is counted after it).
     uint32_t _scansDoneAtStart = 0U;
+    // The core's start mark of this scan (WiFiScanClass::_scanStarted): another scan sets its own.
+    uint32_t _scanCoreStartedAt = 0U;
     // The setup protocol's streams, their frame buffers, and the change in progress.
     CliSession _cli;
     char *_cliLines[CliSession::Capacity] = {NULL, NULL};

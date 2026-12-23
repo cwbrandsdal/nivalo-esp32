@@ -2,7 +2,7 @@
 
 #include <esp_flash.h>
 #include <esp_ota_ops.h>
-#include <mbedtls/sha256.h>
+#include "NivaloSha256.h"
 #include <new>
 #include <sdkconfig.h>
 #if defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3)
@@ -21,7 +21,7 @@ const NivaloLayout *measureLayout()
     if (table == NULL) return NULL;
     uint8_t digest[32] = {0};
     const bool read = esp_flash_read(NULL, table, NivaloPartitionTableOffset, NivaloPartitionTableBytes) == ESP_OK &&
-                      mbedtls_sha256_ret(table, NivaloPartitionTableBytes, digest, 0) == 0;
+                      nivaloSha256(table, NivaloPartitionTableBytes, digest);
     delete[] table;
     if (!read) return NULL;
     return nivaloMeasuredLayout(digest, nivaloAppPartition(esp_ota_get_running_partition()),
@@ -40,8 +40,8 @@ NivaloAppPartition nivaloAppPartition(const esp_partition_t *partition)
     return app;
 }
 
-// The compiled target, with no run-time comparison: in IDF 4.4.7 esp_chip_info()'s model is a
-// constant of the build, so comparing it would prove nothing. The chip is the one the image was
+// The compiled target, with no run-time comparison: esp_chip_info()'s model is a constant of the
+// build, so comparing it would prove nothing. The chip is the one the image was
 // built for because the ROM and the second-stage bootloader refuse an image whose header names
 // another chip ID; the browser installer reads the real chip from the ROM before it writes anything.
 const char *nivaloRunningChipTarget()
@@ -54,9 +54,8 @@ const char *nivaloRunningChipTarget()
 #endif
 }
 
-// IDF 4.4.7 has no public octal-mode query (bootloader_flash_is_octal_mode_enabled() came with IDF 5,
-// efuse_ll_get_flash_type() is the S3's alone), so this reads the eFuse field through the public eFuse
-// API, which both chips have. Nothing is cached: an eFuse read is a register read.
+// Octal when the image was built for octal flash or, on the S2 and S3, when the eFuse flash type says so (read
+// through the public eFuse API, which both chips have). Nothing is cached: an eFuse read is a register read.
 bool nivaloRunningOnOctalFlash()
 {
 #if defined(CONFIG_ESPTOOLPY_OCT_FLASH)

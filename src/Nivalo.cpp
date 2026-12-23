@@ -27,6 +27,7 @@
 #include "NivaloBuildProfile.h"
 #include "NivaloHandoff.h"
 #include "NivaloReporter.h"
+#include "NivaloWatchdog.h"
 #include "NivaloSerialPorts.h"
 #include "NivaloServicePolicy.h"
 #include "NivaloSketchFunctions.h"
@@ -51,8 +52,8 @@ const uint32_t ServiceStackBytes = 24U * 1024U;
 // both have work; on the ESP32 and S3 the unpinned service mostly runs on the other core.
 const UBaseType_t ServicePriority = 1U;
 // The task watchdog of the service task from its first pass on, and its device's
-// (NivaloDeviceConfig::watchdogTimeoutSeconds). Arduino-ESP32 2.0.17 has one watchdog timeout for
-// every task it watches. Generous, so only a hang resets the board: a whole claim (its exchange
+// (NivaloDeviceConfig::watchdogTimeoutSeconds). ESP-IDF's task watchdog has one timeout for every
+// task it watches. Generous, so only a hang resets the board: a whole claim (its exchange
 // bounded at 40 s, then the broker probe, about 55 s) or an MQTT connect (about 65 s) fits within it.
 const uint16_t ServiceWatchdogSeconds = 120U;
 
@@ -240,7 +241,7 @@ void Service::watch()
 void Service::run()
 {
     _log.configure(NivaloLogConfig());
-    (void)esp_task_wdt_init(ServiceWatchdogSeconds, true);
+    (void)nivaloConfigureTaskWatchdog(ServiceWatchdogSeconds);
     watch();
     NivaloProvisioningConfig config;
     nivaloApplyBuildProfile(config);
@@ -254,10 +255,11 @@ void Service::run()
     // USB, so the board can be identified.
     (void)_provisioning.begin(config);
 #if CONFIG_IDF_TARGET_ESP32S2
-    // An ESP32-S2 has too little internal RAM for TLS once Wi-Fi runs (28 KB free, largest block
-    // 14 KB, where Arduino-ESP32 2.0.17's mbedTLS takes two 16 KiB record buffers; #112). Its PSRAM
-    // takes Wi-Fi, lwIP and larger buffers (92 KB internal then stay free), and Arduino starts it at
-    // boot only in a build with -DBOARD_HAS_PSRAM, as the chip pack's recipe has.
+    // An ESP32-S2 has too little internal RAM for TLS once Wi-Fi runs: the core's Mbed TLS takes two
+    // 16 KiB record buffers from internal RAM. Its PSRAM takes Wi-Fi, lwIP and allocations above 4 KiB,
+    // so enough internal RAM stays free, and the core starts it at boot only in a build with
+    // -DBOARD_HAS_PSRAM, as the chip pack's recipe has (without it, the core's esp32-hal-psram.h
+    // compiles the start out).
     if (!psramFound())
         _log.line(NIVALO_LOG_WARNING, "memory: no PSRAM (none on the board, or no -DBOARD_HAS_PSRAM in the build): too "
                                       "little RAM for TLS, so this S2 can't be claimed; Nivalo needs an S2 with PSRAM");

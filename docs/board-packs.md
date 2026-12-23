@@ -33,16 +33,16 @@ Each pack is a directory under `board-packs/` with four files:
 `board-pack.json` (the descriptor), `bootloader.bin`, `partitions.bin` and
 `otadata.bin`. The starter template's layout for each kit is its newest pack's:
 `featheresp32-r2`, `esp32-s3-devkitc-1-r1` and `esp32-c3-devkitm-1-r2` (see
-"The 4 MiB kits: r1 and r2"). Every offset was read from the pinned toolchain
-(`espressif32@7.0.1`, framework `3.20017.241212`: the SDK's
-`CONFIG_BOOTLOADER_OFFSET_IN_FLASH` and `CONFIG_PARTITION_TABLE_OFFSET`, and
-the pack's partition CSV in the core's `tools/partitions`), never carried over
-from another chip. The Feather packs declare no `chip.revisions`: r1 predates
+"The 4 MiB kits: r1 and r2"). Every offset was read from the toolchain the
+packs were made with (Arduino-ESP32 2.0.17, whose bootloaders they carry: the
+SDK's `CONFIG_BOOTLOADER_OFFSET_IN_FLASH` and `CONFIG_PARTITION_TABLE_OFFSET`,
+and the pack's partition CSV in the core's `tools/partitions`), never carried
+over from another chip. The pinned core's are the same. The Feather packs declare no `chip.revisions`: r1 predates
 the member, and r2 keeps r1's chip.
 
 The chip variants are the descriptions the pinned esptool reports
 (`get_chip_description()`, without the revision). Only those the kit is known
-to carry are listed. The revisions are the prebuilt SDK's
+to carry are listed. The revisions are the core's prebuilt libraries'
 (`CONFIG_ESP32S3_REV_MIN_FULL` 0 and `REV_MAX_FULL` 99;
 `CONFIG_ESP32C3_REV_MIN_FULL` 3 and `REV_MAX_FULL` 199). The image headers the
 toolchain writes don't enforce them (minimum 0, maximum 65535), so the
@@ -131,12 +131,13 @@ pack names no board, LED, button or USB connector.
   `mode` (`dio`) and `frequencyMHz` (80) that the bootloader's **and** the
   application's image headers must declare, with the 4 MiB size code. 80 MHz is
   also the clock flash runs at once the application starts: the pinned core's
-  prebuilt `dio_qspi` SDK is configured for it (`CONFIG_ESPTOOLPY_FLASHFREQ`
+  prebuilt `dio_qspi` libraries are configured for it (`CONFIG_ESPTOOLPY_FLASHFREQ`
   `"80m"` on every chip), and its flash driver uses that, whatever a header
   says. A board whose flash can't take DIO at 80 MHz isn't one these packs
-  serve. The four recipes pin the core package itself
-  (`framework-arduinoespressif32 @ 3.20017.241212+sha.dcc1105b`), so a build
-  can't pick up another core's bootloader or libraries;
+  serve. The four recipes pin the platform release by its URL, and that
+  release pins the core and its libraries. The browser's install puts the
+  pack's bootloader on a board; `pio run -t upload` writes the build's own, a
+  newer one that starts these images as well;
 - `layout` names the partition table (`id`, `partitionTableSha256`): the SHA-256
   of the whole 0x0c00-byte `partitions.bin`, MD5 entry and erased padding
   included, which is what the device measures at 0x8000 and reports as
@@ -218,31 +219,27 @@ ID and revision, above).
 
 ## The 4 MiB kits: r1 and r2
 
-Hello fills 85.9 % of an r1 slot on the Feather and 89.3 % on the C3 ("RAM and
-slot headroom" below), which leaves too little for a sketch and its libraries.
-Since #79 the starter template and `examples/Esp32Only`'s Hello use r2's layout
-on both kits. The S3 keeps its 8 MiB layout.
+An image of this SDK's core doesn't fit r1's 1,280 KiB slots: Hello alone is
+larger. So the starter template and `examples/Esp32Only` use r2's layout on
+both kits, and so do the advanced sketch's 4 MiB targets
+(`featheresp32-staging`, `featheresp32-production` and `nodemcu-32s`). The S3
+keeps its 8 MiB layout (`default_8MB.csv`, also `esp32-s3-devkitc-1-staging`'s).
 
 r1 stays released and unchanged. OTA can't change a partition table, so a
 device installed with r1 keeps its 1,280 KiB slots, and the platform checks a
-build against the pack revision it recorded. For the same reason the advanced
-sketch's targets in `examples/Esp32Only` keep the layouts they had:
-`featheresp32-staging`, `featheresp32-production` and `nodemcu-32s` use
-`default.csv` (r1's) and `esp32-s3-devkitc-1-staging` the S3 board's
-`default_8MB.csv`.
+build against the pack revision it recorded.
 
-- **An r2 image installs on an r1 device when it fits 1,280 KiB.** The
-  application doesn't depend on the layout: the build's partition table is a
-  separate file, and the firmware reads the table from flash when it runs.
-  Built from the same path, Hello's `firmware.bin` is byte for byte the same
-  with either layout on both kits. CI composes each kit's r2-built production
-  image into r1.
-- **A larger one is refused.** The platform's slot check refuses a build
-  larger than its recorded pack's `application.maximumLength`, and `compose`
-  refuses one for an r1 USB install. An r2 image larger than 1,280 KiB that
-  still reaches an r1 device over OTA is refused there: the device's OTA
-  precheck compares the manifest's size with its own inactive slot before
-  anything is downloaded ("N bytes do not fit the M-byte update slot").
+- **An r1 device refuses this SDK's images.** The platform's slot check
+  refuses a build larger than its recorded pack's `application.maximumLength`,
+  and `compose` refuses one for an r1 USB install (CI checks both kits' r1). An
+  image that still reaches an r1 device over OTA is refused there: the
+  device's OTA precheck compares the manifest's size with its own inactive
+  slot before anything is downloaded ("this board's update slot is too small
+  for firmware built with this SDK ...; install it once over USB"). That
+  precheck is the installed firmware's.
+- **The application doesn't depend on the layout:** the build's partition
+  table is a separate file, and the firmware reads the table from flash when
+  it runs.
 - **Moving an r1 board to r2 takes a USB install.**
   - **The browser factory install** (a composed image) erases the whole board
     first, the credential region included. The board is then set up and
@@ -275,27 +272,12 @@ What the browser install (#522) has to handle:
   doesn't re-enumerate. The C3's own USB-Serial/JTAG (GPIO18 and GPIO19) is
   only on the pin headers, so a C3 reached that way needs the same re-select
   as the S3's `USB` port.
-- **RAM and slot headroom:** from the starter template's production-bound
-  build at this commit (Hello, starter API). The application column is the
-  whole `firmware.bin` OTA delivers (headers, padding, checksum and SHA-256
-  included) against its slot, which is what has to fit. PlatformIO's "Flash"
-  figure counts only the sections and reads lower. The heap during TLS is a
-  bench check, since the SDK prints its low-water mark once the claim and
-  broker TLS handshakes have run (README, "Starter API").
-
-  | Kit and pack | Static RAM | `firmware.bin` in `app0` | Free in the slot | In an r1 slot |
-  | --- | --- | --- | --- | --- |
-  | Feather, `featheresp32-r2` | 51,392 of 327,680 bytes (15.7 %) | 1,126,224 of 1,966,080 bytes (57.3 %) | 839,856 bytes | 85.9 % |
-  | ESP32-S3, `esp32-s3-devkitc-1-r1` | 50,352 of 327,680 bytes (15.4 %) | 1,076,816 of 3,342,336 bytes (32.2 %) | 2,265,520 bytes | |
-  | ESP32-C3, `esp32-c3-devkitm-1-r2` | 44,492 of 327,680 bytes (13.6 %) | 1,170,576 of 1,966,080 bytes (59.5 %) | 795,504 bytes | 89.3 % |
-
-  On r2 the Feather has about 820 KiB left for a sketch and its libraries, and
-  the C3, whose RISC-V code is larger, about 777 KiB. Every Level 1 ladder
-  sketch (Hello, then nivalo-examples' Light, Button, Temperature, Timed blink
-  and Safe relay) builds product-bound for production on all three kits. The
-  largest, Temperature, fills 57.7 % of the Feather's slot, 32.5 % of the S3's
-  and 59.8 % of the C3's. It also still fits an r1 slot (86.6 % on the Feather,
-  89.7 % on the C3).
+- **RAM and slot headroom:** what has to fit is the whole `firmware.bin` OTA
+  delivers (headers, padding, checksum and SHA-256 included), which
+  `scripts/inspect_firmware_image.py` prints against its slot. PlatformIO's
+  "Flash" figure counts only the sections and reads lower. The heap during
+  TLS is a bench check, since the SDK prints its low-water mark once the
+  claim and broker TLS handshakes have run (README, "Starter API").
 
 ## Security and storage
 
@@ -426,29 +408,27 @@ pack's) or `--app <firmware.bin>`, and `--environment`, it also composes the
 application and inspects every byte of the result.
 
 Every CI run builds the four chip targets from one render of the template and
-checks that each bootloader and partition table is byte for byte its chip
-pack's, and its OTA selector the core's. When a pull request's or a push to
+checks that each partition table is byte for byte its chip pack's, and its
+OTA selector the core's. The bootloader isn't compared: the browser installs
+the pack's, and that is what the composed images are checked with. When a pull request's or a push to
 `main`'s pack inputs differ from its base (the pull request's base, or `main`'s
 previous head: the packs, their scripts and tests, the template,
 `examples/Esp32Only/platformio.ini`, the image descriptor and layout code and
-the workflow file), CI also regenerates every pack and compares it byte for
-byte with the committed one. Otherwise it says so in a notice:
+the workflow file), CI also verifies every pack and composes the template's
+images into them. Otherwise it says so in a notice:
 
-- The chip packs come from the starter template's production builds of the
-  four chip targets: each must be exactly what its build makes, compose that
-  image and refuse it for staging. The ESP32 pack refuses the S3's image and
+- Each chip pack composes the starter template's production build of its
+  chip target and refuses it for staging. The ESP32 pack refuses the S3's image and
   the advanced example's Feather build, which has the pack's header settings
   but names no chip target.
-- `featheresp32-r2`, `esp32-s3-devkitc-1-r1` and `esp32-c3-devkitm-1-r2` come
-  from the starter template's builds. For the Feather, CI composes a production
+- For `featheresp32-r2`, `esp32-s3-devkitc-1-r1` and `esp32-c3-devkitm-1-r2`,
+  CI uses the starter template's kit builds. For the Feather, it composes a production
   and a staging release image and checks that each is refused for the other
   environment, and that the advanced example's Feather build (no board profile)
   is refused. For the S3 and C3, it composes a production release image and
   checks that it's refused for staging.
-- The 4 MiB kits' r1 comes from the same build's bootloader, which doesn't
-  depend on the layout, and the table the framework's own build rule
-  (`gen_esp32part.py -q`) makes of the core's `default.csv`. Each kit's r2-built
-  production image must compose into it.
+- The 4 MiB kits' r1 must refuse each kit's production image: it doesn't fit
+  their 1,280 KiB slots.
 
 Because a template build of r2 checks its table against the reviewed entries,
 CI fails if the pinned core's `min_spiffs.csv` ever moves an offset.
@@ -467,8 +447,9 @@ A released pack's bytes never change: the script pins each pack's digest
 (`PINNED_PACKS`), and `verify --pack-id <id>` fails if the files differ. If the
 toolchain, bootloader or layout changes, make a new pack ID (as
 `featheresp32-r2` was for the layout) with its own profile, and keep the old
-one. CI's regeneration fails when the pinned toolchain no longer produces a
-pack's bytes.
+one. A pack's bytes don't follow the toolchain: CI checks that each new
+build's partition table is its pack's and that its application composes
+into it.
 
 | Pack | Descriptor SHA-256 |
 | --- | --- |
@@ -491,9 +472,8 @@ On each stock kit, with a factory image of each environment:
 - An OTA update installs into `app1` and boots it; the next one returns to
   `app0`.
 - **Feather and C3, r2:** one OTA of an image larger than `0x140000` (close to
-  the `0x1e0000` slot) succeeds. On a board installed with r1, an r2-built
-  image that fits `0x140000` installs, and a larger one is refused before the
-  download.
+  the `0x1e0000` slot) succeeds. On a board installed with r1, an image of this
+  SDK is refused before the download.
 - **ESP32-S3-DevKitC-1:**
   - esptool reports `ESP32-S3 (QFN56)`, a revision from v0.0 to v0.99, and
     8 MiB of flash;

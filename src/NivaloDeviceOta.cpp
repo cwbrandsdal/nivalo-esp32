@@ -1,4 +1,4 @@
-// OTA install of specs/cloud-mqtt-v1.1.md section 11.4 on Arduino-ESP32 2.0.17 (ESP-IDF 4.4).
+// OTA install of specs/cloud-mqtt-v1.1.md section 11.4 on Arduino-ESP32 4.0.0 (ESP-IDF 6.1).
 //
 // The image streams over certificate-validating HTTPS, without redirects, straight into the
 // inactive application slot while its SHA-256 and embedded identity are computed; its first 32 bytes
@@ -10,6 +10,7 @@
 
 #include "NivaloDevice.h"
 #include "NivaloChip.h"
+#include "NivaloOtaBegin.h"
 #include "NivaloStagedImage.h"
 #include "NivaloUpdateCheck.h"
 
@@ -17,9 +18,9 @@
 #include <WiFiClientSecure.h>
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
-#include <esp_spi_flash.h>
+#include <spi_flash_mmap.h>
 #include <esp_task_wdt.h>
-#include <mbedtls/sha256.h>
+#include "NivaloSha256.h"
 #include <new>
 
 namespace
@@ -142,7 +143,9 @@ void NivaloDevice::reportOtaAck(const NivaloAck &ack)
                                                                                            : _ota.committedFloor));
             break;
         case NIVALO_OTA_PRECHECK_SIZE:
-            snprintf(reason, sizeof(reason), "%lu bytes do not fit the %lu-byte update slot",
+            snprintf(reason, sizeof(reason),
+                     "this board's update slot is too small for firmware built with this SDK (%lu bytes, the slot "
+                     "holds %lu); install it once over USB",
                      (unsigned long)_working.manifest.sizeBytes, (unsigned long)_ota.maxImageBytes);
             break;
         case NIVALO_OTA_PRECHECK_ORIGIN:
@@ -198,7 +201,8 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
     if (target == NULL || target->size < manifest.sizeBytes)
     {
-        _log.line(NIVALO_LOG_WARNING, "OTA: the image does not fit the update slot");
+        _log.line(NIVALO_LOG_WARNING, "OTA: this board's update slot is too small for firmware built with this SDK; "
+                                      "install it once over USB");
         return NIVALO_DOWNLOAD_REJECTED;
     }
     // On a measured layout the update goes only to its other OTA slot (NivaloLayout.h). Whether the image
@@ -257,7 +261,11 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         return NIVALO_DOWNLOAD_REJECTED;
     }
     esp_ota_handle_t handle = 0;
-    if (esp_ota_begin(target, manifest.sizeBytes, &handle) != ESP_OK)
+    // A begin that fails after handing out its handle (a failed erase) is aborted, so the next update can begin.
+    const size_t size = manifest.sizeBytes;
+    if (!nivaloOtaBegin(
+            &handle, [target, size](esp_ota_handle_t *opened) { return esp_ota_begin(target, size, opened) == ESP_OK; },
+            [](esp_ota_handle_t opened) { return esp_ota_abort(opened); }))
     {
         delete[] chunk;
         _log.line(NIVALO_LOG_WARNING, "OTA: the update slot could not be prepared");
@@ -276,9 +284,8 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     }
     NivaloStagedImageWriter staged(writeOtaSlot, &handle);
 
-    mbedtls_sha256_context sha;
-    mbedtls_sha256_init(&sha);
-    bool ok = mbedtls_sha256_starts_ret(&sha, 0) == 0;
+    NivaloSha256 sha;
+    bool ok = true;
     NivaloImageDescriptorScanner scanner;
     WiFiClient *stream = http.getStreamPtr();
     uint32_t received = 0U;
@@ -338,7 +345,7 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
                 break;
             }
         }
-        ok = mbedtls_sha256_update_ret(&sha, chunk, (size_t)read) == 0 && staged.append(chunk, (size_t)read);
+        ok = sha.update(chunk, (size_t)read) && staged.append(chunk, (size_t)read);
         scanner.update(chunk, (size_t)read);
         received += (uint32_t)read;
         lastData = millis();
@@ -358,8 +365,7 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         ok = false;
     }
     uint8_t digest[32];
-    ok = ok && received == manifest.sizeBytes && staged.finish() && mbedtls_sha256_finish_ret(&sha, digest) == 0;
-    mbedtls_sha256_free(&sha);
+    ok = ok && received == manifest.sizeBytes && staged.finish() && sha.finish(digest);
     delete[] chunk;
     session.closeDownload();
 
@@ -537,21 +543,19 @@ bool NivaloDevice::Platform::hashRunningSlot(uint32_t sizeBytes, char sha256Hex[
     {
         return false;
     }
-    mbedtls_sha256_context sha;
-    mbedtls_sha256_init(&sha);
-    bool ok = mbedtls_sha256_starts_ret(&sha, 0) == 0;
+    NivaloSha256 sha;
+    bool ok = true;
     // Only the signed sizeBytes; the rest of the slot is padding.
     for (uint32_t offset = 0U; ok && offset < sizeBytes;)
     {
         const size_t count = min((size_t)ChunkBytes, (size_t)(sizeBytes - offset));
         ok = esp_partition_read(running, offset, chunk, count) == ESP_OK &&
-             mbedtls_sha256_update_ret(&sha, chunk, count) == 0;
+             sha.update(chunk, count);
         offset += (uint32_t)count;
         _device.feedWatchdog();
     }
     uint8_t digest[32];
-    ok = ok && mbedtls_sha256_finish_ret(&sha, digest) == 0;
-    mbedtls_sha256_free(&sha);
+    ok = ok && sha.finish(digest);
     delete[] chunk;
     if (ok)
     {

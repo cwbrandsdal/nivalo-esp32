@@ -6,6 +6,8 @@
 #include <esp_task_wdt.h>
 #include <stdlib.h>
 
+#include "NivaloWatchdog.h"
+
 namespace
 {
 static constexpr size_t MqttPacketBufferSize = 4096U;
@@ -228,8 +230,9 @@ boolean NivaloDevice::begin(const NivaloDeviceConfig &config)
     _tlsHandshakeTimeoutS = nivaloTlsHandshakeTimeoutS(config.watchdogEnabled ? config.watchdogTimeoutSeconds : 0U);
     if (_watchdogEnabled)
     {
-        esp_task_wdt_init(config.watchdogTimeoutSeconds, true);
-        esp_task_wdt_add(NULL);
+        nivaloConfigureTaskWatchdog(config.watchdogTimeoutSeconds);
+        // The starter API's service task is watched already (Nivalo.cpp); ESP-IDF logs a second subscription as an error.
+        if (esp_task_wdt_status(NULL) != ESP_OK) esp_task_wdt_add(NULL);
     }
     bool deviceReady = config.secondarySerial != NULL
                            ? begin(*config.secondarySerial, config.secondaryBaud)

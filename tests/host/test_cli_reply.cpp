@@ -1,5 +1,5 @@
 // CLI replies (NivaloCliReply.h) on a USB Serial/JTAG port that loses bytes while the host is not
-// reading, as Arduino-ESP32 2.0.17's HWCDC does: replies cut short, a queued tail dropped after the
+// reading, as Arduino-ESP32 4.0.0's HWCDC does: replies cut short, a queued tail dropped after the
 // write reported it written, the oldest queued bytes overwritten. Every reply that reaches the host
 // whole is a line of its own that the CLI verifies, whatever was lost before it; every line it
 // verifies is a reply as sent, whatever was lost (#49); every reply at its longest fits one frame;

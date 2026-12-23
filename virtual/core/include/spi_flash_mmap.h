@@ -1,6 +1,6 @@
 // SPI flash constants on the virtual board.
-#ifndef NIVALO_VIRTUAL_ESP_SPI_FLASH_H
-#define NIVALO_VIRTUAL_ESP_SPI_FLASH_H
+#ifndef NIVALO_VIRTUAL_SPI_FLASH_MMAP_H
+#define NIVALO_VIRTUAL_SPI_FLASH_MMAP_H
 
 #include <esp_flash.h>
 

@@ -2,8 +2,8 @@
 #define NIVALO_OTA_POLICY_H
 
 // OTA decisions of specs/cloud-mqtt-v1.1.md section 11: manifest format 2 signature, device
-// prechecks, image identity and boot reconciliation. Arduino-free; uses the mbedtls of the
-// pinned ESP-IDF (2.28) on the device and the same mbedtls release on the host.
+// prechecks, image identity and boot reconciliation. Arduino-free; uses the core's Mbed TLS 4.1.1
+// (TF-PSA-Crypto 1.1.1) on the device and the same release on the host.
 
 #include <stddef.h>
 #include <stdint.h>

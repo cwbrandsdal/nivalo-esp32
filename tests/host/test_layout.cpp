@@ -5,7 +5,7 @@
 
 #include "NivaloLayout.h"
 
-#include <mbedtls/sha256.h>
+#include "NivaloSha256.h"
 
 #include <cstdint>
 #include <cstdlib>
@@ -33,7 +33,7 @@ std::vector<uint8_t> readPackFile(const std::string &pack, const char *file)
 
 void digestOf(const std::vector<uint8_t> &table, uint8_t digest[32])
 {
-    require(mbedtls_sha256_ret(table.data(), table.size(), digest, 0) == 0, "test setup: SHA-256");
+    require(nivaloSha256(table.data(), table.size(), digest), "test setup: SHA-256");
 }
 
 const NivaloAppPartition App0 = {true, NivaloOtaSubtype0, 0x10000U, 0x1E0000U};
