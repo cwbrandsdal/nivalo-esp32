@@ -351,7 +351,8 @@ and Nivalo Build and the chip packs (`docs/board-packs.md`, "Chip packs") use
 exactly its values: the PlatformIO board only selects the chip (`esp32dev`,
 `esp32-s2-saola-1`, `esp32-s3-devkitc-1`, `esp32-c3-devkitm-1`); 4 MiB of
 address space, DIO at 80 MHz, the core's `min_spiffs.csv` (layout `min4m-v1`:
-two 1,920 KiB OTA slots) and the `dio_qspi` libraries. 80 MHz is the
+two 1,920 KiB OTA slots), the `dio_qspi` libraries and no PSRAM, except on the
+ESP32-S2. 80 MHz is the
 clock flash runs at: the core's prebuilt libraries are configured for it, so a board
 whose flash can't take DIO at 80 MHz isn't one these targets serve. Nor is a
 board with octal flash (some ESP32-S3 modules): the browser's Add device
@@ -360,15 +361,17 @@ air (Firmware updates). That refusal is the installed firmware's, so a board
 set up with an earlier SDK doesn't make it: update it over USB with a build
 for its octal flash before it takes updates over the air. The platform is
 pinned by its release's URL, and that release pins the core and its libraries.
-The core starts PSRAM at boot on an ESP32, S2 or S3 that has it, so a board
-with more flash or PSRAM runs the same bytes.
+The core starts PSRAM at boot only in a build with `BOARD_HAS_PSRAM` (without
+it, its `esp32-hal-psram.h` compiles the start out), and only the S2 recipe
+sets it: a board with more flash or PSRAM runs the same bytes. On an original
+ESP32, a build that does set it probes for PSRAM on GPIO16 and GPIO17 at boot.
 
 **Nivalo supports the ESP32-S2 only with PSRAM, and GPIO26 is reserved on
 every S2.** Once Wi-Fi runs, an S2 without PSRAM has about 28 KB of internal RAM
 left, with no free block above 14 KB. A TLS connection takes two 16 KiB record
-buffers in internal RAM (the core's Mbed TLS), so it can't start. The core
-starts the PSRAM at boot, before `setup()`: an S2R2 or S2FN4R2 chip, or a
-WROVER module. Wi-Fi, lwIP and other allocations above 4 KiB then go there,
+buffers in internal RAM (the core's Mbed TLS), so it can't start. The `esp32s2`
+recipe therefore sets `BOARD_HAS_PSRAM`, and the core starts the PSRAM at boot,
+before `setup()`: an S2R2 or S2FN4R2 chip, or a WROVER module. Wi-Fi, lwIP and other allocations above 4 KiB then go there,
 which leaves the internal RAM TLS needs. The start probes the PSRAM's chip
 select, GPIO26, on every S2 board. A board without
 PSRAM then has GPIO26 driven at boot and can't be claimed (the console says
@@ -2784,7 +2787,8 @@ and cached PlatformIO builds of the standalone example (Hello on the Feather,
 chip targets from one render of the starter template
 (`scripts/render_template.py`, this checkout as the SDK), each inspected with
 `scripts/inspect_firmware_image.py` and its partition table and OTA selector
-compared byte for byte with its chip pack's. When the packs' inputs differ from
+compared byte for byte with its chip pack's, and the S2's image must link the
+core's PSRAM start while the ESP32's and S3's must not. When the packs' inputs differ from
 the base (a pull request's base, or the previous head of a push to `main`; the
 same path filter for both), it also verifies all nine board packs, composes the
 template's images into them, and runs the template's own checks: the

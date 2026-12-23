@@ -256,11 +256,13 @@ void Service::run()
     (void)_provisioning.begin(config);
 #if CONFIG_IDF_TARGET_ESP32S2
     // An ESP32-S2 has too little internal RAM for TLS once Wi-Fi runs: the core's Mbed TLS takes two
-    // 16 KiB record buffers from internal RAM (#112). Its PSRAM, which the core starts at boot when
-    // the board has it, takes Wi-Fi, lwIP and larger buffers, so enough internal RAM stays free.
+    // 16 KiB record buffers from internal RAM. Its PSRAM takes Wi-Fi, lwIP and allocations above 4 KiB,
+    // so enough internal RAM stays free, and the core starts it at boot only in a build with
+    // -DBOARD_HAS_PSRAM, as the chip pack's recipe has (without it, the core's esp32-hal-psram.h
+    // compiles the start out).
     if (!psramFound())
-        _log.line(NIVALO_LOG_WARNING, "memory: no PSRAM on this S2: too little RAM for TLS, so it can't be claimed; "
-                                      "Nivalo needs an S2 with PSRAM");
+        _log.line(NIVALO_LOG_WARNING, "memory: no PSRAM (none on the board, or no -DBOARD_HAS_PSRAM in the build): too "
+                                      "little RAM for TLS, so this S2 can't be claimed; Nivalo needs an S2 with PSRAM");
 #endif
     for (;;)
     {

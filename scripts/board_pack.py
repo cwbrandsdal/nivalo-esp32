@@ -188,8 +188,8 @@ ESP32_C3_DEVKITM_1 = {
     "sourcePartitions": "default.csv",
     "templateEnvironment": "esp32-c3-devkitm-1",
 }
-# Revision 2 of the two 4 MiB kits (#79): the pinned core's min_spiffs.csv (framework-arduinoespressif32
-# 3.20017.241212, tools/partitions), with two 0x1E0000 application slots and a 128 KiB SPIFFS the SDK
+# Revision 2 of the two 4 MiB kits (#79): the core's min_spiffs.csv (tools/partitions, the same in the 2.0.17
+# core the pack was made with and in the pinned one), with two 0x1E0000 application slots and a 128 KiB SPIFFS the SDK
 # doesn't use, so a sketch and its libraries have room. It is the same kit, chip and bootloader, so
 # only the layout differs from r1. r1 stays released: a device flashed with it keeps its 0x140000
 # slots (OTA can't change a partition table), and the platform checks each build against the pack it
@@ -746,7 +746,8 @@ def main() -> int:
     make.add_argument("--build", type=Path, required=True, help=".pio/build/<environment> of the rendered template")
     make.add_argument("--framework", type=Path, required=True, help="the framework-arduinoespressif32 package directory")
     make.add_argument("--output", type=Path, required=True)
-    make.add_argument("--platform", default="espressif32@7.0.1", help="the template's pinned platform, recorded in the pack")
+    make.add_argument("--platform", default="espressif32@7.0.1",
+                      help="the platform the pack is made with, recorded in it (the released packs' platform)")
     check = commands.add_parser("verify", help="check a pack, and optionally compose it with an application")
     check.add_argument("pack", type=Path)
     check.add_argument("--pack-id", choices=sorted(PINNED_PACKS), required=True, help="the pack this directory must hold")

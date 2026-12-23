@@ -133,6 +133,16 @@ jobs:
             cmp "$build/partitions.bin" "$pack/partitions.bin"
             cmp "$framework/tools/partitions/boot_app0.bin" "$pack/otadata.bin"
           done
+          # PSRAM starts at boot only in a build with BOARD_HAS_PSRAM (the core's esp32-hal-psram.h compiles the start out
+          # otherwise). The S2 needs it for TLS; on the original ESP32 the probe would touch GPIO16 and GPIO17 before setup().
+          bin="$HOME/.platformio/packages/toolchain-xtensa-esp-elf/bin"
+          for target in esp32 esp32s2 esp32s3; do
+            symbols="$("$bin/xtensa-$target-elf-nm" "$targets/.pio/build/$target/firmware.elf")"
+            started=no; grep -q ' esp_sys_init_fn_init_psram_new$' <<<"$symbols" && started=yes
+            expected=no; [ "$target" = esp32s2 ] && expected=yes
+            [ "$started" = "$expected" ] ||
+              { echo "::error::$target: the core's PSRAM start is linked: $started (expected $expected)"; exit 1; }
+          done
       - name: Save PlatformIO platform, toolchains and compiled objects
         if: steps.pio-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
