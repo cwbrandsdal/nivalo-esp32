@@ -1319,19 +1319,16 @@ bool NivaloProvisioning::wifiScanAllowed() const
            _state != NIVALO_PROVISIONING_STARTING;
 }
 
-// Arduino-ESP32 2.0.17 keeps when its last scan started (_scanStarted, protected) until its own event handler took that
-// scan's completion (_scanDone()), also after scanComplete() gave the scan up after 6 s: read through a subclass.
+// Arduino-ESP32 4.0.0's scanNetworks() records when a scan it started began (_scanStarted, protected) and whether it
+// is asynchronous (_scanAsync): read through a subclass. Its WIFI_SCANNING_BIT stays set until its own event handler
+// took that scan's completion (_scanDone()), which it ignores for a scan it didn't start.
 struct NivaloScanCore : public WiFiScanClass
 {
     static uint32_t started() { return _scanStarted; }
-    static uint32_t timeout() { return _scanTimeout; }
     static bool async() { return _scanAsync; }
 };
 
-// The board's own scans dwell this long on each channel. scanNetworks() records 20 times it as the scan's timeout
-// only when it starts a scan: with the start time and the asynchronous mode, the mark that the scan the core reports
-// is the one this call started, not a sketch's that began between the idle check and the call (scanNetworks() then
-// answers "running" without starting one).
+// The board's own scans dwell this long on each channel.
 static const uint32_t NivaloScanChannelMs = 301U;
 
 // nivalo.cli.wifi-scan.v1 (NivaloCliReply.h): {"schema","requestId"} starts a scan, answered with the
@@ -1358,13 +1355,13 @@ void NivaloProvisioning::sendCliWifiScan(size_t stream, const char *requestId, J
         writeCliReply(stream, response);
         return;
     }
-    // A scan starts only while the core has taken the completion of every scan before it (ours, a sketch's, one stopped
-    // or given up by scanComplete()): Arduino-ESP32 2.0.17 keeps the start of a scan (_scanStarted) until its own handler
-    // took that scan's completion, and the radio runs one scan at a time. So no earlier scan's completion can ever arrive
-    // during this one and answer it with another scan's networks. A completion Arduino lost on the way (its event
-    // allocation failed: the heap ran out) leaves the scanner refused until the board restarts; Add device then takes a
-    // typed name. Nothing is ever answered with a list that isn't this scan's.
-    const bool coreIdle = NivaloScanCore::started() == 0U && (WiFiGenericClass::getStatusBits() & WIFI_SCANNING_BIT) == 0;
+    // A scan starts only while the core has taken the completion of every scan before it (ours, a sketch's, one
+    // stopped): Arduino keeps WIFI_SCANNING_BIT set until its own handler took that scan's completion, and the radio
+    // runs one scan at a time. So no earlier scan's completion can arrive during this one and answer it with another
+    // scan's networks. A completion Arduino lost on the way (its event allocation failed: the heap ran out) leaves the
+    // scanner refused until the board restarts (the SDK never asks scanComplete() about a scan that isn't done); Add
+    // device then takes a typed name. No request is answered with an earlier scan's list.
+    const bool coreIdle = (WiFiGenericClass::getStatusBits() & WIFI_SCANNING_BIT) == 0;
     if (!coreIdle || !wifiScanAllowed())
     {
         nivaloCliReplyHead(reply, NivaloCliWifiScanSchema, requestId, false);
@@ -1381,8 +1378,11 @@ void NivaloProvisioning::sendCliWifiScan(size_t stream, const char *requestId, J
     const uint32_t callAt = millis();
     const bool running = (!_scanAddedStation || WiFi.mode((wifi_mode_t)(_scanModeBefore | WIFI_MODE_STA))) &&
                          WiFi.scanNetworks(true, false, false, NivaloScanChannelMs) == WIFI_SCAN_RUNNING;
-    const bool ours = running && NivaloScanCore::async() && NivaloScanCore::timeout() == NivaloScanChannelMs * 20U &&
-                      (uint32_t)(NivaloScanCore::started() - callAt) < 1000U;
+    // Started by this call: asynchronous, and the core's start mark is from it. A sketch's scan that began between the
+    // idle check and the call makes scanNetworks() answer "running" without starting one, and keeps the sketch's mark
+    // and mode. This core keeps no other mark of who started a scan, so a sketch's asynchronous scan that began in that
+    // moment can't be told apart: its networks, this board's radio's, then answer this request.
+    const bool ours = running && NivaloScanCore::async() && (uint32_t)(NivaloScanCore::started() - callAt) < 1000U;
     if (running && !ours)
     {
         // A sketch's scan began between the idle check and the call: it is the sketch's, and so is the radio.
@@ -1401,6 +1401,7 @@ void NivaloProvisioning::sendCliWifiScan(size_t stream, const char *requestId, J
     }
     _scanRunning = true;
     _scanStartedAt = millis();
+    _scanCoreStartedAt = NivaloScanCore::started();
     _scanStream = stream;
     memcpy(_scanRequestId, requestId, strlen(requestId) + 1U);
 }
@@ -1429,9 +1430,8 @@ void NivaloProvisioning::serviceWifiScan()
     static const uint32_t ScanLimitMs = 15000UL;
     if (!_scanRunning) return;
     // Done once its completion event came: Arduino calls the SDK's handler after its own stored the results.
-    // WiFi.scanComplete() isn't asked before: in Arduino-ESP32 2.0.17 it fails a scan still running after 20
-    // times the channel time (6 s), which the first scan after the radio starts takes on an ESP32. Once done it
-    // answers the count.
+    // WiFi.scanComplete() isn't asked before: it gives up a scan still running after its timeout. Once done it answers
+    // the count.
     // A completion counted since this scan started may be an earlier scan's (its callback can run late, after the core
     // already let this one start): only the core's own flags, this scan no longer running and done, make it this one's.
     const int bits = WiFiGenericClass::getStatusBits();
@@ -1441,7 +1441,7 @@ void NivaloProvisioning::serviceWifiScan()
     // counted a second completion, or its marks replaced the board's. Its results aren't the board's, and the scanner
     // is the sketch's: the request is answered busy, nothing freed, the radio left as it is.
     if ((finished || counted > 1U) &&
-        (counted != 1U || !NivaloScanCore::async() || NivaloScanCore::timeout() != NivaloScanChannelMs * 20U))
+        (counted != 1U || !NivaloScanCore::async() || NivaloScanCore::started() != _scanCoreStartedAt))
     {
         _scanRunning = false;
         _log.line(NIVALO_LOG_INFO, "Wi-Fi: scan taken over by another scan (the sketch's?); answered busy");
@@ -1924,8 +1924,8 @@ void NivaloProvisioning::sendCliClaimResponse(size_t stream, const char *request
     nivaloCliReplyHead(response.to<JsonObject>(), NivaloCliClaimSchema, requestId, ok);
     if (ok) nivaloCliClaimMembers(response.as<JsonObject>(), currentHardwareId.c_str(), _credentials.deviceId.c_str());
     else response["reason"] = reason != NULL ? reason : NivaloClaimFailureFailed;
-    // No flush() after it (#49): HWCDC's drops everything still queued, this acknowledgement
-    // included, once the host stops taking bytes, and it held up the loop meanwhile.
+    // No flush() after it: HWCDC's drops everything still queued, this acknowledgement included,
+    // once it finds the host gone, and it holds up the loop while the host is stalled.
     writeCliReply(stream, response);
 }
 

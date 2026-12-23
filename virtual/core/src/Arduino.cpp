@@ -286,7 +286,7 @@ void pinMode(uint8_t pin, uint8_t mode)
 {
 #if defined(RGB_BUILTIN)
     // The kit's RGB LED: its data GPIO, as the HAL does.
-    if (pin == RGB_BUILTIN) pin = PIN_NEOPIXEL;
+    if (pin == RGB_BUILTIN) pin = PIN_RGB_LED;
 #endif
     // As the HAL's gpio_config: bit 0 enables the input, bit 1 the output; then open drain and the pulls. ANALOG
     // (and any mode from 0x20) disables both.
@@ -321,7 +321,7 @@ void digitalWrite(uint8_t pin, uint8_t val)
 #if defined(RGB_BUILTIN)
     if (pin == RGB_BUILTIN)
     {
-        nivaloVirtualLedWrite(PIN_NEOPIXEL, val != 0U);
+        nivaloVirtualLedWrite(PIN_RGB_LED, val != 0U);
         return;
     }
 #endif

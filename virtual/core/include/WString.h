@@ -1,4 +1,4 @@
-// Arduino's String, as Arduino-ESP32 2.0.17's sketches use it, written for the virtual board.
+// Arduino's String, as Arduino-ESP32 4.0.0's sketches use it, written for the virtual board.
 #ifndef String_class_h
 #define String_class_h
 

@@ -1,7 +1,7 @@
 // The ESP32-S2's USB as the SDK starts it (NivaloUsbStart.h, the initializer NivaloSerialPorts.cpp
 // runs): a host waiting for the port sends an identify and a whole claim the moment USB enumerates,
 // while the service is busy, and every byte reaches the setup stream in order, without a receive
-// queue ever replaced while USB runs. The core's CDC is modelled as in Arduino-ESP32 2.0.17: 64-byte
+// queue ever replaced while USB runs. The core's CDC is modelled as in Arduino-ESP32 4.0.0: 64-byte
 // packets, each byte sent into the receive queue with a ten-tick wait, the rest of the packet dropped
 // when the wait runs out. The same burst into the core's default 256-byte queue loses bytes, and that
 // start is reported as such (the SDK then takes no changes there). USB started by the sketch, through
@@ -105,7 +105,7 @@ struct FakeUsb
     bool cdcAllocationFails = false;
     bool cdcDefaultAllocationFails = false;
     int failingBegins = 0;
-    // Arduino-ESP32 2.0.17's USB.begin() returns true also when it couldn't create its USB task.
+    // Arduino-ESP32 4.0.0's USB.begin() returns true also when it couldn't create its USB task.
     bool taskCreated = true;
     size_t made = 0U;
     std::vector<std::unique_ptr<FakeCdc>> cdcs;

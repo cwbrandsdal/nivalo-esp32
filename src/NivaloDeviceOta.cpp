@@ -1,4 +1,4 @@
-// OTA install of specs/cloud-mqtt-v1.1.md section 11.4 on Arduino-ESP32 2.0.17 (ESP-IDF 4.4).
+// OTA install of specs/cloud-mqtt-v1.1.md section 11.4 on Arduino-ESP32 4.0.0 (ESP-IDF 6.1).
 //
 // The image streams over certificate-validating HTTPS, without redirects, straight into the
 // inactive application slot while its SHA-256 and embedded identity are computed; its first 32 bytes

@@ -26,7 +26,7 @@ concurrency:
 jobs:
   build-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       - name: Require immutable private dependency key
@@ -77,8 +77,13 @@ jobs:
       # (the Arduino core, mostly) are reused instead of compiled again. Left out: what a build never reads again
       # (the downloaded archives in dist/, the tool installer's copies in tools/, the download cache) and the core
       # libraries of chips nothing here builds, about 7 of the installed 12 GB.
-      - name: Cache PlatformIO platform, toolchains and compiled objects
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+      # The platform, its installed packages and PlatformIO's build cache, saved right after the builds every run
+      # makes (below), so a run whose board pack checks fail or are cancelled still leaves them for the next one. It
+      # leaves out the downloaded archives, the installer's second copy of the toolchains and the libraries of chips
+      # Nivalo doesn't build for. The board pack checks' own objects are a second entry, saved after them.
+      - name: Restore PlatformIO platform, toolchains and compiled objects
+        id: pio-cache
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: |
             ~/.platformio
@@ -94,6 +99,14 @@ jobs:
           key: platformio-6.2.0-${{ runner.os }}-${{ hashFiles('examples/*/platformio.ini', 'templates/*/platformio.ini') }}
           restore-keys: |
             platformio-6.2.0-${{ runner.os }}-
+      - name: Restore the board pack checks' compiled objects
+        id: pack-objects
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.platformio/build-cache
+          key: platformio-6.2.0-pack-objects-${{ runner.os }}-${{ hashFiles('examples/*/platformio.ini', 'templates/*/platformio.ini') }}
+          restore-keys: |
+            platformio-6.2.0-pack-objects-${{ runner.os }}-
       - name: Share compiled objects between PlatformIO builds
         run: echo "PLATFORMIO_BUILD_CACHE_DIR=$HOME/.platformio/build-cache" >> "$GITHUB_ENV"
       # Hello on the Feather kit, and the advanced sketch on the ESP32-S3 with USB CDC on boot. The advanced sketch's
@@ -120,6 +133,22 @@ jobs:
             cmp "$build/partitions.bin" "$pack/partitions.bin"
             cmp "$framework/tools/partitions/boot_app0.bin" "$pack/otadata.bin"
           done
+      - name: Save PlatformIO platform, toolchains and compiled objects
+        if: steps.pio-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.platformio
+            !~/.platformio/dist
+            !~/.platformio/tools
+            !~/.platformio/.cache
+            !~/.platformio/packages/framework-arduinoespressif32-libs/esp32c5
+            !~/.platformio/packages/framework-arduinoespressif32-libs/esp32c6
+            !~/.platformio/packages/framework-arduinoespressif32-libs/esp32h2
+            !~/.platformio/packages/framework-arduinoespressif32-libs/esp32p4
+            !~/.platformio/packages/framework-arduinoespressif32-libs/esp32p4_es
+            !~/.platformio/packages/framework-arduinoespressif32-libs/esp32s31
+          key: ${{ steps.pio-cache.outputs.cache-primary-key }}
       # Composing the template's images into the board packs, and the starter template's own checks, take a dozen more
       # PlatformIO builds, and their result changes only with their inputs. So they run only when the inputs differ
       # from the base: the pull request's base, the previous head of a push to main, or main for a manual run. The
@@ -255,3 +284,9 @@ jobs:
           done
           refused board-packs/esp32-min4m-r1 --app "$RUNNER_TEMP/template-esp32s3/.pio/build/esp32s3/firmware.bin" production "chip ID 0x0009, not esp32"
           refused board-packs/esp32-min4m-r1 --app "$advanced/firmware.bin" production "board profile (none), not esp32"
+      - name: Save the board pack checks' compiled objects
+        if: steps.packs.outputs.compose == 'true' && steps.pack-objects.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.platformio/build-cache
+          key: ${{ steps.pack-objects.outputs.cache-primary-key }}

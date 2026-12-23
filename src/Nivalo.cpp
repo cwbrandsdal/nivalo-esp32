@@ -52,8 +52,8 @@ const uint32_t ServiceStackBytes = 24U * 1024U;
 // both have work; on the ESP32 and S3 the unpinned service mostly runs on the other core.
 const UBaseType_t ServicePriority = 1U;
 // The task watchdog of the service task from its first pass on, and its device's
-// (NivaloDeviceConfig::watchdogTimeoutSeconds). Arduino-ESP32 2.0.17 has one watchdog timeout for
-// every task it watches. Generous, so only a hang resets the board: a whole claim (its exchange
+// (NivaloDeviceConfig::watchdogTimeoutSeconds). ESP-IDF's task watchdog has one timeout for every
+// task it watches. Generous, so only a hang resets the board: a whole claim (its exchange
 // bounded at 40 s, then the broker probe, about 55 s) or an MQTT connect (about 65 s) fits within it.
 const uint16_t ServiceWatchdogSeconds = 120U;
 
@@ -255,13 +255,12 @@ void Service::run()
     // USB, so the board can be identified.
     (void)_provisioning.begin(config);
 #if CONFIG_IDF_TARGET_ESP32S2
-    // An ESP32-S2 has too little internal RAM for TLS once Wi-Fi runs (28 KB free, largest block
-    // 14 KB, where Arduino-ESP32 2.0.17's mbedTLS takes two 16 KiB record buffers; #112). Its PSRAM
-    // takes Wi-Fi, lwIP and larger buffers (92 KB internal then stay free), and Arduino starts it at
-    // boot only in a build with -DBOARD_HAS_PSRAM, as the chip pack's recipe has.
+    // An ESP32-S2 has too little internal RAM for TLS once Wi-Fi runs: the core's Mbed TLS takes two
+    // 16 KiB record buffers from internal RAM (#112). Its PSRAM, which the core starts at boot when
+    // the board has it, takes Wi-Fi, lwIP and larger buffers, so enough internal RAM stays free.
     if (!psramFound())
-        _log.line(NIVALO_LOG_WARNING, "memory: no PSRAM (none on the board, or no -DBOARD_HAS_PSRAM in the build): too "
-                                      "little RAM for TLS, so this S2 can't be claimed; Nivalo needs an S2 with PSRAM");
+        _log.line(NIVALO_LOG_WARNING, "memory: no PSRAM on this S2: too little RAM for TLS, so it can't be claimed; "
+                                      "Nivalo needs an S2 with PSRAM");
 #endif
     for (;;)
     {

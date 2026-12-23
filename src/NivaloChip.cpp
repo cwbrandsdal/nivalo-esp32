@@ -40,8 +40,8 @@ NivaloAppPartition nivaloAppPartition(const esp_partition_t *partition)
     return app;
 }
 
-// The compiled target, with no run-time comparison: in IDF 4.4.7 esp_chip_info()'s model is a
-// constant of the build, so comparing it would prove nothing. The chip is the one the image was
+// The compiled target, with no run-time comparison: esp_chip_info()'s model is a constant of the
+// build, so comparing it would prove nothing. The chip is the one the image was
 // built for because the ROM and the second-stage bootloader refuse an image whose header names
 // another chip ID; the browser installer reads the real chip from the ROM before it writes anything.
 const char *nivaloRunningChipTarget()
@@ -54,9 +54,8 @@ const char *nivaloRunningChipTarget()
 #endif
 }
 
-// IDF 4.4.7 has no public octal-mode query (bootloader_flash_is_octal_mode_enabled() came with IDF 5,
-// efuse_ll_get_flash_type() is the S3's alone), so this reads the eFuse field through the public eFuse
-// API, which both chips have. Nothing is cached: an eFuse read is a register read.
+// Octal when the image was built for octal flash or, on the S2 and S3, when the eFuse flash type says so (read
+// through the public eFuse API, which both chips have). Nothing is cached: an eFuse read is a register read.
 bool nivaloRunningOnOctalFlash()
 {
 #if defined(CONFIG_ESPTOOLPY_OCT_FLASH)

@@ -6,7 +6,8 @@
 // image header's magic byte, is held back and written last, by release(); until then the slot's first
 // bytes stay as esp_ota_begin() erased them. A refused, cut-off or stopped download therefore never
 // starts through a bootloader fallback, whichever slots the bootloader tries (after a selected image
-// stops loading, ESP-IDF 4.4.7 leaves otadata selecting it, and the order depends on the table). As
+// stops loading, the boards' ESP-IDF 4.4.7 loader leaves otadata selecting it, and the order depends on
+// the table). As
 // Arduino's Update library does, but with every check before the release.
 // Writes are whole 32-byte blocks at 32-byte offsets: flash encryption writes 16-byte blocks, and the
 // original ESP32 encrypts 32-byte rows, which a half-row write would read back and rewrite. A last

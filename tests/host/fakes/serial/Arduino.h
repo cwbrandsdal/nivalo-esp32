@@ -1,5 +1,5 @@
 // Host stand-in for <Arduino.h> as the SDK's serial adapter (NivaloSerialPorts.cpp) and console
-// (NivaloConsole.cpp) use it on an ESP32-S2, after Arduino-ESP32 2.0.17: Print and Stream, a UART,
+// (NivaloConsole.cpp) use it on an ESP32-S2, after Arduino-ESP32 4.0.0: Print and Stream, a UART,
 // the core's TinyUSB CDC and USB object, and Serial and Serial0 as the build flags make them
 // (NivaloSerialFlags.h). test_serial_ports.cpp defines the objects and sets the board's state.
 #ifndef NIVALO_HOST_FAKE_SERIAL_ARDUINO_H

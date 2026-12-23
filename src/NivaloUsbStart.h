@@ -3,7 +3,7 @@
 
 // How the SDK starts the ESP32-S2's own USB when it owns it (NIVALO_SDK_USB_CDC, NivaloSerialPorts.h).
 // The core started no CDC and no USB before setup() (CDC, MSC and DFU on boot off: NivaloSerialFlags.h),
-// so nothing is enumerated and no host can send until this runs, in this order (Arduino-ESP32 2.0.17):
+// so nothing is enumerated and no host can send until this runs, in this order (Arduino-ESP32 4.0.0):
 // 1. the CDC is made: USBCDC's constructor registers the CDC interface, which can be added only
 //    before USB starts. It is never freed: the core keeps pointing at it (and has its unplug
 //    callback) even when USB then fails to start;

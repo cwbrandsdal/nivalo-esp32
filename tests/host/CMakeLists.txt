@@ -450,7 +450,7 @@ foreach(case IN LISTS NIVALO_PRESET_PIN_CASES)
     add_executable(${target} test_preset_pins.cpp)
     target_include_directories(${target} PRIVATE ../../src)
     target_compile_definitions(${target} PRIVATE NIVALO_PORTABLE_TARGET=1 ${defines})
-    set_target_properties(${target} PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON)
+    set_target_properties(${target} PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS ON)
     nivalo_warnings(${target})
     add_test(NAME ${target} COMMAND ${target})
 endforeach()
@@ -584,7 +584,7 @@ target_link_libraries(nivalo_firmware_trust_tests PRIVATE nivalo_host_mbedtls)
 nivalo_warnings(nivalo_firmware_trust_tests)
 add_test(NAME nivalo_firmware_trust_tests COMMAND nivalo_firmware_trust_tests)
 
-# Build profile probes (build_config_probe.cpp), compiled as C++11 like Arduino-ESP32 2.0.17: each
+# Build profile probes (build_config_probe.cpp), compiled as gnu++20, as Arduino-ESP32 4.0.0 compiles a sketch: each
 # valid profile resolves its environment, trust, identity and board as documented...
 foreach(probe DEFAULTS DEVELOPER_OWN_KEYS GENERIC_AFTER_PIXEL_DEFAULTS STAGING_FEATHER_USB_ONLY PRODUCTION_S3_BOUND STAGING_C3_BOUND
         PORTABLE_PRESET_FEATHER PORTABLE_PRESET_S3 PORTABLE_PRESET_C3 PORTABLE_BARE KIT_WITH_OWN_PRESET)
@@ -593,7 +593,7 @@ foreach(probe DEFAULTS DEVELOPER_OWN_KEYS GENERIC_AFTER_PIXEL_DEFAULTS STAGING_F
     add_executable(${target} build_config_probe.cpp ../../src/NivaloUrlHost.cpp)
     target_include_directories(${target} PRIVATE ../../src)
     target_compile_definitions(${target} PRIVATE NIVALO_PROBE_ACCEPT_${probe})
-    set_target_properties(${target} PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON)
+    set_target_properties(${target} PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS ON)
     nivalo_warnings(${target})
     add_test(NAME ${target} COMMAND ${target})
 endforeach()

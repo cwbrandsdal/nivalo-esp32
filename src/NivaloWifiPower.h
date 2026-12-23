@@ -43,7 +43,7 @@ static const int8_t SketchCapBelow = 76;
 // may be the network's.
 static const uint8_t ConnectFailuresPerStep = 2U;
 
-// ESP-IDF 4.4's disconnect reasons that come after the access point heard the board: the 4-way and
+// ESP-IDF's disconnect reasons that come after the access point heard the board: the 4-way and
 // group handshakes that follow the association, and the access point's own timeout.
 inline bool lostAfterAssociation(uint8_t reason)
 {

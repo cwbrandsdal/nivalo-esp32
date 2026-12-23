@@ -248,7 +248,7 @@ def chip_pack(target: str, family: str, chip_id: int, revisions: tuple[str, str]
     and REV_MAX_FULL, which the image headers don't enforce), its second-stage loader offset
     (CONFIG_BOOTLOADER_OFFSET_IN_FLASH) and the cores its FreeRTOS was built for (a chip with fewer is
     refused). The flash is a minimum: a board with more runs the same bytes in its first 4 MiB. The flash
-    clock is 80 MHz: the stock Arduino-ESP32 2.0.17 libraries run the flash at 80 MHz on every chip
+    clock is 80 MHz: the core's prebuilt libraries run the flash at 80 MHz on every chip
     (CONFIG_ESPTOOLPY_FLASHFREQ_80M), and the headers say so."""
 
     shape = LAYOUTS[layout]

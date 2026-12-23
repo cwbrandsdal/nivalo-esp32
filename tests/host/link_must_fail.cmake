@@ -20,7 +20,7 @@ function(compile source defines object)
         list(APPEND flags -flto -ffunction-sections -fdata-sections)
     endif()
     execute_process(
-        COMMAND "${COMPILER}" -std=c++11 -c "-I${INCLUDE}" ${flags} "${source}" -o "${object}"
+        COMMAND "${COMPILER}" -std=gnu++20 -c "-I${INCLUDE}" ${flags} "${source}" -o "${object}"
         RESULT_VARIABLE result
         OUTPUT_VARIABLE output
         ERROR_VARIABLE output)
