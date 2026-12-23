@@ -1,6 +1,5 @@
 #include "NivaloTrialGuard.h"
 
-#include "NivaloExecutor.h"
 #include "NivaloJournal.h"
 
 void NivaloTrialGuard::begin(bool hasCheck)
@@ -10,10 +9,11 @@ void NivaloTrialGuard::begin(bool hasCheck)
     _hasCheck = hasCheck;
 }
 
-void NivaloTrialGuard::connected()
+void NivaloTrialGuard::connected(int64_t nowMs)
 {
     _connected = true;
     _connection++;
+    _openedAtMs = nowMs;
     _welcomedNow = false;
     _answer = NIVALO_TRIAL_NOT_YET;
     _loopSeen = false;
@@ -31,7 +31,7 @@ void NivaloTrialGuard::welcomed()
 
 void NivaloTrialGuard::loopSeen(int64_t atMs)
 {
-    if (!_connected)
+    if (!_connected || atMs < _openedAtMs)
     {
         return;
     }
@@ -84,6 +84,11 @@ NivaloTrialGuard::Decision NivaloTrialGuard::decide(int64_t nowMs) const
     return _connected && _welcomedNow && sketchSaysYes ? CONFIRM : WAIT;
 }
 
+bool NivaloTrialGuard::stillOpen(int64_t nowMs, bool linkUp) const
+{
+    return _active && !_saidNo && nowMs < DeadlineMs && linkUp && _connected && _welcomedNow;
+}
+
 uint8_t NivaloTrialGuard::reason() const
 {
     return _saidNo || _welcomedEver ? NIVALO_REASON_SELF_CHECK : NIVALO_REASON_NO_SERVER;
@@ -103,16 +108,38 @@ NivaloTrialGuard::Outcome NivaloTrialGuard::service(NivaloExecutor &executor, in
         return RUNS;
     }
     const bool update = executor.onTrial();
-    const NivaloConfirmation confirmation = update ? executor.confirmTrial()
-                                            : executor.confirmWithoutJob() ? NIVALO_CONFIRM_DONE
-                                                                           : NIVALO_CONFIRM_NOT_YET;
+    const NivaloConfirmation confirmation = update ? executor.confirmTrial() : executor.confirmWithoutJob();
     if (confirmation == NIVALO_CONFIRM_NOT_YET)
     {
         _retryAtMs = nowMs + RetryMs;
+        return RUNS;
+    }
+    if (confirmation == NIVALO_CONFIRM_UNCLEAR)
+    {
+        // The board restarts (on hardware this isn't reached); the watchdog stays armed until it does.
         return RUNS;
     }
     end();
     executor.holdForTrial(false);
     _confirmedUpdate = update && confirmation == NIVALO_CONFIRM_DONE;
     return confirmation == NIVALO_CONFIRM_DONE ? CONFIRMED : MARKED_VALID;
+}
+
+bool NivaloImageView::start(NivaloImageRecord record)
+{
+    _started = record;
+    _state = record == NIVALO_RECORD_VALID                                         ? NIVALO_IMAGE_CONFIRMED
+             : record == NIVALO_RECORD_PENDING || record == NIVALO_RECORD_UNREADABLE ? NIVALO_IMAGE_UNCONFIRMED
+                                                                                     : NIVALO_IMAGE_SETTLED;
+    return _state == NIVALO_IMAGE_UNCONFIRMED;
+}
+
+bool NivaloImageView::marked(bool markOk, NivaloImageRecord readBack)
+{
+    if (!markOk || readBack != NIVALO_RECORD_VALID)
+    {
+        return false;
+    }
+    _state = NIVALO_IMAGE_CONFIRMED;
+    return true;
 }

@@ -4,6 +4,11 @@
 // view of the new one, the records (written through the journal codec, as the store does), the last reset's cause
 // and a power cut (an exception) at a restart. The OTA job is the signed one of the v1.1 command-execution
 // vectors (commandSeq 43, security version 7 over a floor of 6), so the executor's own precheck takes it.
+//
+// After the vectors, the cases of the review of PR 149 (round 1), in the same steps: what the start makes of a boot
+// loader record it couldn't read, a mark valid whose result is unknown, a claimed update the image can't be matched
+// to, a storage that takes only rewrites of the bytes it holds, and a board running from a slot its boot record
+// doesn't name.
 
 #include "NivaloDownlink.h"
 #include "NivaloExecutor.h"
@@ -18,6 +23,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <vector>
@@ -68,37 +74,66 @@ public:
     NivaloPendingRecord pending;
     uint32_t floor = 6U;
     bool reasonStored = false;
+    uint32_t reasonSeq = 0U;
     uint8_t reason = NIVALO_REASON_NONE;
     bool runningNew = false;
     Candidate candidate = NO_IMAGE;
     std::string jobSha256;
     std::string lastReset;
+    // The slot the program runs from, and the one the boot loader's only usable record names.
+    int runningSlot = 0;
+    int recordSlot = 0;
 
     // This run.
     bool recordsUnreadable = false;
     bool storageOk = true;
+    // NVS with no room left: it takes a write of the bytes a record holds already, and only that.
+    bool storageFull = false;
+    bool pendingCorrupt = false;
+    // The boot loader's record read at this start couldn't be read.
+    bool imageRecordUnreadable = false;
+    int hashFails = 0;
+    // "unclear": the mark is written, its read-back fails; "fails": the mark fails and writes nothing.
+    std::string mark;
     std::string interrupt;
     std::string image;
     std::vector<NivaloAck> acks;
+    NivaloImageView view;
+    std::function<bool()> stillOpen;
+
+    // A write as NVS takes it: none when the storage doesn't work, and only the bytes held already when it is full.
+    bool takes(bool stored, const std::vector<uint8_t> &held, const std::vector<uint8_t> &bytes) const
+    {
+        return storageOk && (!storageFull || (stored && held == bytes));
+    }
+    static std::vector<uint8_t> journalBytes(const NivaloJournal &record)
+    {
+        uint8_t blob[NivaloJournalBlobBytes + 8U];
+        return std::vector<uint8_t>(blob, blob + nivaloEncodeJournal(record, blob, sizeof(blob)));
+    }
+    static std::vector<uint8_t> pendingBytes(const NivaloPendingRecord &record)
+    {
+        uint8_t blob[NivaloPendingBlobBytes + 8U];
+        return std::vector<uint8_t>(blob, blob + nivaloEncodePending(record, blob, sizeof(blob)));
+    }
 
     bool writeJournal(const NivaloJournal &record) override
     {
-        if (!storageOk)
+        // Encoded and read back, as the store does: a went_back or confirmed result takes format 2.
+        const std::vector<uint8_t> bytes = journalBytes(record);
+        if (!takes(journalStored, journalBytes(journal), bytes))
         {
             return false;
         }
-        // Encoded and read back, as the store does: a went_back or confirmed result takes format 2.
-        uint8_t blob[NivaloJournalBlobBytes + 8U];
-        const size_t length = nivaloEncodeJournal(record, blob, sizeof(blob));
         NivaloJournal decoded;
-        V11_CHECK(length > 0U && nivaloDecodeJournal(blob, length, &decoded), "journal codec");
+        V11_CHECK(!bytes.empty() && nivaloDecodeJournal(bytes.data(), bytes.size(), &decoded), "journal codec");
         journal = decoded;
         journalStored = true;
         return true;
     }
     bool writePending(const NivaloPendingRecord &record) override
     {
-        if (!storageOk)
+        if (!takes(pendingStored, pendingBytes(pending), pendingBytes(record)))
         {
             return false;
         }
@@ -117,7 +152,7 @@ public:
     }
     bool writeFloor(uint32_t value) override
     {
-        if (!storageOk)
+        if (!storageOk || (storageFull && value != floor))
         {
             return false;
         }
@@ -134,9 +169,26 @@ public:
         {
             return NIVALO_STORE_MISSING;
         }
+        if (pendingCorrupt)
+        {
+            return NIVALO_STORE_CORRUPT;
+        }
         *record = pending;
         return NIVALO_STORE_OK;
     }
+    NivaloStoreRead readJournal(NivaloJournal *record) override
+    {
+        if (recordsUnreadable || !journalStored)
+        {
+            return recordsUnreadable ? NIVALO_STORE_UNREADABLE : NIVALO_STORE_MISSING;
+        }
+        *record = journal;
+        return NIVALO_STORE_OK;
+    }
+    // A record of its own with other bytes than it held: never one NVS takes when it is full.
+    bool checkStorage() override { return storageOk && !storageFull; }
+    bool trialStillOpen() override { return stillOpen(); }
+    bool bootRecordNamesRunning() override { return recordSlot == runningSlot; }
     NivaloStoreRead readFloor(uint32_t *value) override
     {
         *value = floor;
@@ -192,29 +244,49 @@ public:
     }
     bool hashRunningSlot(uint32_t, char output[65]) override
     {
+        if (hashFails > 0)
+        {
+            hashFails--;
+            return false;
+        }
         const std::string digest = runningNew ? jobSha256 : sha256Hex("the previous program");
         std::memcpy(output, digest.c_str(), 65U);
         return true;
     }
-    void restart() override { throw PowerCut(); }
+    // At the next boot the boot loader rejects an image that is still unconfirmed.
+    void restart() override
+    {
+        if (runningNew && candidate == SELECTED)
+        {
+            candidate = INVALID;
+            runningNew = false;
+            lastReset = "software";
+        }
+        throw PowerCut();
+    }
 
-    NivaloImageState runningImageState() override
+    // The boot loader's record of the running image.
+    NivaloImageRecord record() const
     {
         if (!runningNew)
         {
-            return NIVALO_IMAGE_SETTLED;
+            return NIVALO_RECORD_SETTLED;
         }
-        return candidate == SELECTED ? NIVALO_IMAGE_UNCONFIRMED : candidate == VALID ? NIVALO_IMAGE_CONFIRMED : NIVALO_IMAGE_SETTLED;
+        return candidate == SELECTED ? NIVALO_RECORD_PENDING : candidate == VALID ? NIVALO_RECORD_VALID : NIVALO_RECORD_SETTLED;
     }
+    NivaloImageState runningImageState() override { return view.state(); }
     bool markRunningValid() override
     {
         V11_CHECK(runningNew && candidate == SELECTED, "marked valid while not unconfirmed");
-        candidate = VALID;
+        if (mark != "fails")
+        {
+            candidate = VALID;
+        }
         if (interrupt == "afterValid")
         {
             throw PowerCut();
         }
-        return true;
+        return view.marked(mark != "fails", mark == "unclear" ? NIVALO_RECORD_UNREADABLE : record());
     }
     void goBack() override
     {
@@ -228,17 +300,19 @@ public:
     {
         return !runningNew && candidate == INVALID && jobSha256 == record.sha256;
     }
-    NivaloStoreRead readTrialReason(uint8_t *value) override
+    NivaloStoreRead readTrialReason(uint32_t *seq, uint8_t *value) override
     {
+        *seq = reasonStored ? reasonSeq : 0U;
         *value = reasonStored ? reason : (uint8_t)NIVALO_REASON_NONE;
         return reasonStored ? NIVALO_STORE_OK : NIVALO_STORE_MISSING;
     }
-    bool writeTrialReason(uint8_t value) override
+    bool writeTrialReason(uint32_t seq, uint8_t value) override
     {
-        if (!storageOk)
+        if (!storageOk || storageFull)
         {
             return false;
         }
+        reasonSeq = seq;
         reason = value;
         reasonStored = true;
         return true;
@@ -276,6 +350,7 @@ struct Model
     bool hasCheck = false;
     bool powered = true;
     bool poll = false;
+    int64_t nowMs = 0;
 
     Model(JsonObjectConst execution, bool check) : hasCheck(check)
     {
@@ -308,6 +383,8 @@ struct Model
         V11_CHECK(!payload.empty(), "no signed OTA job in the v1.1 vectors");
         board.journal = nivaloFreshJournal(DeviceId);
         board.journalStored = true;
+        // Read when the image would be marked valid: the steps' own time, the connection as the guard has it.
+        board.stillOpen = [this]() { return guard.stillOpen(nowMs, true); };
         boot(false);
     }
 
@@ -320,7 +397,10 @@ struct Model
         board.storageOk = true;
         board.interrupt.clear();
         powered = true;
-        if (board.runningImageState() == NIVALO_IMAGE_UNCONFIRMED)
+        board.view = NivaloImageView();
+        const bool unreadable = board.imageRecordUnreadable;
+        board.imageRecordUnreadable = false;
+        if (board.view.start(unreadable ? NIVALO_RECORD_UNREADABLE : board.record()))
         {
             guard.begin(hasCheck);
         }
@@ -365,12 +445,37 @@ struct Model
         return parsed;
     }
 
+    // A review case's board: set before the step, and kept until a case changes it.
+    void configure(JsonObjectConst settings)
+    {
+        if (settings.isNull())
+        {
+            return;
+        }
+        if (settings.containsKey("imageRecord"))
+            board.imageRecordUnreadable = std::strcmp(str(settings["imageRecord"]), "unreadable") == 0;
+        if (settings.containsKey("hashFails"))
+            board.hashFails = settings["hashFails"].as<int>();
+        if (settings.containsKey("pendingCorrupt"))
+            board.pendingCorrupt = settings["pendingCorrupt"].as<bool>();
+        if (settings.containsKey("mark"))
+            board.mark = str(settings["mark"]);
+        if (settings.containsKey("storageFull"))
+            board.storageFull = settings["storageFull"].as<bool>();
+        if (settings.containsKey("runningSlot"))
+            board.runningSlot = settings["runningSlot"].as<int>();
+        if (settings.containsKey("recordSlot"))
+            board.recordSlot = settings["recordSlot"].as<int>();
+    }
+
     void step(JsonObjectConst step, const std::map<std::string, std::string> &images)
     {
         board.acks.clear();
         poll = false;
+        configure(step["board"].as<JsonObjectConst>());
         const std::string action = str(step["action"]);
         const int64_t atMs = (int64_t)std::llround(step["at"].as<double>() * 1000.0);
+        nowMs = atMs;
         if (action == "download")
         {
             V11_CHECK(images.count(str(step["image"])) == 1U, "unknown image " << str(step["image"]));
@@ -419,7 +524,7 @@ struct Model
         board.interrupt = str(step["interrupt"]);
         if (action == "connect")
         {
-            guard.connected();
+            guard.connected(atMs);
         }
         else if (action == "disconnect")
         {
@@ -444,6 +549,8 @@ struct Model
         }
         try
         {
+            // The device reads again what the boot couldn't, on its own timer (NivaloDevice::serviceReconciliation()).
+            executor->retryReconciliation();
             const NivaloTrialGuard::Outcome outcome = guard.service(*executor, atMs);
             poll = outcome == NivaloTrialGuard::CONFIRMED && guard.confirmedUpdate();
         }
@@ -566,6 +673,116 @@ void checkExpect(const Model &model, JsonObjectConst expect)
         V11_CHECK(model.poll == expect["poll"].as<bool>(), "poll");
     }
 }
+// The review's cases (PR 149, round 1), each with the finding it closes. The download, activation and first boot
+// are the vectors' own; "board" sets what this board does from that step on.
+const char ReviewCases[] = R"json([
+  {"id": "P1-1 a board running from the slot its boot record doesn't name refuses the update before its download",
+   "check": true,
+   "steps": [
+     {"action": "download", "image": "with-trial", "board": {"runningSlot": 1, "recordSlot": 0},
+      "expect": {"candidate": null, "pending": false, "running": "old",
+                 "journal": {"highWater": 43, "phase": "done", "result": {"status": "failed", "code": "ota_rejected"}},
+                 "acks": [{"commandSeq": 43, "status": "failed", "code": "ota_rejected"}]}}
+   ]},
+  {"id": "P1-2 a boot loader record unreadable at the start counts as unconfirmed: the trial runs, and confirms",
+   "check": true,
+   "steps": [
+     {"action": "download", "image": "with-trial", "expect": {"candidate": "written", "pending": true}},
+     {"action": "activate", "expect": {"candidate": "pending", "running": "new"}},
+     {"action": "boot", "board": {"imageRecord": "unreadable"},
+      "expect": {"onTrial": true, "birthTrial": 43, "floor": 6, "acks": [],
+                 "journal": {"highWater": 43, "phase": "claimed", "result": null}}},
+     {"action": "connect", "at": 20, "expect": {"onTrial": true}},
+     {"action": "welcome", "at": 25, "expect": {"onTrial": true}},
+     {"action": "check", "at": 30, "result": "yes", "asked": 1,
+      "expect": {"onTrial": false, "candidate": "valid", "floor": 7, "pending": false,
+                 "journal": {"highWater": 43, "phase": "done", "result": {"status": "succeeded", "confirmed": true}},
+                 "acks": [{"commandSeq": 43, "status": "succeeded", "confirmed": true}]}}
+   ]},
+  {"id": "P1-3 a mark whose read-back fails restarts with the claim as it is; the next start confirms the valid image",
+   "check": true,
+   "steps": [
+     {"action": "download", "image": "with-trial", "expect": {"candidate": "written"}},
+     {"action": "activate", "expect": {"candidate": "pending"}},
+     {"action": "boot", "expect": {"onTrial": true, "birthTrial": 43}},
+     {"action": "connect", "at": 20, "expect": {"onTrial": true}},
+     {"action": "welcome", "at": 25, "expect": {"onTrial": true}},
+     {"action": "check", "at": 299, "result": "yes", "asked": 1, "board": {"mark": "unclear"},
+      "expect": {"onTrial": false, "candidate": "valid", "running": "new", "floor": 6, "pending": true, "acks": [],
+                 "reason": null, "journal": {"highWater": 43, "phase": "claimed", "result": null}}},
+     {"action": "boot", "board": {"mark": ""},
+      "expect": {"onTrial": false, "running": "new", "floor": 7, "pending": false,
+                 "journal": {"highWater": 43, "phase": "done", "result": {"status": "succeeded", "confirmed": true}},
+                 "acks": [{"commandSeq": 43, "status": "succeeded", "confirmed": true}]}}
+   ]},
+  {"id": "P1-3 a mark that fails restarts without marking anything invalid; the boot loader goes back",
+   "check": true,
+   "steps": [
+     {"action": "download", "image": "with-trial", "expect": {"candidate": "written"}},
+     {"action": "activate", "expect": {"candidate": "pending"}},
+     {"action": "boot", "expect": {"onTrial": true}},
+     {"action": "connect", "at": 20, "expect": {"onTrial": true}},
+     {"action": "welcome", "at": 25, "expect": {"onTrial": true}},
+     {"action": "check", "at": 30, "result": "yes", "asked": 1, "board": {"mark": "fails"},
+      "expect": {"onTrial": false, "running": "old", "candidate": "invalid", "pending": true, "reason": null,
+                 "journal": {"highWater": 43, "phase": "claimed", "result": null}}},
+     {"action": "boot", "board": {"mark": ""},
+      "expect": {"running": "old", "floor": 6, "pending": false,
+                 "journal": {"highWater": 43, "phase": "done",
+                             "result": {"status": "failed", "code": "went_back", "reason": "unknown"}}}}
+   ]},
+  {"id": "P1-4 a running slot that can't be hashed at the start is matched again, not settled indeterminate",
+   "check": true,
+   "steps": [
+     {"action": "download", "image": "with-trial", "expect": {"candidate": "written"}},
+     {"action": "activate", "expect": {"candidate": "pending"}},
+     {"action": "boot", "board": {"hashFails": 1},
+      "expect": {"onTrial": true, "birthTrial": null, "pending": true, "acks": [],
+                 "journal": {"highWater": 43, "phase": "claimed", "result": null}}},
+     {"action": "tick", "at": 10, "expect": {"onTrial": true, "birthTrial": 43, "pending": true}},
+     {"action": "connect", "at": 20, "expect": {"onTrial": true}},
+     {"action": "welcome", "at": 25, "expect": {"onTrial": true}},
+     {"action": "check", "at": 30, "result": "yes", "asked": 1,
+      "expect": {"onTrial": false, "candidate": "valid", "floor": 7,
+                 "journal": {"highWater": 43, "phase": "done", "result": {"status": "succeeded", "confirmed": true}}}}
+   ]},
+  {"id": "P1-4 a claimed update with a damaged pending record is never kept without its trial: it goes back",
+   "check": true,
+   "steps": [
+     {"action": "download", "image": "with-trial", "expect": {"candidate": "written"}},
+     {"action": "activate", "expect": {"candidate": "pending"}},
+     {"action": "boot", "board": {"pendingCorrupt": true},
+      "expect": {"onTrial": true, "birthTrial": null, "pending": true, "acks": [],
+                 "journal": {"highWater": 43, "phase": "claimed", "result": null}}},
+     {"action": "connect", "at": 20, "expect": {"onTrial": true}},
+     {"action": "welcome", "at": 25, "expect": {"onTrial": true}},
+     {"action": "check", "at": 30, "result": "yes", "asked": 1,
+      "expect": {"onTrial": true, "candidate": "pending", "pending": true,
+                 "journal": {"highWater": 43, "phase": "claimed", "result": null}}},
+     {"action": "tick", "at": 300, "expect": {"onTrial": false, "running": "old", "candidate": "invalid", "reason": null}},
+     {"action": "boot",
+      "expect": {"running": "old", "floor": 6,
+                 "journal": {"highWater": 43, "phase": "done",
+                             "result": {"status": "indeterminate", "code": "execution_unknown"}}}}
+   ]},
+  {"id": "P1-5 storage that takes only rewrites of the bytes it holds fails the check before the mark: it goes back",
+   "check": true,
+   "steps": [
+     {"action": "download", "image": "with-trial", "expect": {"candidate": "written"}},
+     {"action": "activate", "expect": {"candidate": "pending"}},
+     {"action": "boot", "expect": {"onTrial": true, "birthTrial": 43}},
+     {"action": "connect", "at": 20, "expect": {"onTrial": true}},
+     {"action": "welcome", "at": 25, "expect": {"onTrial": true}},
+     {"action": "check", "at": 30, "result": "yes", "asked": 1, "board": {"storageFull": true},
+      "expect": {"onTrial": true, "candidate": "pending", "floor": 6, "acks": [],
+                 "journal": {"highWater": 43, "phase": "claimed", "result": null}}},
+     {"action": "tick", "at": 300, "expect": {"onTrial": false, "running": "old", "candidate": "invalid", "reason": null}},
+     {"action": "boot", "board": {"storageFull": false},
+      "expect": {"running": "old", "floor": 6, "pending": false,
+                 "journal": {"highWater": 43, "phase": "done",
+                             "result": {"status": "failed", "code": "went_back", "reason": "unknown"}}}}
+   ]}
+])json";
 } // namespace
 
 int main()
@@ -606,6 +823,21 @@ int main()
         {
             context() = std::string("device ") + str(testCase["id"]) + " step " + std::to_string(index++) + " " +
                         str(step["action"]);
+            model.step(step, images);
+            checkExpect(model, step["expect"].as<JsonObjectConst>());
+        }
+        checked++;
+    }
+
+    DynamicJsonDocument review(24576);
+    V11_CHECK(!deserializeJson(review, ReviewCases), "the review's cases");
+    for (JsonObjectConst testCase : review.as<JsonArrayConst>())
+    {
+        Model model(execution->as<JsonObjectConst>(), testCase["check"].as<bool>());
+        size_t index = 0;
+        for (JsonObjectConst step : testCase["steps"].as<JsonArrayConst>())
+        {
+            context() = std::string(str(testCase["id"])) + ", step " + std::to_string(index++) + " " + str(step["action"]);
             model.step(step, images);
             checkExpect(model, step["expect"].as<JsonObjectConst>());
         }

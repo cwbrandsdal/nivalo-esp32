@@ -46,7 +46,10 @@ enum NivaloOtaPrecheck
     NIVALO_OTA_PRECHECK_SIZE,
     NIVALO_OTA_PRECHECK_ORIGIN,
     // The download is not on the build environment's origin (NivaloOtaDevice::environmentOrigin).
-    NIVALO_OTA_PRECHECK_ENVIRONMENT
+    NIVALO_OTA_PRECHECK_ENVIRONMENT,
+    // Not the job's: the board's boot record doesn't name the running slot, so a failed update couldn't go back
+    // (NivaloExecutorPlatform::bootRecordNamesRunning()). The executor checks it after the others.
+    NIVALO_OTA_PRECHECK_BOOT_RECORD
 };
 
 // Prechecks in the spec's order, then the build environment's origin, before any download.

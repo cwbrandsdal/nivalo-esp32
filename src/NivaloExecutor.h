@@ -88,14 +88,14 @@ enum NivaloRefreshOutcome
     NIVALO_REFRESH_PARTIAL = 2
 };
 
-// The running image as the boot loader holds it at this start (v1.2, section 11.5).
+// The running image as the boot loader holds it at this start (v1.2, section 11.5; NivaloImageView).
 enum NivaloImageState
 {
     // Neither on trial nor confirmed by one: marked valid by an SDK without trial, never selected by an update,
     // or on a boot loader that doesn't go back.
     NIVALO_IMAGE_SETTLED = 0,
     // Selected by an update and not marked valid yet: the boot loader goes back to the previous program if
-    // it restarts so.
+    // it restarts so. Also when the boot loader's record couldn't be read at the start.
     NIVALO_IMAGE_UNCONFIRMED,
     // Marked valid after its trial.
     NIVALO_IMAGE_CONFIRMED
@@ -109,7 +109,11 @@ enum NivaloConfirmation
     // Marked valid, the floor committed, succeeded with confirmed journaled and ACKed, the pending record gone.
     NIVALO_CONFIRM_DONE,
     // Marked valid, then a write failed: the claim stays, and the next boot finishes it (11.4 step 4).
-    NIVALO_CONFIRM_MARKED_VALID
+    NIVALO_CONFIRM_MARKED_VALID,
+    // Marking valid failed or couldn't be read back, so nothing is known of it: the board restarts with the claim
+    // and its records as they are, and the boot loader and the next start decide (an image marked valid is
+    // confirmed then, one still unconfirmed goes back). Returned only where restart() returns (host tests).
+    NIVALO_CONFIRM_UNCLEAR
 };
 
 class NivaloExecutor;
@@ -187,11 +191,29 @@ public:
     }
 
     // --- Updates on trial (v1.2, section 11.5) ---------------------------------------------------------
+    // As this start found the running image (NivaloImageView): read once, before storage and the network.
     virtual NivaloImageState runningImageState() { return NIVALO_IMAGE_SETTLED; }
-    // Marks the running image valid, so the boot loader keeps it; true once it is.
+    // Marks the running image valid, so the boot loader keeps it; true once the boot loader's record reads back
+    // valid. False: nothing is known of the mark, and the executor restarts (NIVALO_CONFIRM_UNCLEAR).
     virtual bool markRunningValid() { return false; }
     // Marks the running image invalid and restarts into the previous program. Doesn't return on hardware.
     virtual void goBack() {}
+    // Read immediately before the image is marked valid, after the sketch's check and the storage check: the
+    // trial's deadline hasn't passed and the connection that confirms it is still up.
+    virtual bool trialStillOpen() { return true; }
+    // Before the image is kept: a record as large as the journal, under a key of its own that no version reads,
+    // takes a write of other bytes than it held, reads back and is removed (NivaloDeviceStore::checkWrite()).
+    virtual bool checkStorage() { return false; }
+    // The journal as stored, read before the image is kept.
+    virtual NivaloStoreRead readJournal(NivaloJournal *journal)
+    {
+        (void)journal;
+        return NIVALO_STORE_UNREADABLE;
+    }
+    // The boot loader's selected record names the running slot. When it doesn't (the board started from the
+    // other slot by the boot loader's fallback, say), a failed update couldn't go back: every update is refused
+    // before its download (NIVALO_OTA_PRECHECK_BOOT_RECORD).
+    virtual bool bootRecordNamesRunning() { return true; }
     // The other application slot holds pending's image (its first sizeBytes bytes hash to its SHA-256) and the
     // boot loader marked that slot rejected.
     virtual bool otherSlotRejected(const NivaloPendingRecord &pending)
@@ -199,14 +221,17 @@ public:
         (void)pending;
         return false;
     }
-    // The reason a new version writes beside the pending record before it goes back (NivaloWentBackReason).
-    virtual NivaloStoreRead readTrialReason(uint8_t *reason)
+    // The reason a new version writes beside the pending record before it goes back (NivaloWentBackReason), with
+    // the commandSeq of the update it counts for.
+    virtual NivaloStoreRead readTrialReason(uint32_t *commandSeq, uint8_t *reason)
     {
+        *commandSeq = 0U;
         *reason = 0U;
         return NIVALO_STORE_MISSING;
     }
-    virtual bool writeTrialReason(uint8_t reason)
+    virtual bool writeTrialReason(uint32_t commandSeq, uint8_t reason)
     {
+        (void)commandSeq;
         (void)reason;
         return false;
     }
@@ -248,13 +273,19 @@ public:
     // the device is busy (a redelivery is answered running, others wait), and births carry trialSeq().
     bool onTrial() const { return _trial; }
     uint32_t trialSeq() const { return _trial ? _journal.seq : 0U; }
-    // Confirms the trial, in order: the journal and the pending record can be read and written; the running
-    // image is marked valid; the floor is committed; the journal holds succeeded with confirmed; the pending
-    // record is cleared; the result is ACKed.
+    // An unconfirmed image with a claimed update it can't be matched to (the pending record missing, damaged or
+    // another update's, or the image not the update's): the claim and its records stay as they are, the device
+    // is busy, and nothing keeps the image; its trial's deadline goes back.
+    bool heldForTrial() const { return _reconcile == RECONCILE_HELD; }
+    // Confirms the trial, in order: the journal and the pending record read back as the claim's, and a record as
+    // large as the journal takes a write; the deadline and the connection are read again; the running image is
+    // marked valid; the floor is committed; the journal holds succeeded with confirmed; the pending record is
+    // cleared; the result is ACKed.
     NivaloConfirmation confirmTrial();
-    // An unconfirmed image without a trial of a known update (installed some other way, or its records can't
-    // be read): once the journal and the pending record can be read and written, it is marked valid.
-    bool confirmWithoutJob();
+    // An unconfirmed image with no claim at all (installed some other way): once the journal and the pending
+    // record (if there is one) read back and a record takes a write, it is marked valid. Never while a claim is
+    // open, nor with a journal that can't be read.
+    NivaloConfirmation confirmWithoutJob();
     // While an unconfirmed image's trial runs without a known update, nothing new starts (section 11.5 step 4):
     // a redelivery is still answered from the journal.
     void holdForTrial(bool hold) { _trialHold = hold; }
@@ -329,7 +360,11 @@ private:
         // The pending record of the claimed OTA could not be read.
         RECONCILE_PENDING,
         // The pending image runs; the floor could not be read, so it cannot be raised yet.
-        RECONCILE_FLOOR
+        RECONCILE_FLOOR,
+        // On trial: the running slot couldn't be hashed to match it to the claimed update; hashed again.
+        RECONCILE_IMAGE,
+        // On trial with a claimed update the image can't be matched to (heldForTrial()): nothing to read again.
+        RECONCILE_HELD
     };
     enum ImageVerdict
     {
@@ -341,7 +376,15 @@ private:
     void readPending();
     void readFloor();
     void reconcile();
+    // The running slot against the pending record: IMAGE_UNCHECKED when it couldn't be hashed (not kept).
+    ImageVerdict matchRunningImage();
+    // As matchRunningImage(), with a slot that couldn't be hashed counted (and kept) as another image.
     bool runningImageIsPending();
+    // (c) of section 11.5 step 5, before an image is kept: the journal reads back as it is, the pending record
+    // as the claim's (claimed) or at least readably (not), and a record takes a real write.
+    bool recordsWork(bool claimed);
+    // Directly before the mark: the trial still open, then the mark; DONE once the image is marked valid.
+    NivaloConfirmation markValid();
     // A durable floor of at least the pending version (any higher floor kept); false when it is
     // not durable yet (waiting for a readable floor, or blocked on a failed write).
     bool commitFloor();

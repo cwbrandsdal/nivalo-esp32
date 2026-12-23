@@ -10,7 +10,7 @@
 
 #include <stdint.h>
 
-class NivaloExecutor;
+#include "NivaloExecutor.h"
 
 // What the sketch's check answers (Nivalo.onTrial(), NivaloTrial in Nivalo.h).
 enum NivaloTrialAnswer : uint8_t
@@ -45,13 +45,15 @@ public:
     void end() { _active = false; }
     bool hasCheck() const { return _hasCheck; }
 
-    // A new connection, once its birth is out: what an earlier one showed doesn't count, and the check is
-    // asked again.
-    void connected();
+    // A new connection, once its birth is out at nowMs (monotonic): what an earlier one showed doesn't count, and
+    // the check is asked again.
+    void connected(int64_t nowMs);
+    // Every disconnect the device sees, also one it doesn't reconnect from yet.
     void disconnected() { _connected = false; }
     // A welcome counted for the present connection's open poll.
     void welcomed();
-    // The sketch's loop made progress at atMs (monotonic): its own call, never elapsed time.
+    // The sketch's loop made progress at atMs (monotonic): its own call, never elapsed time. Progress from before
+    // the present connection opened doesn't count for it.
     void loopSeen(int64_t atMs);
     // The question the SDK asks the sketch's check now: the present connection's number in this trial (1 for
     // its first), or 0 when there is none to ask (no check, not connected, or answered yes already).
@@ -60,6 +62,10 @@ public:
     void answer(uint32_t question, NivaloTrialAnswer answer);
 
     Decision decide(int64_t nowMs) const;
+    // Immediately before the image is marked valid, read again (NivaloExecutorPlatform::trialStillOpen()): before
+    // the deadline at nowMs, the check hasn't said no, and the welcomed connection is still up (linkUp: the
+    // device's connection as it is now, not as the last turn saw it).
+    bool stillOpen(int64_t nowMs, bool linkUp) const;
 
     enum Outcome
     {
@@ -85,6 +91,7 @@ private:
     bool _hasCheck = false;
     bool _connected = false;
     uint32_t _connection = 0U;
+    int64_t _openedAtMs = 0;
     bool _welcomedNow = false;
     bool _welcomedEver = false;
     NivaloTrialAnswer _answer = NIVALO_TRIAL_NOT_YET;
@@ -94,6 +101,40 @@ private:
     int64_t _lastLoopMs = 0;
     int64_t _retryAtMs = 0;
     bool _confirmedUpdate = false;
+};
+
+// What this start knows of the running image (section 11.5): the boot loader's record, read once at the start,
+// before storage, the network and setup() (nivaloTrialStart(), NivaloTrial.cpp), and changed only by this SDK's own
+// mark. A record that couldn't be read counts as unconfirmed, so the trial and its watchdog run; no later read
+// turns it into settled.
+enum NivaloImageRecord : uint8_t
+{
+    // Not on trial: no OTA data, a factory or test slot, no record names the running slot, or the record says
+    // new, undefined, invalid or aborted (a boot loader without rollback leaves a new image new).
+    NIVALO_RECORD_SETTLED = 0,
+    // Pending verification: the boot loader goes back if the image restarts so.
+    NIVALO_RECORD_PENDING,
+    NIVALO_RECORD_VALID,
+    // The records couldn't be read.
+    NIVALO_RECORD_UNREADABLE
+};
+
+class NivaloImageView
+{
+public:
+    // The start's read. True: the image counts as unconfirmed (its trial runs, the watchdog stays armed).
+    bool start(NivaloImageRecord record);
+    NivaloImageState state() const { return _state; }
+    // The record read at the start. Only an image known to be pending is marked invalid to go back; one whose
+    // record couldn't be read is restarted, so a valid image is never marked invalid.
+    bool knownPending() const { return _started == NIVALO_RECORD_PENDING; }
+    // This SDK marked the image valid: markOk is the mark's own answer, readBack the record read after it. True,
+    // and the image confirmed, only when both say valid; otherwise nothing is known (the caller restarts).
+    bool marked(bool markOk, NivaloImageRecord readBack);
+
+private:
+    NivaloImageRecord _started = NIVALO_RECORD_SETTLED;
+    NivaloImageState _state = NIVALO_IMAGE_SETTLED;
 };
 
 #endif

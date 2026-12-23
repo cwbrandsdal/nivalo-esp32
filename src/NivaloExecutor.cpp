@@ -104,7 +104,8 @@ void NivaloExecutor::readFloor()
 
 void NivaloExecutor::retryReconciliation()
 {
-    if (_blocked || _reconcile == RECONCILE_NONE)
+    // Held: nothing to read again, the trial's deadline decides.
+    if (_blocked || _reconcile == RECONCILE_NONE || _reconcile == RECONCILE_HELD)
     {
         return;
     }
@@ -112,10 +113,11 @@ void NivaloExecutor::retryReconciliation()
     {
         readPending();
     }
-    else
+    else if (_reconcile == RECONCILE_FLOOR)
     {
         readFloor();
     }
+    // RECONCILE_IMAGE: the slot is hashed again (a failed hash isn't kept).
     reconcile();
 }
 
@@ -127,14 +129,25 @@ void NivaloExecutor::waitFor(Reconcile stage)
     _busy = true;
 }
 
-bool NivaloExecutor::runningImageIsPending()
+NivaloExecutor::ImageVerdict NivaloExecutor::matchRunningImage()
 {
     if (_imageVerdict == IMAGE_UNCHECKED)
     {
         char slotSha256[65] = {0};
-        const bool hashed = _platform.hashRunningSlot(_pending.sizeBytes, slotSha256);
-        _imageVerdict =
-            nivaloImageMatchesPending(_runningImage, hashed ? slotSha256 : NULL, _pending) ? IMAGE_MATCHES : IMAGE_DIFFERS;
+        if (!_platform.hashRunningSlot(_pending.sizeBytes, slotSha256))
+        {
+            return IMAGE_UNCHECKED;
+        }
+        _imageVerdict = nivaloImageMatchesPending(_runningImage, slotSha256, _pending) ? IMAGE_MATCHES : IMAGE_DIFFERS;
+    }
+    return _imageVerdict;
+}
+
+bool NivaloExecutor::runningImageIsPending()
+{
+    if (matchRunningImage() == IMAGE_UNCHECKED)
+    {
+        _imageVerdict = IMAGE_DIFFERS;
     }
     return _imageVerdict == IMAGE_MATCHES;
 }
@@ -178,16 +191,27 @@ void NivaloExecutor::reconcile()
                 waitFor(RECONCILE_PENDING);
                 return;
             }
-            if (_pendingRead == NIVALO_STORE_OK && _pending.commandSeq == _journal.seq && runningImageIsPending())
+            const bool samePending = _pendingRead == NIVALO_STORE_OK && _pending.commandSeq == _journal.seq;
+            const NivaloImageState state = _platform.runningImageState();
+            if (state == NIVALO_IMAGE_UNCONFIRMED)
             {
-                const NivaloImageState state = _platform.runningImageState();
-                if (state == NIVALO_IMAGE_UNCONFIRMED)
+                // The boot loader holds the running image unconfirmed (section 11.5 step 3): the claim and its records
+                // stay as they are, whatever they say, and only the trial keeps the image.
+                const ImageVerdict verdict = samePending ? matchRunningImage() : IMAGE_DIFFERS;
+                if (verdict == IMAGE_MATCHES)
                 {
-                    // On trial (section 11.5 step 3): the floor and the journal wait for the confirmation.
+                    // On trial: the floor and the journal wait for the confirmation.
                     _trial = true;
                     _busy = true;
                     return;
                 }
+                // A slot that couldn't be hashed is matched again. Any other image isn't the update's as far as the
+                // records tell: nothing confirms it, the trial's deadline goes back, and the previous program reports.
+                waitFor(verdict == IMAGE_UNCHECKED ? RECONCILE_IMAGE : RECONCILE_HELD);
+                return;
+            }
+            if (samePending && runningImageIsPending())
+            {
                 // Floor, then result, then clear: each write is idempotent, so a reset in between
                 // repeats this step at the next boot. An image marked valid after its trial was confirmed,
                 // also when a reset came between the mark and the journal (section 11.5 step 5).
@@ -197,13 +221,14 @@ void NivaloExecutor::reconcile()
                 }
                 result = state == NIVALO_IMAGE_CONFIRMED ? nivaloConfirmed() : nivaloResult(NIVALO_ACK_SUCCEEDED);
             }
-            else if (_pendingRead == NIVALO_STORE_OK && _pending.commandSeq == _journal.seq &&
-                     _platform.otherSlotRejected(_pending))
+            else if (samePending && _platform.otherSlotRejected(_pending))
             {
                 // The previous program reports (section 11.5 step 7): the update's image is in the other slot and
-                // the boot loader rejected it. Why, as the new version wrote it, else as this start's reset says.
+                // the boot loader rejected it. Why, as the new version wrote it for this update, else as this
+                // start's reset says.
+                uint32_t reasonSeq = 0U;
                 uint8_t reason = NIVALO_REASON_NONE;
-                if (_platform.readTrialReason(&reason) != NIVALO_STORE_OK ||
+                if (_platform.readTrialReason(&reasonSeq, &reason) != NIVALO_STORE_OK || reasonSeq != _journal.seq ||
                     (reason != NIVALO_REASON_SELF_CHECK && reason != NIVALO_REASON_NO_SERVER))
                 {
                     reason = _platform.lastResetReason();
@@ -241,24 +266,67 @@ void NivaloExecutor::clearStalePending()
     }
 }
 
+namespace
+{
+bool sameClaim(const NivaloJournal &a, const NivaloJournal &b)
+{
+    return strcmp(a.deviceId, b.deviceId) == 0 && a.highWater == b.highWater && a.hasLast == b.hasLast &&
+           a.seq == b.seq && strcmp(a.commandId, b.commandId) == 0 && a.operationClass == b.operationClass &&
+           a.phase == b.phase;
+}
+} // namespace
+
+bool NivaloExecutor::recordsWork(bool claimed)
+{
+    NivaloJournal journal;
+    if (_platform.readJournal(&journal) != NIVALO_STORE_OK || !sameClaim(journal, _journal))
+    {
+        return false;
+    }
+    NivaloPendingRecord stored;
+    const NivaloStoreRead read = _platform.readPending(&stored);
+    if (claimed ? read != NIVALO_STORE_OK || stored.commandSeq != _pending.commandSeq ||
+                      strcmp(stored.sha256, _pending.sha256) != 0
+                : read == NIVALO_STORE_UNREADABLE)
+    {
+        return false;
+    }
+    // A write of bytes a record holds already writes nothing, so the records themselves aren't rewritten.
+    return _platform.checkStorage();
+}
+
+NivaloConfirmation NivaloExecutor::markValid()
+{
+    // Read now: the sketch's check and the storage check took time since the guard decided.
+    if (!_platform.trialStillOpen())
+    {
+        return NIVALO_CONFIRM_NOT_YET;
+    }
+    if (!_platform.markRunningValid())
+    {
+        // Nothing is known of the mark, so nothing is marked invalid either: the board restarts with the claim and
+        // its records as they are, and the boot loader and the next start decide.
+        _platform.restart();
+        return NIVALO_CONFIRM_UNCLEAR;
+    }
+    return NIVALO_CONFIRM_DONE;
+}
+
 NivaloConfirmation NivaloExecutor::confirmTrial()
 {
     if (!_trial || _blocked)
     {
         return NIVALO_CONFIRM_NOT_YET;
     }
-    // (c) of section 11.5 step 5: both records read back and take a write (each as it is) before the image is
-    // kept, so the confirmation can be recorded.
-    NivaloPendingRecord stored;
-    if (_platform.readPending(&stored) != NIVALO_STORE_OK || stored.commandSeq != _pending.commandSeq ||
-        strcmp(stored.sha256, _pending.sha256) != 0 || !_platform.writePending(_pending) ||
-        !_platform.writeJournal(_journal))
+    // (c) of section 11.5 step 5: the confirmation's records can be read and written before the image is kept.
+    if (!recordsWork(true))
     {
         return NIVALO_CONFIRM_NOT_YET;
     }
-    if (!_platform.markRunningValid())
+    const NivaloConfirmation marked = markValid();
+    if (marked != NIVALO_CONFIRM_DONE)
     {
-        return NIVALO_CONFIRM_NOT_YET;
+        return marked;
     }
     // From here a reset finishes the rest at the next boot (reconcile(), the image now confirmed). The claim
     // stays busy until its result is durable.
@@ -282,30 +350,25 @@ NivaloConfirmation NivaloExecutor::confirmTrial()
     return NIVALO_CONFIRM_DONE;
 }
 
-bool NivaloExecutor::confirmWithoutJob()
+NivaloConfirmation NivaloExecutor::confirmWithoutJob()
 {
-    if (_trial || _blocked || _busy)
+    // Only with no claim at all: an open claim (also one its image can't be matched to) is never kept without its
+    // trial, and a journal that can't be read may hold one.
+    if (_trial || _blocked || _busy || (_journal.hasLast && _journal.phase == NIVALO_PHASE_CLAIMED) ||
+        !recordsWork(false))
     {
-        return false;
+        return NIVALO_CONFIRM_NOT_YET;
     }
-    // (c) as for a trial: the pending record (if there is one) and the journal read back and take a write.
-    NivaloPendingRecord stored;
-    const NivaloStoreRead read = _platform.readPending(&stored);
-    if (read == NIVALO_STORE_UNREADABLE || (read == NIVALO_STORE_OK && !_platform.writePending(stored)) ||
-        !_platform.writeJournal(_journal))
-    {
-        return false;
-    }
-    return _platform.markRunningValid();
+    return markValid();
 }
 
 void NivaloExecutor::goBack(uint8_t reason)
 {
-    // Only the trial of a known update writes a reason: the previous program reads it beside that update's
-    // pending record. Going back doesn't wait for the write.
+    // Only the trial of a known update writes a reason, with its commandSeq: the previous program reads it beside
+    // that update's pending record. Going back doesn't wait for the write.
     if (_trial && reason != NIVALO_REASON_NONE)
     {
-        (void)_platform.writeTrialReason(reason);
+        (void)_platform.writeTrialReason(_journal.seq, reason);
     }
     _platform.goBack();
 }
@@ -401,6 +464,11 @@ NivaloAckCode NivaloExecutor::validate(const NivaloOperation &operation)
             return NIVALO_CODE_OTA_REJECTED;
         }
         _otaPrecheck = nivaloOtaPrecheck(*_ota, operation);
+        // Asked again for every update, before its download (section 11.5).
+        if (_otaPrecheck == NIVALO_OTA_PRECHECK_OK && !_platform.bootRecordNamesRunning())
+        {
+            _otaPrecheck = NIVALO_OTA_PRECHECK_BOOT_RECORD;
+        }
         return _otaPrecheck == NIVALO_OTA_PRECHECK_OK ? NIVALO_CODE_NONE : NIVALO_CODE_OTA_REJECTED;
     }
     if (strcmp(operation.command, "requestDefinitions") == 0)
