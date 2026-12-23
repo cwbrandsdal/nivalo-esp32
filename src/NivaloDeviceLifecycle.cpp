@@ -193,6 +193,7 @@ NivaloDevice::~NivaloDevice()
 {
     // Before any member goes: no SNTP sample reaches a freed executor.
     nivaloForgetClockSampleObserver(this);
+    delete _catalogSettings;
 }
 
 boolean NivaloDevice::begin(HardwareSerial &hardSerial, unsigned long baud)
@@ -564,6 +565,15 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     // Straight into the device's own copy (2.4 KB: never on the caller's stack); it is used only when it read OK.
     _catalogReady = false;
     _catalogRead = _store.loadCatalog(_deviceId.c_str(), &_catalog);
+    // v1.2: the sketch's settings, as this identity's newest generation holds them, for the sketch before anything
+    // is sent (section 20.4 step 4); offered in every birth. Read once the store is open and the trial has started:
+    // an image on trial takes no set and writes none until it is kept (section 11.5 step 4).
+    if (_settings != NULL)
+    {
+        _settings->start(_store, _deviceId.c_str());
+        _settings->hold(_store.catalogHeld());
+        _offeredFeatures |= NIVALO_FEATURE_SETTINGS;
+    }
 
     _connection.client().setCallback([this](char *topic, byte *payload, unsigned int length)
                                      { this->mqttCallback(topic, payload, length); });

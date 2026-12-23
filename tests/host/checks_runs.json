@@ -224,5 +224,192 @@
     "results": [
       {"line": 2, "column": 1, "error": "\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" isn't a line of checks 1"}
     ]
+  },
+  "ina219": {
+    "program": "nivalo_checks_ina219",
+    "checks": "checks_ina219.txt",
+    "results": [
+      {"line": 5, "state": "passed", "atMs": 0},
+      {"line": 8, "state": "passed", "atMs": 2000},
+      {"line": 7, "state": "passed", "atMs": 2000},
+      {"line": 6, "state": "passed", "atMs": 2000},
+      {"line": 9, "state": "passed", "atMs": 2000},
+      {"line": 14, "state": "passed", "atMs": 4000},
+      {"line": 13, "state": "passed", "atMs": 4000},
+      {"line": 12, "state": "passed", "atMs": 4000},
+      {"line": 15, "state": "passed", "atMs": 4000},
+      {"line": 19, "state": "passed", "atMs": 6000},
+      {"line": 20, "state": "passed", "atMs": 6000},
+      {"line": 18, "state": "passed", "atMs": 6000},
+      {"line": 24, "state": "passed", "atMs": 8000},
+      {"line": 23, "state": "passed", "atMs": 8000},
+      {"done": true, "atMs": 8000}
+    ]
+  },
+  "ina219_early": {
+    "program": "nivalo_checks_ina219",
+    "checks": "checks_ina219_early.txt",
+    "results": [
+      {"line": 7, "state": "failed", "atMs": 5000, "seen": "current was 100 after 1 s"},
+      {"done": true, "atMs": 5000}
+    ]
+  },
+  "ina219_address": {
+    "program": "nivalo_checks_ina219",
+    "checks": "checks_ina219_address.txt",
+    "results": [
+      {"line": 4, "state": "notChecked", "seen": "nothing answers at 0x40. Add: sensor <name> <part> at 0x40"},
+      {"done": true, "atMs": 0}
+    ]
+  },
+  "si7021": {
+    "program": "nivalo_checks_si7021",
+    "checks": "checks_si7021.txt",
+    "results": [
+      {"line": 5, "state": "passed", "atMs": 76},
+      {"line": 10, "state": "passed", "atMs": 1142},
+      {"line": 9, "state": "passed", "atMs": 1142},
+      {"line": 6, "state": "passed", "atMs": 1142},
+      {"line": 7, "state": "passed", "atMs": 1167},
+      {"line": 8, "state": "passed", "atMs": 1179},
+      {"line": 14, "state": "passed", "atMs": 2225},
+      {"line": 13, "state": "passed", "atMs": 2225},
+      {"line": 18, "state": "passed", "atMs": 3308},
+      {"line": 17, "state": "passed", "atMs": 3308},
+      {"done": true, "atMs": 3308}
+    ]
+  },
+  "si7021_heater": {
+    "program": "nivalo_checks_si7021",
+    "checks": "checks_si7021_heater.txt",
+    "results": [
+      {"line": 4, "state": "notChecked", "seen": "the sketch turns on the Si7021's heater, which checks don't simulate"},
+      {"done": true, "atMs": 32503}
+    ]
+  },
+  "sht31": {
+    "program": "nivalo_checks_sht31",
+    "checks": "checks_sht31.txt",
+    "results": [
+      {"line": 5, "state": "passed", "atMs": 30},
+      {"line": 7, "state": "passed", "atMs": 1090},
+      {"line": 8, "state": "passed", "atMs": 1090},
+      {"line": 6, "state": "passed", "atMs": 1090},
+      {"line": 11, "state": "passed", "atMs": 2130},
+      {"line": 12, "state": "passed", "atMs": 2130},
+      {"line": 15, "state": "passed", "atMs": 3170},
+      {"line": 16, "state": "passed", "atMs": 3170},
+      {"done": true, "atMs": 3170}
+    ]
+  },
+  "sht31_heater": {
+    "program": "nivalo_checks_sht31",
+    "checks": "checks_sht31_heater.txt",
+    "results": [
+      {"line": 4, "state": "notChecked", "seen": "the sketch turns on the SHT31's heater, which checks don't simulate"},
+      {"done": true, "atMs": 32250}
+    ]
+  },
+  "bh1750": {
+    "program": "nivalo_checks_bh1750",
+    "checks": "checks_bh1750.txt",
+    "results": [
+      {"line": 4, "state": "passed", "atMs": 20},
+      {"line": 5, "state": "passed", "atMs": 1020},
+      {"line": 7, "state": "passed", "atMs": 2020},
+      {"line": 9, "state": "passed", "atMs": 3020},
+      {"done": true, "atMs": 3020}
+    ]
+  },
+  "bh1750_early": {
+    "program": "nivalo_checks_bh1750",
+    "checks": "checks_bh1750_early.txt",
+    "results": [
+      {"line": 6, "state": "failed", "atMs": 1100, "seen": "light was 0 after 0.1 s"},
+      {"done": true, "atMs": 1100}
+    ]
+  },
+  "ds18b20": {
+    "program": "nivalo_checks_ds18b20",
+    "checks": "checks_ds18b20.txt",
+    "results": [
+      {"line": 5, "state": "passed", "atMs": 78},
+      {"line": 6, "state": "passed", "atMs": 2361},
+      {"line": 8, "state": "passed", "atMs": 4639},
+      {"line": 10, "state": "passed", "atMs": 6917},
+      {"line": 12, "state": "passed", "atMs": 9195},
+      {"done": true, "atMs": 9195}
+    ]
+  },
+  "ds18b20_early": {
+    "program": "nivalo_checks_ds18b20_early",
+    "checks": "checks_ds18b20_early.txt",
+    "results": [
+      {"line": 6, "state": "failed", "atMs": 1500, "seen": "nothing named temperature was reported in 1.5 s"},
+      {"done": true, "atMs": 1500}
+    ]
+  },
+  "ds18b20_pin": {
+    "program": "nivalo_checks_ds18b20",
+    "checks": "checks_ds18b20_pin.txt",
+    "results": [
+      {"line": 4, "state": "notChecked", "seen": "nothing answers on pin 2. Add: sensor <name> <part> on pin 2"},
+      {"done": true, "atMs": 50}
+    ]
+  },
+  "dht22": {
+    "program": "nivalo_checks_dht22",
+    "checks": "checks_dht22.txt",
+    "results": [
+      {"line": 5, "state": "passed", "atMs": 2002},
+      {"line": 7, "state": "passed", "atMs": 2005},
+      {"line": 6, "state": "passed", "atMs": 2005},
+      {"line": 11, "state": "passed", "atMs": 6017},
+      {"line": 10, "state": "passed", "atMs": 6017},
+      {"line": 15, "state": "passed", "atMs": 10028},
+      {"line": 14, "state": "passed", "atMs": 10028},
+      {"done": true, "atMs": 10028}
+    ]
+  },
+  "dht22_early": {
+    "program": "nivalo_checks_dht22",
+    "checks": "checks_dht22_early.txt",
+    "results": [
+      {"line": 7, "state": "failed", "atMs": 4500, "seen": "temperature was 20 after 2 s"},
+      {"done": true, "atMs": 4500}
+    ]
+  },
+  "dht22_pin": {
+    "program": "nivalo_checks_dht22",
+    "checks": "checks_dht22_pin.txt",
+    "results": [
+      {"line": 4, "state": "notChecked", "seen": "nothing answers on pin 2. Add: sensor <name> <part> on pin 2"},
+      {"done": true, "atMs": 2002}
+    ]
+  },
+  "ds18b20_steps": {
+    "program": "nivalo_checks_ds18b20_early",
+    "checks": "checks_ds18b20_steps.txt",
+    "results": [
+      {"line": 5, "state": "passed", "atMs": 2202},
+      {"done": true, "atMs": 2202}
+    ]
+  },
+  "bh1750_onetime": {
+    "program": "nivalo_checks_bh1750_onetime",
+    "checks": "checks_bh1750_onetime.txt",
+    "results": [
+      {"line": 5, "state": "passed", "atMs": 1040},
+      {"line": 7, "state": "passed", "atMs": 1170},
+      {"done": true, "atMs": 1170}
+    ]
+  },
+  "analog_sensor": {
+    "program": "nivalo_checks_temperature",
+    "checks": "checks_analog_sensor.txt",
+    "results": [
+      {"line": 4, "state": "notChecked", "seen": "the sketch reads pin 3 as an analog input, where the file has the sensor \"probe\""},
+      {"done": true, "atMs": 1000}
+    ]
   }
 }

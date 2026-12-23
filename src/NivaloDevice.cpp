@@ -65,6 +65,7 @@ void NivaloDevice::loop()
     {
         _statusPixel.set(255, 0, 0);
     }
+    serviceSettings();
     processWelcome();
     // Before the poll, so a sleep poll it asks for goes in this pass (section 8.5).
     serviceSleep();
@@ -279,12 +280,15 @@ bool NivaloDevice::publishBirth()
 
 bool NivaloDevice::publishPoll()
 {
-    char payload[NivaloPollPayloadCapacity];
-    const size_t length = nivaloPollPayload(_poll, payload, sizeof(payload));
+    // With settings and the spool it takes up to NivaloPollPayloadCapacity, about 1.8 KB: built in the device's
+    // payload buffer, never on the stack. Its repeats are the same bytes, as the settings it reports don't change
+    // while it is open (takesSettings(), serviceSettings()).
+    static_assert(sizeof(_payload) >= NivaloPollPayloadCapacity, "the largest poll fits the payload buffer");
+    const size_t length = nivaloPollPayload(_poll, _payload, sizeof(_payload));
     NivaloEnvelopeExtras extras;
     const NivaloEpoch session = _poller.epoch();
     extras.session = &session;
-    return length > 0U && publishFixedEnvelope(_topics.xUp(), _pollMessageId, _pollSentAtMs, payload, length, NULL,
+    return length > 0U && publishFixedEnvelope(_topics.xUp(), _pollMessageId, _pollSentAtMs, _payload, length, NULL,
                                                extras, NivaloV11::MaxXUpBytes, false);
 }
 
@@ -307,6 +311,10 @@ void NivaloDevice::servicePoll()
         }
         _poll = NivaloPoll();
         _poll.q = _poller.nextQ();
+        // A device that offers settings and has a catalog revision reports them in every poll (section 20.3), once
+        // the sketch has this start's values.
+        _poll.settings = _settings != NULL && _catalogReady && _settings->reportable() ? _settings : NULL;
+        _pollWithoutSettings = _settings != NULL && _poll.settings == NULL;
         // Once its stream exists, a device with store puts its spool in every poll (19.2 step 8).
         {
             const NivaloLogSpool spool = _spool.spool();
@@ -534,10 +542,80 @@ void NivaloDevice::publishVariablesAfterWelcome()
     }
 }
 
+bool NivaloDevice::takesSettings(const NivaloEpoch &session)
+{
+    // Only in a welcomed present connection with settings agreed: that welcome's session and features (section 20.4
+    // step 1). Not while a poll is open: its repeats are the same bytes, so the settings it reports stay as they are
+    // until its answer, and a set the server still wants comes again after it.
+    return _settings != NULL && _catalogReady && _connection.connected() && _poller.welcomed() &&
+           session == _poller.epoch() && (_poller.features() & NIVALO_FEATURE_SETTINGS) != 0U && !_poller.open();
+}
+
+void NivaloDevice::receiveSettings(const NivaloSettingsSet &set)
+{
+    if (!takesSettings(set.session))
+    {
+        return;
+    }
+    // Checked here, in the MQTT callback, while its names and texts are in PubSubClient's buffer; one to take is
+    // written on the next pass (serviceSettings()).
+    const NivaloSettingsOutcome outcome = _settings->check(set);
+    if (outcome == NIVALO_SETTINGS_POLL || outcome == NIVALO_SETTINGS_REFUSED)
+    {
+        _poller.ask();
+    }
+    if (outcome == NIVALO_SETTINGS_REFUSED)
+    {
+        char line[160];
+        _settings->describe(line, sizeof(line));
+        _log.line(NIVALO_LOG_WARNING, "settings: %s; the values stay as they were", line);
+    }
+}
+
+void NivaloDevice::serviceSettings()
+{
+    if (_settings == NULL)
+    {
+        return;
+    }
+    char line[160];
+    // Written, the set waits for the sketch's next pass; refused, the device polls (section 20.4 step 3).
+    if (_settings->write() == NIVALO_SETTINGS_REFUSED)
+    {
+        _poller.ask();
+        _settings->describe(line, sizeof(line));
+        _log.line(NIVALO_LOG_WARNING, "settings: %s; the values stay as they were", line);
+    }
+    // Once the sketch has it, the device polls; an open poll's repeats stay the same bytes, so not before its answer.
+    if (_poller.active() && _poller.open())
+    {
+        return;
+    }
+    if (_settings->taken())
+    {
+        _poller.ask();
+        _settings->describe(line, sizeof(line));
+        _log.line(NIVALO_LOG_INFO, "settings: took %s", line);
+    }
+    // A poll went without settings (the catalog wasn't stored, or the sketch hadn't this start's values): the next
+    // one has them (section 20.3).
+    if (_pollWithoutSettings && _catalogReady && _settings->reportable())
+    {
+        _pollWithoutSettings = false;
+        _poller.ask();
+    }
+}
+
 void NivaloDevice::onConnected()
 {
     _statusPixel.set(52, 204, 235);
     _heartbeatSeq = 0U;
+    // A refusal is reported only in the connection that refused (section 20.3).
+    if (_settings != NULL)
+    {
+        _settings->connected();
+    }
+    _pollWithoutSettings = false;
     prepareBirth();
     if (!publishBirth())
     {

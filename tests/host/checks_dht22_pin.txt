@@ -1,0 +1,4 @@
+checks 1
+# The sketch reads its DHT22 on pin 2; this file places it on pin 3.
+sensor air dht22 on pin 3
+within 5s temperature is 20 +- 0.1

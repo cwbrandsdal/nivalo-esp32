@@ -601,6 +601,12 @@ void loop() { Nivalo.loop(); }
   on the console and returns `false` without starting anything, so the
   application's catalog is never published without a function the sketch
   registered. After `begin()`, registrations are refused.
+- **What it changed.** `NivaloFunctionOptions("Light",
+  NivaloDanger::Operational, R"({"on":true})").reports("light")` names the
+  variable that shows what the function changed. The console shows that
+  variable's newest reading as the control's position, with its age, and none
+  without one; report the variable after the function changes it
+  (`reportChanges()`). It only shows: it allows no call that wasn't allowed.
 - **Arguments.** `NivaloArgs` reads top-level fields with exact,
   case-sensitive keys. It takes only an actual JSON value of the requested
   type:
@@ -885,6 +891,84 @@ Usage per organization and UTC month is `ceil(readings / 16) + events + state
 observations`. Heartbeats, definitions and command ACKs are free, so an idle
 sketch costs nothing. Debounce inputs, sample slowly, and report variables with
 `reportChanges()` after transitions rather than on every pass.
+
+### Settings
+
+A setting says how the board behaves from now on, such as how often it
+measures. It is a variable of the sketch with a default; its value is chosen in
+the console, for the device or for the whole product, and kept on the board:
+
+```cpp
+float interval = 60;   // the default; holds the present value from here on
+
+void configure() { /* e.g. restart a timer with the new interval */ }
+
+void setup() {
+    Nivalo.setting("interval", interval, {.min = 5, .max = 600, .unit = "s", .label = "Measure every"});
+    Nivalo.onSettings(configure);   // optional
+    Nivalo.begin();
+}
+
+void loop() {
+    // ... use interval ...
+    Nivalo.loop();
+}
+```
+
+- **Declare** before `begin()`: a `float`, `double`, `int`, `long`, `bool` or
+  `String` variable of static lifetime (a global), at most 16 of them. Any
+  other type doesn't compile. A name is 1-24 letters, digits and `_.-`,
+  starting with a letter, and no two settings differ only in letter case. The
+  options, all optional and in this order: `min` and `max` (numbers only; an
+  `int` or `long` gets the range it can hold if you give none), a `unit` of up
+  to 32 bytes (numbers only), a `label` of up to 48. A `String` holds 0-64
+  bytes without control characters. A variable is one setting only. A
+  declaration that isn't valid, a 17th, a second one on the same variable, or
+  one whose default would take all the defaults past 1,024 bytes is refused:
+  `setting()` returns `false`, `begin()` says why on the serial console, and
+  the sketch goes on without it, its variable at the default.
+- **Read** the variable as any other. It changes only inside `Nivalo.loop()`,
+  every setting of a set at once, never in the middle of your `loop()`'s own
+  code: call `Nivalo.loop()` at its end. Don't assign it yourself; the next
+  value Nivalo takes replaces yours. A number keeps the exact decimal it was
+  given: a `float` holds the nearest value it can (0.1 is 0.1f), and the board
+  reports 0.1. A `float`'s default is its shortest decimal (`100.1f` is 100.1,
+  so `.min = 100.1` takes it). A number has at most six decimals: a finer
+  default is rounded to them, and the variable holds that rounded value from
+  the start. An `int` or `long` takes whole numbers only.
+- **`onSettings(callback)`** is called from `Nivalo.loop()` right after values
+  changed, to configure the sketch from them (also in the first
+  `Nivalo.loop()` when `begin()` put the values the board kept into the
+  variables). It is told, nothing more: Nivalo never calls a function because
+  a setting changed, and never repeats a missed action. Something to do once
+  is a function.
+- **Where the values come from.** After a restart the variables hold the
+  values the board kept on the line after `Nivalo.begin()`, also without Wi-Fi
+  or network time: the service reads them first, and `begin()` waits for that
+  up to a second (a sketch without settings doesn't wait); when the hand-over
+  takes longer, they come with the first `Nivalo.loop()`. Online, the server
+  sends its values as one set; the board takes it whole, writes it, and only
+  then does the sketch see it; Nivalo shows it as taken once the sketch has
+  copied it. A set that comes before the sketch has copied the one before
+  replaces it, so the sketch may skip one: a setting is a state, not an event.
+  A set it refuses (a value of the wrong type or out of range, a name it
+  doesn't declare or one missing) changes nothing; the console line and the
+  console in the browser say why. A power cut during a write leaves the set
+  before it. Without a server that answers polls the board keeps what it has,
+  the defaults on a new board.
+- **After an update.** New firmware keeps each value its own declaration still
+  takes (the same type, within its range) and starts the others at their
+  defaults; a removed setting is dropped. This also holds when an update goes
+  back to the version before. While a new version is on trial (Updates on
+  trial) it takes no new values and writes none: they come once it is kept. A new claim starts from the sketch's defaults:
+  values belong to the device identity, never to the next owner.
+
+Each declaration takes about 380 bytes of heap, and `begin()` adds 2.5 KB for
+reading and writing a set; nothing is allocated for settings after that, and a `String`
+setting's buffer is reserved for 64 bytes, so a new value never allocates
+either. A sketch without settings makes none, offers
+none, and writes nothing for them. The virtual board speaks protocol v1.1,
+which has no settings: there they keep their defaults.
 
 ### Sleep
 
@@ -2684,8 +2768,9 @@ for a recipe that is only compiled.
 | --- | --- |
 | Start-up and time | `setup()`, then `loop()`. A `loop()` that returns at once is limited to 100 calls a second, which only a sketch busy-polling `millis()` notices. `millis()`/`micros()` count from the program's start and aren't cut to 32 bits: a run lasts at most an hour, so neither wraps, and a sketch's `unsigned long` (64-bit on the host) subtracts as on the board. `esp_timer_get_time()` is 64-bit microseconds. The host's clock is the time source: `configTime()` reports a synchronised clock at once and again every 15 minutes. |
 | FreeRTOS, `esp_timer`, the task watchdog | Tasks, delays (`delay()` is a FreeRTOS delay, as on the board), queues, mutexes, semaphores and notifications on threads, with 1 kHz tick semantics. A task that deletes itself ends its thread. One deleted by another task never takes an item, a semaphore or a notification again: it ends at once in a delay or notification wait, within a second on a queue or semaphore, otherwise at its next such call. A deleted task's record is freed (a thread that isn't a FreeRTOS task gives its record back when it ends), and as on FreeRTOS a deleted task's handle must not be used again: calls on one are refused until a new task reuses its memory. Timers run in deadline order on one thread. A watchdog that panics restarts the board. |
-| Pins and ADC | `pinMode`, `digitalWrite/Read`, `analogWrite` and `ledc*` keep a pin table of the GPIOs the chip has. Each pin keeps what the chip keeps: input and output enables, open drain, pulls, its output latch, and what drives it. As on the board, a digital write sets the latch, which drives the pin only while it is an output (and is applied when it becomes one); an input reads its pull until the editor can drive it, and a pin whose input is disabled reads 0. `gpio_set_direction` changes the enables and keeps the pulls, `gpio_reset_pin` disables both with the pull-up on, and every change is one step, so two tasks configuring and writing a pin at once end as on the board. The kits' RGB LED (`LED_BUILTIN` on the S2, S3 and C3 variants) shows as an output on its data GPIO, on while lit. LEDC follows the pinned HAL and driver: a pin is attached to one channel, and a new channel takes the timer of an attached pin with the same frequency and resolution, or a free one; the clock is the chip's (the 40 MHz XTAL on the S2, S3 and C3; on the ESP32, as its automatic choice, the 1 MHz REF_TICK, then 80 MHz APB, then RTC8M for low-speed channels) with the driver's divider range, so a frequency the board can't make is refused and the frequency returned is the board's; a channel drives only the pins routed to it now; `analogWrite`'s frequency and resolution apply to its outputs at once. ESP-IDF's `gpio_*` take physical GPIOs only and return ESP-IDF's errors. A call the board's HAL refuses has no effect, and one serial line says so, once per pin. `analogRead` gives mid-scale at the returned resolution (2048 at 12 bits; `analogReadResolution` takes 1 to 16; the ESP32's `analogSetWidth` sets sampling, not that) and `analogReadMilliVolts` 1650 mV, on the chip's ADC pins; others read 0. Interrupts are recorded. |
+| Pins and ADC | `pinMode`, `digitalWrite/Read`, `analogWrite` and `ledc*` keep a pin table of the GPIOs the chip has. Each pin keeps what the chip keeps: input and output enables, open drain, pulls, its output latch, and what drives it. As on the board, a digital write sets the latch, which drives the pin only while it is an output (and is applied when it becomes one); an input reads its pull until the editor can drive it, and a pin whose input is disabled reads 0. `gpio_set_direction` changes the enables and keeps the pulls, `gpio_reset_pin` disables both with the pull-up on, and every change is one step, so two tasks configuring and writing a pin at once end as on the board. The kits' RGB LED (`LED_BUILTIN` on the S2, S3 and C3 variants) shows as an output on its data GPIO, on while lit. LEDC follows the pinned HAL and driver: a pin is attached to one channel, and a new channel takes the timer of an attached pin with the same frequency and resolution, or a free one; the clock is the chip's (the 40 MHz XTAL on the S2, S3 and C3; on the ESP32, as its automatic choice, the 1 MHz REF_TICK, then 80 MHz APB, then RTC8M for low-speed channels) with the driver's divider range, so a frequency the board can't make is refused and the frequency returned is the board's; a channel drives only the pins routed to it now; `analogWrite`'s frequency and resolution apply to its outputs at once. ESP-IDF's `gpio_*` take physical GPIOs only and return ESP-IDF's errors. A call the board's HAL refuses has no effect, and one serial line says so, once per pin. `analogRead` gives mid-scale at the returned resolution (2048 at 12 bits; `analogReadResolution` takes 1 to 16; the ESP32's `analogSetWidth` sets sampling, not that) and `analogReadMilliVolts` 1650 mV, on the chip's ADC pins; others read 0. Interrupts are recorded. In a check, the file's DHT22 answers on its pin (below). |
 | I²C | `Wire`, and `Wire1` on a chip with two buses, as the core's `TwoWire`. Nothing answers on them: every address is unanswered, and one serial line says so per address. In a check, the file's sensors answer on `Wire` (below). |
+| 1-Wire | `OneWire.h` is the virtual board's own: OneWire 2.3.8's class, which DallasTemperature uses unchanged, on a virtual bus instead of the GPIO registers, each call as long as the library's time slots. Nothing answers: a reset finds no device, and one serial line says so per pin. In a check, the file's DS18B20 answers on its pin (below). A board build uses the real OneWire. |
 | Serial | Every `Serial` object writes to the board channel. Nothing arrives on them. |
 | Wi-Fi and network | A connected station with a synthetic signal (−55 dBm). The SDK's broker connection is the only way out: a plain MQTT stream over the run's relay (`NIVALO_VIRTUAL_MQTT_SOCKET`), which holds the TLS session. It accepts only the identity's broker host and port, and a connect or a write waits at most the client's timeout, so a relay that stops reading closes the connection instead of stalling the device. `WiFiClient` and `HTTPClient` refuse at run time with one serial line. |
 | Storage | `nvs_*` and `Preferences` in one file (`NIVALO_VIRTUAL_STATE_FILE`), or in memory. As on the board, where every set and erase is written to flash before it returns, every change is written to the file (whole, to a temporary file, then renamed) before it returns, and `nvs_commit()` has nothing left to do. A change whose write fails changes nothing, for any handle. There is one partition, `nvs`: a named one is refused. A read-only open of a namespace that was never created fails, `nvs_flash_erase()` erases the file too, and a file that can't be read fails every read instead of passing for an empty store. |
@@ -2767,11 +2852,30 @@ and line 10 is `notChecked`, "line 7 failed".
 - **No network.** Nivalo is answered inside the program: the device is connected a second after `Nivalo.begin()`,
   its values, states and events go to the checker (a reading as the sketch makes it, though the SDK sends it in a
   batch), and `call` runs a function through the SDK's dispatcher, with its checks. The program can't open a socket: a try ends the check, and a host that can't forbid them runs none.
-- **Inputs:** pins with the sketch's pulls, analog pins in millivolts, and BME280 and BMP280 chips on `Wire` at
-  register level, with their filter, read by the unchanged Adafruit libraries. A pin the file drives is never the
-  sketch's output.
-- **Said by name, never guessed:** the sketch's own tasks, timers or interrupts, SPI, `Wire1`, an address no sensor
-  answers, the GPIO registers and a restart end the check as `notChecked`; 120 real seconds or a million rounds of
+- **Inputs:** pins with the sketch's pulls, analog pins in millivolts, and the file's sensors, read by their unchanged
+  libraries. Each answers as its datasheet says, at the level its library speaks; a conversion samples the inputs at
+  its start and takes its time on the check's clock, so a value that changes meanwhile counts from the next one:
+  - BME280 and BMP280: registers, forced and normal mode, the filter.
+  - INA219, on a 0.1 ohm shunt: registers, high byte first and signed; calibration, gain and bus range, the
+    conversion-ready and overflow bits; 532 us per 12-bit conversion, up to 68 ms averaged, the shunt's and then the
+    bus's.
+  - Si7021 and SHT31: commands and their CRCs (the Si7021's words ending in binary 10 for humidity, 00 for
+    temperature); until the datasheet's longest conversion time has passed, a read isn't acknowledged, or is held for
+    the clock-stretching commands.
+  - BH1750: its instructions; the typical 120 ms per measurement at high resolution, 16 ms at low, as the library's
+    `measurementReady()` waits (a slower part isn't simulated).
+  - DS18B20, alone on its pin and externally powered: the 1-Wire bus above, with reset, search, match and skip, a
+    conversion of 94 to 750 ms by resolution, the scratchpad with its CRC (85 C until the first conversion) and the
+    EEPROM. DallasTemperature reads -55 C itself as disconnected (-127).
+  - DHT22: the board's start signal answered with the 40 bits as levels, each `digitalRead()` taking 1 us of them,
+    so DHT sensor library's pulse counting decodes them without the host's clock; the answer's time passes on the
+    check's clock at its end. As on the AM2302, each answer carries the measurement made at the answer before.
+
+  A pin the file drives is never the sketch's output.
+- **Said by name, never guessed:** the sketch's own tasks, timers or interrupts, SPI, `Wire1`, an address or a pin no
+  sensor answers on, an analog read of a sensor's pin, what a sensor's model leaves out (the Si7021's and SHT31's heaters, their commands it doesn't
+  know, the BH1750's measurement time, the INA219's ADC below 12 bits, a DS18B20 alarm search), the GPIO registers
+  and a restart end the check as `notChecked`; 120 real seconds or a million rounds of
   `loop()` end it as `notFinished`. Wiring, power and timing need a real board.
 
 ## Host tests
@@ -3080,11 +3184,15 @@ their production images (too large for the 1,280 KiB slots), and each chip
 target's product-bound production image composed into its chip pack and
 refused for staging (`docs/board-packs.md`, "Validation").
 CI caches PlatformIO's folder (the platform and the packages the builds use, keyed by
-the `platformio.ini` files) and PlatformIO's build cache, so unchanged objects are not
-compiled again: one entry for the builds every run makes and one for the pack checks,
-keyed by the sources the builds compile. Only runs on `main` save an entry, right after
-its builds, and an objects entry keeps only what its builds read or wrote. So every
-branch starts from main's newest objects, and the cache stays within GitHub's 10 GB.
+the `platformio.ini` files), PlatformIO's build cache, and the host tests' ccache, so
+unchanged objects are not compiled again: one entry for the builds every run makes, one
+for the pack checks and one for the host tests, keyed by the sources they compile. Only
+runs on `main` save an entry, right after its builds, and an objects or ccache entry
+keeps only what that run read or wrote. So every branch starts from main's newest
+objects, and the cache stays within GitHub's 10 GB. The host tests run beside the board
+builds, once the caches are restored and at a lower priority, with their tests side by
+side; the board builds, and the pack checks' builds, run three at a time, each in a
+project folder of its own (`.github/ci/`).
 The bridge example
 (`examples/Esp32Stm32Bridge`) doesn't build with this core, and CI doesn't build it. Every other example environment
 (the staging and NodeMCU builds), the Arduino-sketch build and the clean-cache

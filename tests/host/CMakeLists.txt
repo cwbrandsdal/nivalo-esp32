@@ -310,6 +310,15 @@ target_compile_definitions(nivalo_reporter_tests PRIVATE NIVALO_PROTOCOL_DIR="${
 nivalo_warnings(nivalo_reporter_tests)
 add_test(NAME nivalo_reporter_tests COMMAND nivalo_reporter_tests)
 
+# Settings (protocol v1.2 section 20): the protocol's settings vectors through NivaloSettings on the real store, each
+# set parsed off x/down; exact numbers; a power cut at every byte of a write; the values handed to a second task.
+add_executable(nivalo_v12_settings_tests test_v12_settings.cpp ../../src/NivaloSettings.cpp ../../src/NivaloDeviceStore.cpp)
+target_include_directories(nivalo_v12_settings_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
+target_link_libraries(nivalo_v12_settings_tests PRIVATE nivalo_v11 Threads::Threads)
+target_compile_definitions(nivalo_v12_settings_tests PRIVATE NIVALO_PROTOCOL_DIR="${NIVALO_PROTOCOL_DIR}")
+nivalo_warnings(nivalo_v12_settings_tests)
+add_test(NAME nivalo_v12_settings_tests COMMAND nivalo_v12_settings_tests)
+
 # The serial console and CLI replies on one shared, backpressured port: whole console lines only,
 # nothing of the console's once a CLI request starts; random interleavings.
 add_executable(nivalo_console_cli_tests test_console_cli.cpp)
@@ -729,6 +738,15 @@ if(Python3_FOUND)
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/../validate_v11_uplinks.py"
             --protocol "${NIVALO_PROTOCOL_DIR}" --samples "${NIVALO_UPLINK_SAMPLES}")
     set_tests_properties(nivalo_v11_uplink_reference_model PROPERTIES FIXTURES_REQUIRED nivalo_uplink_samples)
+    # Every poll the settings test builds, through the same model.
+    set(NIVALO_SETTINGS_SAMPLES "${CMAKE_CURRENT_BINARY_DIR}/settings-samples.json")
+    set_tests_properties(nivalo_v12_settings_tests PROPERTIES
+        ENVIRONMENT "NIVALO_SETTINGS_SAMPLES=${NIVALO_SETTINGS_SAMPLES}"
+        FIXTURES_SETUP nivalo_settings_samples)
+    add_test(NAME nivalo_v12_settings_reference_model
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/../validate_v11_uplinks.py"
+            --protocol "${NIVALO_PROTOCOL_DIR}" --samples "${NIVALO_SETTINGS_SAMPLES}" --routes x/up)
+    set_tests_properties(nivalo_v12_settings_reference_model PROPERTIES FIXTURES_REQUIRED nivalo_settings_samples)
 endif()
 
 # --- Virtual board (README, "Virtual board") ---------------------------------------------------------------------
@@ -782,7 +800,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
                            SOURCES virtual_spi_after_sdk.cpp)
     nivalo_virtual_program(nivalo_virtual_spi_hidden LIBRARY nivalo_virtual_esp32c3_production
                            SOURCES virtual_spi_hidden.cpp)
-    foreach(refused nivalo_virtual_preset_header_first nivalo_virtual_spi_after_sdk nivalo_virtual_spi_hidden)
+    # Settings as a sketch writes them compile (designated options, onSettings, reports); one of a type Nivalo.setting()
+    # doesn't take fails in the SDK's words.
+    nivalo_virtual_program(nivalo_virtual_settings LIBRARY nivalo_virtual_esp32c3_production SOURCES virtual_settings.cpp)
+    nivalo_virtual_program(nivalo_virtual_setting_type LIBRARY nivalo_virtual_esp32c3_production
+                           SOURCES virtual_setting_type.cpp)
+    foreach(refused nivalo_virtual_preset_header_first nivalo_virtual_spi_after_sdk nivalo_virtual_spi_hidden
+                    nivalo_virtual_setting_type)
         set_target_properties(${refused} ${refused}_sketch PROPERTIES EXCLUDE_FROM_ALL ON)
         add_test(NAME ${refused} COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}" --target ${refused}_sketch)
     endforeach()
@@ -792,6 +816,23 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
         PASS_REGULAR_EXPRESSION "SPI isn't available on the virtual device")
     # GCC quotes the name with ' or with typographic quotes, by locale.
     set_tests_properties(nivalo_virtual_spi_hidden PROPERTIES PASS_REGULAR_EXPRESSION "SPI[^ ]* was not declared")
+    set_tests_properties(nivalo_virtual_setting_type PROPERTIES
+        PASS_REGULAR_EXPRESSION "takes a variable of the sketch's own of type float, double, int, long, bool or String")
+    # A claimed board that restarts without a network has the values it kept on the line after Nivalo.begin(): the
+    # starter API on a v1.2 library (the virtual board's own speaks v1.1, which has no settings).
+    nivalo_virtual_library(nivalo_virtual_esp32c3_v12 CHIP esp32c3 ENVIRONMENT production)
+    target_compile_definitions(nivalo_virtual_esp32c3_v12_settings INTERFACE NIVALO_VIRTUAL_V12=1)
+    nivalo_virtual_program(nivalo_virtual_settings_offline LIBRARY nivalo_virtual_esp32c3_v12
+                           SOURCES virtual_settings_offline.cpp)
+    add_test(NAME nivalo_virtual_settings_offline COMMAND nivalo_virtual_settings_offline)
+    set_tests_properties(nivalo_virtual_settings_offline PROPERTIES
+        ENVIRONMENT "NIVALO_VIRTUAL_BOARD_SOCKET=;NIVALO_VIRTUAL_MQTT_SOCKET=;NIVALO_VIRTUAL_STATE_FILE=${CMAKE_CURRENT_BINARY_DIR}/virtual-settings-offline.bin;NIVALO_VIRTUAL_IDENTITY=${CMAKE_CURRENT_BINARY_DIR}/virtual-settings-offline.json"
+        PASS_REGULAR_EXPRESSION "settings offline: ok"
+        FAIL_REGULAR_EXPRESSION "FAILED"
+        TIMEOUT 20)
+    # These five build a target of this build tree, so they take turns when ctest runs tests side by side.
+    set_tests_properties(nivalo_virtual_preset_mismatch nivalo_virtual_preset_header_first nivalo_virtual_spi_after_sdk
+        nivalo_virtual_spi_hidden nivalo_virtual_setting_type PROPERTIES RESOURCE_LOCK nivalo_build_tree)
 
     # The virtual provisioning never re-seeds a store that held this device's history: after enrolment the boot
     # counter is lost, or the boot counter and the journal, and a second begin() must end as state lost.
@@ -860,30 +901,73 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
         URL_HASH SHA256=54018faa0cb89ef25b54c79b1ab274e4010e9b2e41632446c72ac6ceed8f1241
         PATCH_COMMAND ${CMAKE_COMMAND} -E remove_directory examples
         SOURCE_SUBDIR do-not-add DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
-    FetchContent_MakeAvailable(adafruit_busio adafruit_sensor adafruit_bme280 adafruit_bmp280)
-    add_library(nivalo_virtual_adafruit OBJECT
+    # The other sensors' libraries, the versions Nivalo Build offers (the same files as its archives).
+    FetchContent_Declare(adafruit_ina219
+        URL https://github.com/adafruit/Adafruit_INA219/archive/refs/tags/1.2.3.tar.gz
+        URL_HASH SHA256=463624fe54d80b19a96a12d694487c53e8780ddaa152ab332baadd736e8a3e1d
+        PATCH_COMMAND ${CMAKE_COMMAND} -E remove_directory examples
+        SOURCE_SUBDIR do-not-add DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_Declare(adafruit_si7021
+        URL https://github.com/adafruit/Adafruit_Si7021/archive/refs/tags/1.5.3.tar.gz
+        URL_HASH SHA256=b94c52b4bbdd1af86f80ab5ba7692e001dcbbf38a5b49f92f8a0724432949541
+        PATCH_COMMAND ${CMAKE_COMMAND} -E remove_directory examples
+        SOURCE_SUBDIR do-not-add DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_Declare(adafruit_sht31
+        URL https://github.com/adafruit/Adafruit_SHT31/archive/refs/tags/2.2.2.tar.gz
+        URL_HASH SHA256=fd32c2eaa484e391627d83594e104727d9f09d4da289d895a65533afaa5ebab8
+        PATCH_COMMAND ${CMAKE_COMMAND} -E remove_directory examples
+        SOURCE_SUBDIR do-not-add DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_Declare(bh1750
+        URL https://github.com/claws/BH1750/archive/refs/tags/1.3.0.tar.gz
+        URL_HASH SHA256=007e5e63c46ad4867c1994ba4ec3c9179220cb59cce59b790310932836eb77de
+        PATCH_COMMAND ${CMAKE_COMMAND} -E remove_directory examples
+        SOURCE_SUBDIR do-not-add DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    # DallasTemperature runs on the virtual board's own OneWire (virtual/core/include/OneWire.h): OneWire itself isn't
+    # fetched.
+    FetchContent_Declare(dallas_temperature
+        URL https://github.com/milesburton/Arduino-Temperature-Control-Library/archive/refs/tags/v4.1.0.tar.gz
+        URL_HASH SHA256=c4d7916a372ac1af7e1137b91a4200f4e7412fced1344c14b5110c9976d3c77a
+        PATCH_COMMAND ${CMAKE_COMMAND} -E remove_directory examples
+        SOURCE_SUBDIR do-not-add DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_Declare(dht_sensor
+        URL https://github.com/adafruit/DHT-sensor-library/archive/refs/tags/1.4.7.tar.gz
+        URL_HASH SHA256=264b6b8a8ba6494e70b28e729972ab090a3b8247b92305be972c82088b096e45
+        PATCH_COMMAND ${CMAKE_COMMAND} -E remove_directory examples
+        SOURCE_SUBDIR do-not-add DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_MakeAvailable(adafruit_busio adafruit_sensor adafruit_bme280 adafruit_bmp280 adafruit_ina219
+        adafruit_si7021 adafruit_sht31 bh1750 dallas_temperature dht_sensor)
+    add_library(nivalo_virtual_sensor_libraries OBJECT
         "${adafruit_busio_SOURCE_DIR}/Adafruit_BusIO_Register.cpp"
         "${adafruit_busio_SOURCE_DIR}/Adafruit_GenericDevice.cpp"
         "${adafruit_busio_SOURCE_DIR}/Adafruit_I2CDevice.cpp"
         "${adafruit_busio_SOURCE_DIR}/Adafruit_SPIDevice.cpp"
         "${adafruit_sensor_SOURCE_DIR}/Adafruit_Sensor.cpp"
         "${adafruit_bme280_SOURCE_DIR}/Adafruit_BME280.cpp"
-        "${adafruit_bmp280_SOURCE_DIR}/Adafruit_BMP280.cpp")
-    target_include_directories(nivalo_virtual_adafruit PUBLIC "${adafruit_busio_SOURCE_DIR}"
-        "${adafruit_sensor_SOURCE_DIR}" "${adafruit_bme280_SOURCE_DIR}" "${adafruit_bmp280_SOURCE_DIR}")
-    target_link_libraries(nivalo_virtual_adafruit PRIVATE nivalo_virtual_esp32c3_production)
-    target_compile_options(nivalo_virtual_adafruit PRIVATE -w)
-    nivalo_virtual_dialect(nivalo_virtual_adafruit)
+        "${adafruit_bmp280_SOURCE_DIR}/Adafruit_BMP280.cpp"
+        "${adafruit_ina219_SOURCE_DIR}/Adafruit_INA219.cpp"
+        "${adafruit_si7021_SOURCE_DIR}/Adafruit_Si7021.cpp"
+        "${adafruit_sht31_SOURCE_DIR}/Adafruit_SHT31.cpp"
+        "${bh1750_SOURCE_DIR}/src/BH1750.cpp"
+        "${dallas_temperature_SOURCE_DIR}/DallasTemperature.cpp"
+        "${dht_sensor_SOURCE_DIR}/DHT.cpp"
+        "${dht_sensor_SOURCE_DIR}/DHT_U.cpp")
+    target_include_directories(nivalo_virtual_sensor_libraries PUBLIC "${adafruit_busio_SOURCE_DIR}"
+        "${adafruit_sensor_SOURCE_DIR}" "${adafruit_bme280_SOURCE_DIR}" "${adafruit_bmp280_SOURCE_DIR}"
+        "${adafruit_ina219_SOURCE_DIR}" "${adafruit_si7021_SOURCE_DIR}" "${adafruit_sht31_SOURCE_DIR}" "${bh1750_SOURCE_DIR}/src"
+        "${dallas_temperature_SOURCE_DIR}" "${dht_sensor_SOURCE_DIR}")
+    target_link_libraries(nivalo_virtual_sensor_libraries PRIVATE nivalo_virtual_esp32c3_production)
+    target_compile_options(nivalo_virtual_sensor_libraries PRIVATE -w)
+    nivalo_virtual_dialect(nivalo_virtual_sensor_libraries)
     # The two proofs, each also built wrong on purpose: the fan example (BME280 on Wire) and the Temperature lesson
     # (an analog pin), with their checks files. checks_runs.json has every run's results; each run goes twice and
     # must answer the same both times. A program that opens a socket isn't checked, nor one that reads a sensor the
     # file doesn't place, and a million rounds of loop() end a run as notFinished. The BME280 and BMP280 models give
     # the real drivers the file's values over their whole ranges, and a call runs through the SDK's dispatcher.
     nivalo_virtual_program(nivalo_checks_fan LIBRARY nivalo_virtual_esp32c3_production
-                           SOURCES checks_fan_sketch.cpp LINK nivalo_virtual_adafruit)
+                           SOURCES checks_fan_sketch.cpp LINK nivalo_virtual_sensor_libraries)
     foreach(broken 1 2 3)
         nivalo_virtual_program(nivalo_checks_fan_broken_${broken} LIBRARY nivalo_virtual_esp32c3_production
-                               SOURCES checks_fan_sketch.cpp DEFINES FAN_BROKEN=${broken} LINK nivalo_virtual_adafruit)
+                               SOURCES checks_fan_sketch.cpp DEFINES FAN_BROKEN=${broken} LINK nivalo_virtual_sensor_libraries)
     endforeach()
     nivalo_virtual_program(nivalo_checks_temperature LIBRARY nivalo_virtual_esp32c3_production
                            PRESET NIVALO_PRESET_ESP32_C3_DEVKITM_1 SOURCES checks_temperature_sketch.cpp)
@@ -899,7 +983,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
     nivalo_virtual_program(nivalo_checks_socket LIBRARY nivalo_virtual_esp32c3_production
                            SOURCES checks_socket_sketch.cpp)
     nivalo_virtual_program(nivalo_checks_bosch LIBRARY nivalo_virtual_esp32c3_production
-                           SOURCES checks_bosch_sketch.cpp LINK nivalo_virtual_adafruit)
+                           SOURCES checks_bosch_sketch.cpp LINK nivalo_virtual_sensor_libraries)
     nivalo_virtual_program(nivalo_checks_call LIBRARY nivalo_virtual_esp32c3_production SOURCES checks_call_sketch.cpp)
     # When things happen (checks_timing_sketch.cpp): setup() at 0, the file before the sketch at one moment, a busy
     # wait, a pin the file drives, a fade's interrupt, an exact value; and the BME280's filter.
@@ -908,7 +992,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
                                SOURCES checks_timing_sketch.cpp DEFINES TIMING=${timing})
     endforeach()
     nivalo_virtual_program(nivalo_checks_filter LIBRARY nivalo_virtual_esp32c3_production
-                           SOURCES checks_filter_sketch.cpp LINK nivalo_virtual_adafruit)
+                           SOURCES checks_filter_sketch.cpp LINK nivalo_virtual_sensor_libraries)
+    # Each other sensor through its library's own example: the file's values over its ranges, a change that comes
+    # while the sketch reads, and a sensor the file places elsewhere.
+    foreach(part ina219 si7021 sht31 bh1750 ds18b20 dht22)
+        nivalo_virtual_program(nivalo_checks_${part} LIBRARY nivalo_virtual_esp32c3_production
+                               SOURCES checks_${part}_sketch.cpp LINK nivalo_virtual_sensor_libraries)
+    endforeach()
+    nivalo_virtual_program(nivalo_checks_ds18b20_early LIBRARY nivalo_virtual_esp32c3_production
+                           SOURCES checks_ds18b20_sketch.cpp DEFINES DS18B20_EARLY=1 LINK nivalo_virtual_sensor_libraries)
+    nivalo_virtual_program(nivalo_checks_bh1750_onetime LIBRARY nivalo_virtual_esp32c3_production
+                           SOURCES checks_bh1750_sketch.cpp DEFINES BH1750_ONETIME=1 LINK nivalo_virtual_sensor_libraries)
     if(Python3_FOUND)
         add_test(NAME nivalo_checks_examples
             COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/verify_checks_examples.py"
@@ -917,7 +1011,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
             PASS_REGULAR_EXPRESSION "checks examples: ok" FAIL_REGULAR_EXPRESSION "FAILED")
         foreach(run fan fan_broken_1 fan_broken_2 fan_broken_3 temperature temperature_threshold temperature_pin
                     temperature_never_read socket bosch call rounds no_sensor setup advance spin driven released fade
-                    exact report_time filter long_word)
+                    exact report_time filter long_word ina219 ina219_early ina219_address
+                    si7021 si7021_heater sht31 sht31_heater bh1750 bh1750_early bh1750_onetime ds18b20 ds18b20_early ds18b20_steps ds18b20_pin
+                    dht22 dht22_early dht22_pin analog_sensor)
             add_test(NAME nivalo_checks_${run}
                 COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/verify_check_run.py"
                     $<TARGET_FILE_DIR:nivalo_checks_fan> "${CMAKE_CURRENT_SOURCE_DIR}/checks_runs.json" ${run})

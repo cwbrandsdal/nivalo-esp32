@@ -1,0 +1,6 @@
+checks 1
+# The sketch asks for a conversion and reads at once. Its first reading is the power-on value, which the library
+# returns as disconnected (-127) and the sketch doesn't report; the next is the conversion before, in 9-bit steps.
+sensor probe ds18b20 on pin 2
+start probe.temperature 21.37 C
+within 1500ms temperature is 21.5

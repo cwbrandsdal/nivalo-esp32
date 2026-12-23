@@ -1,0 +1,4 @@
+checks 1
+# The Temperature lesson reads GPIO 3 as an analog input; this file has a DS18B20 there.
+sensor probe ds18b20 on pin 3
+within 5s temperature is 20 +- 0.1

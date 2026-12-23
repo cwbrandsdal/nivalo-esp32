@@ -3,8 +3,9 @@
 
 // Durable protocol state in its own NVS namespace ("nivalo-dev"). Wi-Fi changes, credential
 // resets and factoryReset() of the provisioning store leave it alone (specs/cloud-mqtt-v1.1.md
-// section 15): boot counter, command journal, OTA pending record and floor, capability catalog,
-// kept crash. Every critical write is read back before it is relied on.
+// section 15): boot counter, command journal, OTA pending record and floor, capability catalog
+// (with its settings' names), kept crash, settings. Every critical write is read back before it is
+// relied on.
 //
 // The device identity is the journal's device ID. The catalog and the crash name the identity they
 // belong to, and the pending update record counts only for a claimed record of the journal, so a new
@@ -83,12 +84,27 @@ public:
     NivaloStoreRead loadCatalog(NivaloCatalogState *state);
     NivaloStoreRead loadCatalog(const char *deviceId, NivaloCatalogState *state);
     bool writeCatalog(const NivaloCatalogState &state);
+    // v1.2: the settings' names beside the catalog record (NivaloCatalog.h), of deviceId's identity: a record of
+    // another identity reads as MISSING. findCatalogSettings(): OK when a record of some identity is stored, MISSING
+    // when none is, UNREADABLE when the lookup failed, which is never absence.
+    NivaloStoreRead loadCatalogSettings(const char *deviceId, NivaloCatalogSettings *settings);
+    NivaloStoreRead findCatalogSettings();
     // The catalog of deviceId's identity for the current registrations (sections 12.1, 15): planned
     // against stored (NULL when none was read, or another identity's), and durable before any packet
     // carries it when it is a new revision or names its identity for the first time. Leaves *next
     // owned by deviceId. NIVALO_CATALOG_INVALID with *storeFailed set when the write failed.
+    // v1.2: with storedSettings and nextSettings as nivaloPlanCatalog() takes them; the settings' names are
+    // written first when they change, so the record, written after them, decides: a record written before a
+    // power cut plans the same names again from them.
     NivaloCatalogDecision commitCatalog(const char *deviceId, const NivaloCatalogSource &source,
-                                        const NivaloCatalogState *stored, NivaloCatalogState *next, bool *storeFailed);
+                                        const NivaloCatalogState *stored, NivaloCatalogState *next, bool *storeFailed,
+                                        const NivaloCatalogSettings *storedSettings = NULL,
+                                        NivaloCatalogSettings *nextSettings = NULL);
+
+    // v1.2: the two generations of the device's settings (NivaloSettings.h), each one blob: slot 0 or 1. They
+    // name their identity, which their own format checks; the store only keeps the bytes.
+    NivaloStoreRead loadSettings(uint8_t slot, uint8_t *data, size_t capacity, size_t *length);
+    bool writeSettings(uint8_t slot, const uint8_t *data, size_t length);
 
     // The kept crash of deviceId's identity: a record of another identity reads as MISSING.
     NivaloStoreRead loadCrash(const char *deviceId, NivaloCrashRecord *crash);
@@ -115,7 +131,7 @@ public:
     // back is kept, anything else is replaced by a fresh one (highWater 0); a readable boot
     // counter is kept, otherwise it starts at 0. The core's crash dump is erased first, every time; for a
     // new identity the pending update record goes too, then its journal is written, then the earlier
-    // identity's catalog and crash are erased. False (the claim fails) when any of it can't be done.
+    // identity's catalog, crash and settings are erased. False (the claim fails) when any of it can't be done.
     // Idempotent, so an interrupted commit repeats it.
     bool initializeIdentity(const char *deviceId);
     // The journal of deviceId and the boot counter both read back.

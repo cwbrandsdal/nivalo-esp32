@@ -1,0 +1,7 @@
+checks 1
+# A DHT22 answers with what it measured at the reading before: the change at 2.5 s reaches the sketch at 6 s.
+sensor air dht22 on pin 2
+start air.temperature 20 C
+advance 2500ms
+set air.temperature 30 C
+within 2s temperature is 30 +- 0.1

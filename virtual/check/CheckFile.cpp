@@ -18,29 +18,22 @@ const size_t MaxSensors = 8U;
 const size_t MaxArgumentBytes = 1024U;
 const uint64_t MaxMs = 6ULL * 3600ULL * 1000ULL;
 
-struct Part
-{
-    const char *name;
-    bool simulated;
-    bool onWire;
+const PartSpec Parts[] = {
+    {"bme280", true, false, 0x76, 0x77, 0, "at 0x76 or 0x77",
+     {{"temperature", "C", -40.0, 85.0, 20.0}, {"humidity", "%RH", 0.0, 100.0, 50.0}, {"pressure", "hPa", 300.0, 1100.0, 1013.25}}},
+    {"bmp280", true, false, 0x76, 0x77, 0, "at 0x76 or 0x77",
+     {{"temperature", "C", -40.0, 85.0, 20.0}, {"pressure", "hPa", 300.0, 1100.0, 1013.25}}},
+    {"ina219", true, false, 0x40, 0x4f, 0, "at 0x40 to 0x4f",
+     {{"current", "mA", -2000.0, 2000.0, 0.0}, {"voltage", "V", 0.0, 26.0, 0.0}}},
+    {"si7021", true, false, 0x40, 0x40, 0, "at 0x40",
+     {{"temperature", "C", -40.0, 125.0, 20.0}, {"humidity", "%RH", 0.0, 100.0, 50.0}}},
+    {"sht31", true, false, 0x44, 0x45, 0, "at 0x44 or 0x45",
+     {{"temperature", "C", -40.0, 125.0, 20.0}, {"humidity", "%RH", 0.0, 100.0, 50.0}}},
+    {"bh1750", true, false, 0x23, 0x23, 0x5c, "at 0x23 or 0x5c", {{"light", "lx", 0.0, 54612.0, 0.0}}},
+    {"ds18b20", true, true, 0, -1, 0, "on a pin", {{"temperature", "C", -55.0, 125.0, 20.0}}},
+    {"dht22", true, true, 0, -1, 0, "on a pin", {{"temperature", "C", -40.0, 80.0, 20.0}, {"humidity", "%RH", 0.0, 100.0, 50.0}}},
+    {"bme680", false, false, 0x76, 0x77, 0, "at 0x76 or 0x77", {}},
 };
-const Part Parts[] = {{"bme280", true, true},  {"bmp280", true, true},   {"ina219", false, true},
-                      {"si7021", false, true}, {"ds18b20", false, false}, {"dht22", false, false}};
-
-struct Field
-{
-    const char *part;
-    const char *field;
-    const char *unit;
-    double min;
-    double max;
-    const char *range;
-};
-const Field Fields[] = {{"bme280", "temperature", "C", -40.0, 85.0, "-40 to 85"},
-                        {"bme280", "humidity", "%RH", 0.0, 100.0, "0 to 100"},
-                        {"bme280", "pressure", "hPa", 300.0, 1100.0, "300 to 1100"},
-                        {"bmp280", "temperature", "C", -40.0, 85.0, "-40 to 85"},
-                        {"bmp280", "pressure", "hPa", 300.0, 1100.0, "300 to 1100"}};
 
 const char *const Keywords[] = {"checks", "sensor", "start", "set",  "release", "advance",
                                 "call",   "within", "for",   "pin",  "analog"};
@@ -469,8 +462,9 @@ private:
 struct SensorEntry
 {
     std::string name;
-    std::string part;
-    int address;
+    const PartSpec *part;
+    int address; // on Wire, else -1
+    int pin;     // on a pin, else -1
 };
 
 class Reader
@@ -602,9 +596,10 @@ private:
         if (first == "release")
         {
             statement->kind = Statement::Release;
-            const int column = line.column();
+            int column = line.column();
             if (line.word() != "pin") return fail(refusal, column, "expected pin");
-            if (!pinNumber(line, &statement->pin, refusal)) return false;
+            column = line.column();
+            if (!pinNumber(line, &statement->pin, refusal) || !drivable(statement->pin, column, refusal)) return false;
             return leftover(line, refusal);
         }
         if (first == "advance")
@@ -660,36 +655,65 @@ private:
         }
         column = line.column();
         const std::string partName = line.word();
-        const Part *part = NULL;
-        for (const Part &each : Parts)
-        {
-            if (partName == each.name) part = &each;
-        }
+        const PartSpec *part = partNamed(partName);
         if (partName.empty()) return fail(refusal, column, "expected a part");
         if (part == NULL) return fail(refusal, column, "\"" + partName + "\" isn't a part checks know");
         if (!part->simulated) return fail(refusal, column, partName + " isn't simulated yet");
         column = line.column();
         const std::string placement = line.word();
-        if (placement == "on") return fail(refusal, column, partName + " is on Wire, not on a pin");
+        statement->sensor = name;
+        statement->part = partName;
+        if (placement == "on")
+        {
+            if (!part->onPin) return fail(refusal, column, partName + " is on Wire, not on a pin");
+            if (!keyword(line, "pin")) return fail(refusal, line.column(), "expected pin");
+            column = line.column();
+            int pin = -1;
+            if (!pinNumber(line, &pin, refusal)) return false;
+            const std::string where = "pin " + std::to_string(pin);
+            if (sensorOnPin(pin) != NULL) return fail(refusal, column, where + " already has a sensor");
+            if (_started.count(where) != 0U || _started.count("analog " + std::to_string(pin)) != 0U)
+                return fail(refusal, column, where + " is driven by the file");
+            statement->address = -1;
+            statement->pin = pin;
+            _sensors.push_back({name, part, -1, pin});
+            return leftover(line, refusal);
+        }
         if (placement != "at") return fail(refusal, column, "expected at or on");
+        if (part->onPin) return fail(refusal, column, partName + " is on a pin, not on Wire");
         column = line.column();
         const std::string address = line.word();
         if (address.size() != 4U || address[0] != '0' || address[1] != 'x' || !isxdigit((unsigned char)address[2]) ||
             !isxdigit((unsigned char)address[3]))
             return fail(refusal, column, "expected an address such as 0x76");
         const int value = (int)strtol(address.c_str() + 2, NULL, 16);
-        if (value != 0x76 && value != 0x77) return fail(refusal, column, partName + " is at 0x76 or 0x77");
+        if ((value < part->first || value > part->last) && (part->other == 0 || value != part->other))
+            return fail(refusal, column, partName + " is " + part->placed);
         char normal[8];
         snprintf(normal, sizeof(normal), "0x%02x", value);
         for (const SensorEntry &each : _sensors)
         {
             if (each.address == value) return fail(refusal, column, std::string(normal) + " already has a sensor");
         }
-        statement->sensor = name;
-        statement->part = partName;
         statement->address = value;
-        _sensors.push_back({name, partName, value});
+        _sensors.push_back({name, part, value, -1});
         return leftover(line, refusal);
+    }
+
+    const SensorEntry *sensorOnPin(int pin) const
+    {
+        for (const SensorEntry &each : _sensors)
+        {
+            if (each.pin == pin) return &each;
+        }
+        return NULL;
+    }
+
+    // A pin the file gives (start, set, release) isn't a sensor's.
+    bool drivable(int pin, int column, Refusal *refusal) const
+    {
+        if (sensorOnPin(pin) == NULL) return true;
+        return fail(refusal, column, "pin " + std::to_string(pin) + " has a sensor");
     }
 
     static std::string targetOf(const Input &input)
@@ -715,12 +739,15 @@ private:
         if (first == "pin")
         {
             input->type = Input::Pin;
-            return pinNumber(line, &input->pin, refusal) && level(line, &input->high, refusal);
+            column = line.column();
+            return pinNumber(line, &input->pin, refusal) && drivable(input->pin, column, refusal) &&
+                   level(line, &input->high, refusal);
         }
         if (first == "analog")
         {
             input->type = Input::Analog;
-            if (!pinNumber(line, &input->pin, refusal)) return false;
+            column = line.column();
+            if (!pinNumber(line, &input->pin, refusal) || !drivable(input->pin, column, refusal)) return false;
             column = line.column();
             const std::string millivolts = line.word();
             if (millivolts.empty() || millivolts.size() > 9U ||
@@ -740,12 +767,8 @@ private:
         if (first.empty()) return fail(refusal, column, "expected a sensor name");
         if (sensor == NULL) return fail(refusal, column, "no sensor named \"" + sensorName + "\" above");
         const std::string fieldName = dot == std::string::npos ? std::string() : first.substr(dot + 1U);
-        const Field *field = NULL;
-        for (const Field &each : Fields)
-        {
-            if (sensor->part == each.part && fieldName == each.field) field = &each;
-        }
-        if (field == NULL) return fail(refusal, column, sensor->part + " has no " + fieldName);
+        const FieldSpec *field = fieldOf(*sensor->part, fieldName);
+        if (field == NULL) return fail(refusal, column, std::string(sensor->part->name) + " has no " + fieldName);
         const int numberColumn = line.column();
         const std::string number = line.word();
         double value = 0.0;
@@ -755,7 +778,8 @@ private:
         if (unit.empty()) return fail(refusal, unitColumn, "expected a unit");
         if (unit != field->unit) return fail(refusal, unitColumn, fieldName + " is in " + field->unit);
         if (value < field->min || value > field->max)
-            return fail(refusal, numberColumn, number + " " + unit + " is outside " + field->range);
+            return fail(refusal, numberColumn,
+                        number + " " + unit + " is outside " + jsonNumber(field->min) + " to " + jsonNumber(field->max));
         input->sensor = sensorName;
         input->field = fieldName;
         input->unit = unit;
@@ -960,6 +984,24 @@ File parse(const std::string &text)
     return reader.read(text);
 }
 
+const PartSpec *partNamed(const std::string &name)
+{
+    for (const PartSpec &each : Parts)
+    {
+        if (name == each.name) return &each;
+    }
+    return NULL;
+}
+
+const FieldSpec *fieldOf(const PartSpec &part, const std::string &field)
+{
+    for (const FieldSpec &each : part.fields)
+    {
+        if (each.field != NULL && field == each.field) return &each;
+    }
+    return NULL;
+}
+
 std::string jsonString(const std::string &text)
 {
     std::string out = "\"";
@@ -1015,10 +1057,12 @@ std::string statementJson(const Statement &statement)
     case Statement::Checks: return head + "\"checks\",\"version\":1}";
     case Statement::Sensor:
     {
-        char address[8];
+        const std::string sensor =
+            head + "\"sensor\",\"sensor\":" + jsonString(statement.sensor) + ",\"part\":" + jsonString(statement.part);
+        if (statement.address < 0) return sensor + ",\"pin\":" + std::to_string(statement.pin) + "}";
+        char address[16];
         snprintf(address, sizeof(address), "0x%02x", statement.address);
-        return head + "\"sensor\",\"sensor\":" + jsonString(statement.sensor) + ",\"part\":" + jsonString(statement.part) +
-               ",\"address\":\"" + address + "\"}";
+        return sensor + ",\"address\":\"" + address + "\"}";
     }
     case Statement::Start: return head + "\"start\",\"input\":" + inputJson(statement.input) + "}";
     case Statement::Set: return head + "\"set\",\"input\":" + inputJson(statement.input) + "}";

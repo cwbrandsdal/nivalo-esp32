@@ -30,6 +30,7 @@
 #include "NivaloWatchdog.h"
 #include "NivaloSerialPorts.h"
 #include "NivaloServicePolicy.h"
+#include "NivaloSettings.h"
 #include "NivaloSketchFunctions.h"
 #include "NivaloSystemClock.h"
 #include "NivaloTrialGuard.h"
@@ -57,6 +58,8 @@ const UBaseType_t ServicePriority = 1U;
 // task it watches. Generous, so only a hang resets the board: a whole claim (its exchange
 // bounded at 40 s, then the broker probe, about 55 s) or an MQTT connect (about 65 s) fits within it.
 const uint16_t ServiceWatchdogSeconds = 120U;
+// How long begin() waits, at most, for the service to read the settings the board kept (README, "Settings").
+const uint32_t SettingsReadWaitMs = 1000U;
 
 // The sketch's reporting (NivaloReporter.h): its helpers run on the sketch's task, deliver() on the
 // service's. Made only when reporting is used: by begin() when variables are registered, otherwise
@@ -123,6 +126,8 @@ public:
         _trialAnswer.store((question << 2U) | (uint32_t)answer, std::memory_order_release);
     }
     void trialLoopSeen(uint32_t atMs) { _trialLoopMs.store(atMs, std::memory_order_release); }
+    // The settings the board kept are read, or there were none to read (begin() waits for it).
+    bool settingsRead() const { return _settingsRead.load(std::memory_order_acquire); }
 
 private:
     static void onHandlerTimer(void *argument);
@@ -154,6 +159,7 @@ private:
     std::atomic<uint32_t> _trialAnswer{0U};
     std::atomic<uint32_t> _trialLoopMs{0U};
     uint32_t _trialLoopTaken = 0U;
+    std::atomic<bool> _settingsRead{false};
     uint32_t _sleepTaken = 0U;
     void takeSleep();
 };
@@ -189,11 +195,27 @@ bool wifiScanOffered = true;
 // Nivalo.keepReadings(): any time; the service's spool takes it at start and on every later call.
 std::atomic<uint32_t> keptSeconds{NivaloSpool::DefaultKeepSeconds};
 char refusedName[48] = {0};
+// Nivalo.setting() (README, "Settings"): made by the first declaration, given its block by begin() and handed to
+// the device, never deleted. Its values reach the sketch's variables in Nivalo.loop(), on the sketch's task. Only
+// through the interface here, so a sketch without settings links none of it.
+NivaloSketchSettings *settings = NULL;
+// Nivalo.onSettings(): written and read on the sketch's task only.
+NivaloSettingsCallback settingsCallback = nullptr;
+// A declaration found no memory for the settings: begin() says so, and the sketch goes on without them.
+bool settingsWithoutMemory = false;
+// begin() put the values the board kept into the variables: the first Nivalo.loop() calls onSettings. The sketch's
+// task only.
+bool settingsChangedAtBegin = false;
 
 bool Service::adopt(const NivaloSdkRegistry *registered)
 {
     _device.handOffInvocations(_handoff);
     _device.spool().keep(keptSeconds.load(std::memory_order_acquire));
+    // The settings the sketch declared (none taken: nothing is offered for them).
+    if (settings != NULL && settings->declared() > 0U)
+    {
+        _device.useSettings(settings->device());
+    }
     // The check and the loop the trial watches are the sketch's, on its task (Nivalo.loop()).
     _device.trialFromSketchTask(trialCheck != nullptr);
     // The catalog's variables: definitions only, as the sketch's task alone reads the values.
@@ -213,6 +235,7 @@ bool Service::adopt(const NivaloSdkRegistry *registered)
         metadata.displayName = function.displayName.length() > 0U ? function.displayName.c_str() : NULL;
         metadata.argumentExample = function.argumentExample.length() > 0U ? function.argumentExample.c_str() : NULL;
         metadata.dangerLevel = function.dangerLevel.length() > 0U ? function.dangerLevel.c_str() : NULL;
+        metadata.reports = registered->functionReports(index)[0] != '\0' ? registered->functionReports(index) : NULL;
         metadata.sortOrder = function.sortOrder;
         if (!_device.function(function.name.c_str(), function.adapter, function.sketchHandler, metadata))
         {
@@ -291,11 +314,19 @@ void Service::run()
     // what isn't as it should be of the serial ports it serves. The loop still answers the CLI over
     // USB, so the board can be identified.
     const bool provisioned = _provisioning.begin(config);
-    // Readings are kept from the start, before Wi-Fi and the clock (section 19): the stored identity's log, once
-    // storage has decided what this board is. A claimed board begins here without a network (its saved
-    // credentials: begin() is true as Wi-Fi starts); a start that failed (an unreadable claim record, a claim that
-    // couldn't be finished) begins the log only at the device's start.
-    _device.keepReadings(provisioned ? _provisioning.credentials().deviceId.c_str() : NULL);
+    // Whose board this is, once storage has decided it: the stored credentials' identity, if they are valid and this
+    // build's (NivaloProvisioning::storedIdentity()). A claimed board knows it here, without a network (begin() is
+    // true as Wi-Fi starts); a start that failed (an unreadable claim record, a claim that couldn't be finished), an
+    // unclaimed board and one whose session is the other environment's know none yet.
+    const char *identity = provisioned ? _provisioning.storedIdentity() : NULL;
+    // Readings are kept from the start, before Wi-Fi and the clock (section 19): this identity's log, else from the
+    // device's start.
+    _device.keepReadings(identity);
+    // Settings (README, "Settings"): the values this identity's board kept, for the sketch before Wi-Fi and the clock
+    // (section 20.4 step 4). Only read: the device's start reads them again and writes what it must, and on trial
+    // nothing until the image is kept. Nivalo.begin() waits for this.
+    _device.readSettings(identity);
+    _settingsRead.store(true, std::memory_order_release);
 #if CONFIG_IDF_TARGET_ESP32S2
     // An ESP32-S2 has too little internal RAM for TLS once Wi-Fi runs: the core's Mbed TLS takes two
     // 16 KiB record buffers from internal RAM. Its PSRAM takes Wi-Fi, lwIP and allocations above 4 KiB,
@@ -569,10 +600,39 @@ void reportRefusedFunction()
     NivaloConsole console;
     console.configure(NivaloLogConfig());
     console.line(NIVALO_LOG_ERROR,
-                 "start: \"%s\" was refused (a name, unit, display name, example or danger level is not valid, the "
-                 "name is taken, or there are more than 8 functions or 12 variables); nothing was started",
+                 "start: \"%s\" was refused (a name, unit, display name, example, danger level or reported variable "
+                 "is not valid, the name is taken, or there are more than 8 functions or 12 variables); nothing was "
+                 "started",
                  refusedName);
     console.service();
+}
+
+// The sketch's task, before the service task starts: the declarations refused, which the sketch goes on without.
+void reportRefusedSettings()
+{
+    char line[224];
+    const bool refused = settings != NULL && settings->describeRefused(line, sizeof(line));
+    if (!refused && !settingsWithoutMemory) return;
+    NivaloConsole console;
+    console.configure(NivaloLogConfig());
+    if (refused) console.line(NIVALO_LOG_WARNING, "%s", line);
+    if (settingsWithoutMemory)
+        console.line(NIVALO_LOG_WARNING, "start: settings were refused (not enough memory); the sketch goes on without them");
+    console.service();
+}
+
+bool declareSetting(const char *name, NivaloSettingVariable variable, void *reference, const NivaloSettingOptions &options)
+{
+    // Declarations are frozen once the service runs.
+    if (service != NULL) return false;
+    if (settings == NULL) settings = new (std::nothrow) NivaloSettings();
+    if (settings == NULL)
+    {
+        settingsWithoutMemory = true;
+        return false;
+    }
+    return static_cast<NivaloSettings *>(settings)->declare(name, variable, reference, options.min, options.max,
+                                                            options.unit, options.label) == NIVALO_SETTING_DECLARED;
 }
 } // namespace
 
@@ -584,6 +644,7 @@ bool NivaloClass::function(const char *name, NivaloHandler handler, NivaloFuncti
     NivaloFunctionMetadata metadata;
     metadata.displayName = options.displayName;
     metadata.argumentExample = options.argumentExample;
+    metadata.reports = options.reportedVariable;
     const bool known = nivaloDangerLevel(options.danger, &metadata.dangerLevel);
     const bool added = known && staged != NULL && handler != NULL &&
                        staged->addSketchFunction(name, nivaloCallSketchHandler, NivaloSketchAccess::opaque(handler),
@@ -610,6 +671,14 @@ bool NivaloClass::begin()
     if (registrationRefused)
     {
         reportRefusedFunction();
+        return false;
+    }
+    // Settings (README, "Settings"): a refused declaration is left out, and said so; the rest get one block now, so
+    // nothing is allocated for them once the service runs.
+    reportRefusedSettings();
+    if (settings != NULL && settings->declared() > 0U && !settings->prepare())
+    {
+        reportStartFailure("not enough memory for the settings");
         return false;
     }
     // Registered variables are reported: their reporter is made now. Kept when a later step fails,
@@ -656,6 +725,17 @@ bool NivaloClass::begin()
     }
     service = created;
     // staged stays: the sketch's task reads the variables from it.
+    // Settings: the values the board kept are in the variables when begin() returns, read by the service before any
+    // network. A read that takes longer than a second brings them with a later Nivalo.loop().
+    if (settings != NULL && settings->declared() > 0U)
+    {
+        const uint32_t startedMs = millis();
+        while (!created->settingsRead() && millis() - startedMs < SettingsReadWaitMs)
+        {
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+        settingsChangedAtBegin = settings->apply();
+    }
     return true;
 }
 
@@ -665,6 +745,17 @@ void NivaloClass::loop()
     // come in order, and the download waits for STARTING), else a function handler.
     if (service == NULL) return;
     NivaloHandoff &handoff = service->handoff();
+    // Settings: new values reach the variables only here (and in begin()), every one of a set at once, and then the
+    // sketch is told, guarded like the callbacks: a Nivalo.loop() inside it does nothing.
+    if (settings != NULL && !handoff.insideCallback())
+    {
+        const bool changed = settings->apply() || settingsChangedAtBegin;
+        settingsChangedAtBegin = false;
+        if (changed && settingsCallback != nullptr)
+        {
+            (void)handoff.runGuarded([](void *) { settingsCallback(); }, NULL);
+        }
+    }
     if (handoff.runPhase(otaCallback) || handoff.runOffered()) NIVALO_SERVICE_WAKE();
     if (!handoff.insideCallback())
     {
@@ -707,6 +798,27 @@ NIVALO_FACADE_VARIABLE(double, NIVALO_VARIABLE_DOUBLE)
 NIVALO_FACADE_VARIABLE(String, NIVALO_VARIABLE_STRING)
 
 #undef NIVALO_FACADE_VARIABLE
+
+#define NIVALO_FACADE_SETTING(cppType, variableType)                                                     \
+    bool NivaloClass::setting(const char *name, cppType &value, NivaloSettingOptions options)            \
+    {                                                                                                    \
+        return declareSetting(name, variableType, &value, options);                                      \
+    }
+
+NIVALO_FACADE_SETTING(float, NIVALO_SETTING_IS_FLOAT)
+NIVALO_FACADE_SETTING(double, NIVALO_SETTING_IS_DOUBLE)
+NIVALO_FACADE_SETTING(int, NIVALO_SETTING_IS_INT)
+NIVALO_FACADE_SETTING(long, NIVALO_SETTING_IS_LONG)
+NIVALO_FACADE_SETTING(bool, NIVALO_SETTING_IS_BOOL)
+NIVALO_FACADE_SETTING(String, NIVALO_SETTING_IS_STRING)
+
+#undef NIVALO_FACADE_SETTING
+
+bool NivaloClass::onSettings(NivaloSettingsCallback callback)
+{
+    settingsCallback = callback;
+    return true;
+}
 
 // Before begin(), nothing is queued (no session to send it on, no console to print it).
 bool NivaloClass::reportChanges()

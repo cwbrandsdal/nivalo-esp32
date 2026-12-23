@@ -20,6 +20,8 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--protocol", required=True, type=Path, help="nivalo-protocol checkout")
     parser.add_argument("--samples", required=True, type=Path, help="samples written by the host test")
+    parser.add_argument("--routes", default="availability,commands/ack,ota/ack,telemetry,events,state,definitions,x/up",
+                        help="the routes the samples must have, comma-separated")
     args = parser.parse_args()
 
     sys.path.insert(0, str(args.protocol / "tests"))
@@ -43,7 +45,7 @@ def main() -> int:
             failures += 1
             print(f"birth advertises {envelope['firmware']['targets']}: only esp32 is executable in v1.1", file=sys.stderr)
 
-    expected = {"availability", "commands/ack", "ota/ack", "telemetry", "events", "state", "definitions", "x/up"}
+    expected = set(args.routes.split(","))
     missing = expected - routes.keys()
     if missing:
         failures += 1

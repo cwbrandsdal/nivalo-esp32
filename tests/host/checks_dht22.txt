@@ -1,0 +1,15 @@
+checks 1
+sensor air dht22 on pin 2
+start air.temperature -40 C
+start air.humidity 0 %RH
+within 5s air was read
+within 5s temperature is -40 +- 0.1
+within 5s humidity is 0 +- 0.1
+set air.temperature 80 C
+set air.humidity 100 %RH
+within 5s temperature is 80 +- 0.1
+within 5s humidity is 100 +- 0.1
+set air.temperature -0.5 C
+set air.humidity 47.5 %RH
+within 5s temperature is -0.5 +- 0.1
+within 5s humidity is 47.5 +- 0.1

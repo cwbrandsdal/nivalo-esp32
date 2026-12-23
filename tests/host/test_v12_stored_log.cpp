@@ -1052,11 +1052,36 @@ int main()
         ++checked;
     }
 
-    // --- the largest poll fits the poll's buffer (a stored stream puts spool in every poll; a sleep adds backBy) -----
+    // --- the largest poll fits the poll's buffer (a stored stream puts spool in every poll, beside the settings; a
+    // sleep adds backBy) ------------------------------------------------------------------------------------------
     {
         storedtest::context() = "the largest poll";
+        // Settings at their largest (section 20.3): cat and rev 2147483647, values of 1,024 bytes (16 settings with
+        // 24-byte names), and a refusal of the largest revision naming all 16.
+        struct LargestSettings : public NivaloPollSettings
+        {
+            bool writePollSettings(NivaloJsonWriter &writer) const override
+            {
+                std::string values = "{";
+                std::string why = "{";
+                for (int i = 0; i < 16; i++)
+                {
+                    char name[25];
+                    snprintf(name, sizeof(name), "s%023d", i);
+                    values += std::string(i == 0 ? "" : ",") + "\"" + name + "\":\"" + std::string(i < 15 ? 34U : 33U, 'x') + "\"";
+                    why += std::string(i == 0 ? "" : ",") + "\"" + name + "\":\"storage\"";
+                }
+                values += "}";
+                why += "}";
+                const std::string text = "{\"cat\":2147483647,\"rev\":2147483647,\"values\":" + values +
+                                         ",\"refused\":{\"rev\":2147483647,\"why\":" + why + "}}";
+                writer.raw(text.c_str(), text.size());
+                return values.size() == 1024U && !writer.failed();
+            }
+        } settings;
         NivaloPoll poll;
         poll.q = 4294967295U;
+        poll.settings = &settings;
         poll.hasSpool = true;
         memcpy(poll.spoolStream, "77777777-7777-4777-8777-777777777777", 37U);
         poll.spoolErased = 4294967295U;

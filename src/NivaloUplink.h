@@ -98,11 +98,22 @@ static const size_t NivaloEndPayloadCapacity = 136U;
 
 // --- Poll (section 18, v1.2) --------------------------------------------------------------------
 
-// A poll as the device sends it on x/up: q numbers the connection's polls from 1. Later parts add
-// the settings. spool: where the stored readings are (19.2 step 8), once a stream exists.
+// The value of a poll's settings (section 20.3), written by whoever holds them (NivaloSettings.h).
+class NivaloPollSettings
+{
+public:
+    virtual ~NivaloPollSettings() {}
+    // One object: cat, rev, values and, after a refusal, refused. False when it wasn't written.
+    virtual bool writePollSettings(NivaloJsonWriter &writer) const = 0;
+};
+
+// A poll as the device sends it on x/up: q numbers the connection's polls from 1; settings, when the device offers
+// them and has a catalog revision, are its present settings; spool: where the stored readings are (19.2 step 8), once
+// a stream exists; backBy, the sleep it asks for (8.5).
 struct NivaloPoll
 {
     uint32_t q = 0U;
+    const NivaloPollSettings *settings = NULL;
     bool hasSpool = false;
     char spoolStream[37] = {0};
     uint32_t spoolErased = 0U;
@@ -112,9 +123,10 @@ struct NivaloPoll
     int64_t backByMs = 0;
 };
 
-// The largest poll this SDK builds, with its NUL: q 4294967295, a spool with the largest erased and total, and a
-// backBy (134 bytes without the backBy, 36 more with it).
-static const size_t NivaloPollPayloadCapacity = 170U;
+// The largest poll this SDK builds, with its NUL: q 4294967295, settings at their largest (cat and rev 2147483647,
+// values of 1,024 bytes, a refusal naming 16 settings of 24 bytes), a spool with the largest erased and total, and a
+// backBy (36 bytes of it).
+static const size_t NivaloPollPayloadCapacity = 1880U;
 size_t nivaloPollPayload(const NivaloPoll &poll, char *output, size_t capacity);
 
 // --- ACK (section 10.5) ------------------------------------------------------------------------

@@ -1,0 +1,16 @@
+checks 1
+sensor air sht31 at 0x44
+start air.temperature -40 C
+start air.humidity 0 %RH
+within 3s air was read
+within 3s heater is 0
+within 3s temperature is -40 +- 0.02
+within 3s humidity is 0 +- 0.02
+set air.temperature 125 C
+set air.humidity 100 %RH
+within 3s temperature is 125 +- 0.02
+within 3s humidity is 100 +- 0.02
+set air.temperature 21.37 C
+set air.humidity 47.5 %RH
+within 3s temperature is 21.37 +- 0.02
+within 3s humidity is 47.5 +- 0.02

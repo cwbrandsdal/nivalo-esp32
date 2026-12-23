@@ -1,5 +1,6 @@
 #include "NivaloDownlink.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "NivaloSha256.h"
@@ -525,6 +526,145 @@ NivaloDownlinkOutcome nivaloParseDownlink(const NivaloTopics &topics, const char
 
 // --- x/down ------------------------------------------------------------------------------------
 
+namespace
+{
+// Past a JSON string that starts at *position (its opening quote), in text the strict scan has passed.
+void skipString(const char *text, size_t length, size_t *position)
+{
+    size_t at = *position + 1U;
+    while (at < length && text[at] != '"')
+    {
+        at += text[at] == '\\' ? 2U : 1U;
+    }
+    *position = at + 1U;
+}
+
+void skipSpace(const char *text, size_t length, size_t *position)
+{
+    while (*position < length && (text[*position] == ' ' || text[*position] == '\t' || text[*position] == '\n' ||
+                                  text[*position] == '\r'))
+    {
+        (*position)++;
+    }
+}
+
+// The numbers of a set's values object, read from its text before the in-place parse cuts it: each member's
+// number in millionths, at the member's place in set (NULL: only checked). False when one isn't an exact decimal
+// within +-4294967295.999999 (the schema's decimal), which a double can't tell. The text has passed the strict
+// scan; a value that is neither a number, a string nor true or false fails the schema afterwards.
+bool readExactNumbers(const char *text, size_t length, NivaloSettingsSet *set)
+{
+    size_t position = 0U;
+    skipSpace(text, length, &position);
+    if (position >= length || text[position] != '{')
+    {
+        return true;
+    }
+    position++;
+    for (size_t member = 0U; position < length; member++)
+    {
+        skipSpace(text, length, &position);
+        if (position >= length || text[position] != '"')
+        {
+            return true;
+        }
+        skipString(text, length, &position);
+        skipSpace(text, length, &position);
+        position++; // ':'
+        skipSpace(text, length, &position);
+        if (position >= length)
+        {
+            return true;
+        }
+        const char first = text[position];
+        if (first == '"')
+        {
+            skipString(text, length, &position);
+        }
+        else if (first == 't' || first == 'n')
+        {
+            position += 4U;
+        }
+        else if (first == 'f')
+        {
+            position += 5U;
+        }
+        else if (first == '{' || first == '[')
+        {
+            return true;
+        }
+        else
+        {
+            const size_t start = position;
+            while (position < length && ((text[position] >= '0' && text[position] <= '9') || text[position] == '-' ||
+                                         text[position] == '+' || text[position] == '.' || text[position] == 'e' ||
+                                         text[position] == 'E'))
+            {
+                position++;
+            }
+            int64_t micro = 0;
+            if (!nivaloParseMicro(text + start, position - start, &micro))
+            {
+                return false;
+            }
+            if (set != NULL && member < NivaloSettingsMax)
+            {
+                set->entries[member].number = micro;
+            }
+        }
+        skipSpace(text, length, &position);
+        if (position >= length || text[position] != ',')
+        {
+            return true;
+        }
+        position++;
+    }
+    return true;
+}
+} // namespace
+
+bool nivaloValidSettingsPayload(JsonVariantConst value)
+{
+    // Open: members it doesn't know are ignored, whatever they hold. values is not: every member is a setting.
+    if (!value.is<JsonObjectConst>()) return false;
+    JsonObjectConst payload = value.as<JsonObjectConst>();
+    const char *kind = text(payload["kind"]);
+    if (kind == NULL || strcmp(kind, "settings") != 0 || !integerIn(payload["cat"], 1, 2147483647) ||
+        !integerIn(payload["rev"], 1, 2147483647) || !payload["values"].is<JsonObjectConst>())
+    {
+        return false;
+    }
+    JsonObjectConst values = payload["values"].as<JsonObjectConst>();
+    if (values.size() > NivaloSettingsMax)
+    {
+        return false;
+    }
+    for (JsonPairConst member : values)
+    {
+        const JsonVariantConst setting = member.value();
+        if (!nivaloIsSettingName(member.key().c_str()))
+        {
+            return false;
+        }
+        if (setting.is<bool>())
+        {
+            continue;
+        }
+        if (setting.is<const char *>())
+        {
+            if (!nivaloIsSettingText(setting.as<const char *>(), strlen(setting.as<const char *>()))) return false;
+            continue;
+        }
+        // A number by its type only: its range and its six decimals are the exact scan's (readExactNumbers()), as a
+        // double can't tell them (4294967295.999999 reads as more).
+        if (!setting.is<double>())
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool nivaloValidWelcomePayload(JsonVariantConst value)
 {
     // Open: members it doesn't know are ignored, whatever they hold.
@@ -545,7 +685,7 @@ bool nivaloValidWelcomePayload(JsonVariantConst value)
 }
 
 NivaloXDownOutcome nivaloParseXDown(const NivaloTopics &topics, const char *topic, uint8_t *payload, size_t length,
-                                    NivaloWelcome *welcome)
+                                    NivaloWelcome *welcome, NivaloSettingsSet *set)
 {
     if (welcome == NULL || payload == NULL || topic == NULL || topics.deviceId()[0] == '\0' ||
         strcmp(topic, topics.xDown()) != 0 || length > NivaloV11::MaxXDownBytes)
@@ -560,6 +700,15 @@ NivaloXDownOutcome nivaloParseXDown(const NivaloTopics &topics, const char *topi
     {
         return NIVALO_XDOWN_DROPPED;
     }
+    // A set's values as sent, before the parse below cuts their text: their size (settings-bytes) and each number
+    // read exactly, into *set. Counted only if the payload turns out to be a set.
+    NivaloJsonScan values;
+    values.captureMember = "values";
+    const bool hasValues = nivaloScanJson(bytes + scan.payloadOffset, scan.payloadLength, NivaloV11::MaxDepth,
+                                          NivaloV11::MaxValues, &values) == NIVALO_JSON_OK &&
+                           values.rootIsObject && values.hasPayload;
+    const bool exactNumbers =
+        hasValues && readExactNumbers(bytes + scan.payloadOffset + values.payloadOffset, values.payloadLength, set);
     // Parsed in place (the strings stay in the buffer, which is the caller's to change), in one slot per value
     // the scan counted: at most 192 slots, 3 KB on the board, whatever the payload's size.
     DynamicJsonDocument document(JSON_OBJECT_SIZE(scan.values + 1U));
@@ -584,7 +733,9 @@ NivaloXDownOutcome nivaloParseXDown(const NivaloTopics &topics, const char *topi
         return NIVALO_XDOWN_DROPPED;
     }
     const bool isWelcome = strcmp(kind, "welcome") == 0;
-    if (isWelcome && !nivaloValidWelcomePayload(body))
+    const bool isSettings = strcmp(kind, "settings") == 0;
+    if ((isWelcome && !nivaloValidWelcomePayload(body)) ||
+        (isSettings && (!nivaloValidSettingsPayload(body) || !exactNumbers)))
     {
         return NIVALO_XDOWN_DROPPED;
     }
@@ -599,6 +750,49 @@ NivaloXDownOutcome nivaloParseXDown(const NivaloTopics &topics, const char *topi
     {
         return NIVALO_XDOWN_DROPPED;
     }
+    if (isSettings)
+    {
+        // settings-bytes (section 4.3): the values object as sent, from its { to its }.
+        if (values.payloadLength > NivaloSettingsValuesBytes)
+        {
+            return NIVALO_XDOWN_DROPPED;
+        }
+        if (set == NULL)
+        {
+            return NIVALO_XDOWN_IGNORED;
+        }
+        set->session.boot = envelope["session"]["boot"].as<uint32_t>();
+        set->session.connection = envelope["session"]["connection"].as<uint32_t>();
+        set->cat = body["cat"].as<uint32_t>();
+        set->rev = body["rev"].as<uint32_t>();
+        set->count = 0U;
+        // In the order they were sent, as the numbers were read (their places hold them already).
+        for (JsonPairConst member : body["values"].as<JsonObjectConst>())
+        {
+            NivaloSettingsSet::Entry &entry = set->entries[set->count];
+            entry.name = member.key().c_str();
+            entry.text = NULL;
+            entry.textLength = 0U;
+            if (member.value().is<bool>())
+            {
+                entry.type = NIVALO_SETTING_BOOL;
+                entry.number = member.value().as<bool>() ? 1 : 0;
+            }
+            else if (member.value().is<const char *>())
+            {
+                entry.type = NIVALO_SETTING_TEXT;
+                entry.text = member.value().as<const char *>();
+                entry.textLength = strlen(entry.text);
+                entry.number = 0;
+            }
+            else
+            {
+                entry.type = NIVALO_SETTING_NUMBER;
+            }
+            set->count++;
+        }
+        return NIVALO_XDOWN_SETTINGS;
+    }
     welcome->session.boot = envelope["session"]["boot"].as<uint32_t>();
     welcome->session.connection = envelope["session"]["connection"].as<uint32_t>();
     if (isSaved)
@@ -609,7 +803,7 @@ NivaloXDownOutcome nivaloParseXDown(const NivaloTopics &topics, const char *topi
     }
     if (!isWelcome)
     {
-        // settings is taken by the part that brings settings.
+        // A kind this version knows and doesn't take from the server.
         return NIVALO_XDOWN_IGNORED;
     }
     welcome->q = body["q"].as<uint32_t>();

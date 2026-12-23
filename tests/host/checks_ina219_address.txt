@@ -1,0 +1,4 @@
+checks 1
+# The sketch reads its INA219 at 0x40, the default; this file places it at 0x41.
+sensor amps ina219 at 0x41
+within 3s current is 0 +- 1

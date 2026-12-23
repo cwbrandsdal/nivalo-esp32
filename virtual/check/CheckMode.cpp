@@ -4,6 +4,7 @@
 
 #include "CheckFile.h"
 #include "CheckNivalo.h"
+#include "CheckPins.h"
 #include "CheckRun.h"
 #include "CheckWire.h"
 
@@ -354,6 +355,12 @@ bool chipAllows(const nivalo_check::File &file)
         {
             pin = statement.pin;
         }
+        else if (statement.kind == nivalo_check::Statement::Sensor && statement.address < 0)
+        {
+            // A sensor on a pin: the board drives its line (a start signal, a 1-Wire slot).
+            pin = statement.pin;
+            output = true;
+        }
         else if ((statement.kind == nivalo_check::Statement::Within || statement.kind == nivalo_check::Statement::For) &&
                  (statement.expect.type == nivalo_check::Expect::PinIs ||
                   statement.expect.type == nivalo_check::Expect::PinStays))
@@ -414,7 +421,10 @@ nivalo_check::Run &checker()
             nivaloVirtualPinRefresh(input.pin);
             break;
         case nivalo_check::Input::Analog: millivolts[input.pin] = (uint16_t)input.millivolts; break;
-        case nivalo_check::Input::Field: nivaloCheckWireSet(input.sensor, input.field, input.value, clockUs.load()); break;
+        case nivalo_check::Input::Field:
+            nivaloCheckWireSet(input.sensor, input.field, input.value, clockUs.load());
+            nivaloCheckPinsSet(input.sensor, input.field, input.value, clockUs.load());
+            break;
         }
     };
     hooks.release = [](int pin) {
@@ -453,6 +463,8 @@ uint64_t nivaloCheckNow()
     }
     return clockUs.load();
 }
+
+uint64_t nivaloCheckTime() { return clockUs.load(); }
 
 void nivaloCheckSleep(uint64_t us)
 {
@@ -533,6 +545,7 @@ void nivaloCheckCannot(const std::string &seen)
 
 void nivaloCheckPinShown(int pin, uint8_t mode, uint32_t value)
 {
+    nivaloCheckPinsShown(pin, mode == NIVALO_VIRTUAL_PIN_OUTPUT && value == 0U, clockUs.load());
     std::lock_guard<std::recursive_mutex> guard(runLock);
     if (run == nullptr) return;
     const bool output = mode == NIVALO_VIRTUAL_PIN_OUTPUT || mode == NIVALO_VIRTUAL_PIN_OUTPUT_OPEN_DRAIN;
@@ -581,8 +594,9 @@ bool nivaloCheckMillivolts(int pin, uint16_t *value)
     nivalo_check::Run &theRun = checker();
     for (const nivalo_check::Statement &statement : checksFile().statements)
     {
-        if (statement.kind == nivalo_check::Statement::Sensor)
-            nivaloCheckWireAttach(statement.sensor, statement.part, statement.address);
+        if (statement.kind != nivalo_check::Statement::Sensor) continue;
+        if (statement.address < 0) nivaloCheckPinsAttach(statement.sensor, statement.part, statement.pin);
+        else nivaloCheckWireAttach(statement.sensor, statement.part, statement.address);
     }
 
     loopTaskRecord = nivaloVirtualTaskMake("loopTask", CONFIG_ARDUINO_LOOP_STACK_SIZE);

@@ -1,0 +1,5 @@
+checks 1
+# At 9 bits the sketch reads 21.37 C as 21.5 (at 12 bits it is 21.375), from the conversion it asked for before.
+sensor probe ds18b20 on pin 2
+start probe.temperature 21.37 C
+within 3s temperature is 21.5
