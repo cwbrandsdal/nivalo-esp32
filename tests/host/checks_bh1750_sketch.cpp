@@ -1,6 +1,7 @@
 // The BH1750 model through BH1750, unchanged (checks_bh1750*.txt): the library's BH1750test example, each reading
-// reported to Nivalo once the device is online. BH1750_ONETIME=1 builds its BH1750onetime example instead, reading
-// when measurementReady() says, at its default (the typical time), and waiting with delay(1) rather than yield().
+// reported to Nivalo once the device is online. BH1750_ONETIME=1 builds its BH1750onetime example instead, as it is: it
+// waits with yield() until measurementReady(true), the longest time, says the measurement is ready. With
+// BH1750_TYPICAL=1 it waits for measurementReady() at its default, the typical time.
 #include <BH1750.h>
 #include <Nivalo.h>
 #include <Wire.h>
@@ -12,6 +13,12 @@
 BH1750 lightMeter;
 
 #if BH1750_ONETIME
+#if defined(BH1750_TYPICAL)
+#define MAX_WAIT false
+#else
+#define MAX_WAIT true
+#endif
+
 void setup()
 {
     Serial.begin(9600);
@@ -24,9 +31,9 @@ void setup()
 void loop()
 {
     Nivalo.loop();
-    while (!lightMeter.measurementReady())
+    while (!lightMeter.measurementReady(MAX_WAIT))
     {
-        delay(1);
+        yield();
     }
     float lux = lightMeter.readLightLevel();
     if (Nivalo.connected()) Nivalo.telemetry("light", lux, "lx");

@@ -1,0 +1,7 @@
+checks 1
+# One-time measurements, each read when the library's measurementReady() says at its default: the typical 120 ms.
+sensor meter bh1750 at 0x23
+start meter.light 100 lx
+within 2s light is 100 +- 1
+set meter.light 200 lx
+within 200ms light is 200 +- 1

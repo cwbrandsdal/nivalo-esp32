@@ -2788,7 +2788,8 @@ and line 10 is `notChecked`, "line 7 failed".
   round. `millis()`, `micros()`, `esp_timer_get_time()`, the time of day (from 2026-01-01 00:00 UTC) and the sensors'
   conversion times follow it, so the same file and sketch give the same answer every time. `std::chrono` doesn't:
   checks move Arduino's clock and `time()`, not the C++ library's. At each moment the file goes first, then the
-  sketch, and a sketch that waits by reading the clock is stopped wherever the file has something due.
+  sketch, and a sketch that waits by reading the clock (also with `yield()` or `delay(0)` in its loop) gets there,
+  stopped wherever the file has something due: after a thousand reads at one moment each read takes 1 ms.
 - **No network.** Nivalo is answered inside the program: the device is connected a second after `Nivalo.begin()`,
   its values, states and events go to the checker (a reading as the sketch makes it, though the SDK sends it in a
   batch), and `call` runs a function through the SDK's dispatcher, with its checks. The program can't open a socket: a try ends the check, and a host that can't forbid them runs none.
