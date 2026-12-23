@@ -1,7 +1,8 @@
 #ifndef NIVALO_DOWNLINK_H
 #define NIVALO_DOWNLINK_H
 
-// Receiver for commands/{id} and ota/{id} (specs/cloud-mqtt-v1.1.md sections 3, 4, 10.4, 11).
+// Receiver for commands/{id} and ota/{id} (specs/cloud-mqtt-v1.1.md sections 3, 4, 10.4, 11), and for
+// v1.2's x/down (section 18).
 
 #include <ArduinoJson.h>
 #include <stddef.h>
@@ -65,6 +66,48 @@ enum NivaloDownlinkOutcome
 // Parses one downlink without modifying payload. topics must be configured for this device.
 NivaloDownlinkOutcome nivaloParseDownlink(const NivaloTopics &topics, const char *topic, const uint8_t *payload,
                                           size_t length, NivaloOperation *operation);
+
+// --- x/down (v1.2) -----------------------------------------------------------------------------
+
+// work in a welcome (section 18.1). A value the device doesn't know means wait.
+enum NivaloWork : uint8_t
+{
+    NIVALO_WORK_NONE = 0,
+    NIVALO_WORK_WAIT = 1,
+    NIVALO_WORK_SLEEP = 2
+};
+
+// A welcome as the device acts on it: names it doesn't know are left out.
+struct NivaloWelcome
+{
+    // The envelope's session: the connection it was published for.
+    NivaloEpoch session;
+    uint32_t q = 0U;
+    // The known features it lists (NivaloFeature bits).
+    uint8_t features = 0U;
+    NivaloWork work = NIVALO_WORK_NONE;
+    // With work sleep: the poll's backBy (UTC ms).
+    int64_t backByMs = 0;
+    // The id of the birth's crash, which the server has stored; empty when absent.
+    char crash[37] = {0};
+    // send lists definitions: the whole catalog again before the next poll.
+    bool sendDefinitions = false;
+};
+
+enum NivaloXDownOutcome
+{
+    // Fails a check of section 4.4: no effect.
+    NIVALO_XDOWN_DROPPED = 0,
+    // Valid, of a kind this version doesn't take: no effect and no answer (section 1).
+    NIVALO_XDOWN_IGNORED,
+    NIVALO_XDOWN_WELCOME
+};
+
+// Parses one message on x/down (sections 1, 3, 4.4, 18.1) in place: payload's bytes are changed (strings are
+// cut in it), so it is called on the MQTT buffer once, and everything it finds is copied into *welcome.
+NivaloXDownOutcome nivaloParseXDown(const NivaloTopics &topics, const char *topic, uint8_t *payload, size_t length,
+                                    NivaloWelcome *welcome);
+bool nivaloValidWelcomePayload(JsonVariantConst payload);
 
 // Schema checks, exposed for the conformance tests.
 bool nivaloValidEnvelope(JsonVariantConst envelope);

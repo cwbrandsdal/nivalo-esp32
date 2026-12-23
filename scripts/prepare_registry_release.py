@@ -30,6 +30,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = ("device", "dap")
 DEVICE_RELEASE_SCRIPTS = (
     "inspect_firmware_image.py",
+    # library.json's build script.
+    "nivalo_sdk_commit.py",
     "render_template.py",
 )
 # The starter template's reference kits (templates/platformio, README "Starter template"). The

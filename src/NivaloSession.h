@@ -7,6 +7,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "NivaloWire.h"
+
 struct NivaloSession
 {
     // This connection's CONNACK arrived, both downlink subscriptions were written and the birth
@@ -105,6 +107,65 @@ private:
     int64_t _lastProbeMs = 0;
     bool _hasEstablished = false;
     uint32_t _probeIntervalMs = 0U;
+};
+
+// The poll and the welcome of one connection (specs/cloud-mqtt-v1.1.md section 18.2, v1.2). The welcome is
+// the proof that the server accepted this connection: until one arrives the device uses no feature, and
+// every repeat of the poll comes after the same birth again. Arduino-free; the host tests drive it.
+struct NivaloWelcome;
+class NivaloPoller
+{
+public:
+    // A poll goes again, the same bytes, 2 s after it was sent, then 5 s, 10 s and every 30 s after that.
+    enum Action
+    {
+        NOTHING = 0,
+        // Open poll nextQ(): build it, send it, then opened().
+        SEND_NEW,
+        // The open poll again, then repeated(); while the connection has had no welcome, its birth first.
+        REPEAT,
+        REPEAT_WITH_BIRTH,
+        // q would pass 4294967295: the device starts a new connection.
+        RECONNECT
+    };
+
+    // A connection whose birth went out with offered (NivaloFeature bits): its polls number from 1, and
+    // nothing agreed in an earlier connection counts. Its first poll is due at once.
+    void start(const NivaloEpoch &epoch, uint8_t offered);
+    // The connection ended: nothing is due and no welcome counts until the next start().
+    void stop() { _active = false; }
+    bool active() const { return _active; }
+    const NivaloEpoch &epoch() const { return _epoch; }
+
+    // A reason to poll again (section 18.2 step 4): at once when no poll is open, else after its answer.
+    void ask() { _asked = true; }
+    Action due(int64_t nowMs) const;
+    uint32_t nextQ() const { return _q + 1U; }
+    // The poll nextQ() was sent (or its send attempted) at nowMs: it is the open poll now.
+    void opened(int64_t nowMs);
+    void repeated(int64_t nowMs);
+
+    // Counts welcome only for this connection's session and the open poll's q; it closes that poll and
+    // says which features the connection uses (those the birth offered) and what work waits.
+    bool take(const NivaloWelcome &welcome);
+    bool open() const { return _open; }
+    uint32_t q() const { return _q; }
+    bool welcomed() const { return _active && _welcomed; }
+    uint8_t features() const { return welcomed() ? _features : 0U; }
+    uint8_t work() const { return _work; }
+
+private:
+    bool _active = false;
+    NivaloEpoch _epoch;
+    uint8_t _offered = 0U;
+    uint32_t _q = 0U;
+    bool _open = false;
+    bool _asked = false;
+    bool _welcomed = false;
+    uint8_t _features = 0U;
+    uint8_t _work = 0U;
+    unsigned _repeats = 0U;
+    int64_t _nextAtMs = 0;
 };
 
 #endif

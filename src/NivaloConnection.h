@@ -50,7 +50,8 @@ public:
     // The packet buffer, allocated before any state changes; false when it cannot be.
     bool reserve(uint16_t bufferBytes);
     // MQTT 3.1.1, clean session, keepalive 60 s, Last Will on availability (QoS 1, retained).
-    // Both downlink filters are subscribed at QoS 1 after CONNECT. False when a copy of the
+    // The downlink filters are subscribed at QoS 1 after CONNECT: commands, OTA and, when xDownTopic
+    // isn't NULL, v1.2's x/down. False when a copy of the
     // settings could not be made, or when a staging or production build is given a broker that is
     // not its environment's exact endpoint (endpointRefused(); NivaloSessionEnvironment.h): this is
     // the one place every path to a broker goes through. A refused configure() leaves the
@@ -58,12 +59,15 @@ public:
     bool configure(const char *host, uint16_t port, const char *clientId,
                    const char *username, const char *password,
                    const char *commandsFilter, const char *otaFilter, const char *availabilityTopic,
-                   NivaloWillBuilder willBuilder, void *willContext);
+                   NivaloWillBuilder willBuilder, void *willContext, const char *xDownTopic = NULL);
     void service(unsigned long now);
     // The last configure() was refused because of its broker endpoint.
     bool endpointRefused() const { return _endpointRefused; }
     bool connected();
     bool publish(const char *topic, const char *payload, bool retained = false);
+    // SUBSCRIBE to x/down again (QoS 1), for a connection that has had no welcome yet: a refusal of the
+    // first one then doesn't last the connection. False when nothing was written.
+    bool subscribeXDown();
     // Graceful: DISCONNECT, so the broker discards the Will.
     void disconnect();
     // Closes the transport without DISCONNECT, so the broker publishes the Will.
@@ -78,8 +82,8 @@ public:
     // broker's PINGRESP shows it is still there. False when nothing was written. A write that
     // sent only part of the packet would break the framing, so it closes the connection.
     bool sendPing();
-    // True once after a CONNECT whose two SUBSCRIBE packets were both written. PubSubClient
-    // cannot observe SUBACK, so this is the profile's point for the birth (section 8.1).
+    // True once after a CONNECT whose SUBSCRIBE packets were all written. PubSubClient cannot
+    // observe SUBACK, so this is the profile's point for the birth (section 8.1).
     bool takeJustConnected();
     unsigned long nextAttemptAt() const;
     unsigned long currentBackoffMs() const;
@@ -106,7 +110,7 @@ private:
     WiFiClientSecure _secureClient;
     PubSubClient _mqtt;
     NivaloReconnectPolicy _retryPolicy;
-    String _host, _clientId, _username, _password, _commandsFilter, _otaFilter, _availabilityTopic;
+    String _host, _clientId, _username, _password, _commandsFilter, _otaFilter, _availabilityTopic, _xDownTopic;
     // The transport PubSubClient reads and writes through: the TLS or plain client, unchanged,
     // with the time of the last inbound byte.
     NivaloActivityClient _activity;

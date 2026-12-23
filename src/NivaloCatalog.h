@@ -5,12 +5,16 @@
 // revision advances whenever a definition changes, a name is renamed or removed, and stays when
 // the same entries are reported again. Removed names are kept as tombstones and re-sent as
 // removes with every refresh. The revision, a digest of the live definitions and the names are
-// persisted (one blob), so the decision survives reboots and firmware updates.
+// persisted (one blob), so the decision survives reboots and firmware updates. The record belongs to
+// the device identity it names (section 15); one from before v1.2 names none and counts as the present
+// identity's, until the first start names it.
 
 #include <stddef.h>
 #include <stdint.h>
 
 #include "NivaloWire.h"
+
+#include <type_traits>
 
 enum NivaloCapabilityKind
 {
@@ -41,8 +45,11 @@ struct NivaloCatalogName
     char name[65] = {0};
 };
 
+// Every member defaults to zero (the planner and the decoder clear one with memset).
 struct NivaloCatalogState
 {
+    // The device ID of the identity the record belongs to; empty in a record from before v1.2.
+    char owner[37] = {0};
     uint32_t revision = 0U;
     uint8_t digest[32] = {0};
     uint8_t liveCount = 0U;
@@ -50,6 +57,7 @@ struct NivaloCatalogState
     uint8_t retiredCount = 0U;
     NivaloCatalogName retired[NivaloCatalogMaxRetired];
 };
+static_assert(std::is_trivially_copyable<NivaloCatalogState>::value, "a catalog state is cleared with memset");
 
 enum NivaloCatalogDecision
 {
@@ -62,15 +70,20 @@ enum NivaloCatalogDecision
     // The transition cannot be represented: the retired names would exceed the tombstone budget,
     // or a live name would have more than one retired case twin of its kind (an ambiguous
     // case-rename chain). Nothing is stored; the stored history stays as it is.
-    NIVALO_CATALOG_REFUSED = 3
+    NIVALO_CATALOG_REFUSED = 3,
+    // No memory for the planner's buffer: nothing was decided or stored; try again.
+    NIVALO_CATALOG_NO_MEMORY = 4
 };
 
 // Decides the revision for the current registrations. stored is NULL when nothing was persisted
-// (first enrollment); a catalog that could not be read must not be passed as NULL.
+// (first enrollment); a catalog that could not be read must not be passed as NULL. next is built in
+// place and must not be stored, so stored and next must be two objects; next holds a catalog only for
+// UNCHANGED and CHANGED. A state is 2.4 KB: keep it off a task's stack (a member, or the heap).
 NivaloCatalogDecision nivaloPlanCatalog(const NivaloCatalogSource &source, const NivaloCatalogState *stored,
                                         NivaloCatalogState *next);
 
 size_t nivaloEncodeCatalog(const NivaloCatalogState &state, uint8_t *output, size_t capacity);
+// Decodes in place: on false, *state holds no catalog.
 bool nivaloDecodeCatalog(const uint8_t *data, size_t length, NivaloCatalogState *state);
 
 // Receives one capability-operations payload ({"source":"esp32","revision":..,"ops":[..]}).

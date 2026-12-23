@@ -1,5 +1,7 @@
 #include "NivaloSession.h"
 
+#include "NivaloDownlink.h"
+
 bool NivaloSessionMonitor::setProbeInterval(uint16_t seconds)
 {
     if (seconds != 0U && (seconds < MinimumProbeSeconds || seconds > MaximumProbeSeconds))
@@ -77,4 +79,68 @@ NivaloSession NivaloSessionMonitor::snapshot(int64_t monotonicMs) const
     const int64_t confirmedFor = session.confirmed && monotonicMs > _confirmedSinceMs ? monotonicMs - _confirmedSinceMs : 0;
     session.confirmedForMs = confirmedFor > (int64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)confirmedFor;
     return session;
+}
+
+namespace
+{
+const uint32_t PollRepeatGapsMs[] = {2000U, 5000U, 10000U, 30000U};
+}
+
+void NivaloPoller::start(const NivaloEpoch &epoch, uint8_t offered)
+{
+    *this = NivaloPoller();
+    _active = true;
+    _epoch = epoch;
+    _offered = offered;
+    _asked = true;
+}
+
+NivaloPoller::Action NivaloPoller::due(int64_t nowMs) const
+{
+    if (!_active)
+    {
+        return NOTHING;
+    }
+    if (_open)
+    {
+        if (nowMs < _nextAtMs)
+        {
+            return NOTHING;
+        }
+        return _welcomed ? REPEAT : REPEAT_WITH_BIRTH;
+    }
+    if (!_asked)
+    {
+        return NOTHING;
+    }
+    return _q == 0xFFFFFFFFUL ? RECONNECT : SEND_NEW;
+}
+
+void NivaloPoller::opened(int64_t nowMs)
+{
+    _q++;
+    _open = true;
+    _asked = false;
+    _repeats = 0U;
+    _nextAtMs = nowMs + (int64_t)PollRepeatGapsMs[0];
+}
+
+void NivaloPoller::repeated(int64_t nowMs)
+{
+    const unsigned last = sizeof(PollRepeatGapsMs) / sizeof(PollRepeatGapsMs[0]) - 1U;
+    _repeats = _repeats < last ? _repeats + 1U : last;
+    _nextAtMs = nowMs + (int64_t)PollRepeatGapsMs[_repeats];
+}
+
+bool NivaloPoller::take(const NivaloWelcome &welcome)
+{
+    if (!_active || !_open || welcome.session != _epoch || welcome.q != _q)
+    {
+        return false;
+    }
+    _open = false;
+    _welcomed = true;
+    _features = welcome.features & _offered;
+    _work = welcome.work;
+    return true;
 }

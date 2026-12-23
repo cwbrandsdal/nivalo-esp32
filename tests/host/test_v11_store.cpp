@@ -10,9 +10,11 @@
 #include "NivaloDeviceStore.h"
 #include "NivaloDownlink.h"
 #include "NivaloExecutor.h"
+#include "NivaloUplink.h"
 #include "NivaloVirtualSeed.h"
 #include "v11_test_support.h"
 
+#include <algorithm>
 #include <cstring>
 #include <vector>
 
@@ -592,10 +594,372 @@ int seedCases()
 }
 } // namespace
 
+// --- The catalog record and the crash belong to the identity (protocol v1.2 sections 12.1, 15) --------------
+
+// A catalog as a vector writes it ("kind name": definition), in its order. Settings come with the part that
+// brings them: until then a vector's setting entries, and the names and operations they make, are left out.
+class VectorCatalog : public NivaloCatalogSource
+{
+public:
+    struct Entry
+    {
+        NivaloCapabilityKind kind;
+        std::string name;
+        std::string definition;
+    };
+    std::vector<Entry> entries;
+    explicit VectorCatalog(JsonObjectConst catalog)
+    {
+        for (JsonPairConst member : catalog)
+        {
+            const std::string key = member.key().c_str();
+            const size_t space = key.find(' ');
+            const std::string kind = key.substr(0, space);
+            if (kind == "setting") continue;
+            std::string definition;
+            serializeJson(member.value(), definition);
+            entries.push_back(Entry{kind == "function" ? NIVALO_KIND_FUNCTION : NIVALO_KIND_VARIABLE,
+                                    key.substr(space + 1U), definition});
+        }
+    }
+    size_t capabilityCount() const override { return entries.size(); }
+    NivaloCapabilityKind capabilityKind(size_t index) const override { return entries[index].kind; }
+    const char *capabilityName(size_t index) const override { return entries[index].name.c_str(); }
+    void writeDefinition(size_t index, NivaloJsonWriter &writer) const override
+    {
+        writer.raw(entries[index].definition.c_str(), entries[index].definition.size());
+    }
+};
+
+class Packets : public NivaloCatalogSink
+{
+public:
+    std::vector<std::string> packets;
+    bool emitPacket(const char *payload, size_t length) override
+    {
+        packets.push_back(std::string(payload, length));
+        return true;
+    }
+};
+
+std::string retiredNames(const NivaloCatalogState &state)
+{
+    std::vector<std::string> names;
+    for (size_t i = 0U; i < state.retiredCount; i++)
+        names.push_back(std::string(state.retired[i].kind == NIVALO_KIND_FUNCTION ? "function " : "variable ") +
+                        state.retired[i].name);
+    std::sort(names.begin(), names.end());
+    std::string text;
+    for (const std::string &name : names) text += (text.empty() ? "" : ",") + name;
+    return text;
+}
+
+std::string expectedNames(JsonVariantConst names)
+{
+    std::vector<std::string> kept;
+    for (JsonVariantConst name : names.as<JsonArrayConst>())
+        if (std::string(str(name)).rfind("setting ", 0) != 0) kept.push_back(str(name));
+    std::sort(kept.begin(), kept.end());
+    std::string text;
+    for (const std::string &name : kept) text += (text.empty() ? "" : ",") + name;
+    return text;
+}
+
+// The packets a vector expects, without setting operations, compact as the device writes them.
+std::vector<std::string> expectedPackets(JsonVariantConst packets)
+{
+    std::vector<std::string> result;
+    for (JsonObjectConst packet : packets.as<JsonArrayConst>())
+    {
+        DynamicJsonDocument copy(8192);
+        copy["source"] = packet["source"];
+        copy["revision"] = packet["revision"];
+        JsonArray ops = copy.createNestedArray("ops");
+        for (JsonObjectConst op : packet["ops"].as<JsonArrayConst>())
+            if (std::string(str(op["kind"])) != "setting") ops.add(op);
+        if (ops.size() == 0U) continue;
+        std::string text;
+        serializeJson(copy, text);
+        result.push_back(text);
+    }
+    return result;
+}
+
+// A record as a release before v1.2 wrote it: format 1, which names no identity.
+void writeRecordBeforeV12(JsonObjectConst record)
+{
+    VectorCatalog catalog(record["catalog"].as<JsonObjectConst>());
+    NivaloCatalogState state;
+    V11_CHECK(nivaloPlanCatalog(catalog, NULL, &state) == NIVALO_CATALOG_CHANGED, "the record's catalog");
+    state.revision = record["revision"].as<uint32_t>();
+    std::vector<uint8_t> blob(NivaloCatalogBlobBytes);
+    const size_t length = nivaloEncodeCatalog(state, blob.data(), blob.size());
+    // Format 2 with no owner, less the 36 owner bytes, is format 1.
+    std::vector<uint8_t> old(blob.begin(), blob.begin() + 3);
+    old[2] = 1U;
+    old.insert(old.end(), blob.begin() + 3 + 36, blob.begin() + (long)length - 4);
+    const uint32_t crc = nivaloCrc32(old.data(), old.size());
+    for (int i = 0; i < 4; i++) old.push_back((uint8_t)(crc >> (8 * i)));
+    FakeNvs::Entry entry;
+    entry.isBlob = true;
+    entry.bytes = old;
+    nvs().entries["nivalo-dev/catalog"] = entry;
+}
+
+int catalogRecordCases()
+{
+    std::unique_ptr<DynamicJsonDocument> document = loadFixture("fixtures/v1.2/vectors/catalog.json");
+    int checked = 0;
+    for (JsonObjectConst testCase : (*document)["device"].as<JsonArrayConst>())
+    {
+        context() = std::string("catalog.json ") + str(testCase["id"]) + ": " + str(testCase["description"]);
+        nvs().reset();
+        NivaloDeviceStore store;
+        std::string identity = str(testCase["identity"]);
+        V11_CHECK(store.initializeIdentity(identity.c_str()), "claim");
+        if (testCase.containsKey("record")) writeRecordBeforeV12(testCase["record"]);
+        std::unique_ptr<VectorCatalog> running;
+        NivaloCatalogState state;
+        int stepIndex = 0;
+        bool ran = false;
+        bool refused = false;
+        for (JsonObjectConst step : testCase["steps"].as<JsonArrayConst>())
+        {
+            const std::string action = str(step["do"]);
+            JsonObjectConst expect = step["expect"];
+            if (action == "boot")
+            {
+                running.reset(new VectorCatalog(step["catalog"].as<JsonObjectConst>()));
+                if (running->capabilityCount() == 0U)
+                {
+                    // Only settings: the part that brings them runs this case.
+                    running.reset();
+                    break;
+                }
+                ran = true;
+                NivaloCatalogState stored;
+                const NivaloStoreRead read = store.loadCatalog(identity.c_str(), &stored);
+                bool storeFailed = false;
+                const NivaloCatalogDecision decision = store.commitCatalog(
+                    identity.c_str(), *running, read == NIVALO_STORE_OK ? &stored : NULL, &state, &storeFailed);
+                const std::string result = str(expect["result"]);
+                refused = decision == NIVALO_CATALOG_REFUSED;
+                V11_CHECK(!storeFailed && (decision == NIVALO_CATALOG_CHANGED) == (result == "changed") &&
+                              refused == (result == "refused"),
+                          "step " << stepIndex << ": decision " << decision);
+            }
+            else if (action == "refresh" && running)
+            {
+                // A refused catalog is never sent (NivaloDevice::publishCatalog()).
+                Packets packets;
+                V11_CHECK(refused || nivaloRefreshCatalog(*running, state, NivaloTelemetryBatch::PayloadCapacity, packets),
+                          "refresh");
+                const std::vector<std::string> expected = expectedPackets(expect["packets"]);
+                V11_CHECK(packets.packets == expected, "step " << stepIndex << ": " << packets.packets.size() << " packets, first "
+                                                                << (packets.packets.empty() ? "" : packets.packets[0]));
+            }
+            else if (action == "claim")
+            {
+                identity = str(step["identity"]);
+                if (std::string(str(step["interrupt"])) == "beforeErase")
+                {
+                    // Power is cut right after the new identity's journal is written.
+                    nvs().eraseErrors["nivalo-dev/catalog"] = ESP_FAIL;
+                    V11_CHECK(!store.initializeIdentity(identity.c_str()), "an interrupted claim finished");
+                    nvs().eraseErrors.clear();
+                }
+                else
+                {
+                    V11_CHECK(store.initializeIdentity(identity.c_str()), "claim");
+                }
+            }
+            NivaloCatalogState raw;
+            const NivaloStoreRead read = store.loadCatalog(&raw);
+            if (expect.containsKey("revision") && expect["revision"].isNull())
+                V11_CHECK(read == NIVALO_STORE_MISSING, "step " << stepIndex << ": a record outlived the claim");
+            else if (expect.containsKey("revision"))
+            {
+                V11_CHECK(read == NIVALO_STORE_OK && raw.revision == expect["revision"].as<uint32_t>(),
+                          "step " << stepIndex << ": revision " << raw.revision);
+                V11_CHECK(std::string(raw.owner) == str(expect["owner"]), "step " << stepIndex << ": owner " << raw.owner);
+                if (expect.containsKey("retired"))
+                    V11_CHECK(retiredNames(raw) == expectedNames(expect["retired"]),
+                              "step " << stepIndex << ": retired " << retiredNames(raw));
+            }
+            stepIndex++;
+        }
+        checked += ran ? 1 : 0;
+    }
+
+    context() = "a record from before v1.2 survives a claim cut short only as the earlier identity's";
+    {
+        nvs().reset();
+        NivaloDeviceStore store;
+        V11_CHECK(store.initializeIdentity(DeviceId), "claim");
+        StaticJsonDocument<512> record;
+        deserializeJson(record, "{\"revision\":5,\"catalog\":{\"function feedCat\":{\"dangerLevel\":\"operational\"}}}");
+        writeRecordBeforeV12(record.as<JsonObjectConst>());
+        NivaloCatalogState read;
+        V11_CHECK(store.loadCatalog(DeviceId, &read) == NIVALO_STORE_OK && read.owner[0] == '\0', "counts as the present identity's");
+        nvs().eraseErrors["nivalo-dev/catalog"] = ESP_FAIL;
+        V11_CHECK(!store.initializeIdentity(OtherDeviceId), "an interrupted claim finished");
+        nvs().eraseErrors.clear();
+        V11_CHECK(store.loadCatalog(OtherDeviceId, &read) == NIVALO_STORE_MISSING,
+                  "the earlier sketch's names would be retired under the new identity");
+        V11_CHECK(store.loadCatalog(DeviceId, &read) == NIVALO_STORE_OK && read.revision == 5U, "the earlier identity's record");
+        checked++;
+    }
+
+    context() = "the kept crash belongs to its identity: another reads as none, a claim erases it";
+    {
+        nvs().reset();
+        NivaloDeviceStore store;
+        V11_CHECK(store.initializeIdentity(DeviceId), "claim");
+        NivaloCrashRecord crash;
+        std::memcpy(crash.owner, DeviceId, sizeof(crash.owner));
+        std::memcpy(crash.id, "88888888-8888-4888-8888-888888888888", sizeof(crash.id));
+        crash.boot = 6U;
+        crash.cause = NIVALO_CRASH_PANIC;
+        std::memcpy(crash.task, "loop", 5U);
+        crash.pcCount = 2U;
+        crash.pc[0] = 0x40081234U;
+        crash.pc[1] = 0x400d1a2bU;
+        V11_CHECK(store.writeCrash(crash), "write");
+        NivaloCrashRecord read;
+        V11_CHECK(store.loadCrash(DeviceId, &read) == NIVALO_STORE_OK && read.boot == 6U && read.pcCount == 2U &&
+                      read.pc[1] == 0x400d1a2bU && std::string(read.task) == "loop",
+                  "read back");
+        V11_CHECK(store.loadCrash(OtherDeviceId, &read) == NIVALO_STORE_MISSING, "another identity's crash was read");
+        NivaloPendingRecord pending;
+        pending.commandSeq = 43U;
+        std::memcpy(pending.productId, ProductId, sizeof(pending.productId));
+        pending.securityVersion = 8U;
+        pending.sizeBytes = 3U;
+        std::memcpy(pending.sha256, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", 65U);
+        V11_CHECK(store.writePending(pending), "pending");
+        // A claim cut short: the new identity is written, the crash isn't erased yet. It still counts as none.
+        nvs().eraseErrors["nivalo-dev/crash"] = ESP_FAIL;
+        V11_CHECK(!store.initializeIdentity(OtherDeviceId), "an interrupted claim finished");
+        nvs().eraseErrors.clear();
+        V11_CHECK(store.loadCrash(OtherDeviceId, &read) == NIVALO_STORE_MISSING, "the earlier identity's crash counts");
+        // Claimed again by the same new identity, the claim finishes: nothing of the earlier one is left.
+        V11_CHECK(store.initializeIdentity(OtherDeviceId), "the claim repeated");
+        nvs().reset();
+        NivaloDeviceStore fresh;
+        V11_CHECK(fresh.initializeIdentity(DeviceId) && fresh.writeCrash(crash) && fresh.writePending(pending), "again");
+        V11_CHECK(fresh.initializeIdentity(OtherDeviceId), "claim");
+        V11_CHECK(fresh.loadCrash(DeviceId, &read) == NIVALO_STORE_MISSING && fresh.loadPending(&pending) == NIVALO_STORE_MISSING,
+                  "a claim left the earlier identity's crash or pending update");
+        checked++;
+    }
+    return checked;
+}
+
+// The core's crash dump, as the claim sees it: whether one is there, and when it was erased.
+bool rawDump = false;
+size_t rawDumpErasedAt = 0U;
+bool rawDumpErasable = true;
+bool eraseRawDump()
+{
+    if (!rawDumpErasable) return false;
+    rawDump = false;
+    rawDumpErasedAt = nvs().writes.size();
+    return true;
+}
+
+// Review of PR 143: what a claim must take away before the new identity, and what an untagged catalog needs.
+int claimOrderCases()
+{
+    int checked = 0;
+    nivaloTestEraseRawCrashDump = eraseRawDump;
+    NivaloPendingRecord pending;
+    pending.commandSeq = 43U;
+    std::memcpy(pending.productId, ProductId, sizeof(pending.productId));
+    pending.securityVersion = 8U;
+    pending.sizeBytes = 3U;
+    std::memcpy(pending.sha256, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", 65U);
+
+    context() = "a claim erases the raw crash dump and the pending update before it writes the new identity";
+    {
+        nvs().reset();
+        NivaloDeviceStore store;
+        V11_CHECK(store.initializeIdentity(DeviceId) && store.writePending(pending), "A's state");
+        rawDump = true;
+        nvs().writes.clear();
+        V11_CHECK(store.initializeIdentity(OtherDeviceId), "claim for B");
+        size_t journalAt = 0U, pendingAt = 0U;
+        for (size_t i = 0U; i < nvs().writes.size(); i++)
+        {
+            if (nvs().writes[i] == "nivalo-dev/journal" && journalAt == 0U) journalAt = i + 1U;
+            if (nvs().writes[i] == "nivalo-dev/otaPending" && pendingAt == 0U) pendingAt = i + 1U;
+        }
+        V11_CHECK(!rawDump && journalAt > 0U && rawDumpErasedAt < journalAt, "the dump outlived B's journal");
+        V11_CHECK(pendingAt > 0U && pendingAt < journalAt, "the pending update outlived B's journal");
+        checked++;
+    }
+
+    context() = "a claim cut short and done again erases a dump left meanwhile";
+    {
+        nvs().reset();
+        NivaloDeviceStore store;
+        V11_CHECK(store.initializeIdentity(DeviceId), "A");
+        nvs().eraseErrors["nivalo-dev/catalog"] = ESP_FAIL;
+        V11_CHECK(!store.initializeIdentity(OtherDeviceId), "the cut claim finished");
+        nvs().eraseErrors.clear();
+        rawDump = true;
+        V11_CHECK(store.initializeIdentity(OtherDeviceId) && !rawDump, "the repeated claim left the dump");
+        checked++;
+    }
+
+    context() = "a claim that can't erase the dump or the pending update fails before the new identity";
+    {
+        nvs().reset();
+        NivaloDeviceStore store;
+        V11_CHECK(store.initializeIdentity(DeviceId) && store.writePending(pending), "A");
+        rawDump = true;
+        rawDumpErasable = false;
+        V11_CHECK(!store.initializeIdentity(OtherDeviceId), "a claim over a dump it couldn't erase");
+        rawDumpErasable = true;
+        nvs().eraseErrors["nivalo-dev/otaPending"] = ESP_FAIL;
+        V11_CHECK(!store.initializeIdentity(OtherDeviceId), "a claim over a pending update it couldn't erase");
+        nvs().eraseErrors.clear();
+        NivaloJournal journal;
+        V11_CHECK(store.loadJournal(&journal) == NIVALO_STORE_OK && std::strcmp(journal.deviceId, DeviceId) == 0,
+                  "the new identity was written all the same");
+        checked++;
+    }
+
+    context() = "an untagged catalog is adopted only with the present identity's journal";
+    {
+        nvs().reset();
+        NivaloDeviceStore store;
+        V11_CHECK(store.initializeIdentity(DeviceId), "A");
+        StaticJsonDocument<512> record;
+        deserializeJson(record, "{\"revision\":5,\"catalog\":{\"function feedCat\":{\"dangerLevel\":\"operational\"}}}");
+        writeRecordBeforeV12(record.as<JsonObjectConst>());
+        NivaloCatalogState read;
+        V11_CHECK(store.loadCatalog(DeviceId, &read) == NIVALO_STORE_OK, "A's own record from before v1.2");
+        // B's configuration on A's board: the journal stays A's.
+        V11_CHECK(store.loadCatalog(OtherDeviceId, &read) == NIVALO_STORE_MISSING, "adopted under another identity");
+        // A journal that can't be read now: the record is unreadable too (round 2), so the refresh reads again
+        // instead of writing a first revision over it, and the next read finds revision 5.
+        nvs().unreadable.insert("nivalo-dev/journal");
+        V11_CHECK(store.loadCatalog(DeviceId, &read) == NIVALO_STORE_UNREADABLE, "adopted or dropped without a journal that reads");
+        nvs().unreadable.clear();
+        V11_CHECK(store.loadCatalog(DeviceId, &read) == NIVALO_STORE_OK && read.revision == 5U,
+                  "the record before v1.2 after the journal reads again");
+        checked++;
+    }
+    nivaloTestEraseRawCrashDump = NULL;
+    return checked;
+}
+
 int main()
 {
     int checked = identityCases();
     checked += floorCases();
     checked += seedCases();
+    checked += catalogRecordCases();
+    checked += claimOrderCases();
     return finish("protocol state store", checked);
 }

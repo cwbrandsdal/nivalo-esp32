@@ -316,3 +316,63 @@ bool nivaloDecodeFloor(const uint8_t *data, size_t length, NivaloFloorRecord *fl
     *floor = decoded;
     return true;
 }
+
+const char *nivaloCrashCauseName(uint8_t cause)
+{
+    return cause == NIVALO_CRASH_PANIC ? "panic" : cause == NIVALO_CRASH_WATCHDOG ? "watchdog" : "unknown";
+}
+
+bool nivaloIsCrashTask(const char *value)
+{
+    const size_t length = value == NULL ? 0U : strlen(value);
+    if (length == 0U || length > 16U) return false;
+    for (size_t i = 0U; i < length; i++)
+    {
+        const char c = value[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' ||
+              c == '-'))
+            return false;
+    }
+    return true;
+}
+
+size_t nivaloEncodeCrash(const NivaloCrashRecord &crash, uint8_t *output, size_t capacity)
+{
+    if (crash.pcCount > NivaloCrashMaxPc) return 0U;
+    Writer writer(output, capacity);
+    writer.byte('N');
+    writer.byte('K');
+    writer.byte(1U);
+    writer.text(crash.owner, 36U);
+    writer.text(crash.id, 36U);
+    writer.u32(crash.boot);
+    writer.byte(crash.cause);
+    writer.text(crash.image, 64U);
+    writer.text(crash.task, 16U);
+    writer.byte(crash.pcCount);
+    for (size_t i = 0U; i < NivaloCrashMaxPc; i++) writer.u32(i < crash.pcCount ? crash.pc[i] : 0U);
+    writer.u32(crash.missed);
+    return writer.finish();
+}
+
+bool nivaloDecodeCrash(const uint8_t *data, size_t length, NivaloCrashRecord *crash)
+{
+    if (crash == NULL || length != 233U || !framed(data, length, 'K')) return false;
+    Reader reader(data + 3, length - 7U);
+    NivaloCrashRecord decoded;
+    reader.text(decoded.owner, 36U);
+    reader.text(decoded.id, 36U);
+    decoded.boot = reader.u32();
+    decoded.cause = reader.byte();
+    reader.text(decoded.image, 64U);
+    reader.text(decoded.task, 16U);
+    decoded.pcCount = reader.byte();
+    for (size_t i = 0U; i < NivaloCrashMaxPc; i++) decoded.pc[i] = reader.u32();
+    decoded.missed = reader.u32();
+    if (reader.failed() || !nivaloIsUuid(decoded.owner) || !nivaloIsUuid(decoded.id) || decoded.boot == 0U ||
+        decoded.cause > NIVALO_CRASH_WATCHDOG || (decoded.image[0] != '\0' && !nivaloIsLowerHex(decoded.image, 64U)) ||
+        (decoded.task[0] != '\0' && !nivaloIsCrashTask(decoded.task)) || decoded.pcCount > NivaloCrashMaxPc)
+        return false;
+    *crash = decoded;
+    return true;
+}

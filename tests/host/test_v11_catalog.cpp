@@ -15,10 +15,31 @@
 #include <cctype>
 #include <cstring>
 #include <map>
+#include <memory>
+#include <new>
 #include <set>
 #include <vector>
 
 using namespace v11test;
+
+// The planner's buffer comes from new (std::nothrow) char[]: a test can make the next ones fail.
+static int failNothrowArrays = 0;
+void *operator new[](std::size_t size, const std::nothrow_t &) noexcept
+{
+    if (failNothrowArrays > 0)
+    {
+        failNothrowArrays--;
+        return nullptr;
+    }
+    try
+    {
+        return ::operator new[](size);
+    }
+    catch (...)
+    {
+        return nullptr;
+    }
+}
 
 namespace
 {
@@ -534,5 +555,24 @@ int main()
     context() = "fixture coverage";
     V11_CHECK(checked >= 20, "capability-merge cases not found");
     checked += plannerCases();
+
+    // Review of PR 143, round 2: no memory for the planner's buffer is a result of its own, tried again; the
+    // stored state stays as it was.
+    context() = "planner without memory";
+    {
+        Source source;
+        source.capabilities = {{NIVALO_KIND_VARIABLE, "temp", "{\"dataType\":\"number\",\"sortOrder\":0}"}};
+        std::unique_ptr<NivaloCatalogState> stored(new NivaloCatalogState());
+        V11_CHECK(nivaloPlanCatalog(source, NULL, stored.get()) == NIVALO_CATALOG_CHANGED && stored->revision == 1U,
+                  "first plan");
+        source.capabilities[0].definition = "{\"dataType\":\"number\",\"unit\":\"K\",\"sortOrder\":0}";
+        std::unique_ptr<NivaloCatalogState> next(new NivaloCatalogState());
+        failNothrowArrays = 1;
+        V11_CHECK(nivaloPlanCatalog(source, stored.get(), next.get()) == NIVALO_CATALOG_NO_MEMORY && stored->revision == 1U,
+                  "a failed allocation reported as an invalid catalog");
+        V11_CHECK(nivaloPlanCatalog(source, stored.get(), next.get()) == NIVALO_CATALOG_CHANGED && next->revision == 2U,
+                  "the plan after memory came back");
+        checked++;
+    }
     return finish("capability catalog", checked);
 }

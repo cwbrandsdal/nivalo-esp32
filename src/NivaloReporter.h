@@ -23,7 +23,8 @@
 // queued, so a refused snapshot never hides a change and an older one never clears a newer.
 // telemetry() and telemetryRaw() add one reading to a pending batch, as a sample of its own (or of
 // the same millisecond's), posted at the batch limits (8 samples, 24 readings, bytes) or
-// FlushAfterMs after its first reading. A refused reading leaves the batch as it was. A new identity
+// FlushAfterMs after its first reading. A refused reading leaves the batch as it was. After each welcome
+// (protocol v1.2) the next service() snapshots every variable, changed or not. A new identity
 // (device start) drops what an earlier one left: the pending batch, the retry and the baseline, so
 // its first snapshot offers every variable again; the service drops its queued messages. Only a
 // snapshot refused before the first device start (reportChanges() in setup()) is kept for it.
@@ -80,6 +81,9 @@ struct NivaloReporterSession
     bool usable = false;
     // The current device start; 0 before the first.
     uint32_t generation = 0U;
+    // The welcomes the device has counted (NivaloDevice::welcomes()). After each one the next service()
+    // offers every variable again (protocol v1.2 section 12.6).
+    uint32_t welcomes = 0U;
     // The trusted clock now: what readings are stamped with.
     bool clockValid = false;
     int64_t utcMs = 0;
@@ -153,6 +157,7 @@ private:
     // The time of the batch's open sample.
     int64_t _sampleAtMs = 0;
     uint32_t _generation = 0U;
+    uint32_t _welcomes = 0U;
     // The digest of each variable's last queued wire value.
     uint8_t _digest[NIVALO_MAX_REGISTERED_VARIABLES][DigestBytes] = {};
     bool _hasBaseline[NIVALO_MAX_REGISTERED_VARIABLES] = {};
