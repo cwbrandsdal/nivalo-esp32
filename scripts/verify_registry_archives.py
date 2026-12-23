@@ -17,8 +17,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from browser_flash_artifact import inspect_artifact  # noqa: E402
-
 
 DEVICE_LOCAL_DEPENDENCY = "symlink://../.."
 PINNED_PLATFORM = "https://github.com/pioarduino/platform-espressif32/releases/download/61.04.00/platform-espressif32.zip"
@@ -256,30 +254,6 @@ def build_archives(
         )
         print(f"extracted the DAP package {dap_manifest['name']}@{dap_manifest['version']}")
 
-        browser_project = extracted / "examples/Esp32Only"
-        run(
-            pio,
-            "run",
-            "--project-dir",
-            str(browser_project),
-            "--environment",
-            "featheresp32-browser-provisioning",
-            "--jobs",
-            "1",
-            environment=environment,
-        )
-        merged = (
-            browser_project
-            / ".pio/build/featheresp32-browser-provisioning/nivalo-provisioning.merged.bin"
-        )
-        if not merged.is_file():
-            raise FileNotFoundError(f"packaged browser build did not create {merged.name}")
-        inspection = inspect_artifact(merged.read_bytes())
-        print(
-            f"inspected packaged browser artifact: {inspection['artifactSizeBytes']} bytes, "
-            f"sha256={inspection['artifactSha256']}"
-        )
-
         standalone = root / "standalone-consumer"
         shutil.copytree(extracted / "examples/Esp32Only", standalone)
         shutil.rmtree(standalone / ".pio", ignore_errors=True)
@@ -317,7 +291,7 @@ def main() -> None:
     )
     args = parser.parse_args()
     build_archives(args.device, args.dap, fresh_core_dir=args.fresh_core_dir)
-    print("verified the standalone example and the archived template builds from exact registry archives")
+    print("verified standalone and archived template (three kits) builds from exact registry archives")
 
 
 if __name__ == "__main__":

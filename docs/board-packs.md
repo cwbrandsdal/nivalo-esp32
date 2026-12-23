@@ -66,8 +66,7 @@ the installer would then erase a board the image refuses to start on.
 | `0x290000`, `0x3f0000` | | `spiffs`, `coredump` (not written) |
 
 The original ESP32 boots the real bootloader at `0x1000`. The compatibility
-header fills only the otherwise unused start of the first sector, as in the
-evaluation artifact (`docs/browser-flash-artifact.md`).
+header fills only the otherwise unused start of the first sector.
 
 ### `esp32-s3-devkitc-1-r1` (`default_8MB.csv`)
 
@@ -229,9 +228,8 @@ device installed with r1 keeps its 1,280 KiB slots, and the platform checks a
 build against the pack revision it recorded. For the same reason the advanced
 sketch's targets in `examples/Esp32Only` keep the layouts they had:
 `featheresp32-staging`, `featheresp32-production` and `nodemcu-32s` use
-`default.csv` (r1's), `esp32-s3-devkitc-1-staging` the S3 board's
-`default_8MB.csv`, and `featheresp32-browser-provisioning` its own
-`partitions/nivalo-provisioning-4mb-v1.csv`, which has `default.csv`'s offsets.
+`default.csv` (r1's) and `esp32-s3-devkitc-1-staging` the S3 board's
+`default_8MB.csv`.
 
 - **An r2 image installs on an r1 device when it fits 1,280 KiB.** The
   application doesn't depend on the layout: the build's partition table is a
@@ -340,7 +338,7 @@ an older image: the signer doesn't check those bytes.
 | 64 | 8 | extension magic `4E 56 4C 58 8E 31 C7 5A` |
 | 72 | 1 | extension version, `1` |
 | 73 | 1 | environment: `0` none (a developer profile: its origin and keys may be its own), `1` staging, `2` production |
-| 74 | 1 | kind: `0` application, `1` browser evaluation artifact (`NIVALO_BROWSER_FLASH_ARTIFACT`) |
+| 74 | 1 | kind: `0` application; `1` is taken (an evaluation artifact this SDK no longer builds) |
 | 75 | 1 | reserved, `0` |
 | 76 | 32 | board profile ID (`NivaloBoard.h`: `featheresp32`, `esp32-s3-devkitc-1`, `esp32-c3-devkitm-1`), or a chip-target recipe's chip target (`esp32`, `esp32s2`, `esp32s3`, `esp32c3`), NUL padded; empty otherwise |
 | 108 | 4 | FNV-1a-32, little endian, of bytes 0–107 |
@@ -356,8 +354,7 @@ A composition names its environment. It's refused unless:
 - the descriptor's environment is that same one, so a staging application
   never composes into a production install or the reverse, and a developer
   build never composes at all;
-- the kind is `application`: the browser evaluation artifact keeps its own
-  path (`docs/browser-flash-artifact.md`);
+- the kind is `application`;
 - the board profile is exactly the pack's (`featheresp32`,
   `esp32-s3-devkitc-1` or `esp32-c3-devkitm-1`). An application
   built without the Feather's profile, such as the `nodemcu-32s` build of the
@@ -485,12 +482,6 @@ pack's bytes.
 | `esp32s2-min4m-r1` | `f15dcde82cb31a4306b9574d0af2b2058846fe0ce947381aa28a3a89643c29e4` |
 | `esp32s3-min4m-r1` | `7666e7fc0b2de38858fbc87721a4f3744a99ef6fc9f9332a4d9d949af7ba53be` |
 | `esp32c3-min4m-r1` | `9decc0f4accd51aadc7661470d62ed213d8461bc30b25a3886f0e6ffdcc62892` |
-
-## The evaluation artifact stays separate
-
-The browser-provisioning evaluation artifact (`docs/browser-flash-artifact.md`)
-keeps its own restrictions, staging-only and `productionEligible:false`, and
-its own validation. A board pack doesn't change, widen or reuse it.
 
 ## Bench checks (not yet run)
 

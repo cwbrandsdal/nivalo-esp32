@@ -485,8 +485,8 @@ static bool knownProfile(const char *profile)
 }
 
 // Extension 1 after the valid descriptor in _buffer (src/NivaloBuildIdentity.h): its magic, version 1,
-// an environment (0 none, 1 staging, 2 production), a kind (0 application, 1 browser evaluation
-// artifact), a reserved 0, a board profile field that is none, a chip target or a known kit's (lowercase
+// an environment (0 none, 1 staging, 2 production), a kind (0 application, 1 the taken value of an
+// evaluation artifact), a reserved 0, a board profile field that is none, a chip target or a known kit's (lowercase
 // letters, digits and hyphens, NUL padded), and the FNV-1a-32 of the 108 bytes before its check.
 // collected bytes of it are in _buffer: fewer than 48 when the image ended.
 NivaloDescriptorExtension NivaloImageDescriptorScanner::judgeExtension(size_t collected, char (&profile)[33]) const
