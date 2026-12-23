@@ -1017,27 +1017,27 @@ waits for it, at most three seconds, once per start (not at all after
 `Nivalo.sleepFor(seconds)` returns at once. The board sleeps once Nivalo has
 nothing for it: no function or update running, no settings on their way to the
 sketch, not on trial, and Nivalo's answer is that it may go. Settings Nivalo
-sends just then are written, copied into your variables and reported first;
-if that doesn't happen within the minute, they come again at the next wake. It wakes `seconds` after the
-call: 5 s to 7 days, and a value outside that is limited to it, with one
-console line. You may call it again: the latest value counts, the same value
-again keeps the time, and `sleepFor(0)` takes it back; a change that comes
-while the board is saying goodbye counts from the next start. Once the board
-has decided to go, `telemetry()`, `publish()`, `state()` and `reportChanges()`
-return false: nothing reported then would be sent. What you report before
-`sleepFor()` is sent first, so report first, then call it. A sketch that
-reports on every pass anyway still sleeps: the sleep waits only for what was
-reported before the first call, and the queue of four messages refuses the
-rest, as it does for any sketch, but every reading taken meanwhile counts
-toward the plan.
+sends just then are written, copied into your variables and reported first; if
+that doesn't happen within the minute, they come again at the next wake. It
+wakes `seconds` after the call: 5 s to 7 days, and a value outside that is
+limited to it, with one console line. You may call it again: the latest value
+counts, the same value again keeps the time, and `sleepFor(0)` takes it back;
+a change that comes while the board is saying goodbye counts from the next
+start. Once the board has decided to go, `telemetry()`, `publish()`, `state()`
+and `reportChanges()` return false: nothing reported then would be sent. What
+you report before `sleepFor()` is sent first, so report first, then call it. A
+sketch that reports on every pass anyway still sleeps: the sleep waits only
+for what was reported before the first call, and the queue of four messages
+refuses the rest, as it does for any sketch, but every reading taken meanwhile
+counts toward the plan.
 
 While the board sleeps, Nivalo shows it as asleep until it is due back, and
 keeps what a person asks for "when it wakes" until then. Readings kept in
 flash go first, batch after batch while Nivalo confirms them, for at most a
 minute after the welcome; the rest waits for the next start. A board that
 can't reach Nivalo (no Wi-Fi, no network time, Nivalo away) still sleeps, a
-minute after the call or after its last message from Nivalo, so a router that
-is off doesn't empty a battery; what it measured is written to flash before it
+minute after the call, after its last message from Nivalo or after the end of
+a function or an update, so a router that is off doesn't empty a battery; what it measured is written to flash before it
 goes, and so are readings still waiting to be sent. Events and states still
 waiting are not kept (only readings have a store): one console line says how
 many. A board without a claim, or with setup open, doesn't sleep. The virtual
@@ -2836,7 +2836,7 @@ for a recipe that is only compiled.
 | Part | On the virtual board |
 | --- | --- |
 | Start-up and time | `setup()`, then `loop()`. A `loop()` that returns at once is limited to 100 calls a second, which only a sketch busy-polling `millis()` notices. `millis()`/`micros()` count from the program's start and aren't cut to 32 bits: a run lasts at most an hour, so neither wraps, and a sketch's `unsigned long` (64-bit on the host) subtracts as on the board. `esp_timer_get_time()` is 64-bit microseconds. The host's clock is the time source: `configTime()` reports a synchronised clock at once and again every 15 minutes. |
-| FreeRTOS, `esp_timer`, the task watchdog | Tasks, delays (`delay()` is a FreeRTOS delay, as on the board), queues, mutexes, semaphores and notifications on threads, with 1 kHz tick semantics. A task that deletes itself ends its thread. One deleted by another task never takes an item, a semaphore or a notification again: it ends at once in a delay or notification wait, within a second on a queue or semaphore, otherwise at its next such call. A deleted task's record is freed (a thread that isn't a FreeRTOS task gives its record back when it ends), and as on FreeRTOS a deleted task's handle must not be used again: calls on one are refused until a new task reuses its memory. Timers run in deadline order on one thread. A watchdog that panics restarts the board. |
+| FreeRTOS, `esp_timer`, the task watchdog | Tasks, delays (`delay()` is a FreeRTOS delay, as on the board), queues, mutexes, semaphores and notifications on threads, with 1 kHz tick semantics. A task that deletes itself ends its thread. One deleted by another task never takes an item, a semaphore or a notification again: it ends at once in a delay or notification wait, within a second on a queue or semaphore, otherwise at its next such call. A deleted task's record is freed (a thread that isn't a FreeRTOS task gives its record back when it ends), and as on FreeRTOS a deleted task's handle must not be used again: calls on one are refused until a new task reuses its memory. Timers run in deadline order on one thread, and a periodic one at most every 50 us, as ESP-IDF's. A watchdog that panics restarts the board. |
 | Pins and ADC | `pinMode`, `digitalWrite/Read`, `analogWrite` and `ledc*` keep a pin table of the GPIOs the chip has. Each pin keeps what the chip keeps: input and output enables, open drain, pulls, its output latch, and what drives it. As on the board, a digital write sets the latch, which drives the pin only while it is an output (and is applied when it becomes one); an input reads its pull until the editor can drive it, and a pin whose input is disabled reads 0. `gpio_set_direction` changes the enables and keeps the pulls, `gpio_reset_pin` disables both with the pull-up on, and every change is one step, so two tasks configuring and writing a pin at once end as on the board. The kits' RGB LED (`LED_BUILTIN` on the S2, S3, C3 and C6 variants) shows as an output on its data GPIO, on while lit. LEDC follows the pinned HAL and driver: a pin is attached to one channel, and a new channel takes the timer of an attached pin with the same frequency and resolution, or a free one; the clock is the chip's (the 40 MHz XTAL on the S2, S3, C3 and C6; on the ESP32, as its automatic choice, the 1 MHz REF_TICK, then 80 MHz APB, then RTC8M for low-speed channels) with the driver's divider range, so a frequency the board can't make is refused and the frequency returned is the board's; a channel drives only the pins routed to it now; `analogWrite`'s frequency and resolution apply to its outputs at once. ESP-IDF's `gpio_*` take physical GPIOs only and return ESP-IDF's errors. A call the board's HAL refuses has no effect, and one serial line says so, once per pin. `analogRead` gives mid-scale at the returned resolution (2048 at 12 bits; `analogReadResolution` takes 1 to 16; the ESP32's `analogSetWidth` sets sampling, not that) and `analogReadMilliVolts` 1650 mV, on the chip's ADC pins; others read 0. On the C6, GPIO24 to GPIO30 (its module's flash) are refused as GPIOs it doesn't have. Interrupts are recorded. In a check, the file's DHT22 answers on its pin (below). |
 | I²C | `Wire`, and `Wire1` on a chip with two buses, as the core's `TwoWire`. On the C6, `Wire1` is its LP I²C and starts only on GPIO6 and GPIO7, as on the chip. Nothing answers on them: every address is unanswered, and one serial line says so per address. In a check, the file's sensors answer on `Wire` (below). |
 | 1-Wire | `OneWire.h` is the virtual board's own: OneWire 2.3.8's class, which DallasTemperature uses unchanged, on a virtual bus instead of the GPIO registers, each call as long as the library's time slots. Nothing answers: a reset finds no device, and one serial line says so per pin. In a check, the file's DS18B20 answers on its pin (below). A board build uses the real OneWire. |
@@ -2913,9 +2913,10 @@ and line 10 is `notChecked`, "line 7 failed".
   each at most 2,048 bytes (`seen` keeps 256 characters, `checks/grammar.md`),
   ending with `{"done":true,"atMs":…}`; the program ends once they have left, within the run's 120 seconds (else with
   status 3), and `nivalo-virtual-init` ends with it: a check is never started again. The device has the check's own identity and an empty store, every time.
-- **One thread, the check's clock.** `setup()`, `loop()` and the SDK's task take turns, and the clock jumps to what
-  is due next: `delay(300000)` ends at once, 300 s later, and a `loop()` that polls without waiting gets 10 ms a
-  round. `millis()`, `micros()`, `esp_timer_get_time()`, the time of day (from 2026-01-01 00:00 UTC) and the sensors'
+- **One thread, the check's clock.** `setup()`, `loop()`, the SDK's task and esp_timer's callbacks (the sketch's
+  own timers' too) take turns, and the clock jumps to what is due next: `delay(300000)` ends at once, 300 s later,
+  a timer's callback runs at its time, and a `loop()` that polls without waiting gets 10 ms a round. `millis()`,
+  `micros()`, `esp_timer_get_time()`, the time of day (from 2026-01-01 00:00 UTC) and the sensors'
   conversion times follow it, so the same file and sketch give the same answer every time. `std::chrono` doesn't:
   checks move Arduino's clock and `time()`, not the C++ library's. At each moment the file goes first, then the
   sketch, and a sketch that waits by reading the clock (also with `yield()` or `delay(0)` in its loop) gets there,
@@ -2943,11 +2944,11 @@ and line 10 is `notChecked`, "line 7 failed".
     check's clock at its end. As on the AM2302, each answer carries the measurement made at the answer before.
 
   A pin the file drives is never the sketch's output.
-- **Said by name, never guessed:** the sketch's own tasks, timers or interrupts, SPI, `Wire1`, an address or a pin no
+- **Said by name, never guessed:** the sketch's own tasks or interrupts, SPI, `Wire1`, an address or a pin no
   sensor answers on, an analog read of a sensor's pin, what a sensor's model leaves out (the Si7021's and SHT31's heaters, their commands it doesn't
   know, the BH1750's measurement time, the INA219's ADC below 12 bits, a DS18B20 alarm search), the GPIO registers
-  and a restart end the check as `notChecked`; 120 real seconds or a million rounds of
-  `loop()` end it as `notFinished`. Wiring, power and timing need a real board.
+  and a restart end the check as `notChecked`; 120 real seconds, a million rounds of
+  `loop()` or a million timer callbacks end it as `notFinished`. Wiring, power and timing need a real board.
 
 ## Host tests
 
@@ -3103,7 +3104,8 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   `nivalo_checks_examples` reads every file of `checks/examples.json` as it says, and each `nivalo_checks_<run>`
   (`tests/host/checks_runs.json`) runs a sketch against a checks file twice and expects exactly its results both
   times: the fan example and the Temperature lesson, each also broken on purpose (threshold, pin, never read), the
-  BME280 and BMP280 through the Adafruit libraries, a `call`, a socket, a missing sensor and the round limit.
+  BME280 and BMP280 through the Adafruit libraries, a `call`, a socket, a missing sensor, the sketch's own timers,
+  and the round and callback limits.
   With `NIVALO_VIRTUAL_MATRIX` (off by default, so CI stays under its 5 minutes) every other recipe is compiled:
   Hello on the other chip targets, each with its kit's preset, and the Feather kit's legacy project. The lessons are
   nivalo-platform's, whose packaging check builds every template on every recipe;
@@ -3298,7 +3300,7 @@ builds against one immutable ESP32 commit, avoiding a circular CI dependency.
 ## Registry metadata
 
 `library.json` (PlatformIO) and `library.properties` (Arduino Library Manager)
-describe release 1.1.0 and its dependencies; the boot banner's
+describe release 2.0.0 and its dependencies; the boot banner's
 `NIVALO_LIBRARY_VERSION` (`src/NivaloConsole.h`) must match them. They are ready
 for a later reviewed publication workflow; this repository change does not
 publish externally, and until then a release is taken from GitHub at its commit

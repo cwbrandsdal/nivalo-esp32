@@ -93,11 +93,16 @@ void startTimerTask()
     std::call_once(timerTaskOnce, []() { std::thread(timerTask).detach(); });
 }
 
-// A timer the virtual board makes for itself (SNTP's resync in check mode), which check mode doesn't refuse.
-bool creatingOwnTimer = false;
+// The time a timer starts from. In check mode it is the clock as it stands: the timer's own read, not one of the
+// sketch's, which may wait (CheckMode.h).
+uint64_t timerClock() { return nivaloCheckMode() ? nivaloCheckTime() : nivaloVirtualMicros(); }
+
+// ESP-IDF's shortest period: a periodic timer asked to run more often runs every 50 us.
+const uint64_t MinPeriodUs = 50U;
 } // namespace
 
-// Check mode's timers: when the next one is due (UINT64_MAX: none), and the callbacks due at now, in deadline order.
+// Check mode's timers: when the next one is due (UINT64_MAX: none), and the earliest callback due at now, run (false:
+// none is due), so that they run in deadline order.
 uint64_t nivaloVirtualTimersNextDue()
 {
     std::lock_guard<std::mutex> guard(timersLock);
@@ -109,27 +114,25 @@ uint64_t nivaloVirtualTimersNextDue()
     return next;
 }
 
-void nivaloVirtualTimersRunDue(uint64_t now)
+bool nivaloVirtualTimersRunNext(uint64_t now)
 {
-    for (;;)
+    esp_timer_cb_t callback = nullptr;
+    void *arg = nullptr;
     {
-        esp_timer_cb_t callback = nullptr;
-        void *arg = nullptr;
+        std::lock_guard<std::mutex> guard(timersLock);
+        NivaloVirtualTimer *next = nullptr;
+        for (NivaloVirtualTimer *timer : timers())
         {
-            std::lock_guard<std::mutex> guard(timersLock);
-            NivaloVirtualTimer *next = nullptr;
-            for (NivaloVirtualTimer *timer : timers())
-            {
-                if (timer->active && timer->dueUs <= now && (next == nullptr || timer->dueUs < next->dueUs)) next = timer;
-            }
-            if (next == nullptr) return;
-            if (next->periodUs > 0U) next->dueUs += next->periodUs;
-            else next->active = false;
-            callback = next->callback;
-            arg = next->arg;
+            if (timer->active && timer->dueUs <= now && (next == nullptr || timer->dueUs < next->dueUs)) next = timer;
         }
-        callback(arg);
+        if (next == nullptr) return false;
+        if (next->periodUs > 0U) next->dueUs += next->periodUs;
+        else next->active = false;
+        callback = next->callback;
+        arg = next->arg;
     }
+    callback(arg);
+    return true;
 }
 
 extern "C" {
@@ -138,14 +141,6 @@ esp_err_t esp_timer_init(void) { return ESP_OK; }
 esp_err_t esp_timer_create(const esp_timer_create_args_t *args, esp_timer_handle_t *out)
 {
     if (args == nullptr || args->callback == nullptr || out == nullptr) return ESP_ERR_INVALID_ARG;
-    // Check mode runs the SDK's handler timer, and refuses a timer of the sketch's own (CheckMode.h).
-    if (nivaloCheckMode() && !creatingOwnTimer && (args->name == nullptr || strcmp(args->name, "nivalo-handler") != 0))
-    {
-        char words[160];
-        snprintf(words, sizeof(words), "the sketch starts its own timer \"%s\"; checks run only setup() and loop()",
-                 args->name != nullptr ? args->name : "(no name)");
-        nivaloCheckCannot(words);
-    }
     NivaloVirtualTimer *timer = new (std::nothrow) NivaloVirtualTimer();
     if (timer == nullptr) return ESP_ERR_NO_MEM;
     timer->callback = args->callback;
@@ -160,9 +155,10 @@ esp_err_t esp_timer_create(const esp_timer_create_args_t *args, esp_timer_handle
 esp_err_t esp_timer_start_once(esp_timer_handle_t timer, uint64_t timeout_us)
 {
     if (timer == nullptr) return ESP_ERR_INVALID_ARG;
+    const uint64_t now = timerClock();
     std::lock_guard<std::mutex> guard(timersLock);
     if (timer->active) return ESP_ERR_INVALID_STATE;
-    timer->dueUs = nivaloVirtualMicros() + timeout_us;
+    timer->dueUs = now + timeout_us;
     timer->periodUs = 0U;
     timer->active = true;
     timersChanged.notify_all();
@@ -171,10 +167,12 @@ esp_err_t esp_timer_start_once(esp_timer_handle_t timer, uint64_t timeout_us)
 
 esp_err_t esp_timer_start_periodic(esp_timer_handle_t timer, uint64_t period)
 {
-    if (timer == nullptr || period == 0U) return ESP_ERR_INVALID_ARG;
+    if (timer == nullptr) return ESP_ERR_INVALID_ARG;
+    if (period < MinPeriodUs) period = MinPeriodUs;
+    const uint64_t now = timerClock();
     std::lock_guard<std::mutex> guard(timersLock);
     if (timer->active) return ESP_ERR_INVALID_STATE;
-    timer->dueUs = nivaloVirtualMicros() + period;
+    timer->dueUs = now + period;
     timer->periodUs = period;
     timer->active = true;
     timersChanged.notify_all();
@@ -576,9 +574,7 @@ void sntp_init(void)
             args.callback = [](void *) { reportSync(); };
             args.name = "sntp";
             esp_timer_handle_t timer = nullptr;
-            creatingOwnTimer = true;
             if (esp_timer_create(&args, &timer) == ESP_OK) (void)esp_timer_start_periodic(timer, 15ULL * 60ULL * 1000000ULL);
-            creatingOwnTimer = false;
         });
         return;
     }
