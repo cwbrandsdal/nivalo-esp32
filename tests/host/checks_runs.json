@@ -420,5 +420,37 @@
       {"line": 7, "state": "passed", "atMs": 1330},
       {"done": true, "atMs": 1330}
     ]
+  },
+  "timer": {
+    "program": "nivalo_checks_timer_1",
+    "checks": "checks_timer.txt",
+    "results": [
+      {"line": 4, "state": "passed", "atMs": 1000},
+      {"line": 6, "state": "passed", "atMs": 1900},
+      {"line": 7, "state": "passed", "atMs": 2000},
+      {"line": 10, "state": "passed", "atMs": 4999},
+      {"line": 11, "state": "passed", "atMs": 5000},
+      {"line": 9, "state": "passed", "atMs": 14500},
+      {"done": true, "atMs": 14500}
+    ]
+  },
+  "timer_limit": {
+    "program": "nivalo_checks_timer_2",
+    "checks": "checks_timer_limit.txt",
+    "results": [
+      {"line": 3, "state": "notFinished", "atMs": 1000, "seen": "the check ran out of timer callbacks (1,000,000)"},
+      {"done": true, "atMs": 1000}
+    ]
+  },
+  "timer_wait": {
+    "program": "nivalo_checks_timer_3",
+    "checks": "checks_timer_wait.txt",
+    "results": [
+      {"line": 3, "state": "passed", "atMs": 1000},
+      {"line": 5, "state": "passed", "atMs": 1499},
+      {"line": 6, "state": "passed", "atMs": 1500},
+      {"line": 7, "state": "notChecked", "seen": "the board restarted at 1.5 s"},
+      {"done": true, "atMs": 1500}
+    ]
   }
 }

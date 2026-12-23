@@ -1,0 +1,11 @@
+checks 1
+# Timers (checks_timer_sketch.cpp, TIMER 1): GPIO5 toggles every second, four times, from a periodic timer; GPIO4
+# goes low 5 s after setup(), from a one-shot one.
+within 1500ms pin 5 is high
+advance 500ms
+for 400ms pin 5 stays high
+within 1s pin 5 is low
+advance 2500ms
+for 10s pin 5 stays low
+for 499ms pin 4 stays high
+within 1s pin 4 is low
