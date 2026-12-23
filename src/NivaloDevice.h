@@ -23,7 +23,9 @@
 #include "NivaloLinkManager.h"
 #include "NivaloLayout.h"
 #include "NivaloLinkSpiTransport.h"
+#include "NivaloClosing.h"
 #include "NivaloOta.h"
+#include "NivaloOtaDownload.h"
 #include "NivaloOtaPolicy.h"
 #include "NivaloSdkRegistry.h"
 #include "NivaloSession.h"
@@ -304,6 +306,9 @@ public:
     // The starter API's service (Nivalo.cpp), each pass before loop(): what only it knows. With it, loop() leaves the
     // sleep itself to the caller (sleepDue(), sleepNow()), which delivers the sketch's messages first.
     void sleepContext(const NivaloSleepContext &context);
+    // The starter API's service: how its reports close, and what its outbox holds goes to the store, before a planned
+    // restart (after an update, going back; NivaloClosing.h).
+    void closeBeforeRestart(const NivaloClosing &closing) { _closing = closing; }
     // The starter API's service, once at its start: the sleep starts with it, and the service carries it out.
     void sleepStart();
     // A request, or a sleep poll still out (NivaloSleep::engaged()).
@@ -388,6 +393,12 @@ private:
     void onConnected();
     void serviceHeartbeat();
     void serviceWhileBusy();
+    // An update's download, alone (NivaloOtaDownload.h): after its acceptance has reached the broker the connection
+    // ends (endForDownload()), the tries run, and the result goes to the executor; the connection comes back.
+    void serviceDownload();
+    void endForDownload();
+    // The message of the update's result, while its ACK can still go out (republished after a birth).
+    const char *otaMessageFor(const NivaloAck &ack) const;
     void processInbox();
     // v1.2: the birth's x, the poll and the welcome (section 18.2), the kept crash (section 8.2).
     void prepareBirth();
@@ -429,7 +440,10 @@ private:
     bool openSample();
     bool sealCatalog();
     NivaloRefreshOutcome publishCatalog();
-    NivaloDownloadOutcome downloadFirmware(const NivaloOperation &operation);
+    // One try: the image at url into the update slot, checked against manifest; why and the HTTP status when not
+    // verified.
+    NivaloDownloadOutcome downloadFirmware(const NivaloOtaManifest &manifest, const char *url, NivaloDownloadFailure *why,
+                                           int *httpStatus);
     bool advanceConnection();
     // Serial console reports.
     boolean startFailed(NivaloStartResult result, const char *format, ...) __attribute__((format(printf, 3, 4)));
@@ -532,6 +546,7 @@ private:
     NivaloSleep::Action _sleepGo = NivaloSleep::STAY;
     bool _sleepExternal = false;
     NivaloSleepContext _sleepContext;
+    NivaloClosing _closing;
     bool _sleepSaidVirtual = false;
     uint32_t _connectionFirstWelcome = 0U;
     // For the console's line before a sleep (ms since this start, -1: not yet): online, the first welcome, the
@@ -547,6 +562,8 @@ private:
     NivaloSleepFacts sleepFacts();
     void connectionEnded();
     void settleReadings();
+    // Before a planned restart: the sketch's reports close and what it was told is kept goes to flash (NivaloClosing).
+    void closeForRestart();
     NivaloBirthExtension _birthX;
     NivaloCrashRecord _birthCrash;
     char _birthMessageId[37] = {0};
@@ -651,6 +668,13 @@ private:
     bool _mqttReportedAtMaximum = false;
     uint32_t _otaAcceptedSeq = 0U;
     uint32_t _otaReportedSeq = 0U;
+    // The download in progress, what it downloads, and its result's message (for the update with that sequence).
+    NivaloOtaDownload _download;
+    NivaloOtaManifest _downloadManifest;
+    char _downloadUrl[sizeof(NivaloOperation::url)] = {0};
+    uint32_t _downloadSeq = 0U;
+    uint32_t _otaMessageSeq = 0U;
+    char _otaMessage[NivaloOtaDownload::MessageBytes + 1U] = {0};
 
     bool _watchdogEnabled = false;
     // The TLS handshake bound the watchdog leaves room for (nivaloTlsHandshakeTimeoutS()): the

@@ -381,7 +381,21 @@ before `setup()`: an S2R2 or S2FN4R2 chip, or a WROVER module. Wi-Fi, lwIP and o
 which leaves the internal RAM TLS needs. The start probes the PSRAM's chip
 select, GPIO26, on every S2 board. A board without
 PSRAM then has GPIO26 driven at boot and can't be claimed (the console says
-so), so GPIO26 is never a sketch's pin on an S2. The S2, S3,
+so), so GPIO26 is never a sketch's pin on an S2.
+
+**An original ESP32 without PSRAM has memory for one secure connection at a
+time, and Nivalo's is that one.** A TLS connection takes about 43 KB of the
+internal RAM it can use before its handshake starts (the core's two 16 KiB
+record buffers and its context), and the handshake needs some more; with
+Wi-Fi and Nivalo's connection running, an ESP32 doesn't have that twice. An
+HTTPS request of the sketch's own beside Nivalo's connection therefore fails,
+and the core words it as "Certificate verification failed" although the
+certificate is right: Mbed TLS reports a signature check it had no memory for
+as an untrusted chain. Use a chip with more memory (an ESP32-S3 or C3), or let
+Nivalo call the address: web addresses in rules. Nivalo's own update downloads
+end its connection first (Firmware updates).
+
+The S2, S3,
 C3 and C6 serve the setup protocol on UART0 and on the chip's own USB (Setup over
 USB). No board profile: the hardware name is the chip target, and the SDK uses
 no pin of its own. The original ESP32's stock libraries are dual-core, so a
@@ -2582,6 +2596,31 @@ same host and port), whatever `apiOrigin` the sketch configured: the download
 URL is not covered by the signature. Otherwise the job is refused before any
 download (`ota_rejected`, and the console names the environment's host).
 
+The download runs alone, on every chip: once the update is accepted and the
+broker has that acceptance (a PINGREQ behind it has its answer, or 10 s have
+passed), the board publishes its graceful `end` (reason `shutdown`), sends
+DISCONNECT and downloads with no other secure connection open, so an update
+never needs more memory than the board's own connection. While it downloads,
+about half a minute and more on a slow line, nobody can call a function and the
+console shows the board offline; what the sketch reports meanwhile goes to flash
+as while offline (Readings kept while offline). A try that couldn't start or
+broke off (no connection, a transfer that broke off or stalled, HTTP 5xx, no
+memory for it or for preparing the update slot) is tried again from the start, up to three more times, 5, 15
+and 45 s apart, while the update's deadline allows it (the console says
+"download failed (…), trying again in 15 s"); a wrong image (size, digest,
+signature, chip, layout), HTTP 4xx or a write into the update slot that fails
+never. A verified image restarts the board
+as before; any other result connects again and is reported on that connection,
+still `failed` / `ota_rejected`, with a message that says what happened ("The
+download failed 4 times: no connection to the server"). Before that restart
+(and before going back from a trial) the sketch's `onOta` callback hears
+RESTARTING; then its reports close (they return false from there on), and what
+it reported that isn't sent and the readings waiting for flash go to the store,
+so nothing it was told is kept is lost. An update is the board's own work for a
+sleep (`Nivalo.sleepFor()`), the waits between tries included: a board that
+asked to sleep downloads, restarts, tries the new version, and sleeps once its
+trial is over, a minute after the download at the earliest when it failed.
+
 The image then streams over certificate-validating HTTPS without redirects
 straight into the inactive slot; exactly `sizeBytes` bytes (an exact
 Content-Length is required), the SHA-256 and the embedded product ID and
@@ -2927,6 +2966,17 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   another environment or port; a developer build has none; a job URL with its
   scheme, or its host, in capitals is answered `invalid_command` when received,
   before any precheck);
+- `nivalo_ota_download_tests`: an update's download alone (`NivaloOtaDownload.h`):
+  a failed first try followed by a good one, a wrong image or an HTTP 4xx never
+  tried again, the tries stopping at the deadline (also in a wait), four tries
+  at most with their waits, one result for every download, the connection
+  ending only once the acceptance has reached the broker or after 10 s, and a
+  try's transfer (`NivaloImageTransfer`) on a fake stream and slot: a write into
+  the slot that fails is one opening of the slot and one result, a stream that
+  closes, ends short or stalls is tried again; with the sleep (`NivaloSleep`): no
+  sleep while an update downloads, a minute from its end, a sleep poll that ends
+  with the download's connection; and before the restart after an update, every
+  reading the sketch was told is kept (`NivaloClosing.h`, on the flash model);
 - `nivalo_v11_catalog_tests`: a port of the reference merge proven against
   `vectors/capability-merge.json`, then fed the firmware's own refresh packets
   across releases (unchanged, changed, removed, renamed);

@@ -36,6 +36,7 @@
 #include "NivaloTrialGuard.h"
 
 #include "NivaloServiceWake.h"
+#include "NivaloMemory.h"
 
 class NivaloFacadeKey
 {
@@ -170,7 +171,9 @@ private:
     static const uint32_t StoreWaitMs = 3000U;
     std::atomic<bool> _storeAwaited{false};
     void takeSleep();
-    void storeUndelivered();
+    // What the sketch's outbox couldn't deliver, its readings to the store, before step ("sleep" or "restart", for the
+    // console's line).
+    void storeUndelivered(const char *step = "sleep");
 };
 
 // Set once the service task exists. Read and written on the sketch's task only.
@@ -191,9 +194,9 @@ NivaloTrialCheck trialCheck = nullptr;
 // each pass; the sketch's task also keeps the last one it saw, for a request's first call.
 std::atomic<uint32_t> sleepSeconds{0U};
 uint32_t sleepAsked = 0U;
-// The service gave the go for a sleep (section 8.5): from then on the sketch's reports (telemetry, events, states,
-// variables) are refused, online and for the store alike, as no step takes them any more. Off again when the board
-// stays after all.
+// The service gave the go for a sleep (section 8.5), or the board restarts as planned (after an update, going back:
+// NivaloClosing.h): from then on the sketch's reports (telemetry, events, states, variables) are refused, online and
+// for the store alike, as no step takes them any more. Off again when the board stays after all.
 std::atomic<bool> sleepClosing{false};
 // The last question the check gave a final answer to (Nivalo.loop()). Sketch's task only.
 uint32_t trialAnswered = 0U;
@@ -334,6 +337,13 @@ void Service::run()
     const char *identity = provisioned ? _provisioning.storedIdentity() : NULL;
     _admitted = identity != NULL;
     _device.sleepStart();
+    // A planned restart (after an update, going back) closes the sketch's reports and keeps what they hold, as a sleep
+    // does (NivaloClosing.h).
+    NivaloClosing closing;
+    closing.close = [](void *) { sleepClosing.store(true, std::memory_order_release); };
+    closing.keep = [](void *self) { static_cast<Service *>(self)->storeUndelivered("restart"); };
+    closing.context = this;
+    _device.closeBeforeRestart(closing);
     // Readings are kept from the start, before Wi-Fi and the clock (section 19): this identity's log, else from the
     // device's start.
     _device.keepReadings(identity);
@@ -528,7 +538,7 @@ void Service::takeSleep()
     _device.sleepContext(context);
 }
 
-void Service::storeUndelivered()
+void Service::storeUndelivered(const char *step)
 {
     NivaloReporter *current = reporter.load(std::memory_order_acquire);
     if (current == NULL)
@@ -545,10 +555,10 @@ void Service::storeUndelivered()
     if (left.lost > 0U || left.messages > 0U)
     {
         // Events and states have no store (section 19 keeps readings only).
-        _log.line(NIVALO_LOG_WARNING, "sleep: %lu reading%s couldn't be kept, and %lu event or state message%s weren't "
-                                      "sent, before the sleep",
-                  (unsigned long)left.lost, left.lost == 1U ? "" : "s", (unsigned long)left.messages,
-                  left.messages == 1U ? "" : "s");
+        _log.line(NIVALO_LOG_WARNING, "%s: %lu reading%s couldn't be kept, and %lu event or state message%s weren't "
+                                      "sent, before the %s",
+                  step, (unsigned long)left.lost, left.lost == 1U ? "" : "s", (unsigned long)left.messages,
+                  left.messages == 1U ? "" : "s", step);
         // The board sleeps right after this: the line goes now.
         _log.service();
     }
@@ -578,10 +588,11 @@ void Service::publish()
     // Claim and MQTT TLS have both run by now: the bench figures for this task's stack and the heap.
     if (connected && !_wasConnected)
     {
+        const NivaloMemory memory = nivaloMemory();
         _log.line(NIVALO_LOG_INFO,
                   "service: %u of %u stack bytes never used; lowest free heap since boot %u bytes, largest block now %u",
                   (unsigned)uxTaskGetStackHighWaterMark(NULL), (unsigned)ServiceStackBytes,
-                  (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+                  (unsigned)memory.lowestBytes, (unsigned)memory.largestBlockBytes);
     }
     _wasConnected = connected;
 }

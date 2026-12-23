@@ -22,6 +22,7 @@
 #include <spi_flash_mmap.h>
 #include <esp_task_wdt.h>
 #include "NivaloSha256.h"
+#include "NivaloMemory.h"
 #include <new>
 
 namespace
@@ -117,7 +118,9 @@ void NivaloDevice::reportOtaAck(const NivaloAck &ack)
     case NIVALO_CODE_OTA_REJECTED:
         if (accepted || !current)
         {
-            snprintf(reason, sizeof(reason), "the image was rejected (see above)");
+            // What happened to the download, when it failed.
+            const char *message = otaMessageFor(ack);
+            snprintf(reason, sizeof(reason), "%s", message != NULL ? message : "the image was rejected (see above)");
             break;
         }
         // Not accepted: a precheck refused it; the executor kept which one (no second verification).
@@ -198,11 +201,13 @@ void NivaloDevice::reportOtaAck(const NivaloAck &ack)
               result.status == NIVALO_ACK_INDETERMINATE ? "unconfirmed" : (accepted ? "failed" : "refused"), reason);
 }
 
-NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &operation)
+NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOtaManifest &manifest, const char *url,
+                                                     NivaloDownloadFailure *why, int *httpStatus)
 {
     _otaTarget = NULL;
     _otaStaged = NULL;
-    const NivaloOtaManifest &manifest = operation.manifest;
+    *why = NIVALO_DOWNLOAD_FAILURE_SLOT;
+    *httpStatus = 0;
     const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
     if (target == NULL || target->size < manifest.sizeBytes)
     {
@@ -235,9 +240,10 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     http.setReuse(false);
     http.setConnectTimeout(HttpConnectTimeoutMs);
     http.setTimeout(HttpReadTimeoutMs);
-    if (!http.begin(tls, operation.url))
+    if (!http.begin(tls, url))
     {
         _log.line(NIVALO_LOG_WARNING, "OTA: the download URL could not be used");
+        *why = NIVALO_DOWNLOAD_FAILURE_REFUSED;
         return NIVALO_DOWNLOAD_REJECTED;
     }
     // GET blocks for DNS, connect, handshake and the response headers, each bounded.
@@ -248,6 +254,12 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     // An exact Content-Length is required: a chunked body would be read with its framing.
     if (status != HTTP_CODE_OK || contentLength < 0 || (uint32_t)contentLength != manifest.sizeBytes)
     {
+        // No connection (DNS, TCP, TLS) and a server error are worth another try; any other answer isn't.
+        *why = status < 0 ? NIVALO_DOWNLOAD_FAILURE_CONNECTION
+               : status >= 500 && status <= 599 ? NIVALO_DOWNLOAD_FAILURE_SERVER
+               : status != HTTP_CODE_OK         ? NIVALO_DOWNLOAD_FAILURE_REFUSED
+                                                : NIVALO_DOWNLOAD_FAILURE_IMAGE;
+        *httpStatus = status > 0 ? status : 0;
         // Only when the line is wanted: errorToString() builds a String.
         if (status < 0 && _log.enabled(NIVALO_LOG_WARNING))
             _log.line(NIVALO_LOG_WARNING, "OTA: download failed: %s", HTTPClient::errorToString(status).c_str());
@@ -263,16 +275,29 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     if (chunk == NULL)
     {
         _log.line(NIVALO_LOG_WARNING, "OTA: no memory for the download");
+        *why = NIVALO_DOWNLOAD_FAILURE_MEMORY;
         return NIVALO_DOWNLOAD_REJECTED;
     }
     esp_ota_handle_t handle = 0;
     // A begin that fails after handing out its handle (a failed erase) is aborted, so the next update can begin.
     const size_t size = manifest.sizeBytes;
+    esp_err_t began = ESP_FAIL;
     if (!nivaloOtaBegin(
-            &handle, [target, size](esp_ota_handle_t *opened) { return esp_ota_begin(target, size, opened) == ESP_OK; },
+            &handle,
+            [target, size, &began](esp_ota_handle_t *opened) {
+                began = esp_ota_begin(target, size, opened);
+                return began == ESP_OK;
+            },
             [](esp_ota_handle_t opened) { return esp_ota_abort(opened); }))
     {
         delete[] chunk;
+        // No memory for its entry comes before anything is erased: worth another try. Any other error is the slot's.
+        if (began == ESP_ERR_NO_MEM)
+        {
+            _log.line(NIVALO_LOG_WARNING, "OTA: no memory to prepare the update slot");
+            *why = NIVALO_DOWNLOAD_FAILURE_MEMORY;
+            return NIVALO_DOWNLOAD_REJECTED;
+        }
         _log.line(NIVALO_LOG_WARNING, "OTA: the update slot could not be prepared");
         return NIVALO_DOWNLOAD_REJECTED;
     }
@@ -290,87 +315,78 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     NivaloStagedImageWriter staged(writeOtaSlot, &handle);
 
     NivaloSha256 sha;
-    bool ok = true;
     NivaloImageDescriptorScanner scanner;
-    WiFiClient *stream = http.getStreamPtr();
-    uint32_t received = 0U;
-    // The image header's first 16 bytes: an image for another chip stops the download there.
-    uint8_t header[16];
-    size_t headerBytes = 0U;
-    bool otherChip = false;
-    unsigned long lastData = millis();
-    unsigned long lastService = 0U;
-    bool aborted = false;
-    // Progress in quarters (25, 50, 75 %); the end is the "verified" line.
-    uint32_t quartersReported = 0U;
-    while (ok && received < manifest.sizeBytes)
+    // The transfer (NivaloImageTransfer) on this board: the HTTP stream, the digest, the scanner and the slot, and
+    // the board's service between chunks.
+    class Port : public NivaloImageTransfer::Port
     {
-        if (millis() - lastService >= ServiceIntervalMs)
+    public:
+        Port(NivaloDevice &device, HTTPClient &http, NivaloSha256 &sha, NivaloStagedImageWriter &staged,
+             NivaloImageDescriptorScanner &scanner, uint32_t sizeBytes)
+            : _device(device), _http(http), _stream(http.getStreamPtr()), _sha(sha), _staged(staged),
+              _scanner(scanner), _sizeBytes(sizeBytes)
         {
-            // Keep the session, presence and duplicate answers alive during the download.
-            serviceWhileBusy();
-            lastService = millis();
-            // A transfer that could no longer be activated stops at once instead of holding the
-            // executor (section 9: a fresh reading against the deadline).
-            if (!_executor.deadlinePermits())
+        }
+        int available() override
+        {
+            if (_stream == NULL) return -1;
+            const int ready = _stream->available();
+            if (ready > 0) return ready;
+            return _http.connected() ? 0 : -1;
+        }
+        int read(uint8_t *data, size_t length) override { return _stream->readBytes(data, length); }
+        bool write(const uint8_t *data, size_t length) override
+        {
+            if (!_sha.update(data, length) || !_staged.append(data, length)) return false;
+            _scanner.update(data, length);
+            return true;
+        }
+        bool forThisChip(const uint8_t header[16]) override
+        {
+            return nivaloImageHeaderForChip(header, 16U, (uint16_t)CONFIG_IDF_FIRMWARE_CHIP_ID);
+        }
+        bool service() override
+        {
+            // Keep presence and the board's own work going during the download.
+            _device.serviceWhileBusy();
+            return _device._executor.deadlinePermits();
+        }
+        uint32_t nowMs() override { return (uint32_t)millis(); }
+        void idle() override { delay(5); }
+        void progress(uint32_t received) override
+        {
+            // In quarters (25, 50, 75 %); the end is the "verified" line.
+            if (!_device._log.enabled(NIVALO_LOG_INFO)) return;
+            const uint32_t quarters = (uint32_t)(((uint64_t)received * 4U) / _sizeBytes);
+            if (quarters > _quarters && quarters < 4U)
             {
-                aborted = true;
-                ok = false;
-                break;
+                _quarters = quarters;
+                _device._log.line(NIVALO_LOG_INFO, "OTA: downloaded %lu%%", (unsigned long)(quarters * 25U));
             }
         }
-        const size_t available = stream == NULL ? 0U : (size_t)stream->available();
-        if (available == 0U)
-        {
-            if (!http.connected() || millis() - lastData > IdleTimeoutMs)
-            {
-                ok = false;
-                break;
-            }
-            delay(5);
-            continue;
-        }
-        const size_t wanted = min(min(available, ChunkBytes), (size_t)(manifest.sizeBytes - received));
-        const int read = stream->readBytes(chunk, wanted);
-        if (read <= 0)
-        {
-            ok = false;
-            break;
-        }
-        if (headerBytes < sizeof(header))
-        {
-            const size_t take = min(sizeof(header) - headerBytes, (size_t)read);
-            memcpy(header + headerBytes, chunk, take);
-            headerBytes += take;
-            if (headerBytes == sizeof(header) &&
-                !nivaloImageHeaderForChip(header, sizeof(header), (uint16_t)CONFIG_IDF_FIRMWARE_CHIP_ID))
-            {
-                otherChip = true;
-                ok = false;
-                break;
-            }
-        }
-        ok = sha.update(chunk, (size_t)read) && staged.append(chunk, (size_t)read);
-        scanner.update(chunk, (size_t)read);
-        received += (uint32_t)read;
-        lastData = millis();
-        if (_log.enabled(NIVALO_LOG_INFO))
-        {
-            const uint32_t quarters = (uint32_t)(((uint64_t)received * 4U) / manifest.sizeBytes);
-            if (quarters > quartersReported && quarters < 4U)
-            {
-                quartersReported = quarters;
-                _log.line(NIVALO_LOG_INFO, "OTA: downloaded %lu%%", (unsigned long)(quarters * 25U));
-            }
-        }
-    }
-    // Exactly sizeBytes: anything after them is ignored only if it never arrives.
-    if (ok && stream != NULL && stream->available() > 0)
+
+    private:
+        NivaloDevice &_device;
+        HTTPClient &_http;
+        WiFiClient *_stream;
+        NivaloSha256 &_sha;
+        NivaloStagedImageWriter &_staged;
+        NivaloImageDescriptorScanner &_scanner;
+        uint32_t _sizeBytes;
+        uint32_t _quarters = 0U;
+    };
+    Port port(*this, http, sha, staged, scanner, manifest.sizeBytes);
+    const NivaloImageTransfer::Result transfer =
+        NivaloImageTransfer::run(port, manifest.sizeBytes, chunk, ChunkBytes, IdleTimeoutMs, ServiceIntervalMs);
+    // Each cause as the transfer set it; the slot's own last steps after it, and the image's checks last.
+    NivaloDownloadFailure cause = transfer.why;
+    uint8_t digest[32];
+    bool ok = transfer.complete();
+    if (ok && !(staged.finish() && sha.finish(digest)))
     {
         ok = false;
+        cause = NIVALO_DOWNLOAD_FAILURE_SLOT;
     }
-    uint8_t digest[32];
-    ok = ok && received == manifest.sizeBytes && staged.finish() && sha.finish(digest);
     delete[] chunk;
     session.closeDownload();
 
@@ -380,21 +396,29 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         nivaloHexEncode(digest, sizeof(digest), digestHex);
     }
     NivaloImageIdentity embedded;
-    ok = ok && strcmp(digestHex, manifest.sha256) == 0 && scanner.identity(&embedded) &&
-         strcmp(embedded.productId, manifest.productId) == 0 && embedded.securityVersion == manifest.securityVersion;
+    if (ok && !(strcmp(digestHex, manifest.sha256) == 0 && scanner.identity(&embedded) &&
+                strcmp(embedded.productId, manifest.productId) == 0 &&
+                embedded.securityVersion == manifest.securityVersion))
+    {
+        ok = false;
+        cause = NIVALO_DOWNLOAD_FAILURE_IMAGE;
+    }
     if (!ok)
     {
         esp_ota_abort(handle);
-        if (aborted)
+        if (transfer.aborted)
         {
             _log.line(NIVALO_LOG_WARNING, "OTA: download stopped (the update expired or the clock became invalid)");
             return NIVALO_DOWNLOAD_ABORTED;
         }
-        if (otherChip)
+        *why = cause;
+        if (transfer.otherChip)
             _log.line(NIVALO_LOG_WARNING, "OTA: image rejected: it is not an image for this chip (%s)", CONFIG_IDF_TARGET);
-        else if (received < manifest.sizeBytes)
+        else if (cause == NIVALO_DOWNLOAD_FAILURE_TRANSFER)
             _log.line(NIVALO_LOG_WARNING, "OTA: download interrupted at %lu%%",
-                      (unsigned long)(((uint64_t)received * 100U) / manifest.sizeBytes));
+                      (unsigned long)(((uint64_t)transfer.received * 100U) / manifest.sizeBytes));
+        else if (cause == NIVALO_DOWNLOAD_FAILURE_SLOT)
+            _log.line(NIVALO_LOG_WARNING, "OTA: the image could not be written to the update slot");
         else
             _log.line(NIVALO_LOG_WARNING,
                       "OTA: image rejected: its size, SHA-256 or embedded identity does not match the signed update");
@@ -413,6 +437,7 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     if (decision != NIVALO_UPDATE_ALLOWED)
     {
         esp_ota_abort(handle);
+        *why = NIVALO_DOWNLOAD_FAILURE_IMAGE;
     }
     switch (decision)
     {
@@ -463,20 +488,121 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     }
     if (esp_ota_end(handle) != ESP_OK)
     {
+        *why = NIVALO_DOWNLOAD_FAILURE_IMAGE;
         return clearReleased("image validation failed");
     }
     _otaTarget = target;
     _otaStaged = target;
     _otaTargetPortable = portable;
     _log.line(NIVALO_LOG_INFO, "OTA: image downloaded and verified");
+    *why = NIVALO_DOWNLOAD_FAILURE_NONE;
     return NIVALO_DOWNLOAD_VERIFIED;
 }
 
 NivaloDownloadOutcome NivaloDevice::Platform::downloadImage(const NivaloOperation &operation, uint32_t token)
 {
-    // Synchronous on this device: the token of the completion path is not needed.
-    (void)token;
-    return _device.downloadFirmware(operation);
+    // Alone (NivaloOtaDownload.h): serviceDownload() ends the connection once the acceptance has reached the broker,
+    // runs the tries and completes the download with token.
+    _device._downloadManifest = operation.manifest;
+    memcpy(_device._downloadUrl, operation.url, sizeof(_device._downloadUrl));
+    _device._downloadUrl[sizeof(_device._downloadUrl) - 1U] = '\0';
+    _device._downloadSeq = operation.seq;
+    _device._otaMessage[0] = '\0';
+    _device._download.start(token, (uint32_t)(_device.monotonicUs() / 1000LL));
+    return NIVALO_DOWNLOAD_PENDING;
+}
+
+// Each pass while an update downloads: the steps of NivaloOtaDownload, the tries themselves on this task.
+void NivaloDevice::serviceDownload()
+{
+    if (!_download.active())
+    {
+        return;
+    }
+    // The download's steps on this board (NivaloOtaDownload::pass()).
+    class Host : public NivaloOtaDownload::Host
+    {
+    public:
+        explicit Host(NivaloDevice &device) : _device(device) {}
+        uint32_t nowMs() override { return (uint32_t)(_device.monotonicUs() / 1000LL); }
+        void sendPing() override { (void)_device._connection.sendPing(); }
+        void endConnection() override { _device.endForDownload(); }
+        NivaloDownloadOutcome tryOnce(NivaloDownloadFailure *why, int *httpStatus) override
+        {
+            return _device.downloadFirmware(_device._downloadManifest, _device._downloadUrl, why, httpStatus);
+        }
+        void worked(uint32_t nowMs) override { _device._sleep.workSeen((int64_t)nowMs); }
+        void retrying(NivaloDownloadFailure why, uint32_t waitMs) override
+        {
+            _device._log.line(NIVALO_LOG_WARNING, "OTA: download failed (%s), trying again in %lu s",
+                              NivaloOtaDownload::describe(why), (unsigned long)(waitMs / 1000U));
+        }
+        void complete(uint32_t token, NivaloDownloadOutcome outcome, const char *message) override
+        {
+            // The connection comes back (a verified image restarts the board first); the result goes out on it,
+            // with what happened to the download.
+            if (message[0] != '\0')
+            {
+                memcpy(_device._otaMessage, message, sizeof(_device._otaMessage));
+                _device._otaMessageSeq = _device._downloadSeq;
+            }
+            _device._connection.hold(false);
+            (void)_device._executor.completeDownload(token, outcome);
+        }
+
+    private:
+        NivaloDevice &_device;
+    };
+    Host host(*this);
+    // A fresh reading against the update's deadline only when a try is due or waited for.
+    const bool permitted = !_download.away() || _executor.deadlinePermits();
+    _download.pass(host, _acks.count() == 0U, (uint32_t)_connection.lastInboundMs(), permitted);
+}
+
+// The connection ends for the download: a graceful `end` (section 8.1), DISCONNECT, which gives the TLS client's
+// memory back, and no new connection until the download is over. The session is the same: the connection that
+// comes back afterwards is the next of this boot.
+void NivaloDevice::endForDownload()
+{
+    _log.line(NIVALO_LOG_INFO, "OTA: ending the MQTT connection for the download");
+    // What the connection agreed and asked ends with it, as at every end: the poller, a sleep poll or grant, the
+    // trial's connection.
+    connectionEnded();
+    bool ended = false;
+    if (_connection.connected() && clockValid())
+    {
+        // No backBy: a busy board names none (section 8.5).
+        char payload[NivaloEndPayloadCapacity];
+        const size_t length = nivaloEndPayload(_epoch, true, payload, sizeof(payload));
+        ended = length > 0U && publishEnvelope(_topics.availability(), payload, length, NULL, NULL, true);
+    }
+    if (ended)
+    {
+        _connection.disconnect();
+    }
+    else
+    {
+        // Without the end, closing the transport lets the broker publish the prebuilt Will.
+        _connection.drop();
+    }
+    // What only a connection needs goes back too: the packet buffer, the stored readings' batch buffer.
+    _connection.hold(true);
+    _spool.idle();
+    _sessionMonitor.markLost();
+    const NivaloMemory memory = nivaloMemory();
+    _log.line(NIVALO_LOG_INFO, "OTA: downloading alone: %lu bytes free, largest block %lu",
+              (unsigned long)memory.freeBytes, (unsigned long)memory.largestBlockBytes);
+    _log.pump();
+}
+
+const char *NivaloDevice::otaMessageFor(const NivaloAck &ack) const
+{
+    if (ack.operationClass != NIVALO_OPERATION_OTA || ack.seq != _otaMessageSeq || _otaMessage[0] == '\0' ||
+        ack.result.status == NIVALO_ACK_ACCEPTED || ack.result.status == NIVALO_ACK_RUNNING)
+    {
+        return NULL;
+    }
+    return _otaMessage;
 }
 
 NivaloActivationOutcome NivaloDevice::Platform::activateImage()
@@ -586,9 +712,17 @@ bool NivaloDevice::Platform::hashSlot(const esp_partition_t *slot, uint32_t size
 
 void NivaloDevice::Platform::restart()
 {
+    // After the sketch heard RESTARTING: what it was told is kept goes to flash, then the end.
+    _device.closeForRestart();
     _device.shutdown();
     delay(200);
     ESP.restart();
+}
+
+void NivaloDevice::closeForRestart()
+{
+    // A report that passed the closing check right before the close has these 100 ms to land.
+    nivaloCloseAndKeep(_closing, [this]() { settleReadings(); }, []() { delay(100); });
 }
 
 // --- Updates on trial (section 11.5; the chip's side is NivaloTrial.cpp) ---------------------------------------
@@ -639,6 +773,7 @@ bool NivaloDevice::Platform::bootRecordNamesRunning()
 void NivaloDevice::Platform::goBack()
 {
     _device._log.line(NIVALO_LOG_WARNING, "update: the new version failed its trial; going back to the previous one");
+    _device.closeForRestart();
     _device.shutdown();
     delay(200);
     nivaloTrialGoBack();

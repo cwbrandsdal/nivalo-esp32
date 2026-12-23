@@ -66,7 +66,8 @@ bool NivaloLinkSpiTransport::begin(const NivaloLinkPinMap &pins)
 void NivaloLinkSpiTransport::setPaused(bool paused)
 {
     _paused = paused;
-    digitalWrite(_pins.chipSelect, HIGH);
+    // Only a link that began owns its chip select: a build without the bridge never drives the pin.
+    if (_started) digitalWrite(_pins.chipSelect, HIGH);
 }
 
 bool NivaloLinkSpiTransport::isPaused() const

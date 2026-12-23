@@ -5,6 +5,7 @@
 #include <stdlib.h>
 
 #include "NivaloJsonStrict.h"
+#include "NivaloMemory.h"
 
 namespace
 {
@@ -317,8 +318,9 @@ size_t NivaloDevice::publishVariables()
 size_t NivaloDevice::publishRuntimeTelemetry()
 {
     flushTelemetry();
-    const uint32_t heapTotal = ESP.getHeapSize();
-    const uint32_t heapFree = min((uint32_t)ESP.getFreeHeap(), heapTotal);
+    const NivaloMemory memory = nivaloMemory();
+    const uint32_t heapTotal = memory.totalBytes;
+    const uint32_t heapFree = memory.freeBytes;
     addTelemetry("uptime_s", (double)(monotonicUs() / 1000000LL), "s");
     if (WiFi.status() == WL_CONNECTED)
     {
