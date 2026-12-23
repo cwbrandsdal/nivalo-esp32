@@ -32,6 +32,7 @@
 #include "NivaloServicePolicy.h"
 #include "NivaloSketchFunctions.h"
 #include "NivaloSystemClock.h"
+#include "NivaloTrialGuard.h"
 
 #include "NivaloServiceWake.h"
 
@@ -112,6 +113,14 @@ public:
     uint32_t welcomes() const { return _welcomes.load(std::memory_order_acquire); }
     NivaloHandoff &handoff() { return _handoff; }
     NivaloLogLines &logLines() { return _logLines; }
+    // Updates on trial: the question the sketch's check answers now (0: none), set by this task; its answer and
+    // the sketch's progress, set on the sketch's task (Nivalo.loop()) and taken here.
+    uint32_t trialQuestion() const { return _trialQuestion.load(std::memory_order_acquire); }
+    void trialAnswer(uint32_t question, NivaloTrial answer)
+    {
+        _trialAnswer.store((question << 2U) | (uint32_t)answer, std::memory_order_release);
+    }
+    void trialLoopSeen(uint32_t atMs) { _trialLoopMs.store(atMs, std::memory_order_release); }
 
 private:
     static void onHandlerTimer(void *argument);
@@ -123,6 +132,7 @@ private:
     void applyCompletions();
     void publish();
     void deliverReports();
+    void takeTrialSignals();
 
     NivaloProvisioning _provisioning;
     NivaloDevice _device;
@@ -138,6 +148,10 @@ private:
     std::atomic<bool> _connected{false};
     std::atomic<uint32_t> _generation{0U};
     std::atomic<uint32_t> _welcomes{0U};
+    std::atomic<uint32_t> _trialQuestion{0U};
+    std::atomic<uint32_t> _trialAnswer{0U};
+    std::atomic<uint32_t> _trialLoopMs{0U};
+    uint32_t _trialLoopTaken = 0U;
 };
 
 // Set once the service task exists. Read and written on the sketch's task only.
@@ -152,6 +166,11 @@ NivaloSdkRegistry *staged = NULL;
 bool registrationRefused = false;
 // Nivalo.onOta(): read and written on the sketch's task only (Nivalo.loop() runs it).
 NivaloOtaCallback otaCallback = nullptr;
+// Nivalo.onTrial(): written on the sketch's task before begin(), and read there (Nivalo.loop() runs it).
+NivaloTrialCheck trialCheck = nullptr;
+static_assert((int)NivaloTrial::Wait == NIVALO_TRIAL_NOT_YET && (int)NivaloTrial::Good == NIVALO_TRIAL_GOOD &&
+                  (int)NivaloTrial::GoBack == NIVALO_TRIAL_GO_BACK,
+              "the starter API's answers are the guard's");
 // Nivalo.setupButton(): written on the sketch's task before begin(), read by the service task it
 // then starts. -1: no pin, the default.
 int setupButtonPin = -1;
@@ -162,6 +181,8 @@ char refusedName[48] = {0};
 bool Service::adopt(const NivaloSdkRegistry *registered)
 {
     _device.handOffInvocations(_handoff);
+    // The check and the loop the trial watches are the sketch's, on its task (Nivalo.loop()).
+    _device.trialFromSketchTask(trialCheck != nullptr);
     // The catalog's variables: definitions only, as the sketch's task alone reads the values.
     for (size_t index = 0U; registered != NULL && index < registered->variableCount(); ++index)
     {
@@ -294,11 +315,18 @@ void Service::run()
         case NivaloServicePolicy::WAIT:
             break;
         }
+        takeTrialSignals();
         if (_policy.running())
         {
             applyCompletions();
             _device.loop();
         }
+        else
+        {
+            // Not started (no network yet, say): the trial's deadline runs all the same.
+            _device.serviceTrial();
+        }
+        _trialQuestion.store(_device.trialQuestion(), std::memory_order_release);
         publish();
         deliverReports();
         // Blocks until the next tick, so the idle task (watched on the ESP32 and S3) and, on the C3,
@@ -368,6 +396,20 @@ void Service::applyCompletions()
         if (!_handoff.completionApplies(completion)) continue;
         if (completion.message[0] != '\0') (void)_device.setFunctionMessage(completion.message);
         (void)_device.completeFunction(completion.token, completion.outcome);
+    }
+}
+
+// The sketch's answer to a trial's question, and its loop's progress: only progress made since the last turn
+// counts, so a loop seen before a connection never counts for it.
+void Service::takeTrialSignals()
+{
+    const uint32_t answer = _trialAnswer.exchange(0U, std::memory_order_acq_rel);
+    if (answer != 0U) _device.trialAnswer(answer >> 2U, (NivaloTrialAnswer)(answer & 3U));
+    const uint32_t loopMs = _trialLoopMs.load(std::memory_order_acquire);
+    if (loopMs != _trialLoopTaken)
+    {
+        _trialLoopTaken = loopMs;
+        _device.trialLoopSeen((int64_t)loopMs);
     }
 }
 
@@ -567,6 +609,17 @@ void NivaloClass::loop()
     if (service == NULL) return;
     NivaloHandoff &handoff = service->handoff();
     if (handoff.runPhase(otaCallback) || handoff.runOffered()) NIVALO_SERVICE_WAKE();
+    if (!handoff.insideCallback())
+    {
+        // Updates on trial: this loop's progress, and the sketch's check for the connection's open question.
+        service->trialLoopSeen((uint32_t)millis());
+        const uint32_t question = service->trialQuestion();
+        if (question != 0U && trialCheck != nullptr)
+        {
+            const NivaloTrial answer = trialCheck();
+            if (answer != NivaloTrial::Wait) service->trialAnswer(question, answer);
+        }
+    }
     // The reporting's own work (a batch due, a refused snapshot's retry), not from inside a callback.
     NivaloReporter *current = reporter.load(std::memory_order_relaxed);
     if (current != NULL && !handoff.insideCallback()) current->service(registeredVariables(), sketchSession());
@@ -651,6 +704,13 @@ bool NivaloClass::offerWifiScan(bool offer)
 bool NivaloClass::onOta(NivaloOtaCallback callback)
 {
     otaCallback = callback;
+    return true;
+}
+
+bool NivaloClass::onTrial(NivaloTrialCheck check)
+{
+    if (service != NULL) return false;
+    trialCheck = check;
     return true;
 }
 

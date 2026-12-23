@@ -739,6 +739,25 @@ RESTARTING), and no phase is ever dropped: an update is taken only while the
 handoff has room for both of its phases. Otherwise it waits at the broker until
 the sketch has heard earlier ones.
 
+After an update the new version runs on trial ("Updates on trial (protocol
+v1.2)"). `Nivalo.onTrial(check)`, before `begin()`, adds the sketch's own say:
+`Nivalo.loop()` calls `check` on each connection until it returns
+`NivaloTrial::Good` (keep this version) or `NivaloTrial::GoBack` (return to the
+previous one); `NivaloTrial::Wait` asks again on the next pass. It must return
+within milliseconds. Without a check, `loop()` running for 10 s of a welcomed
+connection is enough.
+
+```cpp
+NivaloTrial sensorAnswers() {
+    return sensor.ready() ? NivaloTrial::Good : NivaloTrial::Wait;
+}
+
+void setup() {
+    Nivalo.onTrial(sensorAnswers);
+    Nivalo.begin();
+}
+```
+
 The update itself (download, verification, the pending record, the fresh clock
 check and the single activation) runs on the service task, as before. The
 sketch's own timers keep running throughout. The template's board profiles
@@ -2418,6 +2437,42 @@ committed floor record that cannot be read disables OTA (every job is
 `ota_rejected`) and is left in place for recovery; it is never taken as "no
 floor". The protocol state uses the native NVS API, where only "not found"
 means absent; any other read error is "unreadable".
+
+### Updates on trial (protocol v1.2)
+
+On a board whose boot loader goes back to the previous program when a new one
+restarts unconfirmed (ESP-IDF app rollback), every update starts on trial
+(`specs/cloud-mqtt-v1.1.md` section 11.5), and the birth offers `trial`. The
+SDK knows such a boot loader by its bytes (`nivaloRollbackLoader()` in
+`src/NivaloLayout.cpp`, the ones proven on a board: today the ESP32-S3 chip
+pack's), or because this start found the running image unconfirmed, which
+only such a loader makes of a newly selected image. A board that offers
+`trial` takes only images whose descriptor trailer says they handle it (an
+image from an SDK before v1.2 would keep itself at its first start, whatever
+it does); one that doesn't takes them as before.
+
+The new version is kept once, within 300 s of its start and in one MQTT
+connection, Nivalo has welcomed it and the sketch's check said yes
+(`Nivalo.onTrial()`, `NivaloDevice::onTrial()`); without a check, once
+`loop()` has run for 10 s of that connection. Then it is marked valid, the
+floor is committed, `succeeded` with `confirmed` is journaled, the pending
+record is cleared and the result is ACKed; a reset in between finishes the rest
+at the next start. When the check says no, or the time runs out (the network
+down included), the reason (`self_check`, or `no_server` without a welcome) is
+written beside the pending record, the image is marked invalid and the board
+restarts into the previous version, which reports `failed` / `went_back`. A
+hang, a crash or a power cut writes no reason: the RTC watchdog, armed at
+program start before NVS, the network and `setup()`, resets a program still
+unconfirmed after 360 s, the boot loader goes back, and the previous version
+reports `watchdog` or `reset` from its reset reason. While on trial the device
+is busy (other commands wait, a redelivery is answered `running`) and writes
+nothing the previous version can't read (the catalog stays in its format from
+before v1.2). An image installed some other way that starts unconfirmed runs
+the same trial, without a job to report.
+
+The way back is the boot loader's, for an update that isn't confirmed. After
+going back by hand to firmware made before 1.2, Nivalo keeps showing the newer
+firmware's functions until the next update.
 
 Populate `firmwareSigningKeys` with ECDSA P-256 SubjectPublicKeyInfo PEM values
 selected by exact `keyId`; an empty trust set rejects every OTA job. The SDK
