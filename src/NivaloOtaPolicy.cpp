@@ -5,9 +5,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <mbedtls/ecp.h>
 #include <mbedtls/pk.h>
-#include <mbedtls/sha256.h>
+#include "NivaloSha256.h"
 
 namespace
 {
@@ -229,7 +228,7 @@ bool nivaloVerifySignature(const char *publicKeyPem, const uint8_t *message, siz
         return false;
     }
     uint8_t digest[32];
-    if (mbedtls_sha256(message, length, digest, 0) != 0)
+    if (!nivaloSha256(message, length, digest))
     {
         return false;
     }
@@ -237,13 +236,15 @@ bool nivaloVerifySignature(const char *publicKeyPem, const uint8_t *message, siz
     mbedtls_pk_init(&key);
     bool verified = false;
     if (mbedtls_pk_parse_public_key(&key, reinterpret_cast<const unsigned char *>(publicKeyPem),
-                                    strlen(publicKeyPem) + 1U) == 0 &&
-        mbedtls_pk_can_do(&key, MBEDTLS_PK_ECDSA))
+                                    strlen(publicKeyPem) + 1U) == 0)
     {
-        const mbedtls_ecp_keypair *ec = mbedtls_pk_ec(key);
-        verified = ec != NULL && mbedtls_ecp_keypair_get_group_id(ec) == MBEDTLS_ECP_DP_SECP256R1 &&
+        psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+        verified = mbedtls_pk_get_psa_attributes(&key, PSA_KEY_USAGE_VERIFY_HASH, &attributes) == 0 &&
+                   psa_get_key_type(&attributes) == PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_R1) &&
+                   psa_get_key_bits(&attributes) == 256U &&
                    mbedtls_pk_verify(&key, MBEDTLS_MD_SHA256, digest, sizeof(digest), signature,
                                      signatureLength) == 0;
+        psa_reset_key_attributes(&attributes);
     }
     mbedtls_pk_free(&key);
     return verified;
