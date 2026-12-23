@@ -2,7 +2,7 @@
   "description": "Checks files (grammar.md) and what they mean. A file that is read gives its statements in order, comments left out; one that is refused gives its one error. Every reader of checks files answers each case exactly so.",
   "statementShapes": {
     "checks": "{line, kind:'checks', version}",
-    "sensor": "{line, kind:'sensor', sensor, part, address:'0x76'}",
+    "sensor": "{line, kind:'sensor', sensor, part, address:'0x76'} on Wire, {line, kind:'sensor', sensor, part, pin} on a pin",
     "start, set": "{line, kind, input}: input is {kind:'pin', pin, level} | {kind:'analog', pin, millivolts} | {kind:'field', sensor, field, value, unit}",
     "release": "{line, kind:'release', pin}",
     "advance": "{line, kind:'advance', ms}",
@@ -140,6 +140,21 @@
       ]
     },
     {
+      "name": "a DS18B20 and a DHT22, each on its pin, at the ends of their ranges",
+      "text": "checks 1\nsensor probe ds18b20 on pin 4\nsensor air dht22 on pin 5\nstart probe.temperature -55 C\nstart air.humidity 100 %RH\nwithin 10s probe was read\nset air.temperature -40 C\nset probe.temperature 125 C\nfor 2s air is not read\n",
+      "statements": [
+        {"line": 1, "kind": "checks", "version": 1},
+        {"line": 2, "kind": "sensor", "sensor": "probe", "part": "ds18b20", "pin": 4},
+        {"line": 3, "kind": "sensor", "sensor": "air", "part": "dht22", "pin": 5},
+        {"line": 4, "kind": "start", "input": {"kind": "field", "sensor": "probe", "field": "temperature", "value": -55, "unit": "C"}},
+        {"line": 5, "kind": "start", "input": {"kind": "field", "sensor": "air", "field": "humidity", "value": 100, "unit": "%RH"}},
+        {"line": 6, "kind": "within", "ms": 10000, "expect": {"kind": "read", "sensor": "probe"}},
+        {"line": 7, "kind": "set", "input": {"kind": "field", "sensor": "air", "field": "temperature", "value": -40, "unit": "C"}},
+        {"line": 8, "kind": "set", "input": {"kind": "field", "sensor": "probe", "field": "temperature", "value": 125, "unit": "C"}},
+        {"line": 9, "kind": "for", "ms": 2000, "expect": {"kind": "notRead", "sensor": "air"}}
+      ]
+    },
+    {
       "name": "arguments 32 levels deep",
       "text": "checks 1\ncall setFan {\"a\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}\n",
       "statements": [
@@ -172,6 +187,15 @@
     {"name": "an Si7021 too hot", "text": "checks 1\nsensor air si7021 at 0x40\nstart air.temperature 125.5 C\n", "error": {"line": 3, "column": 23, "error": "125.5 C is outside -40 to 125"}},
     {"name": "light below 0", "text": "checks 1\nsensor meter bh1750 at 0x23\nset meter.light -1 lx\n", "error": {"line": 3, "column": 17, "error": "-1 lx is outside 0 to 54612"}},
     {"name": "light in another unit", "text": "checks 1\nsensor meter bh1750 at 0x5c\nset meter.light 30 lux\n", "error": {"line": 3, "column": 20, "error": "light is in lx"}},
+    {"name": "a DS18B20 at an address", "text": "checks 1\nsensor probe ds18b20 at 0x40\n", "error": {"line": 2, "column": 22, "error": "ds18b20 is on a pin, not on Wire"}},
+    {"name": "on without pin", "text": "checks 1\nsensor probe ds18b20 on 4\n", "error": {"line": 2, "column": 25, "error": "expected pin"}},
+    {"name": "two sensors on one pin", "text": "checks 1\nsensor probe ds18b20 on pin 4\nsensor air dht22 on pin 4\n", "error": {"line": 3, "column": 25, "error": "pin 4 already has a sensor"}},
+    {"name": "a sensor's pin driven by set", "text": "checks 1\nsensor probe ds18b20 on pin 4\nset pin 4 high\n", "error": {"line": 3, "column": 9, "error": "pin 4 has a sensor"}},
+    {"name": "a sensor's pin given a voltage", "text": "checks 1\nsensor air dht22 on pin 4\nset analog 4 1000 mV\n", "error": {"line": 3, "column": 12, "error": "pin 4 has a sensor"}},
+    {"name": "a sensor's pin released", "text": "checks 1\nsensor air dht22 on pin 4\nrelease pin 4\n", "error": {"line": 3, "column": 13, "error": "pin 4 has a sensor"}},
+    {"name": "a sensor on a pin the file drives", "text": "checks 1\nstart pin 4 high\nsensor probe ds18b20 on pin 4\n", "error": {"line": 3, "column": 29, "error": "pin 4 is driven by the file"}},
+    {"name": "a DS18B20 too cold", "text": "checks 1\nsensor probe ds18b20 on pin 4\nstart probe.temperature -56 C\n", "error": {"line": 3, "column": 25, "error": "-56 C is outside -55 to 125"}},
+    {"name": "a DHT22 too hot", "text": "checks 1\nsensor air dht22 on pin 4\nset air.temperature 80.5 C\n", "error": {"line": 3, "column": 21, "error": "80.5 C is outside -40 to 80"}},
     {"name": "an INA219 elsewhere", "text": "checks 1\nsensor amps ina219 at 0x50\n", "error": {"line": 2, "column": 23, "error": "ina219 is at 0x40 to 0x4f"}},
     {"name": "an INA219 on a pin", "text": "checks 1\nsensor amps ina219 on pin 4\n", "error": {"line": 2, "column": 20, "error": "ina219 is on Wire, not on a pin"}},
     {"name": "a current out of range", "text": "checks 1\nsensor amps ina219 at 0x40\nset amps.current -2500 mA\n", "error": {"line": 3, "column": 18, "error": "-2500 mA is outside -2000 to 2000"}},

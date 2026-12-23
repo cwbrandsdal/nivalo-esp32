@@ -848,8 +848,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
         URL_HASH SHA256=007e5e63c46ad4867c1994ba4ec3c9179220cb59cce59b790310932836eb77de
         PATCH_COMMAND ${CMAKE_COMMAND} -E remove_directory examples
         SOURCE_SUBDIR do-not-add DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    # DallasTemperature runs on the virtual board's own OneWire (virtual/core/include/OneWire.h): OneWire itself isn't
+    # fetched.
+    FetchContent_Declare(dallas_temperature
+        URL https://github.com/milesburton/Arduino-Temperature-Control-Library/archive/refs/tags/v4.1.0.tar.gz
+        URL_HASH SHA256=c4d7916a372ac1af7e1137b91a4200f4e7412fced1344c14b5110c9976d3c77a
+        PATCH_COMMAND ${CMAKE_COMMAND} -E remove_directory examples
+        SOURCE_SUBDIR do-not-add DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_Declare(dht_sensor
+        URL https://github.com/adafruit/DHT-sensor-library/archive/refs/tags/1.4.7.tar.gz
+        URL_HASH SHA256=264b6b8a8ba6494e70b28e729972ab090a3b8247b92305be972c82088b096e45
+        PATCH_COMMAND ${CMAKE_COMMAND} -E remove_directory examples
+        SOURCE_SUBDIR do-not-add DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
     FetchContent_MakeAvailable(adafruit_busio adafruit_sensor adafruit_bme280 adafruit_bmp280 adafruit_ina219
-        adafruit_si7021 adafruit_sht31 bh1750)
+        adafruit_si7021 adafruit_sht31 bh1750 dallas_temperature dht_sensor)
     add_library(nivalo_virtual_sensor_libraries OBJECT
         "${adafruit_busio_SOURCE_DIR}/Adafruit_BusIO_Register.cpp"
         "${adafruit_busio_SOURCE_DIR}/Adafruit_GenericDevice.cpp"
@@ -861,10 +873,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
         "${adafruit_ina219_SOURCE_DIR}/Adafruit_INA219.cpp"
         "${adafruit_si7021_SOURCE_DIR}/Adafruit_Si7021.cpp"
         "${adafruit_sht31_SOURCE_DIR}/Adafruit_SHT31.cpp"
-        "${bh1750_SOURCE_DIR}/src/BH1750.cpp")
+        "${bh1750_SOURCE_DIR}/src/BH1750.cpp"
+        "${dallas_temperature_SOURCE_DIR}/DallasTemperature.cpp"
+        "${dht_sensor_SOURCE_DIR}/DHT.cpp"
+        "${dht_sensor_SOURCE_DIR}/DHT_U.cpp")
     target_include_directories(nivalo_virtual_sensor_libraries PUBLIC "${adafruit_busio_SOURCE_DIR}"
         "${adafruit_sensor_SOURCE_DIR}" "${adafruit_bme280_SOURCE_DIR}" "${adafruit_bmp280_SOURCE_DIR}"
-        "${adafruit_ina219_SOURCE_DIR}" "${adafruit_si7021_SOURCE_DIR}" "${adafruit_sht31_SOURCE_DIR}" "${bh1750_SOURCE_DIR}/src")
+        "${adafruit_ina219_SOURCE_DIR}" "${adafruit_si7021_SOURCE_DIR}" "${adafruit_sht31_SOURCE_DIR}" "${bh1750_SOURCE_DIR}/src"
+        "${dallas_temperature_SOURCE_DIR}" "${dht_sensor_SOURCE_DIR}")
     target_link_libraries(nivalo_virtual_sensor_libraries PRIVATE nivalo_virtual_esp32c3_production)
     target_compile_options(nivalo_virtual_sensor_libraries PRIVATE -w)
     nivalo_virtual_dialect(nivalo_virtual_sensor_libraries)
@@ -905,10 +921,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
                            SOURCES checks_filter_sketch.cpp LINK nivalo_virtual_sensor_libraries)
     # Each other sensor through its library's own example: the file's values over its ranges, a change that comes
     # while the sketch reads, and a sensor the file places elsewhere.
-    foreach(part ina219 si7021 sht31 bh1750)
+    foreach(part ina219 si7021 sht31 bh1750 ds18b20 dht22)
         nivalo_virtual_program(nivalo_checks_${part} LIBRARY nivalo_virtual_esp32c3_production
                                SOURCES checks_${part}_sketch.cpp LINK nivalo_virtual_sensor_libraries)
     endforeach()
+    nivalo_virtual_program(nivalo_checks_ds18b20_early LIBRARY nivalo_virtual_esp32c3_production
+                           SOURCES checks_ds18b20_sketch.cpp DEFINES DS18B20_EARLY=1 LINK nivalo_virtual_sensor_libraries)
     if(Python3_FOUND)
         add_test(NAME nivalo_checks_examples
             COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/verify_checks_examples.py"
@@ -918,7 +936,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
         foreach(run fan fan_broken_1 fan_broken_2 fan_broken_3 temperature temperature_threshold temperature_pin
                     temperature_never_read socket bosch call rounds no_sensor setup advance spin driven released fade
                     exact report_time filter long_word ina219 ina219_early ina219_address
-                    si7021 si7021_heater sht31 sht31_heater bh1750 bh1750_early)
+                    si7021 si7021_heater sht31 sht31_heater bh1750 bh1750_early ds18b20 ds18b20_early ds18b20_steps ds18b20_pin
+                    dht22 dht22_early dht22_pin)
             add_test(NAME nivalo_checks_${run}
                 COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/verify_check_run.py"
                     $<TARGET_FILE_DIR:nivalo_checks_fan> "${CMAKE_CURRENT_SOURCE_DIR}/checks_runs.json" ${run})

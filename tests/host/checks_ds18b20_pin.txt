@@ -1,0 +1,4 @@
+checks 1
+# The sketch reads its DS18B20 on pin 2; this file places it on pin 3.
+sensor probe ds18b20 on pin 3
+within 5s temperature is 20 +- 0.0625

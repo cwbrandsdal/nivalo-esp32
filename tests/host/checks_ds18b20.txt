@@ -1,0 +1,12 @@
+checks 1
+sensor probe ds18b20 on pin 2
+# DallasTemperature 4.1.0 reads -55 C itself as disconnected (-127): its DEVICE_DISCONNECTED_RAW is that value.
+start probe.temperature -54.95 C
+within 5s probe was read
+within 5s temperature is -54.95 +- 0.0625
+set probe.temperature 125 C
+within 5s temperature is 125 +- 0.0625
+set probe.temperature 21.37 C
+within 5s temperature is 21.37 +- 0.0625
+set probe.temperature -10.125 C
+within 5s temperature is -10.125

@@ -30,8 +30,8 @@ const PartSpec Parts[] = {
     {"sht31", true, false, 0x44, 0x45, 0, "at 0x44 or 0x45",
      {{"temperature", "C", -40.0, 125.0, 20.0}, {"humidity", "%RH", 0.0, 100.0, 50.0}}},
     {"bh1750", true, false, 0x23, 0x23, 0x5c, "at 0x23 or 0x5c", {{"light", "lx", 0.0, 54612.0, 0.0}}},
-    {"ds18b20", false, true, 0, -1, 0, "on a pin", {{"temperature", "C", -55.0, 125.0, 20.0}}},
-    {"dht22", false, true, 0, -1, 0, "on a pin", {{"temperature", "C", -40.0, 80.0, 20.0}, {"humidity", "%RH", 0.0, 100.0, 50.0}}},
+    {"ds18b20", true, true, 0, -1, 0, "on a pin", {{"temperature", "C", -55.0, 125.0, 20.0}}},
+    {"dht22", true, true, 0, -1, 0, "on a pin", {{"temperature", "C", -40.0, 80.0, 20.0}, {"humidity", "%RH", 0.0, 100.0, 50.0}}},
     {"bme680", false, false, 0x76, 0x77, 0, "at 0x76 or 0x77", {}},
 };
 

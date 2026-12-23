@@ -3,6 +3,7 @@
 #include <NivaloVirtualBoard.h>
 
 #include "../../check/CheckMode.h"
+#include "../../check/CheckPins.h"
 
 #include <Arduino.h>
 #include <driver/gpio.h>
@@ -750,7 +751,12 @@ int nivaloVirtualPinRead(int pin)
     if (!nivaloVirtualPinExists(pin)) return 0;
     const Pin state = channel().read(pin);
     // With its input disabled a pin reads 0, as ESP-IDF documents.
-    return state.input && state.value != 0U ? 1 : 0;
+    if (!state.input) return 0;
+    // In check mode a sensor of the file answers on its pin, wherever the board doesn't drive the line itself.
+    int level = 0;
+    const bool released = !state.output || (state.openDrain && state.latch != 0U);
+    if (nivaloCheckMode() && released && nivaloCheckPinsLevel(pin, &level, nivaloCheckTime())) return level;
+    return state.value != 0U ? 1 : 0;
 }
 
 uint16_t nivaloVirtualAnalogMillivolts(int pin)

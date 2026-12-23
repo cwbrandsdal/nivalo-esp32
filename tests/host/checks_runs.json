@@ -326,5 +326,71 @@
       {"line": 6, "state": "failed", "atMs": 1100, "seen": "light was 0 after 0.1 s"},
       {"done": true, "atMs": 1100}
     ]
+  },
+  "ds18b20": {
+    "program": "nivalo_checks_ds18b20",
+    "checks": "checks_ds18b20.txt",
+    "results": [
+      {"line": 5, "state": "passed", "atMs": 78},
+      {"line": 6, "state": "passed", "atMs": 2361},
+      {"line": 8, "state": "passed", "atMs": 4639},
+      {"line": 10, "state": "passed", "atMs": 6917},
+      {"line": 12, "state": "passed", "atMs": 9195},
+      {"done": true, "atMs": 9195}
+    ]
+  },
+  "ds18b20_early": {
+    "program": "nivalo_checks_ds18b20_early",
+    "checks": "checks_ds18b20_early.txt",
+    "results": [
+      {"line": 6, "state": "failed", "atMs": 1500, "seen": "nothing named temperature was reported in 1.5 s"},
+      {"done": true, "atMs": 1500}
+    ]
+  },
+  "ds18b20_pin": {
+    "program": "nivalo_checks_ds18b20",
+    "checks": "checks_ds18b20_pin.txt",
+    "results": [
+      {"line": 4, "state": "notChecked", "seen": "nothing answers on pin 2. Add: sensor <name> <part> on pin 2"},
+      {"done": true, "atMs": 50}
+    ]
+  },
+  "dht22": {
+    "program": "nivalo_checks_dht22",
+    "checks": "checks_dht22.txt",
+    "results": [
+      {"line": 5, "state": "passed", "atMs": 2002},
+      {"line": 7, "state": "passed", "atMs": 2002},
+      {"line": 6, "state": "passed", "atMs": 2002},
+      {"line": 11, "state": "passed", "atMs": 6006},
+      {"line": 10, "state": "passed", "atMs": 6006},
+      {"line": 15, "state": "passed", "atMs": 10010},
+      {"line": 14, "state": "passed", "atMs": 10010},
+      {"done": true, "atMs": 10010}
+    ]
+  },
+  "dht22_early": {
+    "program": "nivalo_checks_dht22",
+    "checks": "checks_dht22_early.txt",
+    "results": [
+      {"line": 7, "state": "failed", "atMs": 4500, "seen": "temperature was 20 after 2 s"},
+      {"done": true, "atMs": 4500}
+    ]
+  },
+  "dht22_pin": {
+    "program": "nivalo_checks_dht22",
+    "checks": "checks_dht22_pin.txt",
+    "results": [
+      {"line": 4, "state": "notChecked", "seen": "nothing answers on pin 2. Add: sensor <name> <part> on pin 2"},
+      {"done": true, "atMs": 2002}
+    ]
+  },
+  "ds18b20_steps": {
+    "program": "nivalo_checks_ds18b20_early",
+    "checks": "checks_ds18b20_steps.txt",
+    "results": [
+      {"line": 5, "state": "passed", "atMs": 2202},
+      {"done": true, "atMs": 2202}
+    ]
   }
 }
