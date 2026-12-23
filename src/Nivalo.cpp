@@ -128,6 +128,9 @@ public:
     void trialLoopSeen(uint32_t atMs) { _trialLoopMs.store(atMs, std::memory_order_release); }
     // The settings the board kept are read, or there were none to read (begin() waits for it).
     bool settingsRead() const { return _settingsRead.load(std::memory_order_acquire); }
+    // The start's store of readings is open (it opens with the settings' read, before any network): the first
+    // reading offered offline before then waits for it, at most a second, once per start (awaitStore()).
+    void awaitStore();
 
 private:
     static void onHandlerTimer(void *argument);
@@ -161,7 +164,12 @@ private:
     uint32_t _trialLoopTaken = 0U;
     std::atomic<bool> _settingsRead{false};
     uint32_t _sleepTaken = 0U;
+    // Provisioning admitted this start's identity (what opens the readings and the settings): with the device's own
+    // start, the only claim a sleep goes by.
+    bool _admitted = false;
+    std::atomic<bool> _storeAwaited{false};
     void takeSleep();
+    void storeUndelivered();
 };
 
 // Set once the service task exists. Read and written on the sketch's task only.
@@ -319,6 +327,8 @@ void Service::run()
     // true as Wi-Fi starts); a start that failed (an unreadable claim record, a claim that couldn't be finished), an
     // unclaimed board and one whose session is the other environment's know none yet.
     const char *identity = provisioned ? _provisioning.storedIdentity() : NULL;
+    _admitted = identity != NULL;
+    _device.sleepStart();
     // Readings are kept from the start, before Wi-Fi and the clock (section 19): this identity's log, else from the
     // device's start.
     _device.keepReadings(identity);
@@ -481,15 +491,67 @@ void Service::takeSleep()
         _sleepTaken = seconds;
         _device.sleepFor(seconds);
     }
+    // Nothing per pass without a request or a sleep poll still out.
+    if (!_device.sleepEngaged())
+    {
+        return;
+    }
     NivaloSleepContext context;
-    context.claimed = _provisioning.claimed();
+    // Provisioning's own admission of this identity in this start, or the device's own start after a claim.
+    context.claimed = _admitted || _policy.running();
     context.setupOpen = _provisioning.personSetupOpen();
     context.outageAccessPointJoined = _provisioning.outageAccessPointJoined();
-    NivaloReporter *current = reporter.load(std::memory_order_acquire);
-    context.readingsHeld = current != NULL && current->sleepHeld(_device.firstWelcomeOfConnection());
+    // Read when the device decides, after its pass took the welcome.
+    context.readingsHeld = [](void *, uint32_t firstWelcome) {
+        NivaloReporter *current = reporter.load(std::memory_order_acquire);
+        return current != NULL && current->sleepHeld(firstWelcome);
+    };
+    context.stillAsked = [](void *) { return sleepSeconds.load(std::memory_order_acquire) != 0U; };
+    context.beforeSleep = [](void *self) { static_cast<Service *>(self)->storeUndelivered(); };
+    context.hookContext = this;
     context.wifiJoinedMs = _provisioning.wifiJoinedAtMs() != 0U ? (int64_t)_provisioning.wifiJoinedAtMs() : -1;
     context.timeValidMs = _provisioning.timeValidAtMs() != 0U ? (int64_t)_provisioning.timeValidAtMs() : -1;
     _device.sleepContext(context);
+}
+
+void Service::storeUndelivered()
+{
+    NivaloReporter *current = reporter.load(std::memory_order_acquire);
+    if (current == NULL)
+    {
+        return;
+    }
+    const NivaloReporter::Undelivered left = current->keepUndelivered(
+        _generation.load(std::memory_order_relaxed),
+        [](void *context, const char *name, const double *value, const char *raw, const char *unit, int64_t atUtcMs) {
+            return static_cast<Service *>(context)->_device.spool().store(name, value, raw, unit, atUtcMs,
+                                                                          esp_timer_get_time() / 1000LL);
+        },
+        this);
+    if (left.lost > 0U || left.messages > 0U)
+    {
+        // Events and states have no store (section 19 keeps readings only).
+        _log.line(NIVALO_LOG_WARNING, "sleep: %lu reading%s couldn't be kept, and %lu event or state message%s weren't "
+                                      "sent, before the sleep",
+                  (unsigned long)left.lost, left.lost == 1U ? "" : "s", (unsigned long)left.messages,
+                  left.messages == 1U ? "" : "s");
+        // The board sleeps right after this: the line goes now.
+        _log.service();
+    }
+}
+
+void Service::awaitStore()
+{
+    // The sketch's task. Nivalo.begin() returns once the service runs; a reading taken on the next line, offline, is
+    // kept once the store is open.
+    if (_settingsRead.load(std::memory_order_acquire) || _storeAwaited.exchange(true, std::memory_order_acq_rel))
+    {
+        return;
+    }
+    for (uint32_t waitedMs = 0U; waitedMs < 1000U && !_settingsRead.load(std::memory_order_acquire); waitedMs += 5U)
+    {
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
 }
 
 void Service::publish()
@@ -559,8 +621,9 @@ NivaloReporterSession sketchSession()
         // Offline, a reading goes to flash instead (section 19).
         session.offline = [](void *, const char *name, const double *value, const char *raw, const char *unit,
                              bool clockValid, int64_t utcMs) {
-            return service != NULL &&
-                   service->spool().offer(name, value, raw, unit, clockValid, utcMs, esp_timer_get_time() / 1000LL);
+            if (service == NULL) return false;
+            service->awaitStore();
+            return service->spool().offer(name, value, raw, unit, clockValid, utcMs, esp_timer_get_time() / 1000LL);
         };
     }
     return session;
@@ -898,6 +961,7 @@ void NivaloClass::sleepFor(uint32_t seconds)
     NivaloReporter *current = reporter.load(std::memory_order_relaxed);
     if (current != NULL && seconds != 0U) current->sleepCalled(sleepAsked == 0U, sketchSession());
     sleepAsked = seconds;
+    if (seconds != 0U) nivaloNoteSleepRequest();
     sleepSeconds.store(seconds, std::memory_order_release);
     NIVALO_SERVICE_WAKE();
 }

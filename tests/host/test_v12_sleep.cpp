@@ -89,7 +89,7 @@ int64_t asked(NivaloSleep &sleep, uint32_t q, int64_t nowMs)
     const NivaloSleep::Action action = sleep.decide(ready(nowMs));
     V11_CHECK(action == NivaloSleep::POLL, "asked for no poll: " << actionName(action));
     const int64_t backBy = sleep.pollBackByMs();
-    sleep.polled(q, nowMs);
+    sleep.polled(q, nowMs, true);
     return backBy;
 }
 
@@ -714,6 +714,233 @@ int answerToFirstStepCases()
     }
     return checked;
 }
+
+// The deep review's first round: the first welcome's pass, stored readings and the snapshot before the sleep poll;
+// work that comes at the decision; a request taken back at the last look; the 15 s from the first send the socket
+// took.
+int firstRoundCases()
+{
+    int checked = 0;
+    context() = "1: the pass of the connection's first welcome never asks; the next one may";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        NivaloSleepFacts facts = ready(3000);
+        facts.firstWelcomeThisPass = true;
+        facts.firstWelcomeAtMs = 3000;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "asked in the first welcome's pass");
+        facts.nowMs = 3010;
+        facts.firstWelcomeThisPass = false;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::POLL, "didn't ask in the next pass");
+        checked++;
+    }
+    context() = "1: a wake with stored readings and variables: welcome, batches and receipts, snapshot, poll 2";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        // What goes on the wire, pass by pass: the board's own messages and, when it may, the sleep poll.
+        std::vector<std::string> wire;
+        struct Pass
+        {
+            int64_t atMs;
+            const char *sent;
+            bool firstWelcome;
+            bool stored;
+            bool snapshotOwed;
+        };
+        // The welcome agreed store; the spool has two batches; the reporter owes the snapshot from the welcome on.
+        const Pass passes[] = {
+            {3000, "welcome", true, true, true},     {3020, "batch 1", false, true, true},
+            {3300, "receipt 1", false, true, true},  {4320, "batch 2", false, true, true},
+            {4600, "receipt 2", false, false, true}, {4700, "snapshot", false, false, true},
+            {4710, "", false, false, false},
+        };
+        for (const Pass &pass : passes)
+        {
+            if (pass.sent[0] != '\0') wire.push_back(pass.sent);
+            NivaloSleepFacts facts = ready(pass.atMs);
+            facts.firstWelcomeThisPass = pass.firstWelcome;
+            facts.firstWelcomeAtMs = 3000;
+            facts.storedWaiting = pass.stored;
+            facts.readingsUnsent = pass.snapshotOwed;
+            if (sleep.decide(facts) == NivaloSleep::POLL)
+            {
+                wire.push_back("poll 2");
+                break;
+            }
+        }
+        const std::vector<std::string> expected = {"welcome",   "batch 1",  "receipt 1", "batch 2",
+                                                   "receipt 2", "snapshot", "poll 2"};
+        std::string order;
+        for (const std::string &each : wire) order += each + "; ";
+        V11_CHECK(wire == expected, "the order on the wire: " << order);
+        checked++;
+    }
+    context() = "1: stored readings hold the sleep poll for a minute after the first welcome, no longer";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        // The welcome, and nothing from the server after it.
+        sleep.downlink(3000);
+        NivaloSleepFacts facts = ready(3000 + NivaloSleep::StoredDrainMs - 1);
+        facts.firstWelcomeAtMs = 3000;
+        facts.storedWaiting = true;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "asked with stored readings waiting");
+        facts.nowMs = 3000 + NivaloSleep::StoredDrainMs;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::POLL, "stored readings held it past the minute");
+        checked++;
+    }
+    context() = "3: a call that comes in the pass of a grant runs in a new connection; the board sleeps after its result";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        const int64_t backBy = asked(sleep, 2U, 1000);
+        sleep.welcomed(welcomeOf(2U, "sleep", backBy), 1500);
+        V11_CHECK(sleep.decide(ready(1500)) == NivaloSleep::END_AND_SLEEP, "the grant didn't let it go");
+        // The call is in the inbox at the last look.
+        NivaloSleepFacts facts = ready(1510);
+        facts.busy = true;
+        V11_CHECK(sleep.lastLook(facts, NivaloSleep::END_AND_SLEEP) == NivaloSleep::RECONNECT,
+                  "slept with a call in the inbox, or kept the granted connection");
+        sleep.connectionEnded();
+        // The new connection: the call runs, then its result goes, then the sleep poll.
+        facts = ready(4000);
+        facts.firstWelcomeAtMs = 4000;
+        facts.firstWelcomeThisPass = true;
+        facts.busy = true;
+        sleep.downlink(4000);
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "asked in the first welcome's pass");
+        facts.firstWelcomeThisPass = false;
+        for (int64_t at = 4010; at < 9000; at += 500)
+        {
+            facts.nowMs = at;
+            facts.utcMs = Noon + at;
+            V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "went while the call ran, at " << at);
+        }
+        facts.busy = false;
+        facts.resultUnsent = true;
+        facts.nowMs = 9000;
+        facts.utcMs = Noon + 9000;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "asked before the call's result was out");
+        facts.resultUnsent = false;
+        facts.nowMs = 9100;
+        facts.utcMs = Noon + 9100;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::POLL, "didn't ask once the result was out");
+        const int64_t again = sleep.pollBackByMs();
+        sleep.polled(2U, 9100, true);
+        sleep.welcomed(welcomeOf(2U, "sleep", again), 9300);
+        V11_CHECK(sleep.decide(ready(9300)) == NivaloSleep::END_AND_SLEEP &&
+                      sleep.lastLook(ready(9300), NivaloSleep::END_AND_SLEEP) == NivaloSleep::END_AND_SLEEP,
+                  "the new grant didn't let it go");
+        checked++;
+    }
+    context() = "3: a call that comes as the minute's plain end is decided runs first, and the board stays for it";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        NivaloSleepFacts facts = ready(60000);
+        facts.welcomed = false;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::END_AND_SLEEP && sleep.endBackByMs() == 0, "no plain end");
+        facts.busy = true;
+        V11_CHECK(sleep.lastLook(facts, NivaloSleep::END_AND_SLEEP) == NivaloSleep::STAY, "slept with a call waiting");
+        facts.nowMs = 90000;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "went while the call ran");
+        facts.busy = false;
+        facts.nowMs = 90010;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::END_AND_SLEEP &&
+                      sleep.lastLook(facts, NivaloSleep::END_AND_SLEEP) == NivaloSleep::END_AND_SLEEP,
+                  "didn't go once the call was done");
+        checked++;
+    }
+    context() = "5: a request taken back after the decision: a granted connection starts anew, otherwise it stays";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        const int64_t backBy = asked(sleep, 2U, 1000);
+        sleep.welcomed(welcomeOf(2U, "sleep", backBy), 1500);
+        V11_CHECK(sleep.decide(ready(1500)) == NivaloSleep::END_AND_SLEEP, "the grant didn't let it go");
+        NivaloSleepFacts facts = ready(1510);
+        facts.stillAsked = false;
+        V11_CHECK(sleep.lastLook(facts, NivaloSleep::END_AND_SLEEP) == NivaloSleep::RECONNECT,
+                  "slept on a grant the sketch took back");
+        // The plain end and the silent sleep: the board stays.
+        NivaloSleep plain;
+        plain.begin(0);
+        (void)plain.request(900U, 0);
+        facts = ready(60000);
+        facts.welcomed = false;
+        V11_CHECK(plain.decide(facts) == NivaloSleep::END_AND_SLEEP, "no plain end");
+        facts.stillAsked = false;
+        V11_CHECK(plain.lastLook(facts, NivaloSleep::END_AND_SLEEP) == NivaloSleep::STAY, "slept with a plain end");
+        NivaloSleep silent;
+        silent.begin(0);
+        (void)silent.request(900U, 0);
+        facts = ready(60000);
+        facts.connected = false;
+        facts.welcomed = false;
+        V11_CHECK(silent.decide(facts) == NivaloSleep::SLEEP_SILENT, "no silent sleep");
+        facts.stillAsked = false;
+        V11_CHECK(silent.lastLook(facts, NivaloSleep::SLEEP_SILENT) == NivaloSleep::STAY, "slept silently");
+        // Taken back through the class as well (sleepFor(0) passed on before the last look).
+        NivaloSleep taken;
+        taken.begin(0);
+        (void)taken.request(900U, 0);
+        facts = ready(60000);
+        facts.connected = false;
+        facts.welcomed = false;
+        V11_CHECK(taken.decide(facts) == NivaloSleep::SLEEP_SILENT, "no silent sleep");
+        (void)taken.request(0U, 60001);
+        V11_CHECK(taken.lastLook(ready(60001), NivaloSleep::SLEEP_SILENT) == NivaloSleep::STAY,
+                  "slept after sleepFor(0)");
+        checked++;
+    }
+    context() = "11: the 15 s count from the first send the socket took, a repeat included";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        V11_CHECK(sleep.decide(ready(1000)) == NivaloSleep::POLL, "didn't ask");
+        const int64_t backBy = sleep.pollBackByMs();
+        // The socket took none of the first send; the repeat at 7 s it took.
+        sleep.polled(2U, 1000, false);
+        NivaloSleepFacts facts = ready(16000);
+        facts.pollOpen = true;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "went 15 s after a send the socket didn't take");
+        sleep.sent(7000);
+        sleep.sent(9000);
+        facts.nowMs = 21999;
+        facts.utcMs = Noon + 21999;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "went within 15 s of the repeat");
+        facts.nowMs = 22000;
+        facts.utcMs = Noon + 22000;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::END_AND_SLEEP && sleep.endBackByMs() == backBy,
+                  "no end with backBy 15 s after the repeat");
+        checked++;
+    }
+    context() = "11: a sleep poll the socket never took: the minute's plain end, no backBy";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        V11_CHECK(sleep.decide(ready(1000)) == NivaloSleep::POLL, "didn't ask");
+        sleep.polled(2U, 1000, false);
+        NivaloSleepFacts facts = ready(59999);
+        facts.pollOpen = true;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "went within the minute");
+        facts.nowMs = 60000;
+        facts.utcMs = Noon + 60000;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::END_AND_SLEEP && sleep.endBackByMs() == 0,
+                  "an end told a backBy the server never saw");
+        checked++;
+    }
+    return checked;
+}
 } // namespace
 
 int main()
@@ -728,5 +955,6 @@ int main()
     checked += offlineCases();
     checked += backByCases();
     checked += answerToFirstStepCases();
+    checked += firstRoundCases();
     return finish("sleep", checked);
 }

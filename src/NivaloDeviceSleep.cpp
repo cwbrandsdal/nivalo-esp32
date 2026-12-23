@@ -4,9 +4,15 @@
 // decided, and says it on the console. The sleep itself is a deep sleep with a timer and nothing else: wake sources
 // the sketch set stay as they are, and the program starts over at the wake.
 
+#include <atomic>
+
+#include "NivaloSerialPorts.h"
+
 #if defined(ESP_PLATFORM) && !defined(NIVALO_VIRTUAL_BOARD)
 #include <WiFi.h>
+#include <esp_attr.h>
 #include <esp_sleep.h>
+#include <esp_system.h>
 #endif
 
 #if defined(NIVALO_VIRTUAL_BOARD)
@@ -15,6 +21,14 @@ void (*NivaloDevice::sleepTestHook)(int64_t timerMs, bool withEnd) = NULL;
 
 namespace
 {
+// A sleep was asked for in this start (any task).
+std::atomic<bool> sleepAsked{false};
+#if defined(ESP_PLATFORM) && !defined(NIVALO_VIRTUAL_BOARD)
+// Written right before the SDK's own deep sleep; RTC memory keeps it through the sleep, not through a power cut.
+const uint32_t SleptMagic = 0x4E534C50UL;
+RTC_DATA_ATTR uint32_t sleptBySdk = 0U;
+#endif
+
 // The virtual board has no deep sleep, so it doesn't sleep; a host test runs its path all the same.
 bool boardSleeps()
 {
@@ -37,7 +51,39 @@ void formatMs(int64_t ms, char *output, size_t capacity)
         snprintf(output, capacity, "%ld", (long)ms);
     }
 }
+
+// The wake timer, before the end goes out: false when the chip refuses it (the board then stays).
+bool armWakeTimer(int64_t timerMs)
+{
+#if defined(ESP_PLATFORM) && !defined(NIVALO_VIRTUAL_BOARD)
+    return timerMs > 0 && esp_sleep_enable_timer_wakeup((uint64_t)timerMs * 1000ULL) == ESP_OK;
+#else
+    return timerMs > 0;
+#endif
+}
 } // namespace
+
+void nivaloNoteSleepRequest()
+{
+    sleepAsked.store(true, std::memory_order_release);
+}
+
+bool nivaloSleepInUse()
+{
+#if defined(ESP_PLATFORM) && !defined(NIVALO_VIRTUAL_BOARD)
+    // Read once in a start and cleared, so a sleep of the sketch's own after this wake isn't taken for the SDK's.
+    static const bool wokeFromOwnSleep = [] {
+        const bool woke = esp_reset_reason() == ESP_RST_DEEPSLEEP && sleptBySdk == SleptMagic;
+        sleptBySdk = 0U;
+        return woke;
+    }();
+    if (wokeFromOwnSleep)
+    {
+        return true;
+    }
+#endif
+    return sleepAsked.load(std::memory_order_acquire);
+}
 
 void NivaloDevice::sleepFor(uint32_t seconds)
 {
@@ -50,6 +96,10 @@ void NivaloDevice::sleepFor(uint32_t seconds)
         }
         return;
     }
+    if (seconds != 0U)
+    {
+        nivaloNoteSleepRequest();
+    }
     const uint32_t asked = seconds;
     const uint32_t before = _sleep.requestedSeconds();
     const NivaloSleep::Limited limited = _sleep.request(seconds, monotonicUs() / 1000LL);
@@ -61,14 +111,20 @@ void NivaloDevice::sleepFor(uint32_t seconds)
     }
 }
 
-void NivaloDevice::sleepContext(const NivaloSleepContext &context)
+void NivaloDevice::sleepStart()
 {
+    // The starter API's service: the sleep starts with it, and the service carries out what is decided.
     _sleepExternal = true;
-    _sleepContext = context;
     if (!_sleep.begun())
     {
         _sleep.begin(monotonicUs() / 1000LL);
     }
+}
+
+void NivaloDevice::sleepContext(const NivaloSleepContext &context)
+{
+    sleepStart();
+    _sleepContext = context;
 }
 
 void NivaloDevice::connectionEnded()
@@ -80,6 +136,7 @@ void NivaloDevice::connectionEnded()
     _sleep.connectionEnded();
     _connectionFirstWelcome = 0U;
     _connectionWelcomedAtMs = -1;
+    _firstWelcomePass = false;
 }
 
 void NivaloDevice::settleReadings()
@@ -88,12 +145,8 @@ void NivaloDevice::settleReadings()
     _spool.settle(now.valid, now.utcMs, monotonicUs() / 1000LL);
 }
 
-void NivaloDevice::serviceSleep()
+NivaloSleepFacts NivaloDevice::sleepFacts()
 {
-    if (!boardSleeps() || !_sleep.begun() || _sleepGo != NivaloSleep::STAY)
-    {
-        return;
-    }
     NivaloSleepFacts facts;
     facts.nowMs = monotonicUs() / 1000LL;
     // The device used directly has no setup of its own: its start is its claim.
@@ -107,20 +160,37 @@ void NivaloDevice::serviceSleep()
     facts.welcomed = facts.connected && _poller.welcomed();
     facts.sleepAgreed = facts.welcomed && (_poller.features() & NIVALO_FEATURE_SLEEP) != 0U;
     facts.pollOpen = _poller.open();
-    facts.busy = _sessionReady && _executor.busy();
+    facts.firstWelcomeThisPass = _firstWelcomePass;
+    facts.firstWelcomeAtMs = _connectionWelcomedAtMs;
+    // Stored readings (19.2): with store agreed, what is stored or on the way goes first, whether or not the
+    // schedule has started.
+    facts.storedWaiting = facts.welcomed && (_poller.features() & NIVALO_FEATURE_STORE) != 0U &&
+                          (_spool.pending() || _spool.schedule().onTheWay());
+    // An operation in the inbox is work the board has taken in: it runs before any sleep.
+    facts.busy = _sessionReady && (_executor.busy() || _inboxFull);
     facts.resultUnsent = _acks.count() > 0U;
     // A set on its way to the sketch (section 20.4): written, copied by the sketch and reported first. At most the
     // minute of every wait: a set not reported then comes again at the next wake.
     facts.writingSet = _settings != NULL && _settings->settling();
-    // Stored readings (19.2): the batch on the way waits for its receipt, and what is stored goes batch after batch
-    // while receipts come, for at most a minute after this connection's first welcome; the rest waits in flash for
-    // the next start.
-    NivaloStoredSchedule &stored = _spool.schedule();
-    const bool storedGoing = stored.active() && (stored.onTheWay() || _spool.pending()) && _connectionWelcomedAtMs >= 0 &&
-                             facts.nowMs - _connectionWelcomedAtMs < StoredDrainMs;
-    facts.readingsUnsent =
-        _telemetryBufferCount > 0U || storedGoing || (_sleepExternal && _sleepContext.readingsHeld);
+    // What the sketch reported before it asked, read now, after this pass took its welcome.
+    facts.readingsUnsent = _telemetryBufferCount > 0U ||
+                           (_sleepExternal && _sleepContext.readingsHeld != NULL &&
+                            _sleepContext.readingsHeld(_sleepContext.hookContext, _connectionFirstWelcome));
     facts.onTrial = _trialGuard.active();
+    facts.stillAsked = !_sleepExternal || _sleepContext.stillAsked == NULL ||
+                       _sleepContext.stillAsked(_sleepContext.hookContext);
+    return facts;
+}
+
+void NivaloDevice::serviceSleep()
+{
+    if (!boardSleeps() || !_sleep.begun() || _sleepGo != NivaloSleep::STAY || !_sleep.engaged())
+    {
+        _firstWelcomePass = false;
+        return;
+    }
+    const NivaloSleepFacts facts = sleepFacts();
+    _firstWelcomePass = false;
     switch (_sleep.decide(facts))
     {
     case NivaloSleep::POLL:
@@ -147,24 +217,44 @@ void NivaloDevice::serviceSleep()
 
 void NivaloDevice::sleepNow()
 {
-    const NivaloSleep::Action action = _sleepGo;
+    const NivaloSleep::Action decided = _sleepGo;
     _sleepGo = NivaloSleep::STAY;
-    if (action == NivaloSleep::STAY)
+    if (decided == NivaloSleep::STAY)
     {
         return;
     }
-    const int64_t timerMs = _sleep.timerMs();
-    const int64_t backBy = _sleep.endBackByMs();
-    const bool withEnd = action == NivaloSleep::END_AND_SLEEP && _sessionReady && _connection.connected();
-    if (withEnd)
+    // 1. What waits goes: the buffered telemetry of the device used directly (the starter API's service delivered
+    // the sketch's outbox just before this). 2. What waits for flash goes there: the readings queued and the open
+    // gap's count (section 19.2); what the outbox couldn't deliver follows the end (beforeSleep, below).
+    if (_sessionReady && _connection.connected())
     {
-        // What came after the poll goes before the end: buffered readings and results not yet published.
         flushTelemetryBuffer();
-        drainAcks();
     }
-    // What waits for flash goes there now: the readings queued (offered offline, the starter API's from the sketch's
-    // task) and the open gap's count (section 19.2). shutdown() does it too; without a session it isn't called.
     settleReadings();
+    // 3. The last look: still asked, nothing in the inbox or running, no set on its way, backBy ahead by both clocks,
+    // and the timer taken by the chip. Anything else: a granted or polled connection goes on in a new one, otherwise
+    // the board stays.
+    NivaloSleep::Action action = _sleep.lastLook(sleepFacts(), decided);
+    const int64_t timerMs = _sleep.timerMs();
+    const int64_t backBy = action == NivaloSleep::END_AND_SLEEP ? _sleep.endBackByMs() : 0;
+    if (action == decided && !armWakeTimer(timerMs))
+    {
+        action = backBy != 0 ? NivaloSleep::RECONNECT : NivaloSleep::STAY;
+    }
+    if (action != decided)
+    {
+        _log.line(NIVALO_LOG_INFO, "sleep: not now (%s)%s",
+                  _sleep.requestedSeconds() == 0U || !sleepFacts().stillAsked ? "the sketch took it back"
+                                                                               : "something came",
+                  action == NivaloSleep::RECONNECT ? "; going on in a new connection" : "");
+        if (action == NivaloSleep::RECONNECT)
+        {
+            connectionEnded();
+            _connection.drop();
+        }
+        return;
+    }
+    const bool withEnd = action == NivaloSleep::END_AND_SLEEP && _sessionReady && _connection.connected();
     char wifi[24];
     char time[24];
     char online[24];
@@ -199,12 +289,32 @@ void NivaloDevice::sleepNow()
               : backBy != 0                       ? "granted"
                                                   : "with a plain end",
               backByText);
+    // 4. The retained end (with backBy when granted) and DISCONNECT; without a connection nothing is sent.
     if (_sessionReady)
     {
-        // The retained end (with backBy when granted) and DISCONNECT; without a connection nothing is sent.
         shutdown(withEnd ? backBy : 0);
     }
+    // Nothing more goes out: the readings the sketch's outbox still holds go to the store, with the count of what it
+    // couldn't keep.
+    if (_sleepExternal && _sleepContext.beforeSleep != NULL)
+    {
+        _sleepContext.beforeSleep(_sleepContext.hookContext);
+        settleReadings();
+    }
     _log.service();
+    // 5. The request once more, right before the radio goes off: taken back now, the board starts over, in a new
+    // connection.
+    if (!sleepFacts().stillAsked)
+    {
+        _log.line(NIVALO_LOG_INFO, "sleep: the sketch took it back; starting over");
+        _log.service();
+#if defined(ESP_PLATFORM) && !defined(NIVALO_VIRTUAL_BOARD)
+        nivaloSettleStockSerial(30U);
+        esp_restart();
+#endif
+        return;
+    }
+    // 6. Sleep.
 #if defined(NIVALO_VIRTUAL_BOARD)
     if (sleepTestHook != NULL)
     {
@@ -216,9 +326,10 @@ void NivaloDevice::sleepNow()
         // The end and the DISCONNECT are in the TCP stack: a moment for them to leave before the radio goes off.
         vTaskDelay(pdMS_TO_TICKS(100));
     }
-    Serial.flush();
+    // Bounded: a serial peer that holds flow control can't keep the board awake.
+    nivaloSettleStockSerial(30U);
     (void)WiFi.disconnect(true, false);
-    (void)esp_sleep_enable_timer_wakeup((uint64_t)timerMs * 1000ULL);
+    sleptBySdk = SleptMagic;
     esp_deep_sleep_start();
 #endif
 }

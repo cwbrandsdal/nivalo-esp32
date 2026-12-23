@@ -69,6 +69,16 @@ void NivaloDevice::loop()
     processWelcome();
     // Before the poll, so a sleep poll it asks for goes in this pass (section 8.5).
     serviceSleep();
+    if (sleepDue())
+    {
+        // From the decision on, the pass sends no poll, heartbeat or batch and offers no operation (section 8.5): the
+        // device used directly sleeps now, the starter API's service once it has delivered the sketch's messages.
+        if (!_sleepExternal)
+        {
+            sleepNow();
+        }
+        return;
+    }
     servicePoll();
     serviceTrial();
     serviceCompletion();
@@ -83,12 +93,6 @@ void NivaloDevice::loop()
     serviceUart();
     // Stored readings last, after everything live (section 19.2 step 5).
     serviceStored();
-    // The device used directly sleeps here, after the rest of the pass; the starter API's service delivers the
-    // sketch's messages first (sleepDue()).
-    if (sleepDue() && !_sleepExternal)
-    {
-        sleepNow();
-    }
 }
 
 bool NivaloDevice::advanceConnection()
@@ -330,11 +334,12 @@ void NivaloDevice::servicePoll()
         _poll.backByMs = _sleep.pollBackByMs();
         nextMessageId(_pollMessageId);
         _pollSentAtMs = now.utcMs;
-        (void)publishPoll();
+        const bool sent = publishPoll();
         _poller.opened(nowMs);
         if (_poll.backByMs != 0)
         {
-            _sleep.polled(_poll.q, nowMs);
+            // The sleep poll's 15 s count from the first send the socket took (section 8.5 item 4).
+            _sleep.polled(_poll.q, nowMs, sent);
             _sleepPolledMs = nowMs;
         }
         break;
@@ -344,11 +349,11 @@ void NivaloDevice::servicePoll()
         // the x/down subscription, in case the broker refused it (subscribing again is harmless).
         (void)_connection.subscribeXDown();
         (void)publishBirth();
-        (void)publishPoll();
+        if (publishPoll()) _sleep.sent(nowMs);
         _poller.repeated(nowMs);
         break;
     case NivaloPoller::REPEAT:
-        (void)publishPoll();
+        if (publishPoll()) _sleep.sent(nowMs);
         _poller.repeated(nowMs);
         break;
     case NivaloPoller::RECONNECT:
@@ -391,6 +396,7 @@ void NivaloDevice::processWelcome()
     {
         _connectionFirstWelcome = _welcomes;
         _connectionWelcomedAtMs = nowMs;
+        _firstWelcomePass = true;
         if (_sleepWelcomedMs < 0)
         {
             _sleepWelcomedMs = nowMs;

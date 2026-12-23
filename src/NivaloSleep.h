@@ -34,7 +34,14 @@ struct NivaloSleepFacts
     bool sleepAgreed = false;
     // A poll of this connection is open (NivaloPoller::open()): the sleep's poll waits for its answer (18.2 step 4).
     bool pollOpen = false;
-    // Busy (10.4): a function or an update running or claimed.
+    // This pass took the connection's first welcome: no sleep poll in it, so what follows a first welcome (the
+    // snapshot of the variables, the stored batches) goes first. firstWelcomeAtMs: when it came, -1 before it.
+    bool firstWelcomeThisPass = false;
+    int64_t firstWelcomeAtMs = -1;
+    // The connection's welcome agreed store and readings are stored or a batch is on the way (19.2): they go first,
+    // batch after batch while receipts come, for at most StoredDrainMs after the first welcome.
+    bool storedWaiting = false;
+    // Busy (10.4): a function or an update running or claimed, or an operation waiting in the inbox.
     bool busy = false;
     // A terminal result isn't published yet. Kept in the journal, it goes out after the next birth, so it holds only
     // a board that is online.
@@ -47,6 +54,9 @@ struct NivaloSleepFacts
     bool readingsUnsent = false;
     // On trial (11.5): it never sleeps.
     bool onTrial = false;
+    // The sketch's request as its own task has it now (the starter API's Nivalo.sleepFor()): a cancellation that
+    // comes after this pass took the request is seen by the last look.
+    bool stillAsked = true;
 };
 
 // What the starter API's service tells the device of a sleep, each pass (NivaloDevice::sleepContext()).
@@ -56,12 +66,25 @@ struct NivaloSleepContext
     bool claimed = false;
     bool setupOpen = false;
     bool outageAccessPointJoined = false;
-    // What the sketch reported before it asked isn't delivered yet (NivaloReporter::sleepHeld()).
-    bool readingsHeld = false;
+    // What the sketch reported before it asked isn't delivered yet (NivaloReporter::sleepHeld()), read at the
+    // decision, after the pass took its welcome: firstWelcome is the connection's first welcome (a count of
+    // welcomes, 0 before it).
+    bool (*readingsHeld)(void *context, uint32_t firstWelcome) = nullptr;
+    // The sketch's request as its task has it at this moment (Nivalo.sleepFor()).
+    bool (*stillAsked)(void *context) = nullptr;
+    // Once the end is out, right before the radio goes off: what the sketch's outbox couldn't deliver, its readings to
+    // the store (section 19.2 step 1), so also what it posted while the board said goodbye.
+    void (*beforeSleep)(void *context) = nullptr;
+    void *hookContext = nullptr;
     // For the console's line before a sleep (ms since this start, -1: not yet): the Wi-Fi join and network time.
     int64_t wifiJoinedMs = -1;
     int64_t timeValidMs = -1;
 };
+
+// The start has a sleep request (Nivalo.sleepFor(), NivaloDevice::sleepFor()), or woke from the SDK's own sleep: only
+// then does provisioning join with the kept channel and access point and look up the broker's address early.
+bool nivaloSleepInUse();
+void nivaloNoteSleepRequest();
 
 class NivaloSleep
 {
@@ -85,6 +108,9 @@ public:
     // The shortest timer: a start that took longer than its interval sleeps this long, so the board never wakes at
     // once again.
     static const int64_t ShortestSleepMs = 5000;
+    // Stored readings hold the sleep poll for at most this long after the connection's first welcome; the rest waits
+    // in flash for the next start.
+    static const int64_t StoredDrainMs = 60000;
 
     // The start (Nivalo.begin(), or NivaloDevice::begin() for the device used directly) at nowMs: a request made
     // before it waits for Nivalo from here.
@@ -102,6 +128,8 @@ public:
     // to the next start. The latest call counts; calling again with the same value changes nothing.
     Limited request(uint32_t seconds, int64_t nowMs);
     uint32_t requestedSeconds() const { return _seconds; }
+    // A request, or a sleep poll still out: only then is there anything to decide (no work per pass otherwise).
+    bool engaged() const { return _seconds != 0U || _phase != IDLE; }
     // The sleep poll's grant is in: the board goes, and the welcome that brought it starts no snapshot of the
     // variables (12.6).
     bool granted() const { return _phase == GRANTED; }
@@ -121,9 +149,16 @@ public:
         RECONNECT
     };
     Action decide(const NivaloSleepFacts &facts);
+    // The last look, right before the end (NivaloDevice::sleepNow()), at what decided chose: the request is still
+    // there, no operation in the inbox or running, no set on its way, and backBy ahead by the monotonic clock and by
+    // the present UTC. decided, with the timer for now; or RECONNECT for a granted or polled connection that can't
+    // be used, STAY otherwise.
+    Action lastLook(const NivaloSleepFacts &facts, Action decided);
 
-    // The poll decide() asked for went out first at nowMs as q, with pollBackByMs(): it is the sleep poll now.
-    void polled(uint32_t q, int64_t nowMs);
+    // The poll decide() asked for went out as q at nowMs; sent: the socket took it (publish() was true). Its 15 s
+    // count from the first send the socket took, a repeat included (sent()); never sent, the minute's plain end.
+    void polled(uint32_t q, int64_t nowMs, bool sent);
+    void sent(int64_t nowMs);
     // A welcome the poller took (NivaloPoller::take()) at nowMs. Only one for the sleep poll counts here.
     void welcomed(const NivaloWelcome &welcome, int64_t nowMs);
     // Any message from the server on this connection at nowMs (a welcome, a command, a set, a receipt).
@@ -156,9 +191,12 @@ private:
     // When the next start is due (monotonic ms of this start): the interval after the call that set it, or
     // ShortestSleepMs from now when that has passed.
     int64_t wakeAtMs(int64_t nowMs) const;
-    // The timer for a sleep beginning at nowMs that must end before backBy (monotonic _backByAtMs) at the clock's
-    // worst: the planned wake, or less. 0 once backBy is here.
-    int64_t timerBefore(int64_t nowMs) const;
+    // The timer for a sleep beginning now that must end before backBy at the clock's worst, by the monotonic clock
+    // and (when valid) by the present UTC, whichever leaves less room: the planned wake, or less. 0 once backBy is
+    // here.
+    int64_t timerBefore(const NivaloSleepFacts &facts) const;
+    // Nothing of the board's own is left, and nothing that goes first after a welcome (8.5 item 1).
+    bool idle(const NivaloSleepFacts &facts) const;
     // Going without the server's grant: a plain end with a connection, silently without one.
     Action goWithout(const NivaloSleepFacts &facts);
     void clearPoll();
@@ -170,8 +208,12 @@ private:
     int64_t _begunAtMs = -1;
     Phase _phase = IDLE;
     uint32_t _q = 0U;
-    int64_t _openedAtMs = 0;
+    // The first send of the sleep poll the socket took, -1 before it.
+    int64_t _sentAtMs = -1;
     int64_t _answeredAtMs = 0;
+    // The work of this connection's last welcome, and when it came (8.5 item 3; also where sleep isn't agreed).
+    NivaloWork _lastWork = NIVALO_WORK_NONE;
+    int64_t _lastWorkAtMs = -1;
     // The last message from the server, on any connection of this start; -1 before the first.
     int64_t _lastDownlinkMs = -1;
     // The sleep poll's backBy: as sent (UTC ms) and as the monotonic time it stands for at this start.

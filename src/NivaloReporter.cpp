@@ -1,5 +1,6 @@
 #include "NivaloReporter.h"
 
+#include <ArduinoJson.h>
 #include <string.h>
 
 #include "NivaloSha256.h"
@@ -495,6 +496,54 @@ void NivaloReporter::sleepCalled(bool first, const NivaloReporterSession &sessio
         _sleepMark.store(_outbox.postedCount(), std::memory_order_release);
     }
     _sleepBatchWaiting.store(!posted, std::memory_order_release);
+}
+
+NivaloReporter::Undelivered NivaloReporter::keepUndelivered(uint32_t generation, KeepReading keep, void *context)
+{
+    Undelivered result;
+    DynamicJsonDocument document(6144);
+    for (const NivaloUplinkRecord *record = _outbox.front(); record != NULL; record = _outbox.front())
+    {
+        if (record->generation == generation)
+        {
+            if (record->kind != NIVALO_UPLINK_TELEMETRY)
+            {
+                result.messages++;
+            }
+            else if (deserializeJson(document, record->payload, record->length) != DeserializationError::Ok)
+            {
+                result.lost++;
+            }
+            else
+            {
+                // The batch as the builder wrote it: samples in time order, each with its time and its readings.
+                for (JsonObjectConst sample : document["samples"].as<JsonArrayConst>())
+                {
+                    int64_t atMs = 0;
+                    const bool dated = nivaloParseUtc(sample["at"].as<const char *>(), &atMs);
+                    for (JsonObjectConst metric : sample["metrics"].as<JsonArrayConst>())
+                    {
+                        const double value = metric["value"].as<double>();
+                        const bool numeric = metric.containsKey("value");
+                        const bool kept = dated && keep != NULL &&
+                                          keep(context, metric["name"].as<const char *>(), numeric ? &value : NULL,
+                                               numeric ? NULL : metric["raw"].as<const char *>(),
+                                               metric["unit"].as<const char *>(), atMs);
+                        if (kept)
+                        {
+                            result.kept++;
+                        }
+                        else
+                        {
+                            result.lost++;
+                        }
+                    }
+                }
+            }
+        }
+        _outbox.pop();
+    }
+    return result;
 }
 
 bool NivaloReporter::sleepHeld(uint32_t firstWelcome) const

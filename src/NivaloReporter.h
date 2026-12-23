@@ -150,6 +150,19 @@ public:
     // or the snapshot after the connection's first welcome (firstWelcome: its count of welcomes, 0 before it)
     // isn't taken or delivered yet.
     bool sleepHeld(uint32_t firstWelcome) const;
+    // The service's task, before a sleep that leaves the outbox undelivered (section 19.2 step 1): each reading of
+    // generation's telemetry still in it, in order, with its own time, goes to keep (the store); every message
+    // leaves the outbox. A message the socket took whole was handed over, and is gone from it already.
+    typedef bool (*KeepReading)(void *context, const char *name, const double *value, const char *raw,
+                                const char *unit, int64_t atUtcMs);
+    struct Undelivered
+    {
+        // Readings the store took, and those it didn't; events and states, which have no store.
+        uint32_t kept = 0U;
+        uint32_t lost = 0U;
+        uint32_t messages = 0U;
+    };
+    Undelivered keepUndelivered(uint32_t generation, KeepReading keep, void *context);
 
 private:
     enum Snapshot

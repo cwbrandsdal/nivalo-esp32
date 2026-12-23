@@ -303,6 +303,7 @@ add_executable(nivalo_reporter_tests
     test_reporter.cpp
     ../../src/NivaloReporter.cpp
     ../../src/NivaloSdkRegistry.cpp
+    ../../src/NivaloSpool.cpp
 )
 target_include_directories(nivalo_reporter_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
 target_link_libraries(nivalo_reporter_tests PRIVATE nivalo_v11 Threads::Threads)

@@ -15,7 +15,9 @@
 // - literal text stays literal; a refused publish keeps its place;
 // - the outbox and the log lines between two real threads;
 // - before a sleep (protocol v1.2 section 8.5), what was reported before the request goes first, and what comes
-//   on later passes never holds the board.
+//   on later passes never holds the board;
+// - readings the outbox couldn't deliver before a sleep go to the store with their own times, and the next start
+//   sends them (section 19.2 step 1); events have no store and are only counted.
 
 #include "NivaloJsonStrict.h"
 #include "NivaloReporter.h"
@@ -24,6 +26,10 @@
 #include "v11_test_support.h"
 
 #include "NivaloSha256.h"
+#include "flash_model.h"
+
+#include <NivaloReadingsLog.h>
+#include <NivaloSpool.h>
 
 #include <atomic>
 #include <cmath>
@@ -36,6 +42,9 @@
 #include <vector>
 
 using namespace v11test;
+
+// The claim's hook, as NivaloDeviceStore.cpp defines it on a board (NivaloSpool.cpp sets it).
+bool (*nivaloStartOverReadings)(const char *deviceId) = nullptr;
 
 namespace
 {
@@ -1062,6 +1071,83 @@ int sleepHold()
     }
     return checked;
 }
+
+void randomBytes(uint8_t *data, size_t length)
+{
+    for (size_t i = 0U; i < length; ++i) data[i] = (uint8_t)(i * 37U + 11U);
+}
+
+// The service's store for what the outbox couldn't deliver (Nivalo.cpp, Service::storeUndelivered()).
+bool keepInSpool(void *context, const char *name, const double *value, const char *raw, const char *unit,
+                 int64_t atUtcMs)
+{
+    return static_cast<NivaloSpool *>(context)->store(name, value, raw, unit, atUtcMs, 90000);
+}
+
+int undeliveredBeforeSleep()
+{
+    context() = "sleep: readings accepted while connected, the connection gone, the sleep at the minute: the next "
+                "start sends them";
+    const char DeviceId[] = "22222222-2222-4222-8222-222222222222";
+    int checked = 0;
+    FlashModel flash(32U);
+    {
+        NivaloSpool spool;
+        spool.useFlash(&flash);
+        spool.begin(DeviceId, nullptr, nullptr);
+        V11_CHECK(spool.offered(), "the store isn't open");
+        Variables variables;
+        std::unique_ptr<NivaloReporter> reporter = makeReporter();
+        Sink sink;
+        reporter->service(variables.registry, welcomedOnline(0U, 1U));
+        drain(*reporter, sink);
+        sink.sent.clear();
+        // Accepted while connected: a reading, the request, an event, a reading after it.
+        V11_CHECK(reporter->telemetry("t", 21.5, "C", welcomedOnline(1000U, 1U)), "the first reading");
+        reporter->sleepCalled(true, welcomedOnline(1000U, 1U));
+        V11_CHECK(reporter->publish("door", "1", "info", welcomedOnline(1500U, 1U)), "the event");
+        V11_CHECK(reporter->telemetryRaw("mode", "eco", NULL, welcomedOnline(2000U, 1U)), "the second reading");
+        reporter->sleepCalled(false, welcomedOnline(2000U, 1U));
+        // The connection is gone before the service delivered any of them; the minute passes; the board sleeps.
+        reporter->deliver(1U, false, publishTo, &sink);
+        V11_CHECK(sink.sent.empty() && reporter->sleepHeld(1U), "delivered without a connection, or not held");
+        const NivaloReporter::Undelivered left = reporter->keepUndelivered(1U, keepInSpool, &spool);
+        V11_CHECK(left.kept == 2U && left.lost == 0U && left.messages == 1U,
+                  "kept " << left.kept << ", lost " << left.lost << ", messages " << left.messages);
+        spool.settle(true, BaseUtcMs + 90000, 90000);
+        // Nothing of it is delivered again in this start.
+        drain(*reporter, sink);
+        V11_CHECK(sink.sent.empty(), "the stored readings were also sent live");
+    }
+    // The next start: the same flash, read afresh.
+    NivaloReadingsLog log(flash, randomBytes);
+    V11_CHECK(log.open(DeviceId) == NIVALO_LOG_READY && log.liveReadings() == 2U && log.pending(),
+              "the readings aren't in flash");
+    static char body[3072];
+    NivaloLogBatch batch;
+    DynamicJsonDocument document(8192);
+    if (!log.batch(body, sizeof(body), &batch) ||
+        deserializeJson(document, static_cast<const char *>(body), batch.length) != DeserializationError::Ok)
+    {
+        V11_CHECK(false, "no batch in the next start's log");
+        return checked;
+    }
+    JsonArrayConst rows = document["rows"].as<JsonArrayConst>();
+    V11_CHECK(rows.size() == 2U, rows.size() << " rows: " << std::string(body, batch.length));
+    int64_t firstAt = 0;
+    int64_t secondAt = 0;
+    V11_CHECK(nivaloParseUtc(rows[0]["at"].as<const char *>(), &firstAt) &&
+                  nivaloParseUtc(rows[1]["at"].as<const char *>(), &secondAt),
+              "rows without times");
+    V11_CHECK(rows[0]["name"].as<std::string>() == "t" && rows[0]["value"].as<double>() == 21.5 &&
+                  firstAt == BaseUtcMs + 1000,
+              "the first reading: " << std::string(body, batch.length));
+    V11_CHECK(rows[1]["name"].as<std::string>() == "mode" && rows[1]["raw"].as<std::string>() == "eco" &&
+                  secondAt == BaseUtcMs + 2000,
+              "the second reading: " << std::string(body, batch.length));
+    checked++;
+    return checked;
+}
 } // namespace
 
 int main()
@@ -1083,5 +1169,6 @@ int main()
     checked += noCopies();
     checked += twoThreads();
     checked += sleepHold();
+    checked += undeliveredBeforeSleep();
     return finish("reporter", checked);
 }

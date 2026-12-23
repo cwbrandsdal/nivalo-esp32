@@ -304,6 +304,10 @@ public:
     // The starter API's service (Nivalo.cpp), each pass before loop(): what only it knows. With it, loop() leaves the
     // sleep itself to the caller (sleepDue(), sleepNow()), which delivers the sketch's messages first.
     void sleepContext(const NivaloSleepContext &context);
+    // The starter API's service, once at its start: the sleep starts with it, and the service carries it out.
+    void sleepStart();
+    // A request, or a sleep poll still out (NivaloSleep::engaged()).
+    bool sleepEngaged() const { return _sleep.engaged(); }
     // The sleep's turn, which loop() takes too: also while the device isn't started (no network, no network time),
     // so that a board that can't reach Nivalo still sleeps.
     void serviceSleep();
@@ -537,9 +541,10 @@ private:
     int64_t _sleepPolledMs = -1;
     int64_t _sleepGrantedMs = -1;
     // This connection's first welcome (ms since this start), -1 before it: stored batches hold a sleep for at most
-    // StoredDrainMs after it.
+    // NivaloSleep::StoredDrainMs after it. This pass took that welcome: no sleep poll in it.
     int64_t _connectionWelcomedAtMs = -1;
-    static const int64_t StoredDrainMs = 60000;
+    bool _firstWelcomePass = false;
+    NivaloSleepFacts sleepFacts();
     void connectionEnded();
     void settleReadings();
     NivaloBirthExtension _birthX;

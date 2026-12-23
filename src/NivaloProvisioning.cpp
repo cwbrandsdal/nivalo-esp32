@@ -11,6 +11,7 @@
 #include "NivaloProvisioningBoot.h"
 #include "NivaloProvisioningTimePolicy.h"
 #include "NivaloSerialPorts.h"
+#include "NivaloSleep.h"
 #include "NivaloSha256.h"
 #include "NivaloSystemClock.h"
 #include "NivaloWifiPower.h"
@@ -706,11 +707,11 @@ void NivaloProvisioning::startWifi(const String &ssid, const String &password)
     if (joiningForClaim()) nivaloWifiPower().startClaim();
     else nivaloWifiPower().startStored();
     beginWifiAttempt();
-    // The board's own network, on the channel and access point of its last join (fastJoinRecall()); a full scan
-    // without one.
+    // The board's own network, on the channel and access point of its last join (fastJoinRecall()), for a sketch that
+    // sleeps (a request in this start, or a wake from the SDK's own sleep); a full scan for any other.
     uint8_t channel = 0U;
     uint8_t bssid[6];
-    if (!joiningForClaim() && fastJoinRecall(ssid.c_str(), &channel, bssid))
+    if (!joiningForClaim() && nivaloSleepInUse() && fastJoinRecall(ssid.c_str(), &channel, bssid))
         WiFi.begin(ssid.c_str(), password.c_str(), channel, bssid);
     else
         WiFi.begin(ssid.c_str(), password.c_str());
@@ -914,12 +915,13 @@ void NivaloProvisioning::startTimeSync(bool resetAttempts)
 {
     if (resetAttempts)
     {
-        // Joined: the channel and access point for the next start's join, and the broker's address looked up while
-        // network time is asked for, so the MQTT connection finds it ready.
+        // Joined: the channel and access point for the next start's join (kept by every sketch, as one may ask to
+        // sleep later in this start), and, for a sketch that sleeps, the broker's address looked up while network
+        // time is asked for, so the MQTT connection finds it ready.
         const unsigned long now = millis();
         if (_wifiJoinedAtMs == 0U) _wifiJoinedAtMs = now != 0U ? now : 1U;
         fastJoinRemember(WiFi.SSID().c_str(), (uint8_t)WiFi.channel(), WiFi.BSSID());
-        prefetchAddress(_credentials.mqttHost.c_str());
+        if (nivaloSleepInUse()) prefetchAddress(_credentials.mqttHost.c_str());
     }
     if (resetAttempts) _timeSyncFailures = 0U;
     _timeSyncRetryAt = 0U;
