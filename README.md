@@ -2800,12 +2800,10 @@ images composed and refused for staging, the 4 MB kits' r1 packs refusing
 their production images (too large for the 1,280 KiB slots), and each chip
 target's product-bound production image composed into its chip pack and
 refused for staging (`docs/board-packs.md`, "Validation").
-The PlatformIO cache keeps the platform, its installed packages and
-PlatformIO's build cache, so unchanged objects are not compiled again; it leaves out
-the downloaded archives, the installer's second copy of the toolchains, and what
-no target links (the libraries of chips Nivalo doesn't build for, picolibc and the
-RISC-V library sets other than the C3's). It is saved right after the builds every
-run makes, the pack checks' objects after those checks. The bridge example
+The PlatformIO cache keeps PlatformIO's whole folder: the platform, its installed
+packages and PlatformIO's build cache, so unchanged objects are not compiled again.
+It is saved right after the builds every run makes, the pack checks' objects after
+those checks. The bridge example
 (`examples/Esp32Stm32Bridge`) doesn't build with this core, and CI doesn't build it. Every other example environment
 (the staging and NodeMCU builds), the Arduino-sketch build and the clean-cache
 registry archive builds,
