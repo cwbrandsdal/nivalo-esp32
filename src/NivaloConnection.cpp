@@ -102,7 +102,15 @@ void NivaloConnection::usePlaintext()
 
 bool NivaloConnection::reserve(uint16_t bufferBytes)
 {
+    _bufferBytes = bufferBytes;
     return _mqtt.setBufferSize(bufferBytes) && _mqtt.getBufferSize() == bufferBytes;
+}
+
+void NivaloConnection::hold(bool held)
+{
+    _held = held;
+    // PubSubClient can't free its buffer, but it can shrink it to a byte.
+    if (held && !_mqtt.connected() && _bufferBytes > 1U) (void)_mqtt.setBufferSize(1U);
 }
 
 bool NivaloConnection::configure(const char *host, uint16_t port, const char *clientId,
@@ -145,6 +153,12 @@ void NivaloConnection::service(unsigned long now)
     if (_mqtt.connected()) { _mqtt.loop(); return; }
     const uint32_t nowMs = static_cast<uint32_t>(now);
     if (_held || _willBuilder == NULL || !_retryPolicy.isAttemptDue(nowMs)) { return; }
+    // The packet buffer a hold gave back, first: a connection never starts with less.
+    if (_mqtt.getBufferSize() < _bufferBytes && !_mqtt.setBufferSize(_bufferBytes))
+    {
+        fail(nowMs, NoBufferMemory);
+        return;
+    }
     const char *will = _willBuilder(_willContext);
     // The whole CONNECT (fixed header, variable header, client ID, Will topic and message, user
     // name, password) must fit the packet buffer, or PubSubClient would refuse it mid-write.
@@ -204,6 +218,7 @@ const char *NivaloConnection::describeState(int state)
     case NoSessionMessage: return "the session could not be prepared (clock or boot counter)";
     case ConnectTooLarge: return "the connect message is too large";
     case SubscribeFailed: return "subscribing to commands failed";
+    case NoBufferMemory: return "no memory for the MQTT packet buffer";
     default: return "unknown error";
     }
 }

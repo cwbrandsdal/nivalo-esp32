@@ -200,6 +200,13 @@ void NivaloDevice::reportConnection()
         return;
     }
     const bool wifiDown = WiFi.status() != WL_CONNECTED;
+    // Ended for an update's download: neither lost nor reconnecting until the download is over.
+    if (_connection.held())
+    {
+        _mqttOnline = false;
+        _mqttFailuresSeen = _connection.failures();
+        return;
+    }
     if (_mqttOnline)
     {
         _mqttOnline = false;

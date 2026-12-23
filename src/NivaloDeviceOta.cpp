@@ -577,7 +577,9 @@ void NivaloDevice::endForDownload()
         // Without the end, closing the transport lets the broker publish the prebuilt Will.
         _connection.drop();
     }
+    // What only a connection needs goes back too: the packet buffer, the stored readings' batch buffer.
     _connection.hold(true);
+    _spool.idle();
     _sessionMonitor.markLost();
     const NivaloMemory memory = nivaloMemory();
     _log.line(NIVALO_LOG_INFO, "OTA: downloading alone: %lu bytes free, largest block %lu",

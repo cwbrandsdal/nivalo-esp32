@@ -70,8 +70,10 @@ public:
     bool subscribeXDown();
     // Graceful: DISCONNECT, so the broker discards the Will.
     void disconnect();
-    // Held: no new connection is made (an update's download, NivaloOtaDownload.h) until it is released.
-    void hold(bool held) { _held = held; }
+    // Held: no new connection is made (an update's download, NivaloOtaDownload.h) until it is released, and the
+    // packet buffer, which only a connection needs, is given back; the next connect makes it again first (an
+    // attempt that can't fails, and the next one tries again).
+    void hold(bool held);
     bool held() const { return _held; }
     // Closes the transport without DISCONNECT, so the broker publishes the Will.
     void drop();
@@ -103,7 +105,8 @@ public:
         // No Last Will could be built (no valid clock, or the boot counter could not advance).
         NoSessionMessage = 100,
         ConnectTooLarge = 101,
-        SubscribeFailed = 102
+        SubscribeFailed = 102,
+        NoBufferMemory = 103
     };
 
 private:
@@ -120,6 +123,8 @@ private:
     NivaloWillBuilder _willBuilder = NULL;
     void *_willContext = NULL;
     uint16_t _port = 8883;
+    // The packet buffer reserve() made, made again before a connect after a hold.
+    uint16_t _bufferBytes = 0U;
     bool _plaintext = false;
     bool _justConnected = false;
     bool _endpointRefused = false;
