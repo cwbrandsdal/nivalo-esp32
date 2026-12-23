@@ -34,7 +34,7 @@
 #endif
 
 // The chip target, as ESP-IDF names it: what the image runs on, checked against the chip at boot
-// and reported in every birth (firmware.chipTarget). The SDK builds for these four; a host build
+// and reported in every birth (firmware.chipTarget). The SDK builds for these five; a host build
 // has none.
 #if defined(CONFIG_IDF_TARGET_ESP32)
 #define NIVALO_CHIP_TARGET "esp32"
@@ -44,8 +44,10 @@
 #define NIVALO_CHIP_TARGET "esp32s3"
 #elif defined(CONFIG_IDF_TARGET_ESP32C3)
 #define NIVALO_CHIP_TARGET "esp32c3"
+#elif defined(CONFIG_IDF_TARGET_ESP32C6)
+#define NIVALO_CHIP_TARGET "esp32c6"
 #elif defined(CONFIG_IDF_TARGET)
-#error "Nivalo runs on the ESP32, ESP32-S2, ESP32-S3 and ESP32-C3; this build is for another chip (CONFIG_IDF_TARGET)"
+#error "Nivalo runs on the ESP32, ESP32-S2, ESP32-S3, ESP32-C3 and ESP32-C6; this build is for another chip (CONFIG_IDF_TARGET)"
 #endif
 
 // NIVALO_PORTABLE_TARGET=1 marks a build of one of the starter template's four reviewed chip-target

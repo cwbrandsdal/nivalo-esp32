@@ -3,6 +3,9 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#if defined(ESP_PLATFORM)
+#include <sdkconfig.h>
+#endif
 
 namespace
 {
@@ -170,7 +173,14 @@ bool nivaloIsUuid(const char *value)
 
 bool nivaloIsChipTarget(const char *value)
 {
-    static const char *const Targets[] = {"esp32", "esp32s2", "esp32s3", "esp32c3"};
+    // The ESP32-C6 is named only where it can be the answer: in its own build, and in a host build, which has no
+    // chip. The four others refuse an image for it by its header's chip ID before its name is read, so their
+    // images stay as they were.
+    static const char *const Targets[] = {"esp32", "esp32s2", "esp32s3", "esp32c3",
+#if !defined(CONFIG_IDF_TARGET) || defined(CONFIG_IDF_TARGET_ESP32C6)
+                                          "esp32c6"
+#endif
+    };
     for (size_t index = 0U; value != NULL && index < sizeof(Targets) / sizeof(Targets[0]); ++index)
         if (strcmp(value, Targets[index]) == 0) return true;
     return false;
