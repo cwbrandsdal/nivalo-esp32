@@ -1,5 +1,6 @@
 #include "NivaloTrialGuard.h"
 
+#include "NivaloExecutor.h"
 #include "NivaloJournal.h"
 
 void NivaloTrialGuard::begin(bool hasCheck)
@@ -86,4 +87,32 @@ NivaloTrialGuard::Decision NivaloTrialGuard::decide(int64_t nowMs) const
 uint8_t NivaloTrialGuard::reason() const
 {
     return _saidNo || _welcomedEver ? NIVALO_REASON_SELF_CHECK : NIVALO_REASON_NO_SERVER;
+}
+
+NivaloTrialGuard::Outcome NivaloTrialGuard::service(NivaloExecutor &executor, int64_t nowMs)
+{
+    const Decision decision = decide(nowMs);
+    if (decision == GO_BACK)
+    {
+        // Doesn't return on hardware.
+        executor.goBack(reason());
+        return RUNS;
+    }
+    if (decision != CONFIRM || nowMs < _retryAtMs)
+    {
+        return RUNS;
+    }
+    const bool update = executor.onTrial();
+    const NivaloConfirmation confirmation = update ? executor.confirmTrial()
+                                            : executor.confirmWithoutJob() ? NIVALO_CONFIRM_DONE
+                                                                           : NIVALO_CONFIRM_NOT_YET;
+    if (confirmation == NIVALO_CONFIRM_NOT_YET)
+    {
+        _retryAtMs = nowMs + RetryMs;
+        return RUNS;
+    }
+    end();
+    executor.holdForTrial(false);
+    _confirmedUpdate = update && confirmation == NIVALO_CONFIRM_DONE;
+    return confirmation == NIVALO_CONFIRM_DONE ? CONFIRMED : MARKED_VALID;
 }

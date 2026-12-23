@@ -10,6 +10,8 @@
 
 #include <stdint.h>
 
+class NivaloExecutor;
+
 // What the sketch's check answers (Nivalo.onTrial(), NivaloTrial in Nivalo.h).
 enum NivaloTrialAnswer : uint8_t
 {
@@ -25,6 +27,9 @@ public:
     static const int64_t DeadlineMs = 300000;
     // The sketch's loop, without a check of its own, must be seen running over this much of the connection.
     static const int64_t LoopSpanMs = 10000;
+    // A confirmation whose records couldn't be read or written is tried again after this long (not at every
+    // turn of the loop, which would wear the flash).
+    static const int64_t RetryMs = 5000;
 
     enum Decision
     {
@@ -55,6 +60,22 @@ public:
     void answer(uint32_t question, NivaloTrialAnswer answer);
 
     Decision decide(int64_t nowMs) const;
+
+    enum Outcome
+    {
+        // Still on trial (or none runs).
+        RUNS = 0,
+        // Confirmed: with a known update, its result is journaled and ACKed, and a poll follows (section 18.2).
+        CONFIRMED,
+        // Marked valid, then a write failed: the next boot finishes the confirmation (11.4 step 4).
+        MARKED_VALID
+    };
+    // One turn of the trial at nowMs: confirms through the executor when decide() says so (the update's trial,
+    // or an unconfirmed image without one), or goes back (the reason written beside the update's pending record
+    // when there is one; doesn't return on hardware). The trial ends once the image is marked valid.
+    Outcome service(NivaloExecutor &executor, int64_t nowMs);
+    // Whether the trial confirmed a known update (CONFIRMED): its poll follows.
+    bool confirmedUpdate() const { return _confirmedUpdate; }
     // For GO_BACK: NIVALO_REASON_SELF_CHECK when the check said no or the time ran out after a welcome in the
     // trial, NIVALO_REASON_NO_SERVER when it ran out without one (NivaloJournal.h).
     uint8_t reason() const;
@@ -71,6 +92,8 @@ private:
     bool _loopSeen = false;
     int64_t _firstLoopMs = 0;
     int64_t _lastLoopMs = 0;
+    int64_t _retryAtMs = 0;
+    bool _confirmedUpdate = false;
 };
 
 #endif

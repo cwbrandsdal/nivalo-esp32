@@ -189,6 +189,7 @@ add_library(nivalo_v11 STATIC
     ../../src/NivaloSession.cpp
     ../../src/NivaloInvocation.cpp
     ../../src/NivaloUrlHost.cpp
+    ../../src/NivaloTrialGuard.cpp
 )
 target_include_directories(nivalo_v11 PUBLIC ../../src "${NIVALO_HOST_INCLUDE}")
 target_compile_features(nivalo_v11 PUBLIC cxx_std_11)
@@ -209,6 +210,14 @@ foreach(name wire execution ota catalog uplink claim session)
     nivalo_warnings(nivalo_v11_${name}_tests)
     add_test(NAME nivalo_v11_${name}_tests COMMAND nivalo_v11_${name}_tests)
 endforeach()
+
+# Updates on trial (v1.2, section 11.5): fixtures/v1.2/vectors/trial.json through the executor, the trial guard,
+# the image descriptor scanner and the update check, on a model of the board's slots and boot loader.
+add_executable(nivalo_v12_trial_tests test_v12_trial.cpp ../../src/NivaloLayout.cpp)
+target_link_libraries(nivalo_v12_trial_tests PRIVATE nivalo_v11)
+target_compile_definitions(nivalo_v12_trial_tests PRIVATE NIVALO_PROTOCOL_DIR="${NIVALO_PROTOCOL_DIR}")
+nivalo_warnings(nivalo_v12_trial_tests)
+add_test(NAME nivalo_v12_trial_tests COMMAND nivalo_v12_trial_tests)
 
 # The durable protocol state (NivaloDeviceStore) against a map-backed stand-in for the native NVS
 # API, so identity changes and unreadable records are exercised on the real store code.
