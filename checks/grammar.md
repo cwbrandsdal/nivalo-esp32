@@ -135,7 +135,10 @@ Otherwise every `within` and `for` line gets one result, as it is decided, and a
 - `state` is `passed`, `failed`, `notFinished` (the run stopped before it was decided) or `notChecked` (it wasn't
   checked, and `seen` says why).
 - `atMs` is the sketch's time, in milliseconds, when the line was decided; `notChecked` has none.
-- `seen` says, in words, what was seen instead. It is for people to read, not for programs to parse.
+- `seen` says, in words, what was seen instead. It is for people to read, not for programs to parse. It keeps at
+  most 256 characters: a longer one ends with `…` after 255, never cut inside a character, and a byte of the
+  sketch's text that isn't part of a UTF-8 character shows as `�`. So a result line is never longer than 2,048
+  bytes.
 - A run that stops early still answers every line. Only `passed` and `failed` are verdicts: a run cut short, or a
   sketch that does something check mode can't follow, never fails a line.
 
