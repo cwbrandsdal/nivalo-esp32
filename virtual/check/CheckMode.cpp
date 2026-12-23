@@ -43,7 +43,7 @@ void nivaloVirtualTaskEnter(NivaloVirtualTask *task);
 const char *nivaloVirtualTaskName(const NivaloVirtualTask *task);
 // The virtual board's services at the sketch's time (EspServices.cpp, Board.cpp, Arduino.cpp).
 uint64_t nivaloVirtualTimersNextDue();
-void nivaloVirtualTimersRunDue(uint64_t now);
+bool nivaloVirtualTimersRunNext(uint64_t now);
 void nivaloVirtualWatchdogCheck(uint64_t now);
 bool nivaloVirtualPinHasAdc(int pin);
 void nivaloVirtualPinRefresh(int pin);
@@ -56,6 +56,9 @@ namespace
 {
 const uint64_t RealLimitMs = 120000U;
 const uint64_t RoundLimit = 1000000U;
+// Timer callbacks in a run: a timer started again at once from its callback, or one so short that the clock can't
+// move on, ends the run here.
+const uint64_t CallbackLimit = 1000000U;
 // A round of loop() that took none of the sketch's time: the next comes this much later.
 const uint64_t PollQuantumUs = 10000U;
 // Reads of the clock by one task while the clock stands still, after which each read waits 1 ms: a sketch that waits
@@ -94,6 +97,7 @@ nivalo_check::Run *run = nullptr;
 std::map<int, bool> driven;
 std::map<int, uint16_t> millivolts;
 uint64_t rounds = 0U;
+uint64_t callbacks = 0U;
 std::chrono::steady_clock::time_point realStart;
 std::atomic<bool> ending{false};
 // A socket() or socketpair() of the program after the check began (forbidSockets()).
@@ -256,16 +260,26 @@ void loopTask(void *)
     }
 }
 
+// esp_timer's task: every callback due runs, earliest first, before the task waits for the next one. A callback that
+// waits holds up those due after it, as on the board.
 void timerTask(void *)
 {
+    Coroutine *self = running;
     for (;;)
     {
-        nivaloVirtualTimersRunDue(clockUs.load());
-        Coroutine *self = running;
+        // Not parked while a callback runs: one that waits keeps its own wake (the first round's too).
+        self->parked = false;
+        while (nivaloVirtualTimersRunNext(clockUs.load()))
+        {
+            if (++callbacks >= CallbackLimit)
+            {
+                stopRun("notFinished", "the check ran out of timer callbacks (1,000,000)");
+                endProgram();
+            }
+        }
         self->wakeAt = nivaloVirtualTimersNextDue();
         self->parked = true;
         yieldToScheduler();
-        self->parked = false;
     }
 }
 

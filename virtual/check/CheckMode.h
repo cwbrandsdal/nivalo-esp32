@@ -4,8 +4,10 @@
 // - Time is the sketch's own: it starts at 0 and moves only when every task waits (a delay, the end of a round of
 //   loop(), the service's idle wait), to the next moment anything is due. millis(), micros(), delay(),
 //   esp_timer_get_time() and the time of day follow it.
-// - Tasks run one at a time on one thread, in turn: Arduino's loop task and the SDK's service task, as coroutines,
-//   and esp_timer's callbacks at their time. A task of the sketch's own, a timer or an interrupt ends the check.
+// - Tasks run one at a time on one thread, in turn: Arduino's loop task, the SDK's service task and esp_timer's task,
+//   as coroutines. esp_timer's task runs every timer's callback at its time, the sketch's own timers' too: the clock
+//   never moves past a timer that is due, unless a callback before it is still waiting. A task of the sketch's own or
+//   an interrupt ends the check.
 // - The connection to Nivalo is a stand-in inside the program (CheckNivalo.cpp); no socket can be opened.
 // - The checker (CheckRun.h) gets every pin change, sensor read, report and call answer, and its results leave on
 //   the board channel ('C' records, NivaloVirtualBoard.h).

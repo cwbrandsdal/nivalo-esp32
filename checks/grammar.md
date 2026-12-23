@@ -94,6 +94,8 @@ order, and the sketch runs all the time.
 - At one moment the file goes first: what is due in it then runs (an advance that ends, the lines after it), then
   the sketch. So a sketch that wakes as an `advance` ends reads what the next `set` gave it, and a sketch that waits
   by reading the clock (`while (millis() < t) {}`) is stopped at every moment the file has something due.
+- The clock also stops wherever one of the sketch's timers (`esp_timer`) is due, and its callback runs then. A
+  periodic timer runs at most every 50 us, as on the board.
 - Expectations and invariants that follow each other form a group. A group's lines are all watched from the same
   moment: the start (0) if nothing came before them, else when the line before the group was done. A group at the
   start watches `setup()` from its first instruction: a pin pulsed there, or a sensor read there, counts.
@@ -148,7 +150,8 @@ What makes the run stop, with the words every undecided line gets:
 | --- | --- | --- |
 | 120 seconds of real time | `notFinished` | `the check ran out of time (120 s)` |
 | A million rounds of `loop()` | `notFinished` | `the check ran out of rounds of loop() (1,000,000)` |
-| The sketch starts a task, a timer or an interrupt (a fade's end included) | `notChecked` | `the sketch starts its own task "blink"; checks run only setup() and loop()` (or timer, interrupt) |
+| A million timer callbacks (a timer started again at once from its callback, or one so short that the clock can't move on) | `notFinished` | `the check ran out of timer callbacks (1,000,000)` |
+| The sketch starts a task or an interrupt (a fade's end included) | `notChecked` | `the sketch starts its own task "blink"; checks run only setup() and loop()` (or interrupt) |
 | The sketch uses SPI | `notChecked` | `the sketch uses SPI, which checks don't simulate` |
 | The sketch uses a second I²C bus | `notChecked` | `the sketch uses Wire1; checks simulate only Wire` |
 | Nothing is at an I²C address the sketch uses | `notChecked` | `nothing answers at 0x40. Add: sensor <name> <part> at 0x40` |
