@@ -176,7 +176,9 @@ public:
     // The default confirms nothing, so a platform that verifies images must implement it to report a
     // definite failure on those paths.
     virtual bool discardImage() { return false; }
-    // SHA-256 (lowercase hex) of the first sizeBytes bytes of the running image's slot.
+    // SHA-256 (lowercase hex) of the first sizeBytes bytes of the running image's slot. False only when the slot
+    // couldn't be read: the executor hashes it again. An image the slot can't hold is an answer: true, with an empty
+    // digest, which matches no image.
     virtual bool hashRunningSlot(uint32_t sizeBytes, char sha256Hex[65]) = 0;
     // Restarts the device; does not return on hardware.
     virtual void restart() = 0;
@@ -361,7 +363,7 @@ private:
         RECONCILE_PENDING,
         // The pending image runs; the floor could not be read, so it cannot be raised yet.
         RECONCILE_FLOOR,
-        // On trial: the running slot couldn't be hashed to match it to the claimed update; hashed again.
+        // The running slot couldn't be hashed to match it to the claimed update; hashed again.
         RECONCILE_IMAGE,
         // On trial with a claimed update the image can't be matched to (heldForTrial()): nothing to read again.
         RECONCILE_HELD
@@ -378,8 +380,6 @@ private:
     void reconcile();
     // The running slot against the pending record: IMAGE_UNCHECKED when it couldn't be hashed (not kept).
     ImageVerdict matchRunningImage();
-    // As matchRunningImage(), with a slot that couldn't be hashed counted (and kept) as another image.
-    bool runningImageIsPending();
     // (c) of section 11.5 step 5, before an image is kept: the journal reads back as it is, the pending record
     // as the claim's (claimed) or at least readably (not), and a record takes a real write.
     bool recordsWork(bool claimed);

@@ -449,7 +449,10 @@ public:
     {
         if (!hasSlot || slot.size() < sizeBytes)
         {
-            return false;
+            // No vector image in the slot, or one it can't hold: an answer (another image), as on the chip
+            // (NivaloExecutorPlatform::hashRunningSlot()). A slot that can't be read is test_v12_trial's (hashFails).
+            output[0] = '\0';
+            return true;
         }
         const std::string digest = sha256Hex(slot.substr(0, sizeBytes));
         std::memcpy(output, digest.c_str(), 65U);

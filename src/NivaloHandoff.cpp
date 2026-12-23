@@ -170,6 +170,19 @@ bool NivaloHandoff::takeReentryNotice()
     return true;
 }
 
+bool NivaloHandoff::runGuarded(void (*run)(void *context), void *context)
+{
+    if (_inCallback)
+    {
+        _reentered.store(true, std::memory_order_relaxed);
+        return false;
+    }
+    _inCallback = true;
+    run(context);
+    _inCallback = false;
+    return true;
+}
+
 bool NivaloHandoff::runPhase(void (*callback)(NivaloOtaPhase phase))
 {
     if (_inCallback)

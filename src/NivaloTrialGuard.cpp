@@ -134,6 +134,20 @@ bool NivaloImageView::start(NivaloImageRecord record)
     return _state == NIVALO_IMAGE_UNCONFIRMED;
 }
 
+NivaloImageRecord nivaloRecordFromEntries(const NivaloOtaEntry entries[2], uint32_t slots, uint32_t runningSlot)
+{
+    for (size_t i = 0U; slots != 0U && i < 2U; i++)
+    {
+        if (entries[i].checkGood && (entries[i].seq - 1U) % slots == runningSlot)
+        {
+            return entries[i].state == NivaloOtaStatePending ? NIVALO_RECORD_PENDING
+                   : entries[i].state == NivaloOtaStateValid ? NIVALO_RECORD_VALID
+                                                             : NIVALO_RECORD_SETTLED;
+        }
+    }
+    return NIVALO_RECORD_SETTLED;
+}
+
 bool NivaloImageView::marked(bool markOk, NivaloImageRecord readBack)
 {
     if (!markOk || readBack != NIVALO_RECORD_VALID)

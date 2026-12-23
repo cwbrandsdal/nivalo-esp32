@@ -5,10 +5,10 @@
 // and a power cut (an exception) at a restart. The OTA job is the signed one of the v1.1 command-execution
 // vectors (commandSeq 43, security version 7 over a floor of 6), so the executor's own precheck takes it.
 //
-// After the vectors, the cases of the review of PR 149 (round 1), in the same steps: what the start makes of a boot
-// loader record it couldn't read, a mark valid whose result is unknown, a claimed update the image can't be matched
-// to, a storage that takes only rewrites of the bytes it holds, and a board running from a slot its boot record
-// doesn't name.
+// After the vectors, the cases of the review of PR 149 (rounds 1 and 2), in the same steps: what the start makes of
+// a boot loader record it couldn't read, a mark valid whose result is unknown, a claimed update the image can't be
+// matched to (also once it is valid), a storage that takes only rewrites of the bytes it holds, and a board running
+// from a slot its boot record doesn't name. Then the boot loader's record from its two entries.
 
 #include "NivaloDownlink.h"
 #include "NivaloExecutor.h"
@@ -519,6 +519,15 @@ struct Model
             stopped();
             return;
         }
+        if (action == "retry")
+        {
+            // Off trial: the device's reconciliation timer (NivaloDevice::serviceReconciliation()), then the result
+            // its next heartbeat carries.
+            V11_CHECK(powered && !guard.active(), "retry while stopped or on trial");
+            executor->retryReconciliation();
+            executor->republishResult();
+            return;
+        }
         V11_CHECK(powered && guard.active(), action << " without a running trial");
         board.storageOk = step["storageOk"].isNull() || step["storageOk"].as<bool>();
         board.interrupt = str(step["interrupt"]);
@@ -715,6 +724,25 @@ const char ReviewCases[] = R"json([
                  "journal": {"highWater": 43, "phase": "done", "result": {"status": "succeeded", "confirmed": true}},
                  "acks": [{"commandSeq": 43, "status": "succeeded", "confirmed": true}]}}
    ]},
+  {"id": "P1-4 (round 2) a confirmed image whose slot can't be hashed at the next start is matched again and kept",
+   "check": true,
+   "steps": [
+     {"action": "download", "image": "with-trial", "expect": {"candidate": "written"}},
+     {"action": "activate", "expect": {"candidate": "pending"}},
+     {"action": "boot", "expect": {"onTrial": true, "birthTrial": 43}},
+     {"action": "connect", "at": 20, "expect": {"onTrial": true}},
+     {"action": "welcome", "at": 25, "expect": {"onTrial": true}},
+     {"action": "check", "at": 30, "result": "yes", "asked": 1, "board": {"mark": "unclear"},
+      "expect": {"onTrial": false, "candidate": "valid", "running": "new", "floor": 6, "pending": true, "acks": [],
+                 "journal": {"highWater": 43, "phase": "claimed", "result": null}}},
+     {"action": "boot", "board": {"mark": "", "hashFails": 1},
+      "expect": {"onTrial": false, "running": "new", "floor": 6, "pending": true, "acks": [],
+                 "journal": {"highWater": 43, "phase": "claimed", "result": null}}},
+     {"action": "retry",
+      "expect": {"onTrial": false, "running": "new", "floor": 7, "pending": false,
+                 "journal": {"highWater": 43, "phase": "done", "result": {"status": "succeeded", "confirmed": true}},
+                 "acks": [{"commandSeq": 43, "status": "succeeded", "confirmed": true}]}}
+   ]},
   {"id": "P1-3 a mark that fails restarts without marking anything invalid; the boot loader goes back",
    "check": true,
    "steps": [
@@ -829,7 +857,7 @@ int main()
         checked++;
     }
 
-    DynamicJsonDocument review(24576);
+    DynamicJsonDocument review(32768);
     V11_CHECK(!deserializeJson(review, ReviewCases), "the review's cases");
     for (JsonObjectConst testCase : review.as<JsonArrayConst>())
     {
@@ -841,6 +869,36 @@ int main()
             model.step(step, images);
             checkExpect(model, step["expect"].as<JsonObjectConst>());
         }
+        checked++;
+    }
+
+    // The boot loader's record of the running slot from its two entries, as esp_ota_get_state_partition() finds it
+    // (NivaloTrial.cpp reads them straight from flash; review of PR 149, round 2). Two slots: seq 1 and 3 name slot
+    // 0, seq 2 names slot 1.
+    struct RecordCase
+    {
+        const char *id;
+        NivaloOtaEntry entries[2];
+        uint32_t runningSlot;
+        NivaloImageRecord expected;
+    };
+    const RecordCase records[] = {
+        {"the slot named by the second entry only",
+         {{2U, NivaloOtaStateValid, true}, {3U, NivaloOtaStatePending, true}}, 0U, NIVALO_RECORD_PENDING},
+        {"both entries good, each naming its own slot",
+         {{2U, NivaloOtaStateValid, true}, {3U, NivaloOtaStatePending, true}}, 1U, NIVALO_RECORD_VALID},
+        {"both entries good and naming the slot: the first counts",
+         {{1U, NivaloOtaStateValid, true}, {3U, NivaloOtaStatePending, true}}, 0U, NIVALO_RECORD_VALID},
+        {"the entry naming the slot fails its CRC",
+         {{2U, NivaloOtaStateValid, true}, {3U, NivaloOtaStatePending, false}}, 0U, NIVALO_RECORD_SETTLED},
+        {"no entry names the slot (the other erased)",
+         {{2U, NivaloOtaStatePending, true}, {0xFFFFFFFFU, 0xFFFFFFFFU, false}}, 0U, NIVALO_RECORD_SETTLED},
+    };
+    for (const RecordCase &record : records)
+    {
+        context() = std::string("record: ") + record.id;
+        V11_CHECK(nivaloRecordFromEntries(record.entries, 2U, record.runningSlot) == record.expected,
+                  (int)nivaloRecordFromEntries(record.entries, 2U, record.runningSlot));
         checked++;
     }
     return finish("updates on trial", checked);

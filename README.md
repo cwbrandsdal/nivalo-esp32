@@ -743,9 +743,10 @@ After an update the new version runs on trial ("Updates on trial (protocol
 v1.2)"). `Nivalo.onTrial(check)`, before `begin()`, adds the sketch's own say:
 `Nivalo.loop()` calls `check` on each connection until it returns
 `NivaloTrial::Good` (keep this version) or `NivaloTrial::GoBack` (return to the
-previous one); `NivaloTrial::Wait` asks again on the next pass. It must return
-within milliseconds. Without a check, `loop()` running for 10 s of a welcomed
-connection is enough.
+previous one); `NivaloTrial::Wait` asks again on the next pass. Its first
+`Good` or `GoBack` for a connection stands. It must return within milliseconds,
+and `Nivalo.loop()` called from inside it does nothing, as in a callback.
+Without a check, `loop()` running for 10 s of a welcomed connection is enough.
 
 ```cpp
 NivaloTrial sensorAnswers() {
@@ -2479,8 +2480,8 @@ can't be read at the start counts as unconfirmed. While on trial the device
 is busy (other commands wait, a redelivery is answered `running`) and writes
 nothing the previous version can't read: the stored catalog stays as it is and
 nothing of the new declarations is published until the version is kept, and an
-NVS partition Arduino would erase at the start sends the board back at once
-instead. An image installed some other way that starts unconfirmed, with no
+NVS partition that doesn't open cleanly at the start (which Arduino might
+erase) sends the board back at once instead. An image installed some other way that starts unconfirmed, with no
 claimed update, runs the same trial without a job to report; a claimed update
 the running image can't be matched to is never kept, and goes back. Setting a
 board up ends the trial: it restarts into the previous version with the new

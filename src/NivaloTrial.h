@@ -27,8 +27,8 @@ static const uint32_t NivaloTrialWatchdogMs = 360000UL;
 // network and setup(). It arms the RTC watchdog, which runs on its own clock and which neither a hung sketch,
 // disabled interrupts nor feeding the task watchdog stops, then reads the boot loader's record of the running
 // image (NivaloImageView). Known settled (valid included): the watchdog stops, false, and nothing changes. Unconfirmed
-// or unreadable: NVS is opened here, before Arduino does, and an answer after which Arduino would erase the
-// partition (no free pages, a new version) goes back at once instead; else true, so Arduino leaves the image as it is.
+// or unreadable: NVS is opened here, before Arduino does, and any answer but ESP_OK (Arduino erases the partition
+// on some) goes back at once instead; else true, so Arduino leaves the image as it is.
 extern "C" bool nivaloTrialStart(void);
 
 // This image's hook ran at its start: the SDK handles updates on trial in this image (NivaloBuildIdentity.h).

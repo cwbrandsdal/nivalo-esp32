@@ -119,6 +119,22 @@ enum NivaloImageRecord : uint8_t
     NIVALO_RECORD_UNREADABLE
 };
 
+// One of the boot loader's two OTA data entries (ESP-IDF's esp_ota_select_entry_t), as NivaloTrial.cpp reads it
+// from flash.
+struct NivaloOtaEntry
+{
+    uint32_t seq;
+    uint32_t state;
+    // Its CRC matches (bootloader_common_ota_select_crc()).
+    bool checkGood;
+};
+// esp_ota_img_states_t's pending verification and valid (NivaloTrial.cpp checks them against ESP-IDF's).
+constexpr uint32_t NivaloOtaStatePending = 1U;
+constexpr uint32_t NivaloOtaStateValid = 2U;
+// The record of OTA slot runningSlot (from 0) of slots, as esp_ota_get_state_partition() finds it: the first entry,
+// by position, whose CRC matches and that names the slot ((seq - 1) % slots). No such entry: settled.
+NivaloImageRecord nivaloRecordFromEntries(const NivaloOtaEntry entries[2], uint32_t slots, uint32_t runningSlot);
+
 class NivaloImageView
 {
 public:

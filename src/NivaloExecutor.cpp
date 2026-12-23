@@ -143,15 +143,6 @@ NivaloExecutor::ImageVerdict NivaloExecutor::matchRunningImage()
     return _imageVerdict;
 }
 
-bool NivaloExecutor::runningImageIsPending()
-{
-    if (matchRunningImage() == IMAGE_UNCHECKED)
-    {
-        _imageVerdict = IMAGE_DIFFERS;
-    }
-    return _imageVerdict == IMAGE_MATCHES;
-}
-
 bool NivaloExecutor::commitFloor()
 {
     if (_ota != NULL && !_ota->floorReadable)
@@ -192,12 +183,19 @@ void NivaloExecutor::reconcile()
                 return;
             }
             const bool samePending = _pendingRead == NIVALO_STORE_OK && _pending.commandSeq == _journal.seq;
+            const ImageVerdict verdict = samePending ? matchRunningImage() : IMAGE_DIFFERS;
+            if (verdict == IMAGE_UNCHECKED)
+            {
+                // A slot that couldn't be hashed is no answer: it is matched again, whatever the boot loader holds of
+                // the image (also one marked valid after its trial, whose result is still to be journaled).
+                waitFor(RECONCILE_IMAGE);
+                return;
+            }
             const NivaloImageState state = _platform.runningImageState();
             if (state == NIVALO_IMAGE_UNCONFIRMED)
             {
                 // The boot loader holds the running image unconfirmed (section 11.5 step 3): the claim and its records
                 // stay as they are, whatever they say, and only the trial keeps the image.
-                const ImageVerdict verdict = samePending ? matchRunningImage() : IMAGE_DIFFERS;
                 if (verdict == IMAGE_MATCHES)
                 {
                     // On trial: the floor and the journal wait for the confirmation.
@@ -205,12 +203,12 @@ void NivaloExecutor::reconcile()
                     _busy = true;
                     return;
                 }
-                // A slot that couldn't be hashed is matched again. Any other image isn't the update's as far as the
-                // records tell: nothing confirms it, the trial's deadline goes back, and the previous program reports.
-                waitFor(verdict == IMAGE_UNCHECKED ? RECONCILE_IMAGE : RECONCILE_HELD);
+                // Any other image isn't the update's as far as the records tell: nothing confirms it, the trial's
+                // deadline goes back, and the previous program reports.
+                waitFor(RECONCILE_HELD);
                 return;
             }
-            if (samePending && runningImageIsPending())
+            if (verdict == IMAGE_MATCHES)
             {
                 // Floor, then result, then clear: each write is idempotent, so a reset in between
                 // repeats this step at the next boot. An image marked valid after its trial was confirmed,

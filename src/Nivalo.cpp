@@ -620,7 +620,10 @@ void NivaloClass::loop()
         const uint32_t question = service->trialQuestion();
         if (question != 0U && question != trialAnswered && trialCheck != nullptr)
         {
-            const NivaloTrial answer = trialCheck();
+            // Guarded like the callbacks: a Nivalo.loop() inside the check does nothing.
+            NivaloTrial answer = NivaloTrial::Wait;
+            (void)handoff.runGuarded([](void *context) { *static_cast<NivaloTrial *>(context) = trialCheck(); },
+                                     &answer);
             if (answer != NivaloTrial::Wait)
             {
                 trialAnswered = question;

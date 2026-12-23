@@ -27,9 +27,13 @@ namespace
 bool handled = false;
 NivaloImageView view;
 
-// The boot loader's record of the running slot. ESP-IDF's esp_ota_get_state_partition() answers "not found" both
-// for a slot no record names and for OTA data it couldn't map, so a "not found" is read again here, entry by entry,
-// before it counts as settled.
+static_assert((uint32_t)ESP_OTA_IMG_PENDING_VERIFY == NivaloOtaStatePending &&
+                  (uint32_t)ESP_OTA_IMG_VALID == NivaloOtaStateValid,
+              "NivaloTrialGuard.h's OTA states are ESP-IDF's");
+
+// The boot loader's record of the running slot, from its two OTA data entries read straight from flash
+// (nivaloRecordFromEntries()). Settled only on a known answer: a factory or test slot, no OTA data, or no entry that
+// names the slot. A lookup or a read that fails is unreadable.
 NivaloImageRecord readRecord()
 {
     const esp_partition_t *running = esp_ota_get_running_partition();
@@ -37,47 +41,54 @@ NivaloImageRecord readRecord()
     {
         return NIVALO_RECORD_UNREADABLE;
     }
-    esp_ota_img_states_t state;
-    const esp_err_t error = esp_ota_get_state_partition(running, &state);
-    if (error == ESP_OK)
-    {
-        return state == ESP_OTA_IMG_PENDING_VERIFY ? NIVALO_RECORD_PENDING
-               : state == ESP_OTA_IMG_VALID        ? NIVALO_RECORD_VALID
-                                                   : NIVALO_RECORD_SETTLED;
-    }
-    if (error == ESP_ERR_NOT_SUPPORTED)
+    if (running->subtype < ESP_PARTITION_SUBTYPE_APP_OTA_MIN || running->subtype >= ESP_PARTITION_SUBTYPE_APP_OTA_MAX)
     {
         // A factory or test slot: nothing goes back from it.
         return NIVALO_RECORD_SETTLED;
     }
-    if (error != ESP_ERR_NOT_FOUND)
-    {
-        return NIVALO_RECORD_UNREADABLE;
-    }
-    const esp_partition_t *otadata = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, NULL);
-    if (otadata == NULL)
+    const esp_partition_t *otadata = NULL;
+    const esp_err_t found =
+        esp_partition_find_first_err(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, NULL, &otadata);
+    if (found == ESP_ERR_NOT_FOUND)
     {
         // No OTA data: no update, so no trial.
         return NIVALO_RECORD_SETTLED;
     }
-    const uint8_t slots = esp_ota_get_app_partition_count();
-    esp_ota_select_entry_t entries[2];
-    if (slots == 0U || esp_partition_read(otadata, 0U, &entries[0], sizeof(entries[0])) != ESP_OK ||
-        esp_partition_read(otadata, otadata->erase_size, &entries[1], sizeof(entries[1])) != ESP_OK)
+    if (found != ESP_OK || otadata == NULL)
     {
         return NIVALO_RECORD_UNREADABLE;
     }
-    // As esp_ota_get_state_partition() matches them: an entry with a good check that names the running slot means
-    // the mapped read failed, so nothing is known.
-    const uint32_t slot = (uint32_t)(running->subtype - ESP_PARTITION_SUBTYPE_APP_OTA_MIN);
-    for (size_t i = 0U; i < 2U; i++)
+    // The OTA slots, counted as esp_ota_get_app_partition_count() counts them, except that a lookup that fails
+    // doesn't end the count.
+    uint32_t slots = 0U;
+    for (; slots < 16U; slots++)
     {
-        if ((entries[i].ota_seq - 1U) % slots == slot && entries[i].crc == bootloader_common_ota_select_crc(&entries[i]))
+        const esp_partition_t *slot = NULL;
+        const esp_err_t error = esp_partition_find_first_err(
+            ESP_PARTITION_TYPE_APP, (esp_partition_subtype_t)(ESP_PARTITION_SUBTYPE_APP_OTA_MIN + slots), NULL, &slot);
+        if (error == ESP_ERR_NOT_FOUND)
+        {
+            break;
+        }
+        if (error != ESP_OK)
         {
             return NIVALO_RECORD_UNREADABLE;
         }
     }
-    return NIVALO_RECORD_SETTLED;
+    esp_ota_select_entry_t raw[2];
+    if (slots == 0U || esp_partition_read(otadata, 0U, &raw[0], sizeof(raw[0])) != ESP_OK ||
+        esp_partition_read(otadata, otadata->erase_size, &raw[1], sizeof(raw[1])) != ESP_OK)
+    {
+        return NIVALO_RECORD_UNREADABLE;
+    }
+    NivaloOtaEntry entries[2];
+    for (size_t i = 0U; i < 2U; i++)
+    {
+        entries[i].seq = raw[i].ota_seq;
+        entries[i].state = raw[i].ota_state;
+        entries[i].checkGood = raw[i].crc == bootloader_common_ota_select_crc(&raw[i]);
+    }
+    return nivaloRecordFromEntries(entries, slots, (uint32_t)(running->subtype - ESP_PARTITION_SUBTYPE_APP_OTA_MIN));
 }
 
 // Slow-clock ticks in ms, by the clock's calibration from startup (the RC oscillator's rate varies from chip to
@@ -164,11 +175,11 @@ extern "C" bool nivaloTrialStart(void)
         disarmWatchdog();
         return false;
     }
-    // On these two answers Arduino erases the whole partition next, with the claim, the credentials and the
-    // update's records that the previous program needs: go back with them as they are. An image found pending is
-    // marked invalid; one whose record couldn't be read is restarted only.
-    const esp_err_t nvs = nvs_flash_init();
-    if (nvs == ESP_ERR_NVS_NO_FREE_PAGES || nvs == ESP_ERR_NVS_NEW_VERSION_FOUND)
+    // NVS is opened here, before Arduino does: on some of its answers Arduino erases the whole partition, with the
+    // claim, the credentials and the update's records that the previous program needs. Anything but ESP_OK goes back
+    // with them as they are (a version that can't open its storage can't be confirmed anyway). An image found pending
+    // is marked invalid; one whose record couldn't be read is restarted only.
+    if (nvs_flash_init() != ESP_OK)
     {
         nivaloTrialGoBack();
     }

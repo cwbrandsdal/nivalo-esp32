@@ -542,7 +542,14 @@ bool NivaloDevice::Platform::discardImage()
 
 bool NivaloDevice::Platform::hashRunningSlot(uint32_t sizeBytes, char sha256Hex[65])
 {
-    return hashSlot(esp_ota_get_running_partition(), sizeBytes, sha256Hex);
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    if (running != NULL && (sizeBytes == 0U || sizeBytes > running->size))
+    {
+        // Not the image running: an answer, so it isn't hashed again.
+        sha256Hex[0] = '\0';
+        return true;
+    }
+    return hashSlot(running, sizeBytes, sha256Hex);
 }
 
 bool NivaloDevice::Platform::hashSlot(const esp_partition_t *slot, uint32_t sizeBytes, char sha256Hex[65])
