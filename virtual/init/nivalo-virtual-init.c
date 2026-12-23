@@ -15,6 +15,10 @@
 // reported even when the program never gets far enough to open the channel. After 5 restarts within 60 s init
 // gives up, says so on the channel and exits 3 ("kept restarting"); on a lost store it exits 4.
 //
+// In check mode (NIVALO_VIRTUAL_CHECKS names a file, README "Checks") the program runs once: init ends with it, with
+// its status (128 + the signal for a crash), and never starts it again. A clean end is the check's own and isn't
+// reported; a crash or another end is, as above.
+//
 // SIGTERM or SIGINT stops the run: init passes the signal on, and once the program has ended it exits with
 // 128 + the signal, never starting it again. Each start waits for init's release after the fork; a stop delivered
 // before the release is written revokes it, so a stop that arrives before a start is never followed by one.
@@ -156,6 +160,10 @@ int main(int argc, char **argv)
     sigdelset(&waiting, SIGINT);
     sigdelset(&waiting, SIGCHLD);
 
+    // As the program decides it (nivaloCheckMode()).
+    const char *checks = getenv("NIVALO_VIRTUAL_CHECKS");
+    const int checking = checks != NULL && checks[0] != '\0';
+
     double starts[RESTARTS_ALLOWED + 1];
     int count = 0;
     for (int first = 1;; first = 0)
@@ -266,6 +274,8 @@ int main(int argc, char **argv)
         if (stopSignal != 0) return 128 + stopSignal;
         if (WIFEXITED(status) && WEXITSTATUS(status) == EXIT_STATE_LOST) return EXIT_STATE_LOST;
         if (WIFEXITED(status) && WEXITSTATUS(status) == 127) return 127;
+        // A check's program ends once its results have left: that is the run's end.
+        if (checking && WIFEXITED(status) && WEXITSTATUS(status) == 0) return 0;
         // Any other end is a board restart. The program reported a requested one itself; init reports the rest.
         char cause[96];
         if (WIFSIGNALED(status))
@@ -278,5 +288,7 @@ int main(int argc, char **argv)
             snprintf(cause, sizeof(cause), "the program exited (status %d)", WEXITSTATUS(status));
             report('R', cause);
         }
+        // A check is never started again, whatever ended it.
+        if (checking) return WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
     }
 }

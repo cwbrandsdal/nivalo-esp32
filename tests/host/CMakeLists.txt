@@ -892,6 +892,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
                 ENVIRONMENT "NIVALO_VIRTUAL_BOARD_SOCKET="
                 PASS_REGULAR_EXPRESSION "check run ${run}: ok" FAIL_REGULAR_EXPRESSION "FAILED" TIMEOUT 60)
         endforeach()
+        # In check mode init ends with the program: the check runs once, and init ends with its status.
+        add_test(NAME nivalo_checks_init_ends
+            COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/verify_check_init.py"
+                $<TARGET_FILE:nivalo-virtual-init> $<TARGET_FILE:nivalo_checks_timing_1> "${CMAKE_CURRENT_SOURCE_DIR}/checks_setup.txt")
+        set_tests_properties(nivalo_checks_init_ends PROPERTIES
+            ENVIRONMENT "NIVALO_VIRTUAL_BOARD_SOCKET="
+            PASS_REGULAR_EXPRESSION "check init: ok" FAIL_REGULAR_EXPRESSION "FAILED" TIMEOUT 60)
         # A board channel whose reader comes 3 s after the check is done still gets every result.
         add_test(NAME nivalo_checks_late_reader
             COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/verify_check_channel.py"
