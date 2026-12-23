@@ -2,7 +2,7 @@
 #define NIVALO_SERIAL_PORTS_H
 
 // The serial streams the SDK serves by default (README, "Setup over USB"). What Serial is depends
-// on build-wide flags in Arduino-ESP32 2.0.17:
+// on build-wide flags in Arduino-ESP32 4.0.0:
 //
 //   Chip and flags                                       Serial                   UART0    The chip's USB
 //   ESP32, or CDC on boot off                            UART0 (HardwareSerial)   Serial   not served

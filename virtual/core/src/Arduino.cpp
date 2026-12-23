@@ -1,5 +1,5 @@
 // Arduino's start-up and its pin, time and helper functions on the virtual board. Pins, ADC and LEDC follow
-// Arduino-ESP32 2.0.17's HAL with the pinned ESP-IDF 4.4.7 SoC limits and LEDC driver: a call the board's HAL
+// Arduino-ESP32 4.0.0's HAL with the pinned ESP-IDF 6.1.1 SoC limits and LEDC driver: a call the board's HAL
 // refuses has no effect here either, and one serial line says so (once per pin).
 #include <Arduino.h>
 #include <NivaloVirtualBoard.h>
@@ -19,15 +19,17 @@
 
 namespace
 {
-// LEDC, as the HAL counts it: both speed modes' channels on the ESP32 (group = channel / 8), one set elsewhere.
-// Each pair of channels shares a timer ((channel / 2) % 4 in its group).
+// LEDC, as Arduino-ESP32 4.0.0's HAL uses it (esp32-hal-ledc.c): channels numbered across both speed modes on the
+// ESP32 (group = channel / SOC_LEDC_CHANNEL_NUM), one group elsewhere. A pin is attached to one channel, a channel
+// may drive several pins, and the channels of a group share its SOC_LEDC_TIMER_NUM timers: a new channel takes the
+// timer of an attached pin with the same frequency and resolution, or a free one.
 #if defined(SOC_LEDC_SUPPORT_HS_MODE)
 const int LedcChannels = SOC_LEDC_CHANNEL_NUM * 2;
 #else
 const int LedcChannels = SOC_LEDC_CHANNEL_NUM;
 #endif
-const uint8_t LedcMaxBits = SOC_LEDC_TIMER_BIT_WIDE_NUM;
-const int LedcTimers = (LedcChannels + 1) / 2;
+const int LedcGroups = (LedcChannels + SOC_LEDC_CHANNEL_NUM - 1) / SOC_LEDC_CHANNEL_NUM;
+const uint8_t LedcMaxBits = SOC_LEDC_TIMER_BIT_WIDTH;
 const uint32_t LedcDividerMax = 0x3FFFFU; // 10.8 fixed point, at least 1.0 (256)
 
 struct LedcTimer
@@ -40,26 +42,35 @@ struct LedcTimer
 
 struct LedcChannel
 {
-    LedcChannel() : resolution(0U), duty(0U) {}
+    LedcChannel() : used(false), timer(0U), duty(0U) {}
 
-    uint8_t resolution; // the HAL's channels_resolution
+    bool used;
+    uint8_t timer;
     uint32_t duty;
 };
 
-LedcTimer timers[LedcTimers];
+// The HAL's handle of an attached pin: its channel, and the frequency and resolution it asked for (the timer
+// search compares these).
+struct LedcPin
+{
+    LedcPin() : channel(-1), bits(0U), frequency(0U) {}
+
+    int8_t channel;
+    uint8_t bits;
+    uint32_t frequency;
+};
+
+LedcTimer timers[LedcGroups][SOC_LEDC_TIMER_NUM];
 LedcChannel ledc[LedcChannels];
-// Which channel drives which pin is the pin's own state (NivaloVirtualBoard.h): a channel drives only the pins
-// routed to it now. ledcLock is taken before the board's, never after.
+LedcPin ledcPins[SOC_GPIO_PIN_COUNT];
+// ledcLock is taken before the board's, never after.
 std::mutex ledcLock;
-bool ledcReady = false;
-// analogWrite's own LEDC use, as the HAL's: channels taken from the top, one per pin.
-int analogNextChannel = LedcChannels;
-int8_t analogChannelOfPin[SOC_GPIO_PIN_COUNT];
+// analogWrite's frequency and resolution for a pin it attaches.
 uint8_t analogWriteBits = 8U;
 uint32_t analogWriteHz = 1000U;
 
-// The ADC: the HAL returns SOC_ADC_MAX_BITWIDTH bits until analogReadResolution() says otherwise (1 to 16).
-uint8_t analogReadBits = SOC_ADC_MAX_BITWIDTH;
+// The ADC: the HAL returns SOC_ADC_RTC_MAX_BITWIDTH bits until analogReadResolution() says otherwise (1 to 16).
+uint8_t analogReadBits = SOC_ADC_RTC_MAX_BITWIDTH;
 
 struct Interrupt
 {
@@ -92,16 +103,7 @@ bool hasAdc(uint8_t pin)
 #endif
 }
 
-void ledcInitLocked()
-{
-    if (ledcReady) return;
-    for (int8_t &channel : analogChannelOfPin) channel = -1;
-    ledcReady = true;
-}
-
-int timerOf(int channel) { return (channel / 8) * 4 + (channel / 2) % 4; }
-
-// ESP-IDF 4.4.7's divider for a clock: 10.8 fixed point, rounded; valid from 1.0 (256) to LedcDividerMax.
+// ESP-IDF's LEDC divider for a clock: 10.8 fixed point, rounded; valid from 1.0 (256) to LedcDividerMax.
 uint32_t divider(uint64_t clockHz, uint32_t freq, uint32_t precision)
 {
     const uint64_t product = (uint64_t)freq * precision;
@@ -110,15 +112,15 @@ uint32_t divider(uint64_t clockHz, uint32_t freq, uint32_t precision)
 
 // The frequency the LEDC driver sets for a timer of this channel's group, or 0 when no clock it may use can make
 // it: S2, S3 and C3 use the 40 MHz XTAL (the HAL's LEDC_USE_XTAL_CLK); the ESP32 picks automatically, as ESP-IDF
-// 4.4.7's LEDC_AUTO_CLK does: its timer-specific clock (the 1 MHz REF_TICK) first, then the 80 MHz APB, and for its
-// low-speed channels the ~8 MHz RTC8M.
+// 6.1's LEDC_AUTO_CLK does: its timer-specific clock (the 1 MHz REF_TICK) first, then the 80 MHz APB, and for its
+// low-speed channels the ~8 MHz RC_FAST.
 uint32_t achievable(int channel, uint32_t freq, uint8_t bits)
 {
     if (freq == 0U || bits < 1U || bits > LedcMaxBits) return 0U;
     const uint32_t precision = 1U << bits;
 #if defined(CONFIG_IDF_TARGET_ESP32)
     static const uint64_t clocks[] = {1000000ULL, 80000000ULL, 8000000ULL};
-    const size_t usable = channel >= 8 ? 3U : 2U;
+    const size_t usable = channel >= SOC_LEDC_CHANNEL_NUM ? 3U : 2U;
 #else
     static const uint64_t clocks[] = {40000000ULL};
     const size_t usable = 1U;
@@ -132,42 +134,140 @@ uint32_t achievable(int channel, uint32_t freq, uint8_t bits)
     return 0U;
 }
 
-// Shows the channel's output on every pin routed to it now. Called with ledcLock held.
-void showLocked(int channel) { nivaloVirtualPwmShow(channel, ledc[channel].duty, timers[timerOf(channel)].bits); }
+int groupOf(int channel) { return channel / SOC_LEDC_CHANNEL_NUM; }
+LedcTimer &timerOf(int channel) { return timers[groupOf(channel)][ledc[channel].timer]; }
 
-// ledcSetup and ledcChangeFrequency, as the HAL's: the channel's timer (shared with its pair) is configured, or
-// nothing changes and 0 is returned. Called with ledcLock held.
-uint32_t configureLocked(uint8_t channel, uint32_t freq, uint8_t bits)
+// Shows the channel's output on every pin attached to it. Called with ledcLock held.
+void showLocked(int channel) { nivaloVirtualPwmShow(channel, ledc[channel].duty, timerOf(channel).bits); }
+
+// The HAL's timer search, over the attached pins of the group: one with the same frequency and resolution, or
+// failing that the first timer no attached pin uses.
+bool matchingTimerLocked(int group, uint32_t freq, uint8_t bits, uint8_t *timer)
 {
-    if (channel >= LedcChannels || bits > LedcMaxBits) return 0U;
-    const uint32_t actual = achievable(channel, freq, bits);
-    if (actual == 0U) return 0U;
-    LedcTimer &timer = timers[timerOf(channel)];
-    timer.frequency = actual;
-    timer.bits = bits;
-    ledc[channel].resolution = bits;
-    // Both channels of the timer run at its new frequency and resolution.
-    const int first = channel & ~1;
-    showLocked(first);
-    if (first + 1 < LedcChannels) showLocked(first + 1);
-    return actual;
+    for (const LedcPin &pin : ledcPins)
+    {
+        if (pin.channel >= 0 && groupOf(pin.channel) == group && pin.frequency == freq && pin.bits == bits)
+        {
+            *timer = ledc[pin.channel].timer;
+            return true;
+        }
+    }
+    return false;
 }
 
-// ledcWrite's path to the register: the HAL turns all bits set (by the channel's own last resolution) into fully on,
-// then ESP-IDF takes the duty as a signed value and skips a negative one; the register keeps the duty's integer bits.
-void writeLocked(uint8_t channel, uint32_t duty)
+bool freeTimerLocked(int group, uint8_t *timer)
 {
-    const uint32_t maximum = (1U << ledc[channel].resolution) - 1U;
-    if (duty == maximum && maximum != 1U) duty = maximum + 1U;
-    if ((int32_t)duty < 0) return;
-    ledc[channel].duty = duty & ((1U << (LedcMaxBits + 1U)) - 1U);
+    unsigned used = 0U;
+    for (const LedcPin &pin : ledcPins)
+    {
+        if (pin.channel >= 0 && groupOf(pin.channel) == group) used |= 1U << ledc[pin.channel].timer;
+    }
+    for (uint8_t each = 0U; each < SOC_LEDC_TIMER_NUM; ++each)
+    {
+        if ((used & (1U << each)) == 0U)
+        {
+            *timer = each;
+            return true;
+        }
+    }
+    return false;
+}
+
+// ledcAttachChannel: a used channel takes the pin with its own frequency and resolution; a free one gets a timer.
+bool attachChannelLocked(uint8_t pin, uint32_t freq, uint8_t bits, uint8_t channel)
+{
+    if (channel >= LedcChannels || freq == 0U || bits == 0U || bits > LedcMaxBits) return false;
+    if (pin >= SOC_GPIO_PIN_COUNT || ledcPins[pin].channel >= 0) return false;
+    LedcChannel &state = ledc[channel];
+    if (!state.used)
+    {
+        const int group = groupOf(channel);
+        uint8_t timer = 0U;
+        if (!matchingTimerLocked(group, freq, bits, &timer))
+        {
+            if (!freeTimerLocked(group, &timer)) return false;
+            const uint32_t actual = achievable(channel, freq, bits);
+            if (actual == 0U) return false;
+            timers[group][timer].frequency = actual;
+            timers[group][timer].bits = bits;
+        }
+        state.used = true;
+        state.timer = timer;
+    }
+    ledcPins[pin].channel = (int8_t)channel;
+    ledcPins[pin].bits = timerOf(channel).bits;
+    ledcPins[pin].frequency = freq;
+    nivaloVirtualPwmAttach(pin, channel, state.duty, timerOf(channel).bits);
+    return true;
+}
+
+// ledcAttach: the lowest free channel; on the ESP32, if that is a high-speed one and fails, the lowest free
+// low-speed one.
+bool attachLocked(uint8_t pin, uint32_t freq, uint8_t bits)
+{
+    int first = -1;
+    for (int channel = 0; channel < LedcChannels && first < 0; ++channel)
+    {
+        if (!ledc[channel].used) first = channel;
+    }
+    if (first < 0) return false;
+    if (attachChannelLocked(pin, freq, bits, (uint8_t)first)) return true;
+#if defined(SOC_LEDC_SUPPORT_HS_MODE)
+    if (groupOf(first) == 0)
+    {
+        for (int channel = SOC_LEDC_CHANNEL_NUM; channel < LedcChannels; ++channel)
+        {
+            if (!ledc[channel].used) return attachChannelLocked(pin, freq, bits, (uint8_t)channel);
+        }
+    }
+#endif
+    return false;
+}
+
+// ledcDetach: the pin is the GPIO's output again; its channel is free once no other pin uses it.
+bool detachLocked(uint8_t pin)
+{
+    if (pin >= SOC_GPIO_PIN_COUNT || ledcPins[pin].channel < 0) return false;
+    const int channel = ledcPins[pin].channel;
+    ledcPins[pin] = LedcPin();
+    nivaloVirtualPwmDetach(pin);
+    for (const LedcPin &other : ledcPins)
+    {
+        if (other.channel == channel) return true;
+    }
+    ledc[channel].used = false;
+    return true;
+}
+
+// ledcWrite and ledcWriteChannel: the duty, at most 2^resolution (fully on).
+void writeLocked(int channel, uint32_t duty)
+{
+    const uint32_t maximum = 1U << timerOf(channel).bits;
+    ledc[channel].duty = duty > maximum ? maximum : duty;
     showLocked(channel);
 }
 
-void attachLocked(uint8_t pin, uint8_t channel)
+// ledcChangeFrequency and ledcWriteTone: the pin's timer, which every channel on it follows, at a new frequency and
+// resolution; 0 and nothing changed when the driver can't make it.
+uint32_t changeLocked(uint8_t pin, uint32_t freq, uint8_t bits)
 {
-    nivaloVirtualPwmAttach(pin, channel, ledc[channel].duty, timers[timerOf(channel)].bits);
+    if (pin >= SOC_GPIO_PIN_COUNT || ledcPins[pin].channel < 0) return 0U;
+    const int channel = ledcPins[pin].channel;
+    const uint32_t actual = achievable(channel, freq, bits);
+    if (actual == 0U) return 0U;
+    LedcTimer &timer = timerOf(channel);
+    timer.frequency = actual;
+    timer.bits = bits;
+    ledcPins[pin].bits = bits;
+    ledcPins[pin].frequency = freq;
+    for (int each = 0; each < LedcChannels; ++each)
+    {
+        if (ledc[each].used && groupOf(each) == groupOf(channel) && ledc[each].timer == ledc[channel].timer) showLocked(each);
+    }
+    return actual;
 }
+
+int8_t channelOf(uint8_t pin) { return pin < SOC_GPIO_PIN_COUNT ? ledcPins[pin].channel : (int8_t)-1; }
 } // namespace
 
 extern "C" {
@@ -186,7 +286,7 @@ void pinMode(uint8_t pin, uint8_t mode)
 {
 #if defined(RGB_BUILTIN)
     // The kit's RGB LED: its data GPIO, as the HAL does.
-    if (pin == RGB_BUILTIN) pin = PIN_NEOPIXEL;
+    if (pin == RGB_BUILTIN) pin = PIN_RGB_LED;
 #endif
     // As the HAL's gpio_config: bit 0 enables the input, bit 1 the output; then open drain and the pulls. ANALOG
     // (and any mode from 0x20) disables both.
@@ -221,7 +321,7 @@ void digitalWrite(uint8_t pin, uint8_t val)
 #if defined(RGB_BUILTIN)
     if (pin == RGB_BUILTIN)
     {
-        nivaloVirtualLedWrite(PIN_NEOPIXEL, val != 0U);
+        nivaloVirtualLedWrite(PIN_RGB_LED, val != 0U);
         return;
     }
 #endif
@@ -241,53 +341,6 @@ int digitalRead(uint8_t pin)
         return LOW;
     }
     return nivaloVirtualPinRead(pin);
-}
-
-void analogWriteResolution(uint8_t bits)
-{
-    if (bits > LedcMaxBits) bits = LedcMaxBits;
-    std::lock_guard<std::mutex> guard(ledcLock);
-    ledcInitLocked();
-    // As the HAL: every channel analogWrite took changes now; the first that can't leaves the setting as it was.
-    for (int channel = LedcChannels - 1; channel >= analogNextChannel; --channel)
-    {
-        if (configureLocked((uint8_t)channel, analogWriteHz, bits) == 0U) return;
-    }
-    analogWriteBits = bits;
-}
-
-void analogWriteFrequency(uint32_t freq)
-{
-    std::lock_guard<std::mutex> guard(ledcLock);
-    ledcInitLocked();
-    for (int channel = LedcChannels - 1; channel >= analogNextChannel; --channel)
-    {
-        if (configureLocked((uint8_t)channel, freq, analogWriteBits) == 0U) return;
-    }
-    analogWriteHz = freq;
-}
-
-void analogWrite(uint8_t pin, int value)
-{
-    if (pin >= SOC_GPIO_PIN_COUNT) return;
-    if (!nivaloVirtualPinCanOutput(pin))
-    {
-        nivaloVirtualPinRefused(pin, "analogWrite", "this GPIO can't be driven");
-        return;
-    }
-    std::lock_guard<std::mutex> guard(ledcLock);
-    ledcInitLocked();
-    int channel = analogChannelOfPin[pin];
-    if (channel < 0)
-    {
-        if (analogNextChannel == 0) return; // "No more analogWrite channels available!"
-        channel = --analogNextChannel;
-    }
-    if (configureLocked((uint8_t)channel, analogWriteHz, analogWriteBits) == 0U) return;
-    attachLocked(pin, (uint8_t)channel);
-    analogChannelOfPin[pin] = (int8_t)channel;
-    // The driver skips a negative duty: the output keeps the one it had.
-    writeLocked((uint8_t)channel, (uint32_t)value);
 }
 
 uint32_t analogReadMilliVolts(uint8_t pin)
@@ -324,85 +377,152 @@ void analogSetAttenuation(int) {}
 void analogSetPinAttenuation(uint8_t, int) {}
 void analogSetClockDiv(uint8_t) {}
 
-uint32_t ledcSetup(uint8_t channel, uint32_t freq, uint8_t resolution_bits)
+// analogWrite's frequency and resolution: an attached pin's timer changes now (and the setting stays as it was when
+// it can't); otherwise the setting is for the next pin analogWrite attaches.
+void analogWriteResolution(uint8_t pin, uint8_t bits)
 {
     std::lock_guard<std::mutex> guard(ledcLock);
-    ledcInitLocked();
-    return configureLocked(channel, freq, resolution_bits);
+    if (channelOf(pin) >= 0 && changeLocked(pin, analogWriteHz, bits) == 0U) return;
+    analogWriteBits = bits;
 }
 
-uint32_t ledcChangeFrequency(uint8_t channel, uint32_t freq, uint8_t resolution_bits)
+void analogWriteFrequency(uint8_t pin, uint32_t freq)
 {
     std::lock_guard<std::mutex> guard(ledcLock);
-    ledcInitLocked();
-    return configureLocked(channel, freq, resolution_bits);
+    if (channelOf(pin) >= 0 && changeLocked(pin, freq, analogWriteBits) == 0U) return;
+    analogWriteHz = freq;
 }
 
-void ledcAttachPin(uint8_t pin, uint8_t channel)
+// analogWrite: a negative value changes nothing; the pin is attached on first use; the Arduino maximum, 2^bits - 1,
+// and above are fully on.
+void analogWrite(uint8_t pin, int value)
 {
-    if (channel >= LedcChannels) return;
+    if (value < 0 || pin >= SOC_GPIO_PIN_COUNT) return;
     if (!nivaloVirtualPinCanOutput(pin))
     {
-        nivaloVirtualPinRefused(pin, "ledcAttachPin", "this GPIO can't be driven");
+        nivaloVirtualPinRefused(pin, "analogWrite", "this GPIO can't be driven");
         return;
     }
     std::lock_guard<std::mutex> guard(ledcLock);
-    ledcInitLocked();
-    attachLocked(pin, channel);
+    if (channelOf(pin) < 0 && !attachLocked(pin, analogWriteHz, analogWriteBits)) return;
+    const uint32_t maximum = (1U << ledcPins[pin].bits) - 1U;
+    writeLocked(channelOf(pin), (uint32_t)value >= maximum ? maximum + 1U : (uint32_t)value);
 }
 
-void ledcDetachPin(uint8_t pin)
+bool ledcAttachChannel(uint8_t pin, uint32_t freq, uint8_t resolution, uint8_t channel)
 {
-    if (!nivaloVirtualPinCanOutput(pin)) return;
+    if (!nivaloVirtualPinCanOutput(pin))
+    {
+        nivaloVirtualPinRefused(pin, "ledcAttachChannel", "this GPIO can't be driven");
+        return false;
+    }
     std::lock_guard<std::mutex> guard(ledcLock);
-    // The pin is the GPIO's output again, driving its latch.
-    nivaloVirtualPwmDetach(pin);
+    return attachChannelLocked(pin, freq, resolution, channel);
 }
 
-void ledcWrite(uint8_t channel, uint32_t duty)
+bool ledcAttach(uint8_t pin, uint32_t freq, uint8_t resolution)
 {
-    if (channel >= LedcChannels) return;
+    if (!nivaloVirtualPinCanOutput(pin))
+    {
+        nivaloVirtualPinRefused(pin, "ledcAttach", "this GPIO can't be driven");
+        return false;
+    }
     std::lock_guard<std::mutex> guard(ledcLock);
-    ledcInitLocked();
+    return attachLocked(pin, freq, resolution);
+}
+
+bool ledcDetach(uint8_t pin)
+{
+    std::lock_guard<std::mutex> guard(ledcLock);
+    return detachLocked(pin);
+}
+
+bool ledcWrite(uint8_t pin, uint32_t duty)
+{
+    std::lock_guard<std::mutex> guard(ledcLock);
+    if (channelOf(pin) < 0) return false;
+    writeLocked(channelOf(pin), duty);
+    return true;
+}
+
+bool ledcWriteChannel(uint8_t channel, uint32_t duty)
+{
+    std::lock_guard<std::mutex> guard(ledcLock);
+    if (channel >= LedcChannels || !ledc[channel].used) return false;
     writeLocked(channel, duty);
+    return true;
 }
 
-uint32_t ledcRead(uint8_t channel)
+uint32_t ledcRead(uint8_t pin)
 {
-    if (channel >= LedcChannels) return 0U;
     std::lock_guard<std::mutex> guard(ledcLock);
-    return ledc[channel].duty;
+    return channelOf(pin) < 0 ? 0U : ledc[channelOf(pin)].duty;
 }
 
-uint32_t ledcReadFreq(uint8_t channel)
+uint32_t ledcReadFreq(uint8_t pin)
 {
-    if (channel >= LedcChannels) return 0U;
     std::lock_guard<std::mutex> guard(ledcLock);
-    // As the HAL: 0 while the channel's duty is 0.
-    return ledc[channel].duty == 0U ? 0U : timers[timerOf(channel)].frequency;
+    // As the HAL: 0 while the pin's duty is 0.
+    if (channelOf(pin) < 0 || ledc[channelOf(pin)].duty == 0U) return 0U;
+    return timerOf(channelOf(pin)).frequency;
 }
 
-uint32_t ledcWriteTone(uint8_t channel, uint32_t freq)
+uint32_t ledcChangeFrequency(uint8_t pin, uint32_t freq, uint8_t resolution)
 {
-    if (channel >= LedcChannels) return 0U;
     std::lock_guard<std::mutex> guard(ledcLock);
-    ledcInitLocked();
+    return changeLocked(pin, freq, resolution);
+}
+
+// A tone: the pin's timer at freq with 10 bits, at half duty; 0 Hz turns the output off.
+uint32_t ledcWriteTone(uint8_t pin, uint32_t freq)
+{
+    std::lock_guard<std::mutex> guard(ledcLock);
+    if (channelOf(pin) < 0) return 0U;
     if (freq == 0U)
     {
-        writeLocked(channel, 0U);
+        writeLocked(channelOf(pin), 0U);
         return 0U;
     }
-    const uint32_t actual = configureLocked(channel, freq, 10U);
+    const uint32_t actual = changeLocked(pin, freq, 10U);
     if (actual == 0U) return 0U;
-    writeLocked(channel, 0x1FFU);
+    writeLocked(channelOf(pin), 0x200U);
     return actual;
 }
 
-uint32_t ledcWriteNote(uint8_t channel, note_t note, uint8_t octave)
+uint32_t ledcWriteNote(uint8_t pin, note_t note, uint8_t octave)
 {
     static const uint16_t base[12] = {4186, 4435, 4699, 4978, 5274, 5588, 5920, 6272, 6645, 7040, 7459, 7902};
     if (octave > 8U || note >= NOTE_MAX) return 0U;
-    return ledcWriteTone(channel, (uint32_t)base[note] / (uint32_t)(1U << (8U - octave)));
+    return ledcWriteTone(pin, (uint32_t)base[note] / (uint32_t)(1U << (8U - octave)));
+}
+
+// The virtual board shows the duty without the inversion.
+bool ledcOutputInvert(uint8_t pin, bool)
+{
+    std::lock_guard<std::mutex> guard(ledcLock);
+    return channelOf(pin) >= 0;
+}
+
+// A fade ends at once at its target duty, and its callback runs at once, on the sketch's task.
+bool ledcFade(uint8_t pin, uint32_t, uint32_t target_duty, int)
+{
+    std::lock_guard<std::mutex> guard(ledcLock);
+    if (channelOf(pin) < 0) return false;
+    writeLocked(channelOf(pin), target_duty);
+    return true;
+}
+
+bool ledcFadeWithInterruptArg(uint8_t pin, uint32_t start_duty, uint32_t target_duty, int max_fade_time_ms,
+                              void (*userFunc)(void *), void *arg)
+{
+    if (!ledcFade(pin, start_duty, target_duty, max_fade_time_ms)) return false;
+    if (userFunc != nullptr) userFunc(arg);
+    return true;
+}
+
+bool ledcFadeWithInterrupt(uint8_t pin, uint32_t start_duty, uint32_t target_duty, int max_fade_time_ms, void (*userFunc)(void))
+{
+    return ledcFadeWithInterruptArg(pin, start_duty, target_duty, max_fade_time_ms, callPlain, reinterpret_cast<void *>(userFunc));
 }
 
 // Interrupts are recorded; they fire when an input changes, which on the virtual board only the editor's

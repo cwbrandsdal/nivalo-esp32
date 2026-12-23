@@ -5,8 +5,8 @@
 
 #include "NivaloFirmwareTrust.h"
 
-#include <mbedtls/ecp.h>
 #include <mbedtls/pk.h>
+#include <psa/crypto.h>
 
 #include <cstdio>
 #include <cstring>
@@ -44,14 +44,13 @@ bool p256PublicKey(const char *pem)
     mbedtls_pk_context key;
     mbedtls_pk_init(&key);
     // The length includes the terminator, as mbedtls requires for PEM.
-    bool ok = mbedtls_pk_parse_public_key(&key, reinterpret_cast<const unsigned char *>(pem), std::strlen(pem) + 1U) == 0 &&
-              mbedtls_pk_get_type(&key) == MBEDTLS_PK_ECKEY;
-    if (ok)
-    {
-        const mbedtls_ecp_keypair *ec = mbedtls_pk_ec(key);
-        ok = mbedtls_ecp_keypair_get_group_id(ec) == MBEDTLS_ECP_DP_SECP256R1 &&
-             mbedtls_ecp_check_pubkey(&ec->MBEDTLS_PRIVATE(grp), &ec->MBEDTLS_PRIVATE(Q)) == 0;
-    }
+    // Parsing checks the point is on the curve; the key's PSA type and size say it is P-256.
+    psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+    const bool ok = mbedtls_pk_parse_public_key(&key, reinterpret_cast<const unsigned char *>(pem), std::strlen(pem) + 1U) == 0 &&
+                    mbedtls_pk_get_psa_attributes(&key, PSA_KEY_USAGE_VERIFY_HASH, &attributes) == 0 &&
+                    psa_get_key_type(&attributes) == PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_R1) &&
+                    psa_get_key_bits(&attributes) == 256U;
+    psa_reset_key_attributes(&attributes);
     mbedtls_pk_free(&key);
     return ok;
 }
@@ -59,6 +58,11 @@ bool p256PublicKey(const char *pem)
 
 int main()
 {
+    if (psa_crypto_init() != PSA_SUCCESS)
+    {
+        std::printf("FAIL PSA Crypto did not start\n");
+        return 1;
+    }
     int failures = 0;
     std::set<std::string> keyIds;
     const std::vector<Anchor> all = anchors();

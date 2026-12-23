@@ -92,7 +92,7 @@ struct CoreUsb
 #endif
     }
     bool begin() { return USB.begin(); }
-    // Arduino-ESP32 2.0.17's tinyusb_init() doesn't check that it created this task.
+    // Arduino-ESP32 4.0.0's tinyusb_init() doesn't check that it created this task.
     bool taskRunning() { return xTaskGetHandle("usbd") != NULL; }
 #if NIVALO_SERIAL_CORE_TINYUSB
     // Serial, the core's CDC, has a receive queue (available() is -1 without one).

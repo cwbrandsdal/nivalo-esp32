@@ -24,18 +24,30 @@ size_t Print::write(const uint8_t *buffer, size_t size)
 
 size_t Print::printf(const char *format, ...)
 {
-    char small[128];
     va_list args;
     va_start(args, format);
+    const size_t written = vprintf(format, args);
+    va_end(args);
+    return written;
+}
+
+size_t Print::printf(const __FlashStringHelper *ifsh, ...)
+{
+    va_list args;
+    va_start(args, ifsh);
+    const size_t written = vprintf(reinterpret_cast<const char *>(ifsh), args);
+    va_end(args);
+    return written;
+}
+
+size_t Print::vprintf(const char *format, va_list args)
+{
+    char small[128];
     va_list copy;
     va_copy(copy, args);
     const int length = vsnprintf(small, sizeof(small), format, copy);
     va_end(copy);
-    if (length < 0)
-    {
-        va_end(args);
-        return 0U;
-    }
+    if (length < 0) return 0U;
     size_t written;
     if ((size_t)length < sizeof(small))
     {
@@ -44,16 +56,11 @@ size_t Print::printf(const char *format, ...)
     else
     {
         char *large = (char *)malloc((size_t)length + 1U);
-        if (large == NULL)
-        {
-            va_end(args);
-            return 0U;
-        }
+        if (large == NULL) return 0U;
         vsnprintf(large, (size_t)length + 1U, format, args);
         written = write((const uint8_t *)large, (size_t)length);
         free(large);
     }
-    va_end(args);
     return written;
 }
 

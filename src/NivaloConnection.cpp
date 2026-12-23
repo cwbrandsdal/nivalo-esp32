@@ -86,7 +86,7 @@ void NivaloConnection::useTls(const char *caCertificate, uint32_t handshakeTimeo
 {
     _plaintext = false;
     _secureClient.setCACert(caCertificate);
-    _secureClient.setTimeout(NivaloTcpConnectTimeoutS);
+    _secureClient.setConnectionTimeout(NivaloTcpConnectTimeoutMs);
     _secureClient.setHandshakeTimeout(handshakeTimeoutS);
     _activity.attach(&_secureClient);
     _mqtt.setClient(_activity);
@@ -95,7 +95,7 @@ void NivaloConnection::useTls(const char *caCertificate, uint32_t handshakeTimeo
 void NivaloConnection::usePlaintext()
 {
     _plaintext = true;
-    _plainClient.setTimeout(NivaloTcpConnectTimeoutS);
+    _plainClient.setConnectionTimeout(NivaloTcpConnectTimeoutMs);
     _activity.attach(&_plainClient);
     _mqtt.setClient(_activity);
 }

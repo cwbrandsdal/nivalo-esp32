@@ -1,4 +1,4 @@
-// A model of Arduino-ESP32 2.0.17 Preferences (libraries/Preferences/src/Preferences.cpp) on the
+// A model of Arduino-ESP32 4.0.0 Preferences (libraries/Preferences/src/Preferences.cpp) on the
 // NVS stand-in, for the calls the provisioning store makes: begin, end, clear, getString (both
 // forms) and putString. Each log_e() of the original counts in errors() and is kept, in order, in
 // log() as the key ("nvs_open <namespace>" for begin()) and the error it names.

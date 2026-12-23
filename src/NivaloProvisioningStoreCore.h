@@ -129,7 +129,7 @@ inline NivaloStoreRead nivaloNvsStringPresent(const char *space, const char *key
 
 // Whether Preferences actually writes encrypted NVS. The flash-encryption eFuse alone says
 // nothing about it: NVS is never flash-encrypted, it needs NVS encryption with an nvs_keys
-// partition, which the Arduino-ESP32 2.0.17 prebuilt SDK does not enable.
+// partition, which the core's prebuilt ESP-IDF does not enable.
 inline bool nivaloNvsEncrypted()
 {
 #if defined(CONFIG_NVS_ENCRYPTION)

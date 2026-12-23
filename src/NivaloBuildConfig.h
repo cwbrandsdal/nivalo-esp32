@@ -46,7 +46,7 @@
 #include "NivaloBoard.h"
 #include "NivaloUrlHost.h"
 
-// Compile-time checks, written for C++11 (Arduino-ESP32 2.0.17 builds with -std=gnu++11). The
+// Compile-time checks. The
 // text and UUID rules are the runtime ones of NivaloWire (nivaloIsText, nivaloIsUuid).
 namespace NivaloBuild
 {

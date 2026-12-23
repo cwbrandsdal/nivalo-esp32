@@ -1,7 +1,7 @@
 #ifndef NIVALO_QUIET_PREFERENCES_H
 #define NIVALO_QUIET_PREFERENCES_H
 
-// Preferences that read strings as Arduino-ESP32 2.0.17's Preferences does, call for call on its own
+// Preferences that read strings as Arduino-ESP32 4.0.0's Preferences does, call for call on its own
 // NVS handle, but without its error line for a key that isn't there (#45). A board that is erased, or
 // claimed in the ordinary way, has no USB stage, maybe no selector or slot, and no setup code, and
 // each such read logged "nvs_get_str len fail: <key> NOT_FOUND" as if it were a fault.

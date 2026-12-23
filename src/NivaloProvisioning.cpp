@@ -1,6 +1,7 @@
 #include "NivaloProvisioning.h"
 #include "NivaloBuildConfig.h"
 #include "NivaloChip.h"
+#include "NivaloClaimKey.h"
 #include "NivaloClaimResponse.h"
 #include "NivaloCliClaimRecoveryPolicy.h"
 #include "NivaloConnection.h"
@@ -10,6 +11,7 @@
 #include "NivaloProvisioningBoot.h"
 #include "NivaloProvisioningTimePolicy.h"
 #include "NivaloSerialPorts.h"
+#include "NivaloSha256.h"
 #include "NivaloSystemClock.h"
 #include "NivaloWifiPower.h"
 #include "NivaloWipe.h"
@@ -30,8 +32,6 @@
 #include <esp_task_wdt.h>
 #include <esp_wifi.h>
 #include <mbedtls/base64.h>
-#include <mbedtls/pk.h>
-#include "NivaloSha256.h"
 #include <new>
 #include <nvs.h>
 #include <sdkconfig.h>
@@ -1321,19 +1321,16 @@ bool NivaloProvisioning::wifiScanAllowed() const
            _state != NIVALO_PROVISIONING_STARTING;
 }
 
-// Arduino-ESP32 2.0.17 keeps when its last scan started (_scanStarted, protected) until its own event handler took that
-// scan's completion (_scanDone()), also after scanComplete() gave the scan up after 6 s: read through a subclass.
+// Arduino-ESP32 4.0.0's scanNetworks() records when a scan it started began (_scanStarted, protected) and whether it
+// is asynchronous (_scanAsync): read through a subclass. Its WIFI_SCANNING_BIT stays set until its own event handler
+// took that scan's completion (_scanDone()), which it ignores for a scan it didn't start.
 struct NivaloScanCore : public WiFiScanClass
 {
     static uint32_t started() { return _scanStarted; }
-    static uint32_t timeout() { return _scanTimeout; }
     static bool async() { return _scanAsync; }
 };
 
-// The board's own scans dwell this long on each channel. scanNetworks() records 20 times it as the scan's timeout
-// only when it starts a scan: with the start time and the asynchronous mode, the mark that the scan the core reports
-// is the one this call started, not a sketch's that began between the idle check and the call (scanNetworks() then
-// answers "running" without starting one).
+// The board's own scans dwell this long on each channel.
 static const uint32_t NivaloScanChannelMs = 301U;
 
 // nivalo.cli.wifi-scan.v1 (NivaloCliReply.h): {"schema","requestId"} starts a scan, answered with the
@@ -1360,13 +1357,13 @@ void NivaloProvisioning::sendCliWifiScan(size_t stream, const char *requestId, J
         writeCliReply(stream, response);
         return;
     }
-    // A scan starts only while the core has taken the completion of every scan before it (ours, a sketch's, one stopped
-    // or given up by scanComplete()): Arduino-ESP32 2.0.17 keeps the start of a scan (_scanStarted) until its own handler
-    // took that scan's completion, and the radio runs one scan at a time. So no earlier scan's completion can ever arrive
-    // during this one and answer it with another scan's networks. A completion Arduino lost on the way (its event
-    // allocation failed: the heap ran out) leaves the scanner refused until the board restarts; Add device then takes a
-    // typed name. Nothing is ever answered with a list that isn't this scan's.
-    const bool coreIdle = NivaloScanCore::started() == 0U && (WiFiGenericClass::getStatusBits() & WIFI_SCANNING_BIT) == 0;
+    // A scan starts only while the core has taken the completion of every scan before it (ours, a sketch's, one
+    // stopped): Arduino keeps WIFI_SCANNING_BIT set until its own handler took that scan's completion, and the radio
+    // runs one scan at a time. So no earlier scan's completion can arrive during this one and answer it with another
+    // scan's networks. A completion Arduino lost on the way (its event allocation failed: the heap ran out) leaves the
+    // scanner refused until the board restarts (the SDK never asks scanComplete() about a scan that isn't done); Add
+    // device then takes a typed name. No request is answered with an earlier scan's list.
+    const bool coreIdle = (WiFiGenericClass::getStatusBits() & WIFI_SCANNING_BIT) == 0;
     if (!coreIdle || !wifiScanAllowed())
     {
         nivaloCliReplyHead(reply, NivaloCliWifiScanSchema, requestId, false);
@@ -1383,8 +1380,11 @@ void NivaloProvisioning::sendCliWifiScan(size_t stream, const char *requestId, J
     const uint32_t callAt = millis();
     const bool running = (!_scanAddedStation || WiFi.mode((wifi_mode_t)(_scanModeBefore | WIFI_MODE_STA))) &&
                          WiFi.scanNetworks(true, false, false, NivaloScanChannelMs) == WIFI_SCAN_RUNNING;
-    const bool ours = running && NivaloScanCore::async() && NivaloScanCore::timeout() == NivaloScanChannelMs * 20U &&
-                      (uint32_t)(NivaloScanCore::started() - callAt) < 1000U;
+    // Started by this call: asynchronous, and the core's start mark is from it. A sketch's scan that began between the
+    // idle check and the call makes scanNetworks() answer "running" without starting one, and keeps the sketch's mark
+    // and mode. This core keeps no other mark of who started a scan, so a sketch's asynchronous scan that began in that
+    // moment can't be told apart: its networks, this board's radio's, then answer this request.
+    const bool ours = running && NivaloScanCore::async() && (uint32_t)(NivaloScanCore::started() - callAt) < 1000U;
     if (running && !ours)
     {
         // A sketch's scan began between the idle check and the call: it is the sketch's, and so is the radio.
@@ -1403,6 +1403,7 @@ void NivaloProvisioning::sendCliWifiScan(size_t stream, const char *requestId, J
     }
     _scanRunning = true;
     _scanStartedAt = millis();
+    _scanCoreStartedAt = NivaloScanCore::started();
     _scanStream = stream;
     memcpy(_scanRequestId, requestId, strlen(requestId) + 1U);
 }
@@ -1431,9 +1432,8 @@ void NivaloProvisioning::serviceWifiScan()
     static const uint32_t ScanLimitMs = 15000UL;
     if (!_scanRunning) return;
     // Done once its completion event came: Arduino calls the SDK's handler after its own stored the results.
-    // WiFi.scanComplete() isn't asked before: in Arduino-ESP32 2.0.17 it fails a scan still running after 20
-    // times the channel time (6 s), which the first scan after the radio starts takes on an ESP32. Once done it
-    // answers the count.
+    // WiFi.scanComplete() isn't asked before: it gives up a scan still running after its timeout. Once done it answers
+    // the count.
     // A completion counted since this scan started may be an earlier scan's (its callback can run late, after the core
     // already let this one start): only the core's own flags, this scan no longer running and done, make it this one's.
     const int bits = WiFiGenericClass::getStatusBits();
@@ -1443,7 +1443,7 @@ void NivaloProvisioning::serviceWifiScan()
     // counted a second completion, or its marks replaced the board's. Its results aren't the board's, and the scanner
     // is the sketch's: the request is answered busy, nothing freed, the radio left as it is.
     if ((finished || counted > 1U) &&
-        (counted != 1U || !NivaloScanCore::async() || NivaloScanCore::timeout() != NivaloScanChannelMs * 20U))
+        (counted != 1U || !NivaloScanCore::async() || NivaloScanCore::started() != _scanCoreStartedAt))
     {
         _scanRunning = false;
         _log.line(NIVALO_LOG_INFO, "Wi-Fi: scan taken over by another scan (the sketch's?); answered busy");
@@ -1926,8 +1926,8 @@ void NivaloProvisioning::sendCliClaimResponse(size_t stream, const char *request
     nivaloCliReplyHead(response.to<JsonObject>(), NivaloCliClaimSchema, requestId, ok);
     if (ok) nivaloCliClaimMembers(response.as<JsonObject>(), currentHardwareId.c_str(), _credentials.deviceId.c_str());
     else response["reason"] = reason != NULL ? reason : NivaloClaimFailureFailed;
-    // No flush() after it (#49): HWCDC's drops everything still queued, this acknowledgement
-    // included, once the host stops taking bytes, and it held up the loop meanwhile.
+    // No flush() after it: HWCDC's drops everything still queued, this acknowledgement included,
+    // once it finds the host gone, and it holds up the loop while the host is stalled.
     writeCliReply(stream, response);
 }
 
@@ -2369,62 +2369,89 @@ bool NivaloProvisioning::claimServiceAllowed()
     return false;
 }
 
+// The claim's key, nonce and MQTT credential come from esp_fill_random(), which ESP-IDF makes a true random source
+// only while the radio runs. A USB claim can come before any radio started (no setup Wi-Fi on a fresh board): the
+// station starts first, joining a network comes later, and without a running radio nothing is made. A station that
+// isn't connected turns its radio off while idle (CONFIG_ESP_WIFI_STA_DISCONNECTED_PM_ENABLE), so the attempt also
+// keeps it awake until the last secret is made.
+bool NivaloProvisioning::radioRunsForSecrets()
+{
+    if (WiFi.getMode() == WIFI_MODE_NULL) (void)WiFi.mode(WIFI_STA);
+    // getMode() answers WIFI_MODE_NULL until esp_wifi_start() has succeeded.
+    if (WiFi.getMode() != WIFI_MODE_NULL) return true;
+    _log.line(NIVALO_LOG_ERROR, "claim: the radio couldn't start, and without it the board has no true random source "
+                                "for the claim's keys; nothing was made or stored");
+    return false;
+}
+
 bool NivaloProvisioning::createPendingAttempt(const String &claimCode, const String &ssidValue, const String &wifiPasswordValue)
 {
     // The attempt belongs to this image's claim service for good (NivaloProvisioningBoot::admitPendingClaim()).
     String claimOrigin;
     if (!NivaloBuild::claimUrlAllowed(_config.claimUrl) ||
         !NivaloCredentialRecords::claimOrigin(_config.claimUrl, claimOrigin)) return false;
-    // A P-256 key made by PSA, copied into a PK context for its PEM text and the manifest's signature.
-    // The key and the texts (about 1.5 KB) live in one heap block: this runs on the sketch's task.
-    struct Scratch {
-        mbedtls_pk_context key;
+    if (!radioRunsForSecrets()) return false;
+    if (esp_wifi_force_wakeup_acquire() != ESP_OK)
+    {
+        _log.line(NIVALO_LOG_ERROR, "claim: the radio couldn't be kept awake, and without it the board has no true "
+                                    "random source for the claim's keys; nothing was made or stored");
+        return false;
+    }
+    // Held until this function returns, on every way out, after the signature.
+    struct RadioAwake
+    {
+        ~RadioAwake() { (void)esp_wifi_force_wakeup_release(); }
+    } radioAwake;
+    (void)radioAwake;
+    // The key and the texts (about 1.3 KB) live in one heap block: this runs on the sketch's task. The texts
+    // are zero from the start (value-initialized) and wiped before the block goes; the key goes with it.
+    struct Texts
+    {
         unsigned char publicPem[512], privatePem[512], credentialBase64[64], base64[128];
-        uint8_t nonceBytes[16], credentialBytes[32], credentialHash[32], hash[32], der[80];
+        uint8_t nonceBytes[16], credentialBytes[32], credentialHash[32];
     };
-    Scratch *scratch = new (std::nothrow) Scratch;
-    if (scratch == NULL) return false;
-    memset(static_cast<void *>(scratch), 0, sizeof(*scratch));
-    mbedtls_pk_context &key = scratch->key; mbedtls_pk_init(&key);
-    psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
-    psa_set_key_type(&attributes, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1));
-    psa_set_key_bits(&attributes, 256U);
-    psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_SIGN_HASH | PSA_KEY_USAGE_EXPORT);
-    psa_set_key_algorithm(&attributes, PSA_ALG_ECDSA(PSA_ALG_SHA_256));
-    mbedtls_svc_key_id_t keyId = MBEDTLS_SVC_KEY_ID_INIT;
-    int result = psa_crypto_init() == PSA_SUCCESS && psa_generate_key(&attributes, &keyId) == PSA_SUCCESS ? 0 : -1;
-    if (result == 0) result = mbedtls_pk_copy_from_psa(keyId, &key);
-    unsigned char *publicPem = scratch->publicPem, *privatePem = scratch->privatePem;
-    if (result == 0) result = mbedtls_pk_write_pubkey_pem(&key, publicPem, sizeof(scratch->publicPem));
-    if (result == 0) result = mbedtls_pk_write_key_pem(&key, privatePem, sizeof(scratch->privatePem));
-    uint8_t *nonceBytes = scratch->nonceBytes, *credentialBytes = scratch->credentialBytes;
-    if (result == 0) result = psa_generate_random(nonceBytes, sizeof(scratch->nonceBytes)) == PSA_SUCCESS ? 0 : -1;
-    if (result == 0) result = psa_generate_random(credentialBytes, sizeof(scratch->credentialBytes)) == PSA_SUCCESS ? 0 : -1;
+    struct Scratch
+    {
+        NivaloClaimKey key;
+        Texts texts;
+    };
+    Scratch *scratch = new (std::nothrow) Scratch();
+    if (scratch == NULL)
+    {
+        _log.line(NIVALO_LOG_ERROR, "claim: no memory for the claim's keys; nothing was made or stored");
+        return false;
+    }
+    NivaloClaimKey &key = scratch->key;
+    Texts &texts = scratch->texts;
+    unsigned char *publicPem = texts.publicPem, *privatePem = texts.privatePem;
+    int result = key.generate() && key.publicPem(publicPem, sizeof(texts.publicPem)) &&
+                 key.privatePem(privatePem, sizeof(texts.privatePem)) ? 0 : -1;
+    uint8_t *nonceBytes = texts.nonceBytes, *credentialBytes = texts.credentialBytes;
+    if (result == 0) result = psa_generate_random(nonceBytes, sizeof(texts.nonceBytes)) == PSA_SUCCESS ? 0 : -1;
+    if (result == 0) result = psa_generate_random(credentialBytes, sizeof(texts.credentialBytes)) == PSA_SUCCESS ? 0 : -1;
     char nonceText[33]; for (size_t i=0;i<16;i++) snprintf(nonceText+i*2,3,"%02x",nonceBytes[i]);
-    unsigned char *credentialBase64 = scratch->credentialBase64; size_t credentialLength=0;
-    if(result==0) result=mbedtls_base64_encode(credentialBase64,sizeof(scratch->credentialBase64),&credentialLength,credentialBytes,sizeof(scratch->credentialBytes));
+    unsigned char *credentialBase64 = texts.credentialBase64; size_t credentialLength=0;
+    if(result==0) result=mbedtls_base64_encode(credentialBase64,sizeof(texts.credentialBase64),&credentialLength,credentialBytes,sizeof(texts.credentialBytes));
     if(result==0) credentialBase64[credentialLength]='\0';
     String credential=(char*)credentialBase64; credential.replace("+","-"); credential.replace("/","_"); credential.replace("=","");
-    uint8_t *credentialHash = scratch->credentialHash; char credentialHashText[65] = {0};
+    uint8_t *credentialHash = texts.credentialHash; char credentialHashText[65] = {0};
     if(result==0) result = nivaloSha256((const unsigned char*)credential.c_str(),credential.length(),credentialHash) ? 0 : -1;
     for(size_t i=0;i<32;i++) snprintf(credentialHashText+i*2,3,"%02x",credentialHash[i]);
     uint32_t a=esp_random(),b=esp_random(),c=esp_random(),d=esp_random(); char attempt[37];
     snprintf(attempt,sizeof(attempt),"%08lx-%04lx-%04lx-%04lx-%04lx%08lx",(unsigned long)a,(unsigned long)(b>>16),
         (unsigned long)((b&0x0fff)|0x4000),(unsigned long)(((c>>16)&0x3fff)|0x8000),(unsigned long)(c&0xffff),(unsigned long)d);
     String manifest = String("NIVALO-DEVICE-CLAIM-V1\n") + attempt + "\n" + claimCode + "\n" + hardwareId() + "\n" + nonceText + "\n" + credentialHashText + "\n";
-    uint8_t *hash = scratch->hash, *der = scratch->der; size_t derLength=0, base64Length=0; unsigned char *base64 = scratch->base64;
-    if (result == 0) result = nivaloSha256((const unsigned char *)manifest.c_str(), manifest.length(), hash) ? 0 : -1;
-    if (result == 0) result = mbedtls_pk_sign(&key, MBEDTLS_MD_SHA256, hash, sizeof(scratch->hash), der, sizeof(scratch->der), &derLength);
-    if (result == 0) result = mbedtls_base64_encode(base64, sizeof(scratch->base64), &base64Length, der, derLength);
+    unsigned char *base64 = texts.base64;
+    if (result == 0) result = key.signBase64(manifest.c_str(), manifest.length(), base64, sizeof(texts.base64)) ? 0 : -1;
     if (result == 0) {
-        base64[base64Length]='\0'; _claimAttempt.wifiSsid=ssidValue; _claimAttempt.wifiPassword=wifiPasswordValue;
+        _claimAttempt.wifiSsid=ssidValue; _claimAttempt.wifiPassword=wifiPasswordValue;
         _claimAttempt.claimCode=claimCode; _claimAttempt.attemptId=attempt; _claimAttempt.nonce=nonceText;
         _claimAttempt.publicKeyPem=(char*)publicPem; _claimAttempt.privateKeyPem=(char*)privatePem;
         _claimAttempt.mqttCredential=credential; _claimAttempt.credentialSha256=credentialHashText; _claimAttempt.signatureBase64=(char*)base64;
         _claimAttempt.claimOrigin=claimOrigin;
     }
-    mbedtls_pk_free(&key); (void)psa_destroy_key(keyId); psa_reset_key_attributes(&attributes);
-    nivaloWipe(scratch, sizeof(*scratch)); delete scratch;
+    nivaloWipe(&texts, sizeof(texts));
+    delete scratch;
     return result == 0 && _claimAttempt.valid();
 }
 
@@ -2514,7 +2541,7 @@ bool NivaloProvisioning::exchangeClaim()
     static const char TooSlow[] = "Claim service too slow: no complete answer within 40 s";
     LimitedTlsClient tls(ClaimExchangeLimitMs);
     tls.setCACert(_config.claimCaCertificate == NULL ? NivaloConnection::defaultCaCertificate() : _config.claimCaCertificate);
-    tls.setTimeout(NivaloTcpConnectTimeoutS);
+    tls.setConnectionTimeout(NivaloTcpConnectTimeoutMs);
     tls.setHandshakeTimeout(NivaloTlsHandshakeTimeoutS);
     HTTPClient http; http.setConnectTimeout(5000); http.setTimeout(5000); http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
     _attemptFailure = NivaloClaimFailureFailed;
@@ -2603,7 +2630,7 @@ bool NivaloProvisioning::verifyExistingIdentity()
     }
     WiFiClientSecure tls;
     tls.setCACert(_pending.mqttCaCertificate.length() > 0U ? _pending.mqttCaCertificate.c_str() : NivaloConnection::defaultCaCertificate());
-    tls.setTimeout(NivaloTcpConnectTimeoutS);
+    tls.setConnectionTimeout(NivaloTcpConnectTimeoutMs);
     tls.setHandshakeTimeout(NivaloTlsHandshakeTimeoutS);
     PubSubClient mqtt(tls);
     mqtt.setServer(_pending.mqttHost.c_str(), _pending.mqttPort);

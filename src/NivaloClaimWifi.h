@@ -49,7 +49,7 @@ enum Outcome
     REFUSED
 };
 
-// ESP-IDF 4.4's wifi_err_reason_t values this needs.
+// ESP-IDF's wifi_err_reason_t values this needs.
 static const uint8_t ReasonAssocLeave = 8U;        // the station left: the SDK's or the core's own WiFi.disconnect()
 static const uint8_t ReasonMicFailure = 14U;
 static const uint8_t ReasonFourWayHandshakeTimeout = 15U;

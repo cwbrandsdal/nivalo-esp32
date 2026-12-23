@@ -14,15 +14,15 @@
 # for the sketch's files only, as in the board recipe (build_src_flags). COMPILE_ONLY builds without optimization:
 # for a recipe that is only compiled (a build check), never run.
 #
-# Every target compiles as gnu++11, exactly, as the board does (Arduino-ESP32 2.0.17): a sketch that compiles for the
+# Every target compiles as gnu++20, exactly, as the board does (Arduino-ESP32 4.0.0): a sketch that compiles for the
 # board compiles here, and one that needs a newer standard fails here as it would there.
 #
-# Dependencies, the versions the firmware pins (library.json, Arduino-ESP32 2.0.17):
+# Dependencies, the versions the firmware pins (library.json, Arduino-ESP32 4.0.0):
 #   NIVALO_VIRTUAL_ARDUINOJSON_INCLUDE  a folder whose ArduinoJson.h is ArduinoJson 6.21.6
 #   NIVALO_VIRTUAL_PUBSUBCLIENT_SOURCE  PubSubClient 2.8's src/ folder
-#   NIVALO_VIRTUAL_MBEDTLS_SOURCE       mbedTLS 2.28.7's source tree, built with its default configuration;
-#                                       or NIVALO_VIRTUAL_MBEDTLS_TARGET, an mbedTLS 2.28.7 library target already
-#                                       built with what the SDK uses (the host tests' own)
+#   NIVALO_VIRTUAL_MBEDTLS_SOURCE       Mbed TLS 4.1.1's release tree, whose TF-PSA-Crypto 1.1.1 is built with its
+#                                       default configuration; or NIVALO_VIRTUAL_MBEDTLS_TARGET, a TF-PSA-Crypto 1.1.1
+#                                       library target already built (the host tests' own)
 
 set(NIVALO_VIRTUAL_DIR "${CMAKE_CURRENT_LIST_DIR}")
 find_package(Threads REQUIRED)
@@ -44,24 +44,24 @@ function(nivalo_virtual_check_dependencies)
     endforeach()
 endfunction()
 
-# mbedTLS with its default configuration: the SDK's hashes, signature checks and random numbers. One copy
+# TF-PSA-Crypto with its default configuration: the SDK's hashes, keys, signature checks and random numbers. One copy
 # serves every library (nothing in it depends on the chip or the environment).
 function(nivalo_virtual_mbedtls)
     if(TARGET nivalo_virtual_mbedtls OR DEFINED NIVALO_VIRTUAL_MBEDTLS_TARGET)
         return()
     endif()
     nivalo_virtual_check_dependencies()
-    file(GLOB sources "${NIVALO_VIRTUAL_MBEDTLS_SOURCE}/library/*.c")
-    add_library(nivalo_virtual_mbedtls STATIC ${sources})
-    target_include_directories(nivalo_virtual_mbedtls PUBLIC "${NIVALO_VIRTUAL_MBEDTLS_SOURCE}/include")
-    if(NOT MSVC)
-        target_compile_options(nivalo_virtual_mbedtls PRIVATE -w)
-    endif()
+    set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
+    set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+    set(TF_PSA_CRYPTO_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
+    add_subdirectory("${NIVALO_VIRTUAL_MBEDTLS_SOURCE}/tf-psa-crypto" "${CMAKE_BINARY_DIR}/nivalo-tf-psa-crypto" EXCLUDE_FROM_ALL)
+    add_library(nivalo_virtual_mbedtls INTERFACE)
+    target_link_libraries(nivalo_virtual_mbedtls INTERFACE tfpsacrypto)
 endfunction()
 
 # The board's C++ dialect, exactly: a minimum (target_compile_features) would let a newer compiler default through.
 function(nivalo_virtual_dialect)
-    set_target_properties(${ARGN} PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS ON)
+    set_target_properties(${ARGN} PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS ON)
 endfunction()
 
 function(nivalo_virtual_library target)

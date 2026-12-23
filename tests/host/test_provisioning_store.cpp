@@ -3,7 +3,7 @@
 // provisioning commit and setup-code read, copied unchanged) and the device's code
 // (NivaloCredentials.cpp, NivaloProvisioningStoreCore.h, NivaloProvisioningBoot.h) both run on the
 // same NVS stand-in, with the real ArduinoJson, the real NivaloDeviceStore for the protocol state
-// and a model of Arduino-ESP32 2.0.17 Preferences, over every boot state a board can reach and the
+// and a model of Arduino-ESP32 4.0.0 Preferences, over every boot state a board can reach and the
 // damaged and unreadable ones: begin() (with the USB stage finished end to end when there is one),
 // then a USB provisioning and a commit. Both must make exactly the same NVS calls in the same order
 // with the same results (so no read is repeated and no failure swallowed), log the same errors,

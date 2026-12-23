@@ -19,7 +19,7 @@ public:
     void stop() override {}
     uint8_t connected() override { return 0U; }
     operator bool() override { return false; }
-    void setTimeout(uint32_t) {}
+    void setConnectionTimeout(uint32_t) {}
 };
 
 #endif
