@@ -65,3 +65,25 @@ bool nivaloImageHeaderForChip(const uint8_t *header, size_t length, uint16_t chi
     return header != NULL && length >= 16U && header[0] == 0xE9U &&
            (uint16_t)(header[12] | ((uint16_t)header[13] << 8)) == chipId;
 }
+
+namespace
+{
+// Proven on the bench: the S3 chip pack's (Arduino-ESP32 2.0.17's loader) goes back by itself. The ESP32's, the
+// S2's and the C3's join once a board shows the same.
+const NivaloLoader RollbackLoaders[] = {
+    {"esp32s3", 0x0U, 14032U,
+     {0x3a, 0x9f, 0xf8, 0xb7, 0x29, 0x1f, 0x71, 0xb5, 0x46, 0x60, 0x2d, 0x70, 0x91, 0xa9, 0x72, 0x01,
+      0x9e, 0x19, 0x37, 0x43, 0xa2, 0x44, 0x51, 0xcb, 0x4a, 0x23, 0x37, 0x8d, 0xba, 0xea, 0xb4, 0x0b},
+     "esp32s3-min4m-r1"},
+};
+} // namespace
+
+size_t nivaloRollbackLoaderCount()
+{
+    return sizeof(RollbackLoaders) / sizeof(RollbackLoaders[0]);
+}
+
+const NivaloLoader &nivaloRollbackLoader(size_t index)
+{
+    return RollbackLoaders[index < nivaloRollbackLoaderCount() ? index : 0U];
+}

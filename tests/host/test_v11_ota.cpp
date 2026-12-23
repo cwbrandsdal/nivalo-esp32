@@ -95,6 +95,7 @@ const char *precheckName(NivaloOtaPrecheck result)
     case NIVALO_OTA_PRECHECK_SIZE: return "size";
     case NIVALO_OTA_PRECHECK_ORIGIN: return "origin";
     case NIVALO_OTA_PRECHECK_ENVIRONMENT: return "environment";
+    case NIVALO_OTA_PRECHECK_BOOT_RECORD: return "boot-record";
     }
     return "?";
 }

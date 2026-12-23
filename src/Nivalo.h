@@ -105,6 +105,10 @@ using NivaloHandler = NivaloReply (*)(NivaloArgs);
 // failed update alone never rearms anything). NIVALO_OTA_PHASE_RESTARTING: the board restarts
 // next; setup() brings the outputs up safe again.
 using NivaloOtaCallback = void (*)(NivaloOtaPhase);
+// Updates on trial (README, "Updates on trial"): what the sketch's own check says of a new version. Good keeps it,
+// GoBack returns the board to the previous version, Wait asks again on the next Nivalo.loop().
+enum class NivaloTrial { Wait = 0, Good = 1, GoBack = 2 };
+using NivaloTrialCheck = NivaloTrial (*)();
 
 class NivaloClass {
 public:
@@ -140,6 +144,11 @@ public:
     bool connected() const;
     /// Set during setup. nullptr removes the hook.
     bool onOta(NivaloOtaCallback callback);
+    /// Before begin: the sketch's own check of a new version on trial, after an update (README, "Updates on
+    /// trial"). Nivalo.loop() calls it on each connection until it answers Good or GoBack; it must return within
+    /// milliseconds. Without one, the version is kept once Nivalo has welcomed it and loop() has run for 10 s of
+    /// that connection. False after begin, which changes nothing.
+    bool onTrial(NivaloTrialCheck check);
 
     /// Nonzero only inside this sketch's active function call.
     uint32_t functionToken() const;

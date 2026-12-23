@@ -37,6 +37,9 @@ const char PendingKey[] = "otaPending";
 const char FloorKey[] = "otaFloor";
 const char CatalogKey[] = "catalog";
 const char CrashKey[] = "crash";
+const char TrialReasonKey[] = "otaTrial";
+// Written and removed again by checkWrite(); no version reads it.
+const char TrialCheckKey[] = "otaTrialCheck";
 
 NivaloStoreRead readStatus(esp_err_t error)
 {
@@ -203,6 +206,50 @@ bool NivaloDeviceStore::clearPending()
     return eraseKey(PendingKey);
 }
 
+NivaloStoreRead NivaloDeviceStore::loadTrialReason(uint32_t *commandSeq, uint8_t *reason)
+{
+    // The update's commandSeq (little endian), then the reason.
+    uint8_t blob[5] = {0};
+    size_t length = 0U;
+    const NivaloStoreRead read = readBlob(TrialReasonKey, blob, sizeof(blob), &length);
+    if (read != NIVALO_STORE_OK)
+    {
+        return read;
+    }
+    *commandSeq = (uint32_t)blob[0] | ((uint32_t)blob[1] << 8U) | ((uint32_t)blob[2] << 16U) | ((uint32_t)blob[3] << 24U);
+    *reason = blob[4];
+    return length == sizeof(blob) ? NIVALO_STORE_OK : NIVALO_STORE_CORRUPT;
+}
+
+bool NivaloDeviceStore::writeTrialReason(uint32_t commandSeq, uint8_t reason)
+{
+    const uint8_t blob[5] = {(uint8_t)(commandSeq & 0xFFU), (uint8_t)((commandSeq >> 8U) & 0xFFU),
+                             (uint8_t)((commandSeq >> 16U) & 0xFFU), (uint8_t)((commandSeq >> 24U) & 0xFFU), reason};
+    return writeBlob(TrialReasonKey, blob, sizeof(blob));
+}
+
+bool NivaloDeviceStore::clearTrialReason()
+{
+    return eraseKey(TrialReasonKey);
+}
+
+bool NivaloDeviceStore::checkWrite()
+{
+    // Each byte the complement of the one stored, if a check left one behind; else a pattern.
+    uint8_t blob[NivaloJournalBlobBytes];
+    size_t length = 0U;
+    const NivaloStoreRead read = readBlob(TrialCheckKey, blob, sizeof(blob), &length);
+    if (read == NIVALO_STORE_UNREADABLE)
+    {
+        return false;
+    }
+    for (size_t i = 0U; i < sizeof(blob); i++)
+    {
+        blob[i] = read == NIVALO_STORE_OK && i < length ? (uint8_t)~blob[i] : (uint8_t)(0xA5U ^ i);
+    }
+    return writeBlob(TrialCheckKey, blob, sizeof(blob)) && eraseKey(TrialCheckKey);
+}
+
 NivaloStoreRead NivaloDeviceStore::loadFloor(const char *productId, uint32_t *floor)
 {
     *floor = 0U;
@@ -303,7 +350,13 @@ NivaloCatalogDecision NivaloDeviceStore::commitCatalog(const char *deviceId, con
     // A record from before v1.2 names no identity: its first start names it.
     const bool named = strcmp(next->owner, deviceId) == 0;
     memcpy(next->owner, deviceId, sizeof(next->owner));
-    if ((decision == NIVALO_CATALOG_CHANGED || !named) && !writeCatalog(*next))
+    const bool store = decision == NIVALO_CATALOG_CHANGED || !named;
+    if (store && _catalogHeld)
+    {
+        // On trial: nothing is stored or published until the image is confirmed.
+        return NIVALO_CATALOG_HELD;
+    }
+    if (store && !writeCatalog(*next))
     {
         *storeFailed = true;
         return NIVALO_CATALOG_INVALID;

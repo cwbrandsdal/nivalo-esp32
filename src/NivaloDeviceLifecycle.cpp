@@ -12,8 +12,7 @@
 #include <esp_core_dump.h>
 #endif
 
-#include "NivaloWatchdog.h"
-
+#include "NivaloTrial.h"
 #include "NivaloWatchdog.h"
 
 namespace
@@ -434,6 +433,14 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     {
         return startFailed(NIVALO_START_RETRY, "device: device state storage could not be opened");
     }
+    // v1.2 (section 11.5): until an image on trial is confirmed, its catalog isn't stored or published, so the
+    // version it may go back to finds its own. A board whose boot loader goes back, from a slot its boot record
+    // names, offers trial when this image handles it (NivaloTrial.h), and then takes only images that handle it.
+    startTrial();
+    _store.holdCatalog(_trialGuard.active());
+    _offersTrial = nivaloTrialHandled() && nivaloTrialBootRecordNamesRunning() &&
+                   (nivaloTrialStartedUnconfirmed() || nivaloTrialLoaderGoesBack());
+    _offeredFeatures = _offersTrial ? (uint8_t)NIVALO_FEATURE_TRIAL : 0U;
     uint32_t boot = 0U;
     const NivaloStoreRead bootRead = _store.loadBoot(&boot);
     if (bootRead != NIVALO_STORE_OK || boot >= 0xFFFFFFFEUL)
@@ -512,6 +519,13 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     const bool otaInterrupted = journalRead == NIVALO_STORE_OK && journal.hasLast &&
                                 journal.phase == NIVALO_PHASE_CLAIMED && journal.operationClass == NIVALO_OPERATION_OTA;
     _executor.begin(_deviceId.c_str(), journalRead == NIVALO_STORE_OK ? &journal : NULL, &_ota, running);
+    // On trial without a known update (installed some other way, or its records unreadable): nothing new starts
+    // until the image is confirmed or goes back (section 11.5 step 4).
+    _executor.holdForTrial(_trialGuard.active() && !_executor.onTrial());
+    if (_executor.onTrial())
+    {
+        _log.line(NIVALO_LOG_INFO, "OTA: update %lu runs on trial", (unsigned long)_executor.trialSeq());
+    }
     _reconcileRetryAtUs = monotonicUs();
     if (!_ota.floorReadable)
     {
@@ -522,9 +536,14 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
         _log.line(NIVALO_LOG_ERROR,
                   "device: command journal missing or unusable; commands are refused until the device is claimed again");
     }
+    else if (_executor.heldForTrial())
+    {
+        _log.line(NIVALO_LOG_WARNING, "OTA: this version is unconfirmed, but its records don't show it is the interrupted "
+                                      "update's; it isn't kept, and goes back when its trial ends");
+    }
     else if (_executor.reconciling())
     {
-        _log.line(NIVALO_LOG_WARNING, "OTA: interrupted update cannot be reconciled yet (record unreadable); retrying");
+        _log.line(NIVALO_LOG_WARNING, "OTA: interrupted update cannot be reconciled yet (a record or the running slot unreadable); retrying");
     }
     else if (otaInterrupted)
     {
