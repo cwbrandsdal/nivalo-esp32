@@ -1804,7 +1804,8 @@ environments). Messages are shown only for what actually happened.
   output stops until restart.
 - **No flooding.** A line prints when something changes, not for every retry:
   a reconnect loop prints its reason once and once more when the back-off
-  reaches its longest wait, and the same line is never queued twice in a row.
+  reaches its longest wait, and the SDK never queues the same line of its own
+  twice in a row. Every `Nivalo.log()` line of the sketch is printed.
 
 `NivaloProvisioningConfig::log` and `NivaloDeviceConfig::log`
 (`NivaloLogConfig`) control it; the default is `NIVALO_LOG_INFO` on `Serial`.
