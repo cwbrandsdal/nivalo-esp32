@@ -95,10 +95,16 @@ private:
             return;
         }
         _lastPacketMs = esp_timer_get_time() / 1000LL;
-        // The device subscribes to commands and OTA first, then (v1.2) to x/down.
-        if (type == NivaloMqttFramer::Suback && ++_subacks <= 2U && _framer.subackGranted() && ++_granted == 2U)
+        // The device subscribes to commands and OTA first, then (v1.2) to x/down, again at each poll repeat
+        // before a welcome: only the connection's first two SUBACKs count, refusals included, and the count
+        // stops there (it never wraps).
+        if (type == NivaloMqttFramer::Suback && _subacks < 2U)
         {
-            _subscribedAtMs = _lastPacketMs;
+            _subacks++;
+            if (_framer.subackGranted() && ++_granted == 2U)
+            {
+                _subscribedAtMs = _lastPacketMs;
+            }
         }
     }
 

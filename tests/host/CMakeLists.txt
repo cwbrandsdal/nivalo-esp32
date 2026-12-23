@@ -120,6 +120,14 @@ foreach(variant production developer)
     add_test(NAME ${target} COMMAND ${target})
 endforeach()
 
+# The SUBACKs that mark a session subscribed (NivaloActivityClient.h): only a connection's first two.
+add_executable(nivalo_activity_client_tests test_activity_client.cpp)
+target_include_directories(nivalo_activity_client_tests PRIVATE ../../src "${CMAKE_CURRENT_SOURCE_DIR}/fakes/connection"
+                                                                "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
+target_compile_features(nivalo_activity_client_tests PRIVATE cxx_std_11)
+nivalo_warnings(nivalo_activity_client_tests)
+add_test(NAME nivalo_activity_client_tests COMMAND nivalo_activity_client_tests)
+
 # A claim's Wi-Fi attempts (NivaloClaimWifi.h, #115): one failed association never decides a claim.
 add_executable(nivalo_claim_wifi_tests test_claim_wifi.cpp)
 target_include_directories(nivalo_claim_wifi_tests PRIVATE ../../src "${NIVALO_HOST_INCLUDE}")

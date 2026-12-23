@@ -214,7 +214,7 @@ NivaloCatalogDecision nivaloPlanCatalog(const NivaloCatalogSource &source, const
     char *definition = new (std::nothrow) char[OpCapacity];
     if (definition == NULL)
     {
-        return NIVALO_CATALOG_INVALID;
+        return NIVALO_CATALOG_NO_MEMORY;
     }
     NivaloSha256 sha;
     bool ok = true;

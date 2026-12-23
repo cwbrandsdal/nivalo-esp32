@@ -274,9 +274,15 @@ NivaloStoreRead NivaloDeviceStore::loadCatalog(const char *deviceId, NivaloCatal
     if (state->owner[0] == '\0')
     {
         // A record from before v1.2 is this identity's only when the journal is: else it counts as none, and
-        // nothing of it is ever sent.
+        // nothing of it is ever sent. A journal that can't be read now proves nothing either way: the record is
+        // unreadable too, so the refresh reads again instead of writing a first revision over it.
         NivaloJournal journal;
-        if (loadJournal(&journal) != NIVALO_STORE_OK || strcmp(journal.deviceId, deviceId) != 0)
+        const NivaloStoreRead journalRead = loadJournal(&journal);
+        if (journalRead == NIVALO_STORE_UNREADABLE)
+        {
+            return NIVALO_STORE_UNREADABLE;
+        }
+        if (journalRead != NIVALO_STORE_OK || strcmp(journal.deviceId, deviceId) != 0)
         {
             return NIVALO_STORE_MISSING;
         }

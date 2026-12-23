@@ -216,6 +216,12 @@ bool NivaloDevice::sealCatalog()
         _log.line(NIVALO_LOG_WARNING, "device: capability catalog revision could not be stored; retrying");
         return false;
     }
+    if (decision == NIVALO_CATALOG_NO_MEMORY)
+    {
+        // The stored revision and the wish to refresh stay; publishCatalog() tries again.
+        _log.line(NIVALO_LOG_WARNING, "device: no memory to plan the capability catalog; retrying");
+        return false;
+    }
     if (decision == NIVALO_CATALOG_INVALID)
     {
         _log.line(NIVALO_LOG_ERROR, "device: capability catalog cannot be reported (revision exhausted or too many entries)");
