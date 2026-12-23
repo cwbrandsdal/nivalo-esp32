@@ -92,6 +92,10 @@ struct NivaloWelcome
     char crash[37] = {0};
     // send lists definitions: the whole catalog again before the next poll.
     bool sendDefinitions = false;
+    // A receipt for stored readings (kind saved, section 19.1): its stream and through. Only the session above and
+    // these two are set for it.
+    char savedStream[37] = {0};
+    uint32_t savedThrough = 0U;
 };
 
 enum NivaloXDownOutcome
@@ -100,7 +104,9 @@ enum NivaloXDownOutcome
     NIVALO_XDOWN_DROPPED = 0,
     // Valid, of a kind this version doesn't take: no effect and no answer (section 1).
     NIVALO_XDOWN_IGNORED,
-    NIVALO_XDOWN_WELCOME
+    NIVALO_XDOWN_WELCOME,
+    // A `saved` (section 19.1): *welcome holds its session, stream and through.
+    NIVALO_XDOWN_SAVED
 };
 
 // Parses one message on x/down (sections 1, 3, 4.4, 18.1) in place: payload's bytes are changed (strings are

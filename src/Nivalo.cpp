@@ -112,6 +112,8 @@ public:
     uint32_t welcomes() const { return _welcomes.load(std::memory_order_acquire); }
     NivaloHandoff &handoff() { return _handoff; }
     NivaloLogLines &logLines() { return _logLines; }
+    // The readings kept while offline: offer() from the sketch's task (NivaloSpool.h).
+    NivaloSpool &spool() { return _device.spool(); }
 
 private:
     static void onHandlerTimer(void *argument);
@@ -157,11 +159,14 @@ NivaloOtaCallback otaCallback = nullptr;
 int setupButtonPin = -1;
 // Nivalo.offerWifiScan(): written on the sketch's task before begin(), read by the service task it then starts.
 bool wifiScanOffered = true;
+// Nivalo.keepReadings(): any time; the service's spool takes it at start and on every later call.
+std::atomic<uint32_t> keptSeconds{NivaloSpool::DefaultKeepSeconds};
 char refusedName[48] = {0};
 
 bool Service::adopt(const NivaloSdkRegistry *registered)
 {
     _device.handOffInvocations(_handoff);
+    _device.spool().keep(keptSeconds.load(std::memory_order_acquire));
     // The catalog's variables: definitions only, as the sketch's task alone reads the values.
     for (size_t index = 0U; registered != NULL && index < registered->variableCount(); ++index)
     {
@@ -297,6 +302,9 @@ void Service::run()
         if (_policy.running())
         {
             applyCompletions();
+            // Stored batches wait while a live message does (section 19.2 step 5).
+            NivaloReporter *current = reporter.load(std::memory_order_acquire);
+            _device.setLiveWaiting(current != NULL && current->waiting());
             _device.loop();
         }
         publish();
@@ -433,6 +441,15 @@ NivaloReporterSession sketchSession()
     session.clockValid = now.valid;
     session.utcMs = now.utcMs;
     session.nowMs = millis();
+    if (service != NULL)
+    {
+        // Offline, a reading goes to flash instead (section 19).
+        session.offline = [](void *, const char *name, const double *value, const char *raw, const char *unit,
+                             bool clockValid, int64_t utcMs) {
+            return service != NULL &&
+                   service->spool().offer(name, value, raw, unit, clockValid, utcMs, esp_timer_get_time() / 1000LL);
+        };
+    }
     return session;
 }
 
@@ -639,6 +656,12 @@ bool NivaloClass::setupButton(int pin)
     if (service != NULL || pin < -1 || (pin >= 0 && (pin >= (int)GPIO_NUM_MAX || !GPIO_IS_VALID_GPIO(pin)))) return false;
     setupButtonPin = pin;
     return true;
+}
+
+void NivaloClass::keepReadings(uint32_t seconds)
+{
+    keptSeconds.store(seconds, std::memory_order_release);
+    if (service != NULL) service->spool().keep(seconds);
 }
 
 bool NivaloClass::offerWifiScan(bool offer)
