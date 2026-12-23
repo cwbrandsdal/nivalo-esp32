@@ -122,7 +122,7 @@ int main()
         log.beginWith(initial["stream"].as<const char *>(), initial["erased"] | 0U, initial["total"] | 0ULL);
         uint32_t boot = 1U;
         const char *device = DeviceId;
-        STORED_CHECK(log.open(device, boot) == NIVALO_LOG_BLANK, id << ": a blank partition");
+        STORED_CHECK(log.open(device) == NIVALO_LOG_BLANK, id << ": a blank partition");
         bool restarted = false;
         int step = 0;
         for (JsonObjectConst action : testCase["steps"].as<JsonArrayConst>())
@@ -223,7 +223,7 @@ int main()
                     flash.cutWritesNothing = false;
                     got = "cut";
                     ++boot;
-                    STORED_CHECK(log.open(device, boot) == NIVALO_LOG_READY, "ready after the cut");
+                    STORED_CHECK(log.open(device) == NIVALO_LOG_READY, "ready after the cut");
                     restarted = true;
                 }
                 else
@@ -241,7 +241,7 @@ int main()
                 if (!restarted)
                 {
                     ++boot;
-                    STORED_CHECK(log.open(device, boot) != NIVALO_LOG_NOT_OURS, "the log after a restart");
+                    STORED_CHECK(log.open(device) != NIVALO_LOG_NOT_OURS, "the log after a restart");
                 }
                 restarted = false;
             }

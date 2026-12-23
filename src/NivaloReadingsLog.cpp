@@ -857,7 +857,7 @@ bool NivaloReadingsLog::scanControl(uint32_t sector, bool apply)
     return checkpoint;
 }
 
-NivaloLogStatus NivaloReadingsLog::open(const char *deviceIdIn, uint32_t boot)
+NivaloLogStatus NivaloReadingsLog::open(const char *deviceIdIn)
 {
     char deviceId[37] = {0};
     copyId(deviceId, deviceIdIn);
@@ -878,8 +878,9 @@ NivaloLogStatus NivaloReadingsLog::open(const char *deviceIdIn, uint32_t boot)
     _beginErased = beginErased;
     _beginTotal = beginTotal;
 
-    _boot = boot;
     copyId(_deviceId, deviceId);
+    // A blank partition's first run; a log's is found below.
+    _boot = 1U;
     _sectors = _flash.sectors();
     if (_sectors < 4U)
     {
@@ -1011,7 +1012,7 @@ NivaloLogStatus NivaloReadingsLog::open(const char *deviceIdIn, uint32_t boot)
     {
         delete[] classes;
         if (!finishSwap(_intentSector, _intentSeq)) _status = NIVALO_LOG_UNUSABLE;
-        return _status == NIVALO_LOG_READY ? open(deviceId, boot) : _status;
+        return _status == NIVALO_LOG_READY ? open(deviceId) : _status;
     }
     if (_lastIntent == INTENT_START_OVER)
     {
@@ -1020,13 +1021,13 @@ NivaloLogStatus NivaloReadingsLog::open(const char *deviceIdIn, uint32_t boot)
         uint8_t copy[8];
         memcpy(copy, logId, 8);
         if (!finishStartOver(copy)) _status = NIVALO_LOG_UNUSABLE;
-        return _status == NIVALO_LOG_READY ? open(deviceId, boot) : _status;
+        return _status == NIVALO_LOG_READY ? open(deviceId) : _status;
     }
     if (_lastIntent == INTENT_WIPE)
     {
         delete[] classes;
         if (!finishWipe(_intentSector)) _status = NIVALO_LOG_UNUSABLE;
-        return _status == NIVALO_LOG_READY ? open(deviceId, boot) : _status;
+        return _status == NIVALO_LOG_READY ? open(deviceId) : _status;
     }
 
     // The other control sector of an earlier log (a start-over whose wipe intent a cut stopped): wiped now, so
@@ -1050,24 +1051,27 @@ NivaloLogStatus NivaloReadingsLog::open(const char *deviceIdIn, uint32_t boot)
             _intentSector = other;
             delete[] classes;
             if (!finishWipe(other)) _status = NIVALO_LOG_UNUSABLE;
-            return _status == NIVALO_LOG_READY ? open(deviceId, boot) : _status;
+            return _status == NIVALO_LOG_READY ? open(deviceId) : _status;
         }
     }
 
     // The ring: the head is the highest sequence of this log; every sector from the tail to it must be ours.
     _hasHead = false;
+    uint32_t highestRun = 0U;
     for (uint32_t sector = 2U; sector < _sectors; ++sector)
     {
         if (classes[sector] != CLASS_RING) continue;
         uint8_t h[32];
         if (!readHeader(sector, h) || memcmp(h + 8, _logId, 8) != 0) continue;
         const uint32_t seq = get32(h + 16);
+        if (get32(h + 24) > highestRun) highestRun = get32(h + 24);
         if (!_hasHead || seq > _headSeq)
         {
             _hasHead = true;
             _headSeq = seq;
         }
     }
+    _boot = highestRun;
     delete[] classes;
     if (!scanRing()) return _status;
     return _status;
@@ -1078,6 +1082,7 @@ bool NivaloReadingsLog::scanRing()
     if (!_hasHead)
     {
         _headEnd = HeaderBytes;
+        _boot += 1U;
         return true;
     }
     if (_tail.seq > _headSeq + 1U || _headSeq + 1U - _tail.seq > _ringCount)
@@ -1135,6 +1140,7 @@ bool NivaloReadingsLog::scanRing()
     const bool sealOnWay = _hasSeal && _seal.n == _erased + 1U;
     while (nextEntry(&cursor, entry))
     {
+        if ((entry->kind == Entry::BOOT || entry->kind == Entry::CLOCK) && entry->boot > _boot) _boot = entry->boot;
         const bool inSeal = sealOnWay && (entry->at.seq < _seal.end.seq ||
                                           (entry->at.seq == _seal.end.seq && entry->at.offset < _seal.end.offset));
         if (entry->kind == Entry::READING)
@@ -1149,6 +1155,8 @@ bool NivaloReadingsLog::scanRing()
         }
     }
     delete entry;
+    // This run: one above every run the ring names.
+    _boot += 1U;
     _hasSeal = sealOnWay;
     // An open gap whose number stands in the ring, or behind the tail, is over.
     uint32_t highest = _ringGapMax > _gapsThrough ? _ringGapMax : _gapsThrough;

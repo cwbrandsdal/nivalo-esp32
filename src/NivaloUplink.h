@@ -105,6 +105,8 @@ struct NivaloPoll
     uint64_t spoolTotal = 0U;
 };
 
+// The largest poll this SDK builds, with its NUL: q 4294967295 and a spool with the largest erased and total.
+static const size_t NivaloPollPayloadCapacity = 134U;
 size_t nivaloPollPayload(const NivaloPoll &poll, char *output, size_t capacity);
 
 // --- ACK (section 10.5) ------------------------------------------------------------------------

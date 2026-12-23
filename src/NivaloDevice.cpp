@@ -69,7 +69,6 @@ void NivaloDevice::loop()
     }
     processWelcome();
     servicePoll();
-    serviceStored();
     serviceCompletion();
     serviceReconciliation();
     processInbox();
@@ -80,6 +79,8 @@ void NivaloDevice::loop()
     drainNivaloLink();
 #endif
     serviceUart();
+    // Stored readings last, after everything live (section 19.2 step 5).
+    serviceStored();
 }
 
 bool NivaloDevice::advanceConnection()
@@ -265,7 +266,7 @@ bool NivaloDevice::publishBirth()
 
 bool NivaloDevice::publishPoll()
 {
-    char payload[64];
+    char payload[NivaloPollPayloadCapacity];
     const size_t length = nivaloPollPayload(_poll, payload, sizeof(payload));
     NivaloEnvelopeExtras extras;
     const NivaloEpoch session = _poller.epoch();
@@ -374,8 +375,22 @@ void NivaloDevice::saySpool(void *context, const char *line)
                                                     "%s", line);
 }
 
-// Stored readings (section 19.2): the queued ones into flash, every pass; the batch on the way only after a welcome
-// of this connection agreed store, and while no live message waits.
+void NivaloDevice::keepReadings(const char *identity)
+{
+    if (!SpeaksV12)
+    {
+        return;
+    }
+    if (identity != NULL)
+    {
+        _spool.begin(identity, &NivaloDevice::saySpool, this);
+    }
+    const NivaloClockReading now = nivaloReadSystemClock();
+    _spool.service(now.valid, now.utcMs, monotonicUs() / 1000LL);
+}
+
+// Stored readings (section 19.2): the batch on the way only after a welcome of this connection agreed store, and
+// while no live message waits.
 void NivaloDevice::serviceStored()
 {
     if (!SpeaksV12)
@@ -384,7 +399,6 @@ void NivaloDevice::serviceStored()
     }
     const NivaloClockReading now = nivaloReadSystemClock();
     const int64_t nowMs = monotonicUs() / 1000LL;
-    _spool.service(now.valid, now.utcMs, nowMs);
     processSaved();
     NivaloStoredSchedule &schedule = _spool.schedule();
     if (!_connection.connected() || !_poller.welcomed() || (_poller.features() & NIVALO_FEATURE_STORE) == 0U)

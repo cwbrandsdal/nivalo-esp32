@@ -185,8 +185,11 @@ public:
     NivaloReadingsLog(NivaloLogFlash &flash, Random random);
 
     // Reads the partition at start: whose it is, the current control sector, the ring. Finishes an unfinished swap,
-    // start-over or wipe. deviceId is the present identity (a UUID); boot this start's boot counter.
-    NivaloLogStatus open(const char *deviceId, uint32_t boot);
+    // start-over or wipe. deviceId is the present identity (a UUID). Every open() is a run of its own: its number is
+    // one above the highest the flash names (ring headers, boot and clock records), so two starts without a network
+    // never share one.
+    NivaloLogStatus open(const char *deviceId);
+    uint32_t run() const { return _boot; }
     NivaloLogStatus status() const { return _status; }
     // The log is of another identity (a claim or a reset that a restart cut short): start over before anything is
     // sent. Only meaningful while READY.

@@ -176,7 +176,7 @@ Run runDay(long cutAt, long formatAt)
         ++boot;
         bootUtc = now;
         clockValid = false;
-        log.open(DeviceId, boot);
+        log.open(DeviceId);
     };
     // One step of the device; a cut in it restarts the device. False when it was cut.
     auto step = [&](int64_t now, const std::function<void()> &work) {
@@ -192,7 +192,7 @@ Run runDay(long cutAt, long formatAt)
         }
     };
 
-    step(Base, [&] { log.open(DeviceId, boot); });
+    step(Base, [&] { log.open(DeviceId); });
     auto drain = [&](int64_t now, int batches) {
         for (int b = 0; b < batches; ++b)
         {

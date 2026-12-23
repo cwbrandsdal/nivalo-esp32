@@ -262,6 +262,8 @@ void Service::run()
     // what isn't as it should be of the serial ports it serves. The loop still answers the CLI over
     // USB, so the board can be identified.
     (void)_provisioning.begin(config);
+    // Readings are kept from the start, before Wi-Fi and the clock (section 19): the stored identity's log.
+    _device.keepReadings(_provisioning.credentials().deviceId.c_str());
 #if CONFIG_IDF_TARGET_ESP32S2
     // An ESP32-S2 has too little internal RAM for TLS once Wi-Fi runs: the core's Mbed TLS takes two
     // 16 KiB record buffers from internal RAM. Its PSRAM takes Wi-Fi, lwIP and allocations above 4 KiB,
@@ -307,6 +309,8 @@ void Service::run()
             _device.setLiveWaiting(current != NULL && current->waiting());
             _device.loop();
         }
+        // Readings offered while offline go to flash, whether the device runs or not.
+        _device.keepReadings(NULL);
         publish();
         deliverReports();
         // Blocks until the next tick, so the idle task (watched on the ESP32 and S3) and, on the C3,

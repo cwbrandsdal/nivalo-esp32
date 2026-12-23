@@ -83,10 +83,11 @@ public:
     void keep(uint32_t seconds) { _keepSeconds.store(seconds, std::memory_order_release); }
     uint32_t keepSeconds() const { return _keepSeconds.load(std::memory_order_acquire); }
 
-    // The service task, at the device's start: the log of the present identity (a log of another one starts over).
-    // say: one line for the console about a partition that holds something else.
+    // The service task, as soon as the board knows its identity (before Wi-Fi and the clock: readings are kept from
+    // the start), and again at the device's start: the log of the present identity (a log of another one starts
+    // over). The same identity again changes nothing. say: one line for the console at the first begin().
     typedef void (*Say)(void *context, const char *line);
-    void begin(const char *deviceId, uint32_t boot, Say say, void *context);
+    void begin(const char *deviceId, Say say, void *context);
     // `store` can be offered: the log can be used and storing is on.
     bool offered() const { return _usable.load(std::memory_order_acquire) && keepSeconds() > 0U; }
 
@@ -104,6 +105,8 @@ public:
         return _log != nullptr ? _log->receipt(stream, through) : NIVALO_LOG_RECEIPT_IGNORED;
     }
     NivaloLogSpool spool() const { return _log != nullptr ? _log->spool() : NivaloLogSpool(); }
+    // A claim of deviceId while this spool runs (nivaloStartOverReadings()): its own log starts over.
+    bool startOverFor(const char *deviceId);
     NivaloStoredSchedule &schedule() { return _schedule; }
 
     struct Slot
@@ -129,6 +132,7 @@ private:
     std::atomic<uint32_t> _keepSeconds{DefaultKeepSeconds};
     std::atomic<bool> _usable{false};
     bool _begun = false;
+    char _deviceId[37] = {0};
     bool _clockGiven = false;
     char *_body = nullptr;
     NivaloStoredSchedule _schedule;

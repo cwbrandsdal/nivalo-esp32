@@ -242,6 +242,9 @@ public:
     NivaloSpool &spool() { return _spool; }
     // Live messages wait (the starter API's outbox): stored batches go only when none does (19.2 step 5).
     void setLiveWaiting(bool waiting) { _liveWaiting = waiting; }
+    // Every pass of the service, whether the device runs or not: readings offered while offline go to flash, and
+    // the clock dates them (section 19.2). Begins the spool for identity when it hasn't begun (NULL: as it is).
+    void keepReadings(const char *identity);
     // Sends an MQTT PINGREQ whenever the broker has been silent for intervalSeconds (5-55), so a
     // silent broker ends session().confirmed within intervalSeconds + 10 s instead of about 70 s.
     // 0 (the default) turns it off. False for any other value.

@@ -469,7 +469,7 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     // The readings kept while offline: of this identity, before anything is sent (sections 15, 19.2 step 9).
     if (SpeaksV12)
     {
-        _spool.begin(_deviceId.c_str(), _epoch.boot, &NivaloDevice::saySpool, this);
+        _spool.begin(_deviceId.c_str(), &NivaloDevice::saySpool, this);
     }
 
     // OTA: the running image's own identity, the committed floor of its product, the slot size.

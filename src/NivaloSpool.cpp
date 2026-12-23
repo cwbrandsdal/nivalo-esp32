@@ -71,16 +71,19 @@ uint32_t nameHash(const char *name)
     return hash == 0U ? 1U : hash;
 }
 
+// The spool that has begun (the device's): a claim starts its own log over.
+NivaloSpool *activeSpool = nullptr;
+
 // A new identity's log, from the claim (NivaloDeviceStore::initializeIdentity()): opened for the new identity, it is
 // of another one, and starts over. A partition that isn't ours, or no partition, is left as it is.
 bool startOverForClaim(const char *deviceId)
 {
+    if (activeSpool != nullptr) return activeSpool->startOverFor(deviceId);
     PartitionFlash flash;
     if (!flash.find()) return true;
     NivaloReadingsLog *log = new (std::nothrow) NivaloReadingsLog(flash, randomBytes);
     if (log == nullptr) return true;
-    // Its boot number doesn't matter: nothing is stored now.
-    const NivaloLogStatus status = log->open(deviceId, 0U);
+    const NivaloLogStatus status = log->open(deviceId);
     if (status == NIVALO_LOG_READY && log->otherIdentity()) (void)log->startOver(deviceId);
     delete log;
     // A start-over that couldn't finish is done at the next start (NivaloSpool::begin()); the claim goes on.
@@ -96,8 +99,12 @@ StartOverHook startOverHook;
 
 // --- the spool --------------------------------------------------------------------------------------------------
 
-void NivaloSpool::begin(const char *deviceId, uint32_t boot, Say say, void *context)
+void NivaloSpool::begin(const char *deviceId, Say say, void *context)
 {
+    if (deviceId == nullptr || !nivaloIsUuid(deviceId)) return;
+    if (_begun && strcmp(deviceId, _deviceId) == 0) return;
+    memcpy(_deviceId, deviceId, sizeof(_deviceId) - 1U);
+    _deviceId[sizeof(_deviceId) - 1U] = '\0';
     _usable.store(false, std::memory_order_release);
     _clockGiven = false;
     _schedule.stop();
@@ -117,7 +124,7 @@ void NivaloSpool::begin(const char *deviceId, uint32_t boot, Say say, void *cont
 #if defined(ESP_PLATFORM) && !defined(NIVALO_VIRTUAL_BOARD)
     const int64_t startedUs = esp_timer_get_time();
 #endif
-    NivaloLogStatus status = _log->open(deviceId, boot);
+    NivaloLogStatus status = _log->open(deviceId);
     if (status == NIVALO_LOG_READY && _log->otherIdentity())
     {
         // A claim or reset a restart cut short: nothing of the earlier identity is ever sent.
@@ -139,6 +146,21 @@ void NivaloSpool::begin(const char *deviceId, uint32_t boot, Say say, void *cont
 #endif
     _usable.store(status == NIVALO_LOG_BLANK || status == NIVALO_LOG_READY, std::memory_order_release);
     _begun = true;
+    activeSpool = this;
+}
+
+bool NivaloSpool::startOverFor(const char *deviceId)
+{
+    if (_log == nullptr || deviceId == nullptr || !nivaloIsUuid(deviceId)) return true;
+    memcpy(_deviceId, deviceId, sizeof(_deviceId) - 1U);
+    _deviceId[sizeof(_deviceId) - 1U] = '\0';
+    _schedule.stop();
+    const NivaloLogStatus status = _log->status();
+    if (status == NIVALO_LOG_READY || status == NIVALO_LOG_BLANK) (void)_log->startOver(deviceId);
+    const NivaloLogStatus after = _log->status();
+    _usable.store(after == NIVALO_LOG_BLANK || after == NIVALO_LOG_READY, std::memory_order_release);
+    // A start-over that couldn't finish is done at the next start (begin()); the claim goes on.
+    return true;
 }
 
 bool NivaloSpool::thinned(const char *name, int64_t monotonicMs)

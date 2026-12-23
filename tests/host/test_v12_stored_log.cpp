@@ -15,6 +15,7 @@
 #include <NivaloJournal.h>
 #include <NivaloReadingsLog.h>
 #include <NivaloSpool.h>
+#include <NivaloUplink.h>
 #include <NivaloWire.h>
 
 #include <random>
@@ -106,7 +107,7 @@ void expectLeftAlone(FlashModel &flash, const std::string &what)
     storedtest::context() = what;
     NivaloReadingsLog log(flash, randomBytes);
     const long before = flash.ops;
-    STORED_CHECK(log.open(OldDevice, 1U) == NIVALO_LOG_NOT_OURS, "not ours");
+    STORED_CHECK(log.open(OldDevice) == NIVALO_LOG_NOT_OURS, "not ours");
     STORED_CHECK(store(log, 1, true, Base) == NIVALO_LOG_REFUSED, "refused");
     STORED_CHECK(!log.startOver(NewDevice), "no start-over");
     STORED_CHECK(flash.ops == before, "nothing written or erased");
@@ -143,7 +144,7 @@ int main()
         // A log of ours, then a header damaged.
         FlashModel flash(8U);
         NivaloReadingsLog log(flash, randomBytes);
-        log.open(OldDevice, 1U);
+        log.open(OldDevice);
         for (long i = 0; i < 400; ++i) store(log, i, true, Base + i * 1000);
         flash.raw()[3U * FlashModel::SectorBytes + 17U] ^= 0x10U;
         expectLeftAlone(flash, "a log with a ring header damaged");
@@ -153,7 +154,7 @@ int main()
         // A header of ours of a format this SDK doesn't know.
         FlashModel flash(8U);
         NivaloReadingsLog log(flash, randomBytes);
-        log.open(OldDevice, 1U);
+        log.open(OldDevice);
         store(log, 1, true, Base);
         uint8_t *h = flash.raw();
         h[4] = 2U;
@@ -175,9 +176,9 @@ int main()
                 flash.scribble(0U, magic, variant == 1 ? 4U : sizeof(magic));
             }
             NivaloReadingsLog log(flash, randomBytes);
-            STORED_CHECK(log.open(OldDevice, 1U) == NIVALO_LOG_BLANK, "taken again (" << variant << ")");
+            STORED_CHECK(log.open(OldDevice) == NIVALO_LOG_BLANK, "taken again (" << variant << ")");
             STORED_CHECK(store(log, 1, true, Base) == NIVALO_LOG_STORED, "stores (" << variant << ")");
-            STORED_CHECK(log.open(OldDevice, 2U) == NIVALO_LOG_READY, "ready after a restart (" << variant << ")");
+            STORED_CHECK(log.open(OldDevice) == NIVALO_LOG_READY, "ready after a restart (" << variant << ")");
             ++checked;
         }
         FlashModel flash(8U);
@@ -192,7 +193,7 @@ int main()
         storedtest::context() = "the sketch formats between the start and the first stored reading";
         FlashModel flash(8U);
         NivaloReadingsLog log(flash, randomBytes);
-        STORED_CHECK(log.open(OldDevice, 1U) == NIVALO_LOG_BLANK, "blank");
+        STORED_CHECK(log.open(OldDevice) == NIVALO_LOG_BLANK, "blank");
         littleFs(flash);
         const long before = flash.ops;
         STORED_CHECK(store(log, 1, true, Base) == NIVALO_LOG_REFUSED, "refused");
@@ -207,7 +208,7 @@ int main()
         NivaloReadingsLog log(flash, randomBytes);
         for (uint32_t boot = 1U; boot <= 50U; ++boot)
         {
-            log.open(OldDevice, boot);
+            log.open(OldDevice);
             STORED_CHECK(store(log, boot, true, Base + boot * 60000) == NIVALO_LOG_STORED, "stored at boot " << boot);
         }
         STORED_CHECK(log.headSequence() == 1U, "still the first ring sector: " << log.headSequence());
@@ -221,7 +222,7 @@ int main()
         storedtest::context() = "a record in the middle of a closed sector doesn't check";
         FlashModel flash(8U);
         NivaloReadingsLog log(flash, randomBytes);
-        log.open(OldDevice, 1U);
+        log.open(OldDevice);
         long stored = 0;
         while (log.headSequence() < 3U)
         {
@@ -233,7 +234,7 @@ int main()
         uint32_t offset = 32U;
         for (int record = 0; record < 10; ++record) offset += (uint32_t)((sector[offset] | (sector[offset + 1U] << 8)) + 3U) & ~3U;
         sector[offset + 6U] ^= 0x01U;
-        STORED_CHECK(log.open(OldDevice, 2U) == NIVALO_LOG_READY, "still ours");
+        STORED_CHECK(log.open(OldDevice) == NIVALO_LOG_READY, "still ours");
         const Drained drained = drain(log);
         uint32_t lost = 0U;
         for (const auto &gap : drained.gaps)
@@ -251,7 +252,7 @@ int main()
         storedtest::context() = "undated readings fill the ring, then the clock comes";
         FlashModel flash(4U); // a ring of two
         NivaloReadingsLog log(flash, randomBytes);
-        log.open(OldDevice, 1U);
+        log.open(OldDevice);
         long stored = 0;
         long counted = 0;
         for (long i = 0; i < 400; ++i)
@@ -275,7 +276,7 @@ int main()
     {
         FlashModel base(8U);
         NivaloReadingsLog log(base, randomBytes);
-        log.open(OldDevice, 1U);
+        log.open(OldDevice);
         for (long i = 0; i < 300; ++i) store(log, i, true, Base + i * 1000);
         const std::string oldStream = log.spool().stream;
         uint8_t oldLogId[8];
@@ -285,7 +286,7 @@ int main()
         {
             FlashModel copy = base;
             NivaloReadingsLog probe(copy, randomBytes);
-            probe.open(OldDevice, 2U);
+            probe.open(OldDevice);
             const long before = copy.ops;
             probe.startOver(NewDevice);
             steps = copy.ops - before;
@@ -295,7 +296,7 @@ int main()
             storedtest::context() = "a start-over cut at its write or erase " + std::to_string(k);
             FlashModel flash = base;
             NivaloReadingsLog cut(flash, randomBytes);
-            cut.open(OldDevice, 2U);
+            cut.open(OldDevice);
             flash.cutAt = flash.ops + k;
             try
             {
@@ -307,7 +308,7 @@ int main()
             flash.cutAt = -1;
             // The claim went on: the new identity is the present one from now on.
             NivaloReadingsLog after(flash, randomBytes);
-            const NivaloLogStatus status = after.open(NewDevice, 3U);
+            const NivaloLogStatus status = after.open(NewDevice);
             STORED_CHECK(status == NIVALO_LOG_READY || status == NIVALO_LOG_BLANK, "the log after the cut");
             if (status == NIVALO_LOG_READY && after.otherIdentity()) STORED_CHECK(after.startOver(NewDevice), "starts over");
             STORED_CHECK(!after.spool().exists || after.spool().stream != oldStream, "nothing of the old stream");
@@ -329,7 +330,7 @@ int main()
         storedtest::context() = "the sealed batch's entries are damaged";
         FlashModel flash(8U);
         NivaloReadingsLog log(flash, randomBytes);
-        log.open(OldDevice, 1U);
+        log.open(OldDevice);
         long stored = 0;
         while (log.headSequence() < 2U)
         {
@@ -343,7 +344,7 @@ int main()
         uint8_t *sector = flash.raw() + 2U * FlashModel::SectorBytes;
         const uint32_t second = 32U + (uint32_t)(((sector[32] | (sector[33] << 8)) + 3U) & ~3U);
         sector[second + 6U] ^= 0x01U;
-        STORED_CHECK(log.open(OldDevice, 2U) == NIVALO_LOG_READY, "ready");
+        STORED_CHECK(log.open(OldDevice) == NIVALO_LOG_READY, "ready");
         NivaloLogBatch again;
         STORED_CHECK(log.batch(body, sizeof(body), &again), "sent again");
         DynamicJsonDocument document(4096);
@@ -351,6 +352,23 @@ int main()
         STORED_CHECK(again.n == first.n && again.total == first.total && document["gap"]["why"] == "storage" &&
                          document["gap"]["count"].as<uint64_t>() == first.total,
                      "the same n and total as a gap storage: " << std::string(body, again.length));
+        ++checked;
+    }
+
+    // --- the largest poll fits the poll's buffer (a stored stream puts spool in every poll) ---------------------------
+    {
+        storedtest::context() = "the largest poll";
+        NivaloPoll poll;
+        poll.q = 4294967295U;
+        poll.hasSpool = true;
+        memcpy(poll.spoolStream, "77777777-7777-4777-8777-777777777777", 37U);
+        poll.spoolErased = 4294967295U;
+        poll.spoolTotal = 9007199254740991ULL;
+        char exact[NivaloPollPayloadCapacity];
+        const size_t length = nivaloPollPayload(poll, exact, sizeof(exact));
+        STORED_CHECK(length == NivaloPollPayloadCapacity - 1U, "the largest poll takes " << length << " bytes");
+        char small[NivaloPollPayloadCapacity - 1U];
+        STORED_CHECK(nivaloPollPayload(poll, small, sizeof(small)) == 0U, "a byte less doesn't hold it");
         ++checked;
     }
 
