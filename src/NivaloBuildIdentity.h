@@ -34,7 +34,7 @@
 //          64  magic[8]         4E 56 4C 58 8E 31 C7 5A
 //          72  version          1
 //          73  environment      0 none (developer profile, its own origin and keys), 1 staging, 2 production
-//          74  kind             0 application, 1 browser evaluation artifact (NIVALO_BROWSER_FLASH_ARTIFACT)
+//          74  kind             0 application; 1 is taken (an evaluation artifact this SDK no longer builds)
 //          75  reserved         0
 //          76  boardProfile[32] the board profile's ID (NivaloBoard.h), or in a chip-target recipe's image
 //                               (NIVALO_PORTABLE_TARGET=1) its chip target (esp32, esp32s2, esp32s3,
@@ -125,11 +125,7 @@ constexpr uint8_t Environment = 1U;
 #else
 constexpr uint8_t Environment = 0U;
 #endif
-#if defined(NIVALO_BROWSER_FLASH_ARTIFACT) && NIVALO_BROWSER_FLASH_ARTIFACT
-constexpr uint8_t Kind = 1U;
-#else
 constexpr uint8_t Kind = 0U;
-#endif
 
 constexpr uint32_t step(uint32_t hash, uint8_t byte) { return (uint32_t)((hash ^ byte) * 16777619ULL); }
 

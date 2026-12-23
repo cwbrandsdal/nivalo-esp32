@@ -224,8 +224,6 @@ def main() -> None:
 
         assert (device / "LICENSE").is_file()
         assert (device / "src/NivaloDevice.h").is_file()
-        assert (device / "scripts/browser_flash_platformio.py").is_file()
-        assert (device / "scripts/browser_flash_artifact.py").is_file()
         assert not (device / "tests").exists()
         assert not (device / "third_party").exists()
 
@@ -283,7 +281,7 @@ def main() -> None:
             )
             assert refused.returncode != 0 and "belongs to SDK commit" in refused.stderr, refused.stderr
 
-        (device / "scripts/browser_flash_platformio.py").unlink()
+        (device / "examples/Esp32Stm32Bridge/platformio.ini").unlink()
         expect_stage_rejected(device)
 
         dap_manifest = json.loads((dap / "library.json").read_text(encoding="utf-8"))

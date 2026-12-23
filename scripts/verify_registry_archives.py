@@ -17,8 +17,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from browser_flash_artifact import inspect_artifact  # noqa: E402
-
 
 DEVICE_LOCAL_DEPENDENCY = "symlink://../.."
 PINNED_PLATFORM = "espressif32@7.0.1"
@@ -255,30 +253,6 @@ def build_archives(
             (extracted_dap / "library.json").read_text(encoding="utf-8")
         )
         dap_suffix = f"/{dap_manifest['name']}@{dap_manifest['version']}"
-
-        browser_project = extracted / "examples/Esp32Only"
-        run(
-            pio,
-            "run",
-            "--project-dir",
-            str(browser_project),
-            "--environment",
-            "featheresp32-browser-provisioning",
-            "--jobs",
-            "1",
-            environment=environment,
-        )
-        merged = (
-            browser_project
-            / ".pio/build/featheresp32-browser-provisioning/nivalo-provisioning.merged.bin"
-        )
-        if not merged.is_file():
-            raise FileNotFoundError(f"packaged browser build did not create {merged.name}")
-        inspection = inspect_artifact(merged.read_bytes())
-        print(
-            f"inspected packaged browser artifact: {inspection['artifactSizeBytes']} bytes, "
-            f"sha256={inspection['artifactSha256']}"
-        )
 
         standalone = root / "standalone-consumer"
         shutil.copytree(extracted / "examples/Esp32Only", standalone)

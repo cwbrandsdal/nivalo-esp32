@@ -59,7 +59,7 @@ ERASED = 0xFF
 EXTENSION_MAGIC = bytes([0x4E, 0x56, 0x4C, 0x58, 0x8E, 0x31, 0xC7, 0x5A])
 EXTENSION_BYTES = 48
 EXTENSION_ENVIRONMENTS = {0: None, 1: "staging", 2: "production"}
-EXTENSION_KINDS = {0: "application", 1: "browser-evaluation"}
+EXTENSION_KINDS = {0: "application", 1: "evaluation"}
 
 # The reviewed profile of each pack: everything its descriptor asserts that is not a measured hash
 # or provenance. A pack is valid only when its descriptor is exactly its profile with its
@@ -635,7 +635,7 @@ def check_application_for(app: bytes, environment: str, descriptor: dict[str, An
     built = image_profile(app)
     required = descriptor["application"]["imageDescriptor"]
     if built["kind"] != required["kind"]:
-        raise BoardPackError(f"the application is a {built['kind']} image, which keeps its own install path")
+        raise BoardPackError(f"the application is an {built['kind']} image, not an application")
     if built["environment"] is None:
         raise BoardPackError("the application has a developer profile: no environment, and its origin may be its own")
     if built["environment"] != environment:
