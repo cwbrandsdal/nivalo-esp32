@@ -67,7 +67,7 @@ LIBS = [
     ("mfrc522", ["miguelbalboa/MFRC522@1.4.12"], ["SPI.h", "MFRC522.h"],
      "static MFRC522 r(5, 4); SPI.begin(); r.PCD_Init(); r.PICC_IsNewCardPresent();"),
     ("radiolib", ["jgromes/RadioLib@8.0.0"], ["RadioLib.h"],
-     "static SX1276 radio = new Module(5, 4, 6, 7); radio.begin(); radio.transmit(\"x\");"),
+     "static SX1276 radio = new Module(5, 4, 6, 7); radio.begin(868.0); radio.transmit(\"x\");"),
     ("nimble", ["h2zero/NimBLE-Arduino@2.6.1"], ["NimBLEDevice.h"],
      "NimBLEDevice::init(\"x\"); NimBLEServer *s = NimBLEDevice::createServer(); s->start();"),
     ("arduinojson7", ["bblanchon/ArduinoJson@7.4.3"], ["ArduinoJson.h"],
