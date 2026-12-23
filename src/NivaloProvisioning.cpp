@@ -1,6 +1,7 @@
 #include "NivaloProvisioning.h"
 #include "NivaloBuildConfig.h"
 #include "NivaloChip.h"
+#include "NivaloClaimKey.h"
 #include "NivaloClaimResponse.h"
 #include "NivaloCliClaimRecoveryPolicy.h"
 #include "NivaloConnection.h"
@@ -10,6 +11,7 @@
 #include "NivaloProvisioningBoot.h"
 #include "NivaloProvisioningTimePolicy.h"
 #include "NivaloSerialPorts.h"
+#include "NivaloSha256.h"
 #include "NivaloSystemClock.h"
 #include "NivaloWifiPower.h"
 #include "NivaloWipe.h"
@@ -30,8 +32,6 @@
 #include <esp_task_wdt.h>
 #include <esp_wifi.h>
 #include <mbedtls/base64.h>
-#include <mbedtls/pk.h>
-#include "NivaloSha256.h"
 #include <new>
 #include <nvs.h>
 #include <sdkconfig.h>
@@ -2373,19 +2373,10 @@ bool NivaloProvisioning::createPendingAttempt(const String &claimCode, const Str
     String claimOrigin;
     if (!NivaloBuild::claimUrlAllowed(_config.claimUrl) ||
         !NivaloCredentialRecords::claimOrigin(_config.claimUrl, claimOrigin)) return false;
-    // A P-256 key made by PSA, copied into a PK context for its PEM text and the manifest's signature.
-    mbedtls_pk_context key; mbedtls_pk_init(&key);
-    psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
-    psa_set_key_type(&attributes, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1));
-    psa_set_key_bits(&attributes, 256U);
-    psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_SIGN_HASH | PSA_KEY_USAGE_EXPORT);
-    psa_set_key_algorithm(&attributes, PSA_ALG_ECDSA(PSA_ALG_SHA_256));
-    mbedtls_svc_key_id_t keyId = MBEDTLS_SVC_KEY_ID_INIT;
-    int result = psa_crypto_init() == PSA_SUCCESS && psa_generate_key(&attributes, &keyId) == PSA_SUCCESS ? 0 : -1;
-    if (result == 0) result = mbedtls_pk_copy_from_psa(keyId, &key);
+    NivaloClaimKey key;
     unsigned char publicPem[512], privatePem[512];
-    if (result == 0) result = mbedtls_pk_write_pubkey_pem(&key, publicPem, sizeof(publicPem));
-    if (result == 0) result = mbedtls_pk_write_key_pem(&key, privatePem, sizeof(privatePem));
+    int result = key.generate() && key.publicPem(publicPem, sizeof(publicPem)) &&
+                 key.privatePem(privatePem, sizeof(privatePem)) ? 0 : -1;
     uint8_t nonceBytes[16] = {0}, credentialBytes[32] = {0};
     if (result == 0) result = psa_generate_random(nonceBytes, sizeof(nonceBytes)) == PSA_SUCCESS ? 0 : -1;
     if (result == 0) result = psa_generate_random(credentialBytes, sizeof(credentialBytes)) == PSA_SUCCESS ? 0 : -1;
@@ -2401,18 +2392,16 @@ bool NivaloProvisioning::createPendingAttempt(const String &claimCode, const Str
     snprintf(attempt,sizeof(attempt),"%08lx-%04lx-%04lx-%04lx-%04lx%08lx",(unsigned long)a,(unsigned long)(b>>16),
         (unsigned long)((b&0x0fff)|0x4000),(unsigned long)(((c>>16)&0x3fff)|0x8000),(unsigned long)(c&0xffff),(unsigned long)d);
     String manifest = String("NIVALO-DEVICE-CLAIM-V1\n") + attempt + "\n" + claimCode + "\n" + hardwareId() + "\n" + nonceText + "\n" + credentialHashText + "\n";
-    uint8_t hash[32], der[80]; size_t derLength=0, base64Length=0; unsigned char base64[128];
-    if (result == 0) result = nivaloSha256((const unsigned char *)manifest.c_str(), manifest.length(), hash) ? 0 : -1;
-    if (result == 0) result = mbedtls_pk_sign(&key, MBEDTLS_MD_SHA256, hash, sizeof(hash), der, sizeof(der), &derLength);
-    if (result == 0) result = mbedtls_base64_encode(base64, sizeof(base64), &base64Length, der, derLength);
+    unsigned char base64[128];
+    if (result == 0) result = key.signBase64(manifest.c_str(), manifest.length(), base64, sizeof(base64)) ? 0 : -1;
     if (result == 0) {
-        base64[base64Length]='\0'; _claimAttempt.wifiSsid=ssidValue; _claimAttempt.wifiPassword=wifiPasswordValue;
+        _claimAttempt.wifiSsid=ssidValue; _claimAttempt.wifiPassword=wifiPasswordValue;
         _claimAttempt.claimCode=claimCode; _claimAttempt.attemptId=attempt; _claimAttempt.nonce=nonceText;
         _claimAttempt.publicKeyPem=(char*)publicPem; _claimAttempt.privateKeyPem=(char*)privatePem;
         _claimAttempt.mqttCredential=credential; _claimAttempt.credentialSha256=credentialHashText; _claimAttempt.signatureBase64=(char*)base64;
         _claimAttempt.claimOrigin=claimOrigin;
     }
-    mbedtls_pk_free(&key); (void)psa_destroy_key(keyId); psa_reset_key_attributes(&attributes);
+    nivaloWipe(privatePem, sizeof(privatePem));
     return result == 0 && _claimAttempt.valid();
 }
 
