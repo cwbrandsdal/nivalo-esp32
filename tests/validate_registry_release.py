@@ -281,6 +281,11 @@ def main() -> None:
             )
             assert refused.returncode != 0 and "belongs to SDK commit" in refused.stderr, refused.stderr
 
+        standalone_path = device / "examples/Esp32Only/platformio.ini"
+        standalone = standalone_path.read_bytes()
+        standalone_path.unlink()
+        expect_stage_rejected(device)
+        standalone_path.write_bytes(standalone)
         (device / "examples/Esp32Stm32Bridge/platformio.ini").unlink()
         expect_stage_rejected(device)
 

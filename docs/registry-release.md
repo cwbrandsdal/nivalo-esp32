@@ -134,8 +134,7 @@ with the maintained DAP package. The archived template resolves its SDK from
 GitHub at the stamped commit; every kit's build must have resolved exactly that
 commit (PlatformIO's record and the clone it built, unchanged) and the archive's
 version, and each image is inspected by the archived inspector. The release workflow also builds every repository
-example environment and inspects the repository browser artifact before it
-retains the selected package. Both workflows run the official Arduino Lint
+example environment before it retains the selected package. Both workflows run the official Arduino Lint
 1.3.0 binary after verifying its published SHA-256; normal CI uses
 specification compliance. Strict Library Manager submission compliance runs for
 a device release only after the repository has deliberately been made public,

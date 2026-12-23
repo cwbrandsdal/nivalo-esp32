@@ -185,9 +185,11 @@ def normalize_registry_bridge_config(path: Path, dap_owner: str, tree: Path = RO
 
 
 def ensure_device_stage(stage: Path, dap_owner: str, sdk_commit: str, tree: Path = ROOT) -> None:
+    standalone_config = stage / "examples/Esp32Only/platformio.ini"
     bridge_config = stage / "examples/Esp32Stm32Bridge/platformio.ini"
-    if not bridge_config.is_file():
-        raise ValueError(f"device stage is missing {bridge_config.relative_to(stage)}")
+    for required in (standalone_config, bridge_config):
+        if not required.is_file():
+            raise ValueError(f"device stage is missing {required.relative_to(stage)}")
 
     bridge = bridge_config.read_text(encoding="utf-8")
     normalized_local_path = bridge.replace("\\", "/")

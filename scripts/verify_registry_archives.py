@@ -324,7 +324,7 @@ def main() -> None:
     )
     args = parser.parse_args()
     build_archives(args.device, args.dap, fresh_core_dir=args.fresh_core_dir)
-    print("verified browser, standalone, archived template (three kits), and bridge builds from exact registry archives")
+    print("verified standalone, archived template (three kits), and bridge builds from exact registry archives")
 
 
 if __name__ == "__main__":

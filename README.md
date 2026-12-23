@@ -53,7 +53,7 @@ src/
   NivaloLink*, NivaloOta.*, NivaloStatusPixel.*  bridge transport, pins, status LED
 examples/
   Esp32Only/           Hello (src/main.cpp, the default) on the reference kits, and the
-                       advanced sketch (src/advanced/) with its release and browser targets
+                       advanced sketch (src/advanced/) with its release targets
   Esp32Stm32Bridge/
   NivaloRuntimeProvisioning/
 templates/
@@ -2783,8 +2783,8 @@ image composed into its chip pack and refused for staging
 (`docs/board-packs.md`, "Validation").
 The PlatformIO cache also keeps
 PlatformIO's build cache, so unchanged objects are not compiled again. Every other example environment
-(the staging and NodeMCU builds), the Arduino-sketch build,
-the factory-image inspection and the clean-cache registry archive builds,
+(the staging and NodeMCU builds), the Arduino-sketch build and the clean-cache
+registry archive builds,
 including the archived starter template built from GitHub at its stamped release
 commit, run in the `Registry release` workflow (see `docs/registry-release.md`).
 
