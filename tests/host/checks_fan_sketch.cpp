@@ -15,17 +15,30 @@ constexpr uint32_t readEveryMs = 60UL * 1000UL;
 
 Adafruit_BME280 bme;
 bool sensorFound = false;
-bool sampled = false;
 uint32_t sampledAtMs = 0;
 bool fanOn = false;
 bool fanReported = false;
 bool fanReportedOn = false;
 
+// A reading, and the fan as it says.
+void sample()
+{
+    sampledAtMs = millis();
+    if (!sensorFound) return;
+#if FAN_BROKEN == 3
+    const float celsius = 20.0f;
+#else
+    const float celsius = bme.readTemperature();
+#endif
+    fanOn = celsius > fanAboveC;
+    digitalWrite(fanPin, fanOn ? HIGH : LOW);
+}
+
 void setup()
 {
-    pinMode(fanPin, OUTPUT);
-    digitalWrite(fanPin, LOW);
     sensorFound = bme.begin(0x76);
+    pinMode(fanPin, OUTPUT);
+    sample();  // the first reading sets the fan from the start
     Nivalo.begin();
 }
 
@@ -41,15 +54,5 @@ void loop()
             fanReportedOn = fanOn;
         }
     }
-    if (sampled && millis() - sampledAtMs < readEveryMs) return;
-    sampled = true;
-    sampledAtMs = millis();
-    if (!sensorFound) return;
-#if FAN_BROKEN == 3
-    const float celsius = 20.0f;
-#else
-    const float celsius = bme.readTemperature();
-#endif
-    fanOn = celsius > fanAboveC;
-    digitalWrite(fanPin, fanOn ? HIGH : LOW);
+    if (millis() - sampledAtMs >= readEveryMs) sample();
 }

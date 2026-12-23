@@ -40,8 +40,10 @@ void nivaloCheckWake();
 bool nivaloCheckSpawn(NivaloVirtualTask *task, void (*code)(void *), void *parameters);
 // The calling task ends (vTaskDelete of itself).
 [[noreturn]] void nivaloCheckEndTask();
-// Something check mode can't follow: every line not decided is notChecked, with these words; the program ends.
-[[noreturn]] void nivaloCheckCannot(const std::string &seen);
+// Something check mode can't follow: every line not decided is notChecked, with these words, and the program ends.
+// Before the check begins (a global object's constructor) it returns: the check then ends as it begins, with the
+// first such words.
+void nivaloCheckCannot(const std::string &seen);
 // The board restarts (ESP.restart(), the watchdog): the check ends there.
 [[noreturn]] void nivaloCheckRestart(const char *reason);
 // main() in check mode: reads the file, runs setup() and loop() and the SDK until every line is decided.

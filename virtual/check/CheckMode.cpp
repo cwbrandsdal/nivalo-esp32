@@ -12,6 +12,7 @@
 #include <soc/soc_caps.h>
 
 #include <errno.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -89,6 +90,15 @@ std::map<int, uint16_t> millivolts;
 uint64_t rounds = 0U;
 std::chrono::steady_clock::time_point realStart;
 std::atomic<bool> ending{false};
+// A socket() or socketpair() of the program after the check began (forbidSockets()).
+volatile sig_atomic_t socketTried = 0;
+// What check mode couldn't follow before the check began (nivaloCheckCannot()): a function's own, since another
+// file's global constructor may set it before this file's globals exist.
+std::string &cannotBefore()
+{
+    static std::string words;
+    return words;
+}
 
 std::string format(const char *pattern, ...) __attribute__((format(printf, 1, 2)));
 std::string format(const char *pattern, ...)
@@ -243,11 +253,27 @@ void realTimeGuard()
     }
 }
 
-// No socket can be opened by this thread, which runs the sketch and the SDK (the board channel's writer, started
-// before, keeps its own connection): every socket() fails with EPERM.
+#if defined(__x86_64__)
+// The kernel stops the call before it runs: it fails with EPERM, and the check ends at the next turn.
+void onSocket(int, siginfo_t *, void *context)
+{
+    socketTried = 1;
+    static_cast<ucontext_t *>(context)->uc_mcontext.gregs[REG_RAX] = -EPERM;
+}
+#endif
+
+// No socket can be opened by this thread, which runs the sketch and the SDK, nor by threads it starts (the board
+// channel's writer, started before, keeps its own connection): the kernel refuses every socket() and socketpair(),
+// and the check ends as notChecked. So a check that is decided opened no connection.
 bool forbidSockets()
 {
 #if defined(__x86_64__)
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_sigaction = onSocket;
+    action.sa_flags = SA_SIGINFO;
+    sigemptyset(&action.sa_mask);
+    if (sigaction(SIGSYS, &action, nullptr) != 0) return false;
     struct sock_filter filter[] = {
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, (uint32_t)offsetof(struct seccomp_data, arch)),
         BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0),
@@ -256,7 +282,7 @@ bool forbidSockets()
         BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_socket, 2, 0),
         BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_socketpair, 1, 0),
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
-        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA)),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP),
     };
     struct sock_fprog program = {(unsigned short)(sizeof(filter) / sizeof(filter[0])), filter};
     return prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 && prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0;
@@ -333,6 +359,56 @@ bool chipAllows(const nivalo_check::File &file)
     }
     return true;
 }
+// The file, read and checked once: a file that can't be run is answered with its error, and the program ends.
+const nivalo_check::File &checksFile()
+{
+    static nivalo_check::File *file = nullptr;
+    if (file != nullptr) return *file;
+    std::string text;
+    if (!readFile(getenv("NIVALO_VIRTUAL_CHECKS"), &text))
+    {
+        refuseFile(1, 1, "the checks file can't be read");
+        endProgram();
+    }
+    nivalo_check::File parsed = nivalo_check::parse(text);
+    if (!parsed.ok)
+    {
+        refuseFile(parsed.errorLine, parsed.errorColumn, parsed.error);
+        endProgram();
+    }
+    if (!chipAllows(parsed)) endProgram();
+    file = new nivalo_check::File(parsed);
+    return *file;
+}
+
+// The checker of the file, with the board's side of its inputs.
+nivalo_check::Run &checker()
+{
+    nivalo_check::Hooks hooks;
+    hooks.apply = [](const nivalo_check::Input &input) {
+        switch (input.type)
+        {
+        case nivalo_check::Input::Pin:
+            driven[input.pin] = input.high;
+            nivaloVirtualPinRefresh(input.pin);
+            break;
+        case nivalo_check::Input::Analog: millivolts[input.pin] = (uint16_t)input.millivolts; break;
+        case nivalo_check::Input::Field: nivaloCheckWireSet(input.sensor, input.field, input.value, clockUs.load()); break;
+        }
+    };
+    hooks.release = [](int pin) {
+        driven.erase(pin);
+        millivolts.erase(pin);
+        nivaloVirtualPinRefresh(pin);
+    };
+    hooks.call = [](const nivalo_check::Statement &statement) {
+        nivaloCheckNivaloCall(statement.line, statement.function, statement.arguments);
+    };
+    hooks.emit = [](const std::string &line) { nivaloVirtualCheckResult(line); };
+    static nivalo_check::Run made(checksFile(), hooks);
+    return made;
+}
+
 } // namespace
 
 bool nivaloCheckMode()
@@ -402,15 +478,29 @@ bool nivaloCheckSpawn(NivaloVirtualTask *task, void (*code)(void *), void *param
     for (;;) yieldToScheduler();
 }
 
-[[noreturn]] void nivaloCheckCannot(const std::string &seen)
+void nivaloCheckCannot(const std::string &seen)
 {
+    {
+        std::lock_guard<std::recursive_mutex> guard(runLock);
+        if (run == nullptr)
+        {
+            if (cannotBefore().empty()) cannotBefore() = seen;
+            return;
+        }
+    }
     stopRun("notChecked", seen);
     endProgram();
 }
 
 [[noreturn]] void nivaloCheckRestart(const char *)
 {
-    stopRun("notChecked", "the board restarted at " + nivalo_check::seconds(clockUs.load()));
+    const std::string seen = "the board restarted at " + nivalo_check::seconds(clockUs.load());
+    {
+        std::lock_guard<std::recursive_mutex> guard(runLock);
+        // A restart before main(): every line is answered all the same.
+        if (run == nullptr) checker().stop("notChecked", seen, 0U);
+    }
+    stopRun("notChecked", seen);
     endProgram();
 }
 
@@ -461,49 +551,12 @@ bool nivaloCheckMillivolts(int pin, uint16_t *value)
 [[noreturn]] void nivaloCheckMain()
 {
     realStart = std::chrono::steady_clock::now();
-    std::string text;
-    const char *path = getenv("NIVALO_VIRTUAL_CHECKS");
-    if (!readFile(path, &text))
-    {
-        refuseFile(1, 1, "the checks file can't be read");
-        endProgram();
-    }
-    static nivalo_check::File file = nivalo_check::parse(text);
-    if (!file.ok)
-    {
-        refuseFile(file.errorLine, file.errorColumn, file.error);
-        endProgram();
-    }
-    if (!chipAllows(file)) endProgram();
-    for (const nivalo_check::Statement &statement : file.statements)
+    nivalo_check::Run &theRun = checker();
+    for (const nivalo_check::Statement &statement : checksFile().statements)
     {
         if (statement.kind == nivalo_check::Statement::Sensor)
             nivaloCheckWireAttach(statement.sensor, statement.part, statement.address);
     }
-    if (!forbidSockets()) fputs("[check] sockets could not be forbidden on this host\n", stderr);
-
-    nivalo_check::Hooks hooks;
-    hooks.apply = [](const nivalo_check::Input &input) {
-        switch (input.type)
-        {
-        case nivalo_check::Input::Pin:
-            driven[input.pin] = input.high;
-            nivaloVirtualPinRefresh(input.pin);
-            break;
-        case nivalo_check::Input::Analog: millivolts[input.pin] = (uint16_t)input.millivolts; break;
-        case nivalo_check::Input::Field: nivaloCheckWireSet(input.sensor, input.field, input.value, clockUs.load()); break;
-        }
-    };
-    hooks.release = [](int pin) {
-        driven.erase(pin);
-        millivolts.erase(pin);
-        nivaloVirtualPinRefresh(pin);
-    };
-    hooks.call = [](const nivalo_check::Statement &statement) {
-        nivaloCheckNivaloCall(statement.line, statement.function, statement.arguments);
-    };
-    hooks.emit = [](const std::string &line) { nivaloVirtualCheckResult(line); };
-    static nivalo_check::Run checker(file, hooks);
 
     loopTaskRecord = nivaloVirtualTaskMake("loopTask", CONFIG_ARDUINO_LOOP_STACK_SIZE);
     nivaloVirtualTaskEnter(loopTaskRecord);
@@ -513,8 +566,19 @@ bool nivaloCheckMillivolts(int pin, uint16_t *value)
     (void)makeCoroutine(loopTaskRecord, loopTask, nullptr);
     {
         std::lock_guard<std::recursive_mutex> guard(runLock);
-        run = &checker;
-        run->begin(0U);
+        run = &theRun;
+        run->begin();
+    }
+    // Without the kernel's word that nothing connects, nothing is checked.
+    if (!forbidSockets())
+    {
+        stopRun("notChecked", "this host can't keep a check from opening network connections");
+        endProgram();
+    }
+    if (!cannotBefore().empty())
+    {
+        stopRun("notChecked", cannotBefore());
+        endProgram();
     }
     std::thread(realTimeGuard).detach();
 
@@ -532,6 +596,11 @@ bool nivaloCheckMillivolts(int pin, uint16_t *value)
         {
             starting = next;
             switchTo(next);
+            if (socketTried != 0)
+            {
+                stopRun("notChecked", "the program opens network connections, which checks don't allow");
+                endProgram();
+            }
             std::lock_guard<std::recursive_mutex> guard(runLock);
             run->boundary(clockUs.load());
             continue;

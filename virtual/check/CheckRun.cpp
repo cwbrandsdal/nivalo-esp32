@@ -79,13 +79,12 @@ std::string describe(const Reported &value)
 
 Run::Run(const File &file, Hooks hooks) : _statements(file.statements), _hooks(hooks) {}
 
-void Run::begin(uint64_t now)
+void Run::begin()
 {
     for (const Statement &statement : _statements)
     {
         if (statement.kind == Statement::Start) _hooks.apply(statement.input);
     }
-    progress(now);
 }
 
 void Run::boundary(uint64_t now) { progress(now); }

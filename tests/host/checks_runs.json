@@ -1,0 +1,42 @@
+{
+  "fan": {
+    "checks": "checks_fan.txt",
+    "results": []
+  },
+  "fan_broken_1": {
+    "checks": "checks_fan.txt",
+    "results": []
+  },
+  "fan_broken_2": {
+    "checks": "checks_fan.txt",
+    "results": []
+  },
+  "fan_broken_3": {
+    "checks": "checks_fan.txt",
+    "results": []
+  },
+  "temperature": {
+    "checks": "checks_temperature.txt",
+    "results": []
+  },
+  "temperature_threshold": {
+    "checks": "checks_temperature.txt",
+    "results": []
+  },
+  "temperature_pin": {
+    "checks": "checks_temperature.txt",
+    "results": []
+  },
+  "temperature_never_read": {
+    "checks": "checks_temperature.txt",
+    "results": []
+  },
+  "socket": {
+    "checks": "checks_socket.txt",
+    "results": []
+  },
+  "bosch": {
+    "checks": "checks_bosch.txt",
+    "results": []
+  }
+}

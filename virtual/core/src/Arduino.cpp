@@ -17,6 +17,7 @@
 #include <sys/time.h>
 #include <time.h>
 
+#include <atomic>
 #include <chrono>
 #include <mutex>
 #include <random>
@@ -244,10 +245,11 @@ bool detachLocked(uint8_t pin)
     return true;
 }
 
-// ledcWrite and ledcWriteChannel: the duty, at most 2^resolution (fully on).
-void writeLocked(int channel, uint32_t duty)
+// ledcWrite and ledcWriteChannel: the duty, at most 2^bits (fully on). As the core, a write to a pin clamps with the
+// resolution the pin was given (a later change of a timer it shares doesn't move it), one to a channel with its timer's.
+void writeLocked(int channel, uint32_t duty, uint8_t bits)
 {
-    const uint32_t maximum = 1U << timerOf(channel).bits;
+    const uint32_t maximum = 1U << bits;
     ledc[channel].duty = duty > maximum ? maximum : duty;
     showLocked(channel);
 }
@@ -423,7 +425,7 @@ void analogWrite(uint8_t pin, int value)
     std::lock_guard<std::mutex> guard(ledcLock);
     if (channelOf(pin) < 0 && !attachLocked(pin, analogWriteHz, analogWriteBits)) return;
     const uint32_t maximum = (1U << ledcPins[pin].bits) - 1U;
-    writeLocked(channelOf(pin), (uint32_t)value >= maximum ? maximum + 1U : (uint32_t)value);
+    writeLocked(channelOf(pin), (uint32_t)value >= maximum ? maximum + 1U : (uint32_t)value, ledcPins[pin].bits);
 }
 
 bool ledcAttachChannel(uint8_t pin, uint32_t freq, uint8_t resolution, uint8_t channel)
@@ -458,7 +460,7 @@ bool ledcWrite(uint8_t pin, uint32_t duty)
 {
     std::lock_guard<std::mutex> guard(ledcLock);
     if (channelOf(pin) < 0) return false;
-    writeLocked(channelOf(pin), duty);
+    writeLocked(channelOf(pin), duty, ledcPins[pin].bits);
     return true;
 }
 
@@ -466,7 +468,7 @@ bool ledcWriteChannel(uint8_t channel, uint32_t duty)
 {
     std::lock_guard<std::mutex> guard(ledcLock);
     if (channel >= LedcChannels || !ledc[channel].used) return false;
-    writeLocked(channel, duty);
+    writeLocked(channel, duty, timerOf(channel).bits);
     return true;
 }
 
@@ -497,12 +499,12 @@ uint32_t ledcWriteTone(uint8_t pin, uint32_t freq)
     if (channelOf(pin) < 0) return 0U;
     if (freq == 0U)
     {
-        writeLocked(channelOf(pin), 0U);
+        writeLocked(channelOf(pin), 0U, ledcPins[pin].bits);
         return 0U;
     }
     const uint32_t actual = changeLocked(pin, freq, 10U);
     if (actual == 0U) return 0U;
-    writeLocked(channelOf(pin), 0x200U);
+    writeLocked(channelOf(pin), 0x200U, ledcPins[pin].bits);
     return actual;
 }
 
@@ -525,7 +527,7 @@ bool ledcFade(uint8_t pin, uint32_t, uint32_t target_duty, int)
 {
     std::lock_guard<std::mutex> guard(ledcLock);
     if (channelOf(pin) < 0) return false;
-    writeLocked(channelOf(pin), target_duty);
+    writeLocked(channelOf(pin), target_duty, ledcPins[pin].bits);
     return true;
 }
 
@@ -540,6 +542,19 @@ bool ledcFadeWithInterruptArg(uint8_t pin, uint32_t start_duty, uint32_t target_
 bool ledcFadeWithInterrupt(uint8_t pin, uint32_t start_duty, uint32_t target_duty, int max_fade_time_ms, void (*userFunc)(void))
 {
     return ledcFadeWithInterruptArg(pin, start_duty, target_duty, max_fade_time_ms, callPlain, reinterpret_cast<void *>(userFunc));
+}
+
+volatile uint32_t *nivaloVirtualPortRegister(int port)
+{
+    static volatile uint32_t words[2] = {0U, 0U};
+    if (nivaloCheckMode()) nivaloCheckCannot("the sketch drives pins through the chip's GPIO registers, which checks don't follow");
+    static std::atomic<bool> told{false};
+    if (!told.exchange(true))
+    {
+        static const char line[] = "[virtual board] GPIO registers: not simulated; writes there drive no pin\r\n";
+        nivaloVirtualSerialWrite(reinterpret_cast<const uint8_t *>(line), sizeof(line) - 1U);
+    }
+    return &words[port != 0 ? 1 : 0];
 }
 
 // Interrupts are recorded; they fire when an input changes, which on the virtual board only the editor's

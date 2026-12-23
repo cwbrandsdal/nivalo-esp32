@@ -50,9 +50,10 @@ public:
 
     Run(const File &file, Hooks hooks);
 
-    // Before setup(): the start values, and the lines up to the first wait.
-    void begin(uint64_t now);
-    // The sketch waits (in delay(), between rounds of loop(), ...): the next lines may run.
+    // Before setup(): the start values.
+    void begin();
+    // The sketch waits (in delay(), between rounds of loop(), ...): the next lines may run. What the sketch did up
+    // to here is its state at this moment, so the first lines run at the first wait, after setup()'s work at 0.
     void boundary(uint64_t now);
     // Every task waits for the clock: windows that end at now are decided, then the next lines may run.
     void quiet(uint64_t now);

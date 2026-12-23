@@ -181,14 +181,18 @@ private:
         _latchedH = 0x8000;
     }
 
+    // A conversion takes the datasheets' typical time (BME280 section 9.1, the same terms for the BMP280): what a chip
+    // usually needs, and what drivers wait for (Adafruit's begin() reads 100 ms after starting 16-times oversampling,
+    // 98 ms typical, 112.8 ms at most). Until the first one ends, the data registers hold their reset value 0x80000,
+    // which a driver that doesn't look for it turns into a number, as on the chip.
     uint64_t conversionUs() const
     {
         const double t = OversamplingFactor[(_ctrlMeas >> 5) & 7U];
         const double p = OversamplingFactor[(_ctrlMeas >> 2) & 7U];
         const double h = _humidity ? OversamplingFactor[_ctrlHum & 7U] : 0.0;
-        double ms = 1.25 + 2.3 * t;
-        if (p > 0.0) ms += 2.3 * p + 0.575;
-        if (h > 0.0) ms += 2.3 * h + 0.575;
+        double ms = 1.0 + 2.0 * t;
+        if (p > 0.0) ms += 2.0 * p + 0.5;
+        if (h > 0.0) ms += 2.0 * h + 0.5;
         return (uint64_t)(ms * 1000.0);
     }
 
