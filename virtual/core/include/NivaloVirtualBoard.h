@@ -14,6 +14,8 @@
 //        just before the program ends; for a crash or another exit, nivalo-virtual-init sends it on its own
 //        connection, before the next start
 //   'D'  serial was dropped: the bytes dropped since the last 'D' (4 bytes LE)
+//   'C'  in check mode, one result as a line of JSON (README, "Checks"); never dropped. Without the socket it is
+//        a line "check <JSON>" on stderr
 // Writes never block the sketch. Serial may be dropped when the reader falls behind (then a 'D' record
 // follows), and a run writes at most 8 MiB of it across restarts, then one notice. A pin's latest state is
 // never dropped: it stays pending until written, and a snapshot follows every reconnect and every drop. The
