@@ -1027,7 +1027,7 @@ many. A board without a claim, or with setup open, doesn't sleep. The virtual
 board doesn't sleep either, and says so once.
 
 The SDK adds only the timer: a pin your sketch set as a wake source still wakes
-the board. A sleeping board with its own USB (S2, S3, C3) disappears from the
+the board. A sleeping board with its own USB (S2, S3, C3, C6) disappears from the
 computer; to flash it, hold BOOT while you plug it in, or send the update over
 the air: it waits for the wake. Before it sleeps, the console prints one line
 with what the time awake went to, in ms since the start: Wi-Fi, network time,
