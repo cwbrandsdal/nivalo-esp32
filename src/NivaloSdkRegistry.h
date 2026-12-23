@@ -45,6 +45,9 @@ struct NivaloFunctionMetadata
     int sortOrder = -1;               // 0-32767; -1 uses the registration order
     // NULL accepts any arguments object.
     NivaloArgumentValidator validateArguments = NULL;
+    // v1.2 (section 12.6): the variable whose newest reading the console shows as the control's position. A name;
+    // NULL names none. It authorizes nothing.
+    const char *reports = NULL;
 };
 
 enum NivaloVariableType
@@ -67,6 +70,7 @@ struct NivaloRegisteredFunction
     String argumentExample;
     String returnType;
     String dangerLevel; // empty: no level stated
+    String reports;     // empty: none
     uint16_t timeoutSeconds = 30U;
     int sortOrder = 0;
     NivaloFunctionHandler handler = NULL;
@@ -85,10 +89,12 @@ struct NivaloRegisteredVariable
 };
 
 // Registered functions and variables. As a catalog source, variables come first, then functions,
-// each in registration order.
+// each in registration order, then the settings attached to it.
 class NivaloSdkRegistry : public NivaloCatalogSource
 {
 public:
+    // v1.2: the sketch's settings (NivaloSettings.h) as the catalog's setting entries. NULL: none.
+    void attachSettings(const NivaloCatalogSource *settings) { _settings = settings; }
     bool addFunction(const char *name, NivaloFunctionHandler handler, const NivaloFunctionMetadata &metadata);
     // The same rules, for a starter-API handler and its adapter.
     bool addSketchFunction(const char *name, NivaloSketchAdapter adapter, NivaloSketchHandler handler,
@@ -117,7 +123,10 @@ public:
     bool viewVariable(size_t index, double *number, const char **text, size_t *length) const;
     const char *variableDataType(size_t index) const;
 
-    size_t capabilityCount() const override { return _variableCount + _functionCount; }
+    size_t capabilityCount() const override
+    {
+        return _variableCount + _functionCount + (_settings != NULL ? _settings->capabilityCount() : 0U);
+    }
     NivaloCapabilityKind capabilityKind(size_t index) const override;
     const char *capabilityName(size_t index) const override;
     void writeDefinition(size_t index, NivaloJsonWriter &writer) const override;
@@ -132,6 +141,7 @@ private:
     size_t _functionCount = 0U;
     size_t _variableCount = 0U;
     bool _sealed = false;
+    const NivaloCatalogSource *_settings = NULL;
 };
 
 #endif

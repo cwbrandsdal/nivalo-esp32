@@ -55,7 +55,7 @@ bool validMetadata(const NivaloFunctionMetadata &metadata)
            (metadata.returnType == NULL || oneOf(metadata.returnType, ReturnTypes, 6U)) &&
            metadata.timeoutSeconds >= 1U && metadata.timeoutSeconds <= 600U &&
            (metadata.dangerLevel == NULL || oneOf(metadata.dangerLevel, DangerLevels, 4U)) && metadata.sortOrder >= -1 &&
-           metadata.sortOrder <= 32767;
+           metadata.sortOrder <= 32767 && (metadata.reports == NULL || nivaloIsName(metadata.reports));
 }
 } // namespace
 
@@ -106,7 +106,8 @@ bool NivaloSdkRegistry::add(const char *name, NivaloFunctionHandler handler, Niv
     if (!copied(registered.name, name) || !copied(registered.displayName, metadata.displayName) ||
         !copied(registered.description, metadata.description) ||
         !copied(registered.argumentExample, metadata.argumentExample) ||
-        !copied(registered.returnType, metadata.returnType) || !copied(registered.dangerLevel, metadata.dangerLevel))
+        !copied(registered.returnType, metadata.returnType) || !copied(registered.dangerLevel, metadata.dangerLevel) ||
+        !copied(registered.reports, metadata.reports))
     {
         // Nothing half-copied is registered.
         registered = NivaloRegisteredFunction();
@@ -243,16 +244,27 @@ const char *NivaloSdkRegistry::variableDataType(size_t index) const
 
 NivaloCapabilityKind NivaloSdkRegistry::capabilityKind(size_t index) const
 {
-    return index < _variableCount ? NIVALO_KIND_VARIABLE : NIVALO_KIND_FUNCTION;
+    return index < _variableCount                    ? NIVALO_KIND_VARIABLE
+           : index < _variableCount + _functionCount ? NIVALO_KIND_FUNCTION
+                                                     : NIVALO_KIND_SETTING;
 }
 
 const char *NivaloSdkRegistry::capabilityName(size_t index) const
 {
+    if (index >= _variableCount + _functionCount)
+    {
+        return _settings != NULL ? _settings->capabilityName(index - _variableCount - _functionCount) : "";
+    }
     return index < _variableCount ? _variables[index].name.c_str() : _functions[index - _variableCount].name.c_str();
 }
 
 void NivaloSdkRegistry::writeDefinition(size_t index, NivaloJsonWriter &writer) const
 {
+    if (index >= _variableCount + _functionCount)
+    {
+        if (_settings != NULL) _settings->writeDefinition(index - _variableCount - _functionCount, writer);
+        return;
+    }
     writer.beginObject();
     if (index < _variableCount)
     {
@@ -301,5 +313,10 @@ void NivaloSdkRegistry::writeDefinition(size_t index, NivaloJsonWriter &writer) 
     }
     writer.key("sortOrder");
     writer.uint((uint32_t)function.sortOrder);
+    if (function.reports.length() > 0U)
+    {
+        writer.key("reports");
+        writer.string(function.reports.c_str());
+    }
     writer.endObject();
 }

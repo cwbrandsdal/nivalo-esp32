@@ -89,6 +89,13 @@ struct NivaloFunctionOptions {
     NivaloFunctionOptions(const char *displayName = nullptr,
                           NivaloDanger danger = NivaloDanger::NotStated,
                           const char *argumentExample = nullptr);
+    /// The variable that shows what the function changed: the console shows its newest reading as the
+    /// control's position (README, "Functions"). It only shows; it allows nothing.
+    NivaloFunctionOptions &reports(const char *variable)
+    {
+        reportedVariable = variable;
+        return *this;
+    }
 
     // Shown in the console (1-128 bytes of text); what the firmware states calling it can do (the
     // product's own level decides how carefully a call is confirmed); a JSON object the console
@@ -96,6 +103,22 @@ struct NivaloFunctionOptions {
     const char *displayName;
     NivaloDanger danger;
     const char *argumentExample;
+    // reports(): a variable's name, or nullptr for none.
+    const char *reportedVariable = nullptr;
+};
+
+// A setting's declaration beyond its type and default (README, "Settings"): for a number its range and unit,
+// for any the label the console shows. Name what you set: {.min = 5, .max = 600, .unit = "s", .label = "Measure
+// every"}, in this order.
+struct NivaloSettingOptions {
+    double min = NAN;
+    double max = NAN;
+    const char *unit = nullptr;
+    const char *label = nullptr;
+};
+using NivaloSettingsCallback = void (*)();
+template <typename> struct NivaloNotASettingType {
+    static constexpr bool value = false;
 };
 
 using NivaloHandler = NivaloReply (*)(NivaloArgs);
@@ -119,6 +142,30 @@ public:
     bool variable(const char *name, float &value, const char *unit = nullptr);
     bool variable(const char *name, double &value, const char *unit = nullptr);
     bool variable(const char *name, String &value, const char *unit = nullptr);
+
+    /// Settings (README, "Settings"), before begin: a variable of the sketch, of static lifetime, whose
+    /// value Nivalo keeps. Its value now is the default; from here on it holds the present value, which
+    /// changes only inside Nivalo.loop(), every setting of a set at once, and survives restarts and
+    /// updates. Don't assign it yourself. False when refused: the sketch goes on without it, and
+    /// begin() says why on the serial console.
+    bool setting(const char *name, float &value, NivaloSettingOptions options = {});
+    bool setting(const char *name, double &value, NivaloSettingOptions options = {});
+    bool setting(const char *name, int &value, NivaloSettingOptions options = {});
+    bool setting(const char *name, long &value, NivaloSettingOptions options = {});
+    bool setting(const char *name, bool &value, NivaloSettingOptions options = {});
+    bool setting(const char *name, String &value, NivaloSettingOptions options = {});
+    template <typename T>
+    bool setting(const char *, T &&, NivaloSettingOptions = {})
+    {
+        static_assert(NivaloNotASettingType<T>::value,
+                      "Nivalo.setting() takes a variable of the sketch's own of type float, double, int, long, bool "
+                      "or String, not const and not a temporary");
+        return false;
+    }
+    /// Called from Nivalo.loop() right after new values reached the setting variables, to configure
+    /// the sketch from them. It is told, nothing more: Nivalo never calls a function because a setting
+    /// changed. nullptr removes it.
+    bool onSettings(NivaloSettingsCallback callback);
 
     /// Before begin: hold this pin (active low) for 3 s, once the board is running, to open the
     /// setup Wi-Fi. Without a call the SDK uses no pin at all, also on a board profile with a BOOT

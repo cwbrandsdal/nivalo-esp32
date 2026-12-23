@@ -343,6 +343,14 @@ size_t nivaloPollPayload(const NivaloPoll &poll, char *output, size_t capacity)
     writer.string("poll");
     writer.key("q");
     writer.uint(poll.q);
+    if (poll.settings != NULL)
+    {
+        writer.key("settings");
+        if (!poll.settings->writePollSettings(writer))
+        {
+            return 0U;
+        }
+    }
     writer.endObject();
     return finish(writer);
 }

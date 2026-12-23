@@ -279,6 +279,15 @@ target_compile_definitions(nivalo_reporter_tests PRIVATE NIVALO_PROTOCOL_DIR="${
 nivalo_warnings(nivalo_reporter_tests)
 add_test(NAME nivalo_reporter_tests COMMAND nivalo_reporter_tests)
 
+# Settings (protocol v1.2 section 20): the protocol's settings vectors through NivaloSettings on the real store, each
+# set parsed off x/down; exact numbers; a power cut at every byte of a write; the values handed to a second task.
+add_executable(nivalo_v12_settings_tests test_v12_settings.cpp ../../src/NivaloSettings.cpp ../../src/NivaloDeviceStore.cpp)
+target_include_directories(nivalo_v12_settings_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
+target_link_libraries(nivalo_v12_settings_tests PRIVATE nivalo_v11 Threads::Threads)
+target_compile_definitions(nivalo_v12_settings_tests PRIVATE NIVALO_PROTOCOL_DIR="${NIVALO_PROTOCOL_DIR}")
+nivalo_warnings(nivalo_v12_settings_tests)
+add_test(NAME nivalo_v12_settings_tests COMMAND nivalo_v12_settings_tests)
+
 # The serial console and CLI replies on one shared, backpressured port: whole console lines only,
 # nothing of the console's once a CLI request starts; random interleavings.
 add_executable(nivalo_console_cli_tests test_console_cli.cpp)
@@ -698,6 +707,15 @@ if(Python3_FOUND)
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/../validate_v11_uplinks.py"
             --protocol "${NIVALO_PROTOCOL_DIR}" --samples "${NIVALO_UPLINK_SAMPLES}")
     set_tests_properties(nivalo_v11_uplink_reference_model PROPERTIES FIXTURES_REQUIRED nivalo_uplink_samples)
+    # Every poll the settings test builds, through the same model.
+    set(NIVALO_SETTINGS_SAMPLES "${CMAKE_CURRENT_BINARY_DIR}/settings-samples.json")
+    set_tests_properties(nivalo_v12_settings_tests PROPERTIES
+        ENVIRONMENT "NIVALO_SETTINGS_SAMPLES=${NIVALO_SETTINGS_SAMPLES}"
+        FIXTURES_SETUP nivalo_settings_samples)
+    add_test(NAME nivalo_v12_settings_reference_model
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/../validate_v11_uplinks.py"
+            --protocol "${NIVALO_PROTOCOL_DIR}" --samples "${NIVALO_SETTINGS_SAMPLES}" --routes x/up)
+    set_tests_properties(nivalo_v12_settings_reference_model PROPERTIES FIXTURES_REQUIRED nivalo_settings_samples)
 endif()
 
 # --- Virtual board (README, "Virtual board") ---------------------------------------------------------------------

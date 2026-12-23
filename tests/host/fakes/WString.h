@@ -60,6 +60,12 @@ public:
     }
 
     unsigned int length() const { return static_cast<unsigned int>(_value.size()); }
+    // As on the device: room for size bytes, so assigning that many allocates nothing more.
+    bool reserve(unsigned int size)
+    {
+        _value.reserve(size);
+        return true;
+    }
     const char *c_str() const { return _invalid ? NULL : _value.c_str(); }
     // Tests make a later concat() fail as a failed allocation does on the device (Arduino-ESP32
     // leaves the string unchanged and returns false): concatsBeforeFailure() successful calls

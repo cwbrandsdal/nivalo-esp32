@@ -5,14 +5,22 @@
 // from loop(): the executor never runs inside PubSubClient and the PUBACK goes out at once.
 void NivaloDevice::mqttCallback(char *topic, byte *message, unsigned int length)
 {
-    // v1.2's x/down: a welcome is copied out the same way and handled by processWelcome().
+    // v1.2's x/down: a welcome is copied out the same way and handled by processWelcome(); a set is checked here,
+    // while its names and texts are in the buffer (receiveSettings()).
     if (topic != NULL && strcmp(topic, _topics.xDown()) == 0)
     {
         NivaloWelcome welcome;
-        if (!_welcomeInboxFull && nivaloParseXDown(_topics, topic, message, length, &welcome) == NIVALO_XDOWN_WELCOME)
+        NivaloSettingsSet set;
+        const NivaloXDownOutcome outcome =
+            nivaloParseXDown(_topics, topic, message, length, &welcome, _settings != NULL ? &set : NULL);
+        if (outcome == NIVALO_XDOWN_WELCOME && !_welcomeInboxFull)
         {
             _welcomeInbox = welcome;
             _welcomeInboxFull = true;
+        }
+        else if (outcome == NIVALO_XDOWN_SETTINGS)
+        {
+            receiveSettings(set);
         }
         return;
     }

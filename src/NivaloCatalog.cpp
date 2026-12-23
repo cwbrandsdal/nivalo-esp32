@@ -15,7 +15,50 @@ namespace
 const size_t OpCapacity = 2048U;
 const size_t MaxOpsPerPacket = 8U;
 
-const char *kindName(uint8_t kind) { return kind == NIVALO_KIND_FUNCTION ? "function" : "variable"; }
+const char *kindName(uint8_t kind)
+{
+    return kind == NIVALO_KIND_FUNCTION ? "function" : kind == NIVALO_KIND_SETTING ? "setting" : "variable";
+}
+
+bool settingLive(const NivaloCatalogSettings &settings, const char *name)
+{
+    for (size_t i = 0U; i < settings.liveCount; i++)
+    {
+        if (strcmp(settings.live[i].name, name) == 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// As appendRetired(), within the settings' own budget.
+bool appendRetiredSetting(NivaloCatalogSettings &settings, const char *name)
+{
+    if (settings.retiredCount == NivaloCatalogMaxRetiredSettings)
+    {
+        return false;
+    }
+    memcpy(settings.retired[settings.retiredCount++].name, name, strlen(name) + 1U);
+    return true;
+}
+
+bool ambiguousSettingRename(const NivaloCatalogSettings &settings)
+{
+    for (size_t i = 0U; i < settings.liveCount; i++)
+    {
+        unsigned twins = 0U;
+        for (size_t r = 0U; r < settings.retiredCount; r++)
+        {
+            twins += nivaloAsciiCaseEqual(settings.retired[r].name, settings.live[i].name) ? 1U : 0U;
+        }
+        if (twins > 1U)
+        {
+            return true;
+        }
+    }
+    return false;
+}
 
 bool sameName(const NivaloCatalogName &entry, uint8_t kind, const char *name)
 {
@@ -86,16 +129,16 @@ bool writeUpsert(const NivaloCatalogSource &source, size_t index, char *output, 
     return !writer.failed();
 }
 
-bool writeRemove(const NivaloCatalogName &entry, char *output, size_t capacity, size_t *length)
+bool writeRemove(uint8_t kind, const char *name, char *output, size_t capacity, size_t *length)
 {
     NivaloJsonWriter writer(output, capacity);
     writer.beginObject();
     writer.key("op");
     writer.string("remove");
     writer.key("kind");
-    writer.string(kindName(entry.kind));
+    writer.string(kindName(kind));
     writer.key("name");
-    writer.string(entry.name);
+    writer.string(name);
     writer.endObject();
     *length = writer.length();
     return !writer.failed();
@@ -182,19 +225,68 @@ private:
 } // namespace
 
 NivaloCatalogDecision nivaloPlanCatalog(const NivaloCatalogSource &source, const NivaloCatalogState *stored,
-                                        NivaloCatalogState *next)
+                                        NivaloCatalogState *next, const NivaloCatalogSettings *storedSettings,
+                                        NivaloCatalogSettings *nextSettings)
 {
     if (next == NULL)
     {
         return NIVALO_CATALOG_INVALID;
     }
+    // A first enrollment starts with nothing retired (section 15).
+    storedSettings = stored == NULL ? NULL : storedSettings;
     const size_t count = source.capabilityCount();
-    if (count > NivaloCatalogMaxLive)
+    size_t settings = 0U;
+    for (size_t i = 0U; i < count; i++)
+    {
+        settings += source.capabilityKind(i) == NIVALO_KIND_SETTING ? 1U : 0U;
+    }
+    const bool namedSettings =
+        storedSettings != NULL && (storedSettings->liveCount > 0U || storedSettings->retiredCount > 0U);
+    if (count - settings > NivaloCatalogMaxLive || settings > NivaloCatalogMaxSettings ||
+        ((settings > 0U || namedSettings) && nextSettings == NULL))
     {
         return NIVALO_CATALOG_INVALID;
     }
+    // The settings' names beside the record: the live ones, and every one retired so far (as below).
+    if (nextSettings != NULL)
+    {
+        memset(static_cast<void *>(nextSettings), 0, sizeof(*nextSettings));
+        for (size_t i = 0U; i < count; i++)
+        {
+            if (source.capabilityKind(i) != NIVALO_KIND_SETTING)
+            {
+                continue;
+            }
+            if (!nivaloIsSettingName(source.capabilityName(i)))
+            {
+                return NIVALO_CATALOG_INVALID;
+            }
+            memcpy(nextSettings->live[nextSettings->liveCount++].name, source.capabilityName(i),
+                   strlen(source.capabilityName(i)) + 1U);
+        }
+        for (size_t i = 0U; storedSettings != NULL && i < storedSettings->retiredCount; i++)
+        {
+            if (!settingLive(*nextSettings, storedSettings->retired[i].name) &&
+                !appendRetiredSetting(*nextSettings, storedSettings->retired[i].name))
+            {
+                return NIVALO_CATALOG_REFUSED;
+            }
+        }
+        for (size_t i = 0U; storedSettings != NULL && i < storedSettings->liveCount; i++)
+        {
+            if (!settingLive(*nextSettings, storedSettings->live[i].name) &&
+                !appendRetiredSetting(*nextSettings, storedSettings->live[i].name))
+            {
+                return NIVALO_CATALOG_REFUSED;
+            }
+        }
+        if (ambiguousSettingRename(*nextSettings))
+        {
+            return NIVALO_CATALOG_REFUSED;
+        }
+    }
     // Digest over the live entries ordered by kind, then name.
-    size_t order[NivaloCatalogMaxLive];
+    size_t order[NivaloCatalogMaxLive + NivaloCatalogMaxSettings];
     for (size_t i = 0U; i < count; i++)
     {
         size_t position = i;
@@ -252,12 +344,17 @@ NivaloCatalogDecision nivaloPlanCatalog(const NivaloCatalogSource &source, const
     memset(static_cast<void *>(&state), 0, sizeof(state));
     state.revision = stored == NULL ? 1U : stored->revision + 1U;
     memcpy(state.digest, digest, sizeof(digest));
+    // Variables and functions; the settings' names are beside it (nextSettings).
     for (size_t i = 0U; i < count; i++)
     {
-        state.live[i].kind = (uint8_t)source.capabilityKind(i);
-        memcpy(state.live[i].name, source.capabilityName(i), strlen(source.capabilityName(i)) + 1U);
+        if (source.capabilityKind(i) == NIVALO_KIND_SETTING)
+        {
+            continue;
+        }
+        state.live[state.liveCount].kind = (uint8_t)source.capabilityKind(i);
+        memcpy(state.live[state.liveCount].name, source.capabilityName(i), strlen(source.capabilityName(i)) + 1U);
+        state.liveCount++;
     }
-    state.liveCount = (uint8_t)count;
     if (stored != NULL)
     {
         for (size_t i = 0U; i < stored->retiredCount; i++)
@@ -418,11 +515,106 @@ bool nivaloDecodeCatalog(const uint8_t *data, size_t length, NivaloCatalogState 
     return true;
 }
 
+size_t nivaloEncodeCatalogSettings(const NivaloCatalogSettings &settings, uint8_t *output, size_t capacity)
+{
+    if (output == NULL || !nivaloIsUuid(settings.owner) || settings.liveCount > NivaloCatalogMaxSettings ||
+        settings.retiredCount > NivaloCatalogMaxRetiredSettings)
+    {
+        return 0U;
+    }
+    size_t length = 0U;
+    bool failed = false;
+    auto put = [&](uint8_t value) {
+        if (length >= capacity)
+        {
+            failed = true;
+            return;
+        }
+        output[length++] = value;
+    };
+    auto putNames = [&](const NivaloCatalogSettingName *names, uint8_t count) {
+        put(count);
+        for (size_t i = 0U; i < count; i++)
+        {
+            const size_t nameLength = strnlen(names[i].name, 24U);
+            put((uint8_t)nameLength);
+            for (size_t c = 0U; c < nameLength; c++)
+            {
+                put((uint8_t)names[i].name[c]);
+            }
+        }
+    };
+    put('N');
+    put('S');
+    put(1U);
+    for (size_t i = 0U; i < 36U; i++)
+    {
+        put((uint8_t)settings.owner[i]);
+    }
+    putNames(settings.live, settings.liveCount);
+    putNames(settings.retired, settings.retiredCount);
+    const uint32_t crc = nivaloCrc32(output, failed ? 0U : length);
+    for (int i = 0; i < 4; i++)
+    {
+        put((uint8_t)(crc >> (8 * i)));
+    }
+    return failed ? 0U : length;
+}
+
+bool nivaloDecodeCatalogSettings(const uint8_t *data, size_t length, NivaloCatalogSettings *settings)
+{
+    if (data == NULL || settings == NULL || length < 3U + 36U + 2U + 4U || data[0] != 'N' || data[1] != 'S' ||
+        data[2] != 1U)
+    {
+        return false;
+    }
+    const uint32_t stored = (uint32_t)data[length - 4U] | ((uint32_t)data[length - 3U] << 8U) |
+                            ((uint32_t)data[length - 2U] << 16U) | ((uint32_t)data[length - 1U] << 24U);
+    if (stored != nivaloCrc32(data, length - 4U))
+    {
+        return false;
+    }
+    NivaloCatalogSettings &decoded = *settings;
+    memset(static_cast<void *>(&decoded), 0, sizeof(decoded));
+    memcpy(decoded.owner, data + 3U, 36U);
+    const size_t end = length - 4U;
+    size_t position = 3U + 36U;
+    auto readNames = [&](NivaloCatalogSettingName *names, uint8_t *count, size_t maximum) -> bool {
+        if (position >= end)
+        {
+            return false;
+        }
+        *count = data[position++];
+        if (*count > maximum)
+        {
+            return false;
+        }
+        for (size_t i = 0U; i < *count; i++)
+        {
+            const size_t nameLength = position < end ? data[position++] : 0U;
+            if (nameLength == 0U || nameLength > 24U || end - position < nameLength)
+            {
+                return false;
+            }
+            memcpy(names[i].name, data + position, nameLength);
+            names[i].name[nameLength] = '\0';
+            position += nameLength;
+            if (!nivaloIsSettingName(names[i].name))
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+    return nivaloIsUuid(decoded.owner) && readNames(decoded.live, &decoded.liveCount, NivaloCatalogMaxSettings) &&
+           readNames(decoded.retired, &decoded.retiredCount, NivaloCatalogMaxRetiredSettings) && position == end;
+}
+
 bool nivaloRefreshCatalog(const NivaloCatalogSource &source, const NivaloCatalogState &state,
-                          size_t maxPayloadBytes, NivaloCatalogSink &sink)
+                          size_t maxPayloadBytes, NivaloCatalogSink &sink, const NivaloCatalogSettings *settings)
 {
     const size_t count = source.capabilityCount();
-    if (count > NivaloCatalogMaxLive || state.revision == 0U || maxPayloadBytes < 64U)
+    if (count > NivaloCatalogMaxLive + NivaloCatalogMaxSettings || state.revision == 0U || maxPayloadBytes < 64U)
     {
         return false;
     }
@@ -435,7 +627,22 @@ bool nivaloRefreshCatalog(const NivaloCatalogSource &source, const NivaloCatalog
         return false;
     }
     Packer packer(packet, maxPayloadBytes + 1U, state.revision, sink);
-    bool used[NivaloCatalogMaxRetired] = {false};
+    // Every retired name, of either record, and whether a rename has sent it.
+    struct Retired
+    {
+        uint8_t kind;
+        const char *name;
+        bool used;
+    } retired[NivaloCatalogMaxRetired + NivaloCatalogMaxRetiredSettings];
+    size_t retiredCount = 0U;
+    for (size_t r = 0U; r < state.retiredCount; r++)
+    {
+        retired[retiredCount++] = Retired{state.retired[r].kind, state.retired[r].name, false};
+    }
+    for (size_t r = 0U; settings != NULL && r < settings->retiredCount; r++)
+    {
+        retired[retiredCount++] = Retired{(uint8_t)NIVALO_KIND_SETTING, settings->retired[r].name, false};
+    }
     bool ok = true;
     char *ops[2] = {opBuffers, opBuffers + OpCapacity};
     size_t lengths[2] = {0U, 0U};
@@ -446,25 +653,41 @@ bool nivaloRefreshCatalog(const NivaloCatalogSource &source, const NivaloCatalog
         size_t groupSize = 1U;
         const uint8_t kind = (uint8_t)source.capabilityKind(i);
         ok = writeUpsert(source, i, ops[0], OpCapacity, &lengths[0]);
-        for (size_t r = 0U; ok && groupSize == 1U && r < state.retiredCount; r++)
+        for (size_t r = 0U; ok && groupSize == 1U && r < retiredCount; r++)
         {
-            if (!used[r] && state.retired[r].kind == kind && nivaloAsciiCaseEqual(state.retired[r].name, source.capabilityName(i)))
+            if (!retired[r].used && retired[r].kind == kind && nivaloAsciiCaseEqual(retired[r].name, source.capabilityName(i)))
             {
-                ok = writeRemove(state.retired[r], ops[1], OpCapacity, &lengths[1]);
-                used[r] = true;
+                ok = writeRemove(kind, retired[r].name, ops[1], OpCapacity, &lengths[1]);
+                retired[r].used = true;
                 groupSize = 2U;
             }
         }
         ok = ok && packer.group(ops, lengths, groupSize);
     }
-    for (size_t r = 0U; ok && r < state.retiredCount; r++)
+    // The other removes, by kind name, then name: one order, whichever record a name is kept in.
+    for (size_t i = 1U; i < retiredCount; i++)
     {
-        if (used[r])
+        for (size_t j = i; j > 0U; j--)
+        {
+            const int byKind = strcmp(kindName(retired[j - 1U].kind), kindName(retired[j].kind));
+            if (byKind < 0 || (byKind == 0 && strcmp(retired[j - 1U].name, retired[j].name) <= 0))
+            {
+                break;
+            }
+            const Retired swap = retired[j - 1U];
+            retired[j - 1U] = retired[j];
+            retired[j] = swap;
+        }
+    }
+    for (size_t r = 0U; ok && r < retiredCount; r++)
+    {
+        if (retired[r].used)
         {
             continue;
         }
         ops[0] = opBuffers;
-        ok = writeRemove(state.retired[r], ops[0], OpCapacity, &lengths[0]) && packer.group(ops, lengths, 1U);
+        ok = writeRemove(retired[r].kind, retired[r].name, ops[0], OpCapacity, &lengths[0]) &&
+             packer.group(ops, lengths, 1U);
     }
     ok = ok && packer.flush();
     delete[] packet;

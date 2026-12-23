@@ -30,6 +30,7 @@
 #include "NivaloWatchdog.h"
 #include "NivaloSerialPorts.h"
 #include "NivaloServicePolicy.h"
+#include "NivaloSettings.h"
 #include "NivaloSketchFunctions.h"
 #include "NivaloSystemClock.h"
 
@@ -158,10 +159,24 @@ int setupButtonPin = -1;
 // Nivalo.offerWifiScan(): written on the sketch's task before begin(), read by the service task it then starts.
 bool wifiScanOffered = true;
 char refusedName[48] = {0};
+// Nivalo.setting() (README, "Settings"): made by the first declaration, given its block by begin() and handed to
+// the device, never deleted. Its values reach the sketch's variables in Nivalo.loop(), on the sketch's task.
+NivaloSettings *settings = NULL;
+// Nivalo.onSettings(): written and read on the sketch's task only.
+NivaloSettingsCallback settingsCallback = nullptr;
+// The first declaration refused, why, and how many were: begin() says so, and the sketch goes on without them.
+char refusedSetting[25] = {0};
+NivaloSettingRefusal refusedSettingReason = NIVALO_SETTING_DECLARED;
+unsigned refusedSettings = 0U;
 
 bool Service::adopt(const NivaloSdkRegistry *registered)
 {
     _device.handOffInvocations(_handoff);
+    // The settings the sketch declared (none taken: nothing is offered for them).
+    if (settings != NULL && settings->count() > 0U)
+    {
+        _device.useSettings(settings);
+    }
     // The catalog's variables: definitions only, as the sketch's task alone reads the values.
     for (size_t index = 0U; registered != NULL && index < registered->variableCount(); ++index)
     {
@@ -179,6 +194,7 @@ bool Service::adopt(const NivaloSdkRegistry *registered)
         metadata.displayName = function.displayName.length() > 0U ? function.displayName.c_str() : NULL;
         metadata.argumentExample = function.argumentExample.length() > 0U ? function.argumentExample.c_str() : NULL;
         metadata.dangerLevel = function.dangerLevel.length() > 0U ? function.dangerLevel.c_str() : NULL;
+        metadata.reports = function.reports.length() > 0U ? function.reports.c_str() : NULL;
         metadata.sortOrder = function.sortOrder;
         if (!_device.function(function.name.c_str(), function.adapter, function.sketchHandler, metadata))
         {
@@ -470,10 +486,49 @@ void reportRefusedFunction()
     NivaloConsole console;
     console.configure(NivaloLogConfig());
     console.line(NIVALO_LOG_ERROR,
-                 "start: \"%s\" was refused (a name, unit, display name, example or danger level is not valid, the "
-                 "name is taken, or there are more than 8 functions or 12 variables); nothing was started",
+                 "start: \"%s\" was refused (a name, unit, display name, example, danger level or reported variable "
+                 "is not valid, the name is taken, or there are more than 8 functions or 12 variables); nothing was "
+                 "started",
                  refusedName);
     console.service();
+}
+
+// The sketch's task, before the service task starts.
+void reportRefusedSettings()
+{
+    NivaloConsole console;
+    console.configure(NivaloLogConfig());
+    if (refusedSettings == 1U)
+        console.line(NIVALO_LOG_WARNING, "start: setting \"%s\" was refused (%s); the sketch goes on without it",
+                     refusedSetting, nivaloSettingRefusalText(refusedSettingReason));
+    else
+        console.line(NIVALO_LOG_WARNING,
+                     "start: %u settings were refused, the first \"%s\" (%s); the sketch goes on without them",
+                     refusedSettings, refusedSetting, nivaloSettingRefusalText(refusedSettingReason));
+    console.service();
+}
+
+bool declareSetting(const char *name, NivaloSettingVariable variable, void *reference, const NivaloSettingOptions &options)
+{
+    if (settings == NULL && service == NULL)
+    {
+        settings = new (std::nothrow) NivaloSettings();
+    }
+    const NivaloSettingRefusal refusal =
+        service != NULL    ? NIVALO_SETTING_TOO_LATE
+        : settings == NULL ? NIVALO_SETTING_NO_MEMORY
+                           : settings->declare(name, variable, reference, options.min, options.max, options.unit,
+                                               options.label);
+    if (refusal == NIVALO_SETTING_DECLARED)
+    {
+        return true;
+    }
+    if (refusedSettings++ == 0U)
+    {
+        snprintf(refusedSetting, sizeof(refusedSetting), "%s", name != NULL ? name : "(no name)");
+        refusedSettingReason = refusal;
+    }
+    return false;
 }
 } // namespace
 
@@ -485,6 +540,7 @@ bool NivaloClass::function(const char *name, NivaloHandler handler, NivaloFuncti
     NivaloFunctionMetadata metadata;
     metadata.displayName = options.displayName;
     metadata.argumentExample = options.argumentExample;
+    metadata.reports = options.reportedVariable;
     const bool known = nivaloDangerLevel(options.danger, &metadata.dangerLevel);
     const bool added = known && staged != NULL && handler != NULL &&
                        staged->addSketchFunction(name, nivaloCallSketchHandler, NivaloSketchAccess::opaque(handler),
@@ -511,6 +567,17 @@ bool NivaloClass::begin()
     if (registrationRefused)
     {
         reportRefusedFunction();
+        return false;
+    }
+    // Settings (README, "Settings"): a refused declaration is left out, and said so; the rest get one block now, so
+    // nothing is allocated for them once the service runs.
+    if (refusedSettings > 0U)
+    {
+        reportRefusedSettings();
+    }
+    if (settings != NULL && settings->count() > 0U && !settings->prepare())
+    {
+        reportStartFailure("not enough memory for the settings");
         return false;
     }
     // Registered variables are reported: their reporter is made now. Kept when a later step fails,
@@ -566,6 +633,11 @@ void NivaloClass::loop()
     // come in order, and the download waits for STARTING), else a function handler.
     if (service == NULL) return;
     NivaloHandoff &handoff = service->handoff();
+    // Settings: new values reach the variables only here, every one of a set at once, and then the sketch is told.
+    if (settings != NULL && !handoff.insideCallback() && settings->apply() && settingsCallback != nullptr)
+    {
+        settingsCallback();
+    }
     if (handoff.runPhase(otaCallback) || handoff.runOffered()) NIVALO_SERVICE_WAKE();
     // The reporting's own work (a batch due, a refused snapshot's retry), not from inside a callback.
     NivaloReporter *current = reporter.load(std::memory_order_relaxed);
@@ -588,6 +660,27 @@ NIVALO_FACADE_VARIABLE(double, NIVALO_VARIABLE_DOUBLE)
 NIVALO_FACADE_VARIABLE(String, NIVALO_VARIABLE_STRING)
 
 #undef NIVALO_FACADE_VARIABLE
+
+#define NIVALO_FACADE_SETTING(cppType, variableType)                                                     \
+    bool NivaloClass::setting(const char *name, cppType &value, NivaloSettingOptions options)            \
+    {                                                                                                    \
+        return declareSetting(name, variableType, &value, options);                                      \
+    }
+
+NIVALO_FACADE_SETTING(float, NIVALO_SETTING_IS_FLOAT)
+NIVALO_FACADE_SETTING(double, NIVALO_SETTING_IS_DOUBLE)
+NIVALO_FACADE_SETTING(int, NIVALO_SETTING_IS_INT)
+NIVALO_FACADE_SETTING(long, NIVALO_SETTING_IS_LONG)
+NIVALO_FACADE_SETTING(bool, NIVALO_SETTING_IS_BOOL)
+NIVALO_FACADE_SETTING(String, NIVALO_SETTING_IS_STRING)
+
+#undef NIVALO_FACADE_SETTING
+
+bool NivaloClass::onSettings(NivaloSettingsCallback callback)
+{
+    settingsCallback = callback;
+    return true;
+}
 
 // Before begin(), nothing is queued (no session to send it on, no console to print it).
 bool NivaloClass::reportChanges()

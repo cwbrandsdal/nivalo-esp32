@@ -94,11 +94,21 @@ size_t nivaloEndPayload(const NivaloEpoch &epoch, bool shutdown, char *output, s
 
 // --- Poll (section 18, v1.2) --------------------------------------------------------------------
 
-// A poll as the device sends it on x/up: q numbers the connection's polls from 1. Later parts add
-// the settings, the spool and backBy.
+// The value of a poll's settings (section 20.3), written by whoever holds them (NivaloSettings.h).
+class NivaloPollSettings
+{
+public:
+    virtual ~NivaloPollSettings() {}
+    // One object: cat, rev, values and, after a refusal, refused. False when it wasn't written.
+    virtual bool writePollSettings(NivaloJsonWriter &writer) const = 0;
+};
+
+// A poll as the device sends it on x/up: q numbers the connection's polls from 1, and settings, when the device
+// offers them and has a catalog revision, are its present settings. Later parts add the spool and backBy.
 struct NivaloPoll
 {
     uint32_t q = 0U;
+    const NivaloPollSettings *settings = NULL;
 };
 
 size_t nivaloPollPayload(const NivaloPoll &poll, char *output, size_t capacity);

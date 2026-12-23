@@ -94,20 +94,59 @@ struct NivaloWelcome
     bool sendDefinitions = false;
 };
 
+// A setting's value on the wire (section 20.1).
+enum NivaloSettingType : uint8_t
+{
+    NIVALO_SETTING_BOOL = 1,
+    NIVALO_SETTING_NUMBER = 2,
+    NIVALO_SETTING_TEXT = 3
+};
+// At most 16 settings in a set, a poll and a sketch; a set's values take at most 1,024 bytes as sent
+// (settings-bytes).
+static const size_t NivaloSettingsMax = 16U;
+static const size_t NivaloSettingsValuesBytes = 1024U;
+
+// A set (section 20.2) as the device checks it: valid on the wire, every number exact. Names and texts point into
+// the buffer the parser was given (the MQTT buffer, inside its callback), so they live only as long as it does.
+struct NivaloSettingsSet
+{
+    // The envelope's session: the connection it was published for.
+    NivaloEpoch session;
+    uint32_t cat = 0U;
+    uint32_t rev = 0U;
+    uint8_t count = 0U;
+    struct Entry
+    {
+        const char *name = NULL;
+        uint8_t type = NIVALO_SETTING_BOOL;
+        // A number in millionths (nivaloParseMicro()); a bool as 1 or 0.
+        int64_t number = 0;
+        // A text: settingText, NUL-terminated.
+        const char *text = NULL;
+        size_t textLength = 0U;
+    } entries[NivaloSettingsMax];
+};
+
 enum NivaloXDownOutcome
 {
     // Fails a check of section 4.4: no effect.
     NIVALO_XDOWN_DROPPED = 0,
     // Valid, of a kind this version doesn't take: no effect and no answer (section 1).
     NIVALO_XDOWN_IGNORED,
-    NIVALO_XDOWN_WELCOME
+    NIVALO_XDOWN_WELCOME,
+    // A valid set, in *set (only when set isn't NULL; otherwise a set is IGNORED).
+    NIVALO_XDOWN_SETTINGS
 };
 
-// Parses one message on x/down (sections 1, 3, 4.4, 18.1) in place: payload's bytes are changed (strings are
-// cut in it), so it is called on the MQTT buffer once, and everything it finds is copied into *welcome.
+// Parses one message on x/down (sections 1, 3, 4.4, 18.1, 20.2) in place: payload's bytes are changed (strings are
+// cut in it), so it is called on the MQTT buffer once. A welcome is copied into *welcome; a set's names and texts
+// stay in payload (NivaloSettingsSet).
 NivaloXDownOutcome nivaloParseXDown(const NivaloTopics &topics, const char *topic, uint8_t *payload, size_t length,
-                                    NivaloWelcome *welcome);
+                                    NivaloWelcome *welcome, NivaloSettingsSet *set = NULL);
 bool nivaloValidWelcomePayload(JsonVariantConst payload);
+// The settings payload's schema (settings.schema.json). Numbers are checked by value here; a set on x/down also
+// has each number's text read exactly (nivaloParseMicro()), which this can't do.
+bool nivaloValidSettingsPayload(JsonVariantConst payload);
 
 // Schema checks, exposed for the conformance tests.
 bool nivaloValidEnvelope(JsonVariantConst envelope);

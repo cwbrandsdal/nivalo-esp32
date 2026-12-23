@@ -27,6 +27,7 @@
 #include "NivaloOtaPolicy.h"
 #include "NivaloSdkRegistry.h"
 #include "NivaloSession.h"
+#include "NivaloSettings.h"
 #include "NivaloStatusPixel.h"
 #include "NivaloAckQueue.h"
 #include "NivaloReporter.h"
@@ -198,6 +199,11 @@ public:
     // The starter API's: a variable for the catalog only. Its values come from the sketch's task
     // (NivaloReporter.h, publishUplink()), never from here.
     bool variableDefinition(const char *name, NivaloVariableType type, const char *unit);
+    // The starter API's, before begin(): the sketch's settings (protocol v1.2 section 20, NivaloSettings.h), with
+    // at least one declaration. The device offers them in its birth, reports them in every poll and takes the
+    // server's sets for them; the sketch's task copies the values into its variables. The virtual board speaks
+    // v1.1, which has none: there they keep their defaults.
+    void useSettings(NivaloDeviceSettings *settings);
     // The starter API's: a payload built on the sketch's task with the uplink builders, published on
     // its route now, in its envelope. True only once MQTT took it; the caller keeps it otherwise.
     bool publishUplink(NivaloUplinkKind kind, const char *payload, size_t length);
@@ -312,6 +318,11 @@ private:
     void processWelcome();
     void takeCrash(uint32_t lastBoot);
     void publishVariablesAfterWelcome();
+    // v1.2: settings (section 20.4). A set of the MQTT callback is checked there; serviceSettings() writes what it
+    // took on the next pass.
+    bool takesSettings(const NivaloEpoch &session) const;
+    void receiveSettings(const NivaloSettingsSet &set);
+    void serviceSettings();
 
     int64_t monotonicUs() const;
     bool nextMessageId(char output[37]);
@@ -431,6 +442,12 @@ private:
     // A welcome asked for the catalog: the next poll goes once the refresh is out.
     bool _pollAfterCatalog = false;
     uint32_t _welcomes = 0U;
+    // The features this start offers in its birth (NivaloFeature bits).
+    uint8_t _offeredFeatures = 0U;
+    // The sketch's settings (useSettings()), and the settings' names of the catalog record, kept beside it
+    // (NivaloCatalog.h): made only when there are any, now or from an earlier sketch.
+    NivaloDeviceSettings *_settings = NULL;
+    NivaloCatalogSettings *_catalogSettings = NULL;
     NivaloCrashRecord _crash;
     bool _hasCrash = false;
     // What this boot reports in every birth's x: why it started, the running program's ELF SHA-256 and
