@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Readings through a sleep:** a board that sleeps with `Nivalo.sleepFor()` keeps its time through the sleep on the
+  chip's slow clock. A start that ends in that sleep without network time (the router off, say) dates its stored
+  readings by that clock while it may be off by at most 5 minutes, which is about 100 minutes of sleep without network
+  time; before, they were all counted as lost. A reading so dated that lies ahead of the board's clock waits until the
+  clock is there. Nothing else uses that clock: messages, TLS and the sleep's timing still wait for network time. At
+  the first network time after it, the console says how far off it was.
+
 ## 2.0.0
 
 Protocol v1.2, for anyone who writes sketches. The first release since 1.0.0 that you could take (1.1.0, the move
