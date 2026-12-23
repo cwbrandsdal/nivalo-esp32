@@ -23,6 +23,7 @@ uploads or writes to a device.
 | `esp32s2-min4m-r1` | any (`esp32s2`) with PSRAM; GPIO26 reserved | ESP32-S2 | v0.0 to v1.99 | at least 4 MiB; DIO, 80 MHz | `min4m-v1`: 1,920 KiB |
 | `esp32s3-min4m-r1` | any (`esp32s3`) | ESP32-S3 | v0.0 to v0.99 | at least 4 MiB; DIO, 80 MHz | `min4m-v1`: 1,920 KiB |
 | `esp32c3-min4m-r1` | any (`esp32c3`) | ESP32-C3 | v0.3 to v1.99 | at least 4 MiB; DIO, 80 MHz | `min4m-v1`: 1,920 KiB |
+| `esp32c6-min4m-r1` | any (`esp32c6`) | ESP32-C6 | v0.0 to v0.99 | at least 4 MiB; DIO, 80 MHz | `min4m-v1`: 1,920 KiB |
 | `featheresp32-r1` | Adafruit HUZZAH32 ESP32 Feather (`featheresp32`) | original ESP32: ESP32-D0WD, ESP32-D0WDQ6, ESP32-D0WD-V3 | (not declared) | 4 MiB | `default.csv`: 1,280 KiB |
 | `featheresp32-r2` | the same | the same | (not declared) | 4 MiB | `min_spiffs.csv`: 1,920 KiB |
 | `esp32-s3-devkitc-1-r1` | Espressif ESP32-S3-DevKitC-1-N8 (`esp32-s3-devkitc-1`): ESP32-S3-WROOM-1-N8, no PSRAM | `ESP32-S3 (QFN56)` | v0.0 to v0.99 | 8 MiB, quad, external | `default_8MB.csv`: 3,264 KiB |
@@ -33,10 +34,12 @@ Each pack is a directory under `board-packs/` with four files:
 `board-pack.json` (the descriptor), `bootloader.bin`, `partitions.bin` and
 `otadata.bin`. The starter template's layout for each kit is its newest pack's:
 `featheresp32-r2`, `esp32-s3-devkitc-1-r1` and `esp32-c3-devkitm-1-r2` (see
-"The 4 MiB kits: r1 and r2"). Every offset was read from the toolchain the
-packs were made with (Arduino-ESP32 2.0.17, whose bootloaders they carry: the
-SDK's `CONFIG_BOOTLOADER_OFFSET_IN_FLASH` and `CONFIG_PARTITION_TABLE_OFFSET`,
-and the pack's partition CSV in the core's `tools/partitions`), never carried
+"The 4 MiB kits: r1 and r2"). Every offset was read from the toolchain a
+pack was made with (Arduino-ESP32 2.0.17, whose bootloaders they carry, and
+for `esp32c6-min4m-r1` the pinned 4.0.0, whose own bootloader it carries: no
+older one runs a C6. The offsets are the SDK's
+`CONFIG_BOOTLOADER_OFFSET_IN_FLASH` and `CONFIG_PARTITION_TABLE_OFFSET`, and
+the pack's partition CSV in the core's `tools/partitions`), never carried
 over from another chip. The pinned core's are the same. The Feather packs declare no `chip.revisions`: r1 predates
 the member, and r2 keeps r1's chip.
 
@@ -44,7 +47,8 @@ The chip variants are the descriptions the pinned esptool reports
 (`get_chip_description()`, without the revision). Only those the kit is known
 to carry are listed. The revisions are the core's prebuilt libraries'
 (`CONFIG_ESP32S3_REV_MIN_FULL` 0 and `REV_MAX_FULL` 99;
-`CONFIG_ESP32C3_REV_MIN_FULL` 3 and `REV_MAX_FULL` 199). The image headers the
+`CONFIG_ESP32C3_REV_MIN_FULL` 3 and `REV_MAX_FULL` 199; `CONFIG_ESP32C6_REV_MIN_FULL`
+0 and `REV_MAX_FULL` 99). The image headers the
 toolchain writes don't enforce them (minimum 0, maximum 65535), so the
 installer must check the revision the chip reports: a C3 below v0.3 would run
 code built for v0.3. The other way round is checked here: `verify` and
@@ -112,8 +116,8 @@ starts at `0x0`, so their descriptors have no `compatibilityHeader` member.
 ## Chip packs
 
 One pack per chip target of the starter template (`templates/platformio`,
-environments `esp32`, `esp32s2`, `esp32s3`, `esp32c3`; README, "Starter
-template"), made from that environment's build. It holds for any board that
+one environment each; README, "Starter template"), made from that
+environment's build. It holds for any board that
 carries the chip: a board with more flash or PSRAM runs the same bytes, and the
 pack names no board, LED, button or USB connector.
 
@@ -134,16 +138,17 @@ pack names no board, LED, button or USB connector.
   prebuilt `dio_qspi` libraries are configured for it (`CONFIG_ESPTOOLPY_FLASHFREQ`
   `"80m"` on every chip), and its flash driver uses that, whatever a header
   says. A board whose flash can't take DIO at 80 MHz isn't one these packs
-  serve. The four recipes pin the platform release by its URL, and that
+  serve. The recipes pin the platform release by its URL, and that
   release pins the core and its libraries. The browser's install puts the
   pack's bootloader on a board; `pio run -t upload` writes the build's own, a
-  newer one that starts these images as well;
+  newer one that starts these images as well. The C6's pack holds that
+  newer one: it is the only loader for the chip;
 - `layout` names the partition table (`id`, `partitionTableSha256`): the SHA-256
   of the whole 0x0c00-byte `partitions.bin`, MD5 entry and erased padding
   included, which is what the device measures at 0x8000 and reports as
   `firmware.layoutId` (`src/NivaloLayout.cpp`);
 - `application.imageDescriptor.boardProfile` is the chip target. Only a build
-  of one of the four recipes names its chip target in extension 1's
+  of one of the chip-target recipes names its chip target in extension 1's
   `boardProfile` field: they alone set `NIVALO_PORTABLE_TARGET=1`
   (`src/NivaloBuildIdentity.h`), which compiles only without a board profile.
   Any other build without a board profile leaves the field empty, whether an
@@ -155,6 +160,16 @@ pack names no board, LED, button or USB connector.
 Everything else (security, storage, environments, credential region, OTA
 selector, composition and its byte-for-byte inspection) is as for kit packs.
 
+**The flash clock in the header** is the chip's own code. The pack says
+`frequencyMHz` 80; the bootloader's and the application's image headers
+write it in byte 3's low nibble as esptool does for the chip: `0xF` on the
+ESP32, S2, S3 and C3, and `0x0` on the C6, whose ROM needs the code esptool
+also gives 40 MHz. With the 4 MiB size code, byte 3 is `0x2F` on the four and
+`0x20` on the C6. `verify` and `compose` check it per chip (`CHIPS` in
+`scripts/board_pack.py`), so a C3's header on a C6 image is another flash
+recipe. An installer that checks a header, or writes one, takes the code
+from the chip it identified, never from another chip's table.
+
 **Layout `min4m-v1`** is the pinned core's `min_spiffs.csv`, the same bytes on
 every chip (and those of `featheresp32-r2` and `esp32-c3-devkitm-1-r2`, whose
 devices report it too):
@@ -162,7 +177,7 @@ devices report it too):
 | Offset | Length | Content |
 | --- | --- | --- |
 | `0x0` (ESP32, S2) | 16 | compatibility header: the bootloader's first 16 bytes; the rest of the sector is erased |
-| `0x1000` (ESP32, S2) or `0x0` (S3, C3) | up to `0x8000` | second-stage bootloader |
+| `0x1000` (ESP32, S2) or `0x0` (S3, C3, C6) | up to `0x8000` | second-stage bootloader |
 | `0x8000` | `0xc00` | partition table, SHA-256 `0a8b5720e7b77ff11f1462458c3a509dee79224e5279898f26d6a2e3ae0517b7` |
 | `0x9000` | `0x5000` | `nvs`, the credential region: **always erased** |
 | `0xe000` | `0x2000` | `otadata`: boots `app0` |
@@ -196,8 +211,8 @@ DIO. The bootloader's app rollback only catches an image that resets before
 Arduino marks it valid, early in its start, so a later failure may take a USB
 reflash. The check is the installed firmware's: a board on firmware from
 before it takes such an image. It counts as octal when the
-eFuse flash type says so (`FLASH_TYPE`, on the ESP32-S2 and S3; the ESP32 and
-C3 have no octal flash) or when the running image was built for octal flash
+eFuse flash type says so (`FLASH_TYPE`, on the ESP32-S2 and S3; the ESP32, C3
+and C6 have no octal flash) or when the running image was built for octal flash
 (`CONFIG_ESPTOOLPY_OCT_FLASH`). An update that names no chip target (a kit's,
 or any other build's, or one without the extension) keeps the earlier rule: on
 a device without a measured layout, the running table's OTA logic picks the
@@ -272,6 +287,17 @@ What the browser install (#522) has to handle:
   doesn't re-enumerate. The C3's own USB-Serial/JTAG (GPIO18 and GPIO19) is
   only on the pin headers, so a C3 reached that way needs the same re-select
   as the S3's `USB` port.
+- **ESP32-C6-DevKitC-1** (the `esp32c6-min4m-r1` chip pack; a preset, no kit
+  pack): two USB-C ports.
+  - **`UART`:** a USB-to-UART bridge, reset and download mode by DTR/RTS; the
+    port stays put across resets.
+  - **`USB`:** the C6's own USB Serial/JTAG (`303a:1001`, GPIO12 and GPIO13),
+    reset into download mode by esptool's USB-JTAG sequence. After a write,
+    esptool restarts a C6 with RTS rather than its watchdog, which can make
+    this port disappear; the device re-enumerates either way.
+
+  The chip target's build serves the setup protocol on both: `Serial` is the
+  USB Serial/JTAG and `Serial0` UART0 (TX GPIO16, RX GPIO17).
 - **RAM and slot headroom:** what has to fit is the whole `firmware.bin` OTA
   delivers (headers, padding, checksum and SHA-256 included), which
   `scripts/inspect_firmware_image.py` prints against its slot. PlatformIO's
@@ -305,7 +331,7 @@ descriptor, or ones that aren't its magic) the image is an older SDK's and
 takes the legacy path. A valid one has every field as v1 defines it (below)
 and a board profile that is none, a known kit's (`featheresp32`,
 `esp32-s3-devkitc-1`, `esp32-c3-devkitm-1`: the legacy path too) or a chip
-target. A chip target is written only by the four chip-target recipes
+target. A chip target is written only by the chip-target recipes
 (`NIVALO_PORTABLE_TARGET`), and such an image must be for the device's own
 chip and needs its measured `min4m-v1` layout ("Chip packs", "On the device").
 One with the magic (or the start of it) but a wrong check, another version, an
@@ -321,7 +347,7 @@ an older image: the signer doesn't check those bytes.
 | 73 | 1 | environment: `0` none (a developer profile: its origin and keys may be its own), `1` staging, `2` production |
 | 74 | 1 | kind: `0` application; `1` is taken (an evaluation artifact this SDK no longer builds) |
 | 75 | 1 | reserved, `0` |
-| 76 | 32 | board profile ID (`NivaloBoard.h`: `featheresp32`, `esp32-s3-devkitc-1`, `esp32-c3-devkitm-1`), or a chip-target recipe's chip target (`esp32`, `esp32s2`, `esp32s3`, `esp32c3`), NUL padded; empty otherwise |
+| 76 | 32 | board profile ID (`NivaloBoard.h`: `featheresp32`, `esp32-s3-devkitc-1`, `esp32-c3-devkitm-1`), or a chip-target recipe's chip target ("Packs" above), NUL padded; empty otherwise |
 | 108 | 4 | FNV-1a-32, little endian, of bytes 0–107 |
 
 The environment is a release profile's, which also fixes its origin and
@@ -407,10 +433,11 @@ With `--build <.pio/build/env>` (whose `partitions.bin` must equal the
 pack's) or `--app <firmware.bin>`, and `--environment`, it also composes the
 application and inspects every byte of the result.
 
-Every CI run builds the four chip targets from one render of the template and
+Every CI run builds the chip targets from one render of the template and
 checks that each partition table is byte for byte its chip pack's, and its
-OTA selector the core's. The bootloader isn't compared: the browser installs
-the pack's, and that is what the composed images are checked with. When a pull request's or a push to
+OTA selector the core's. The bootloader is compared only on the C6, whose
+pack holds the build's own; the others' packs hold 2.0.17's, which the browser
+installs and the composed images are checked with. When a pull request's or a push to
 `main`'s pack inputs differ from its base (the pull request's base, or `main`'s
 previous head: the packs, their scripts and tests, the template,
 `examples/Esp32Only/platformio.ini`, the image descriptor and layout code and
@@ -420,7 +447,8 @@ images into them. Otherwise it says so in a notice:
 - Each chip pack composes the starter template's production build of its
   chip target and refuses it for staging. The ESP32 pack refuses the S3's image and
   the advanced example's Feather build, which has the pack's header settings
-  but names no chip target.
+  but names no chip target. The C3 and C6 packs, one recipe on two RISC-V
+  chips, each refuse the other's image.
 - For `featheresp32-r2`, `esp32-s3-devkitc-1-r1` and `esp32-c3-devkitm-1-r2`,
   CI uses the starter template's kit builds. For the Feather, it composes a production
   and a staging release image and checks that each is refused for the other
@@ -462,6 +490,7 @@ into it.
 | `esp32s2-min4m-r1` | `f15dcde82cb31a4306b9574d0af2b2058846fe0ce947381aa28a3a89643c29e4` |
 | `esp32s3-min4m-r1` | `7666e7fc0b2de38858fbc87721a4f3744a99ef6fc9f9332a4d9d949af7ba53be` |
 | `esp32c3-min4m-r1` | `9decc0f4accd51aadc7661470d62ed213d8461bc30b25a3886f0e6ffdcc62892` |
+| `esp32c6-min4m-r1` | `a3049c35a52918c80e8484c2371495e1b432ef3370d0ffcb13661ea6627c04bd` |
 
 ## Bench checks (not yet run)
 
@@ -488,3 +517,10 @@ On each stock kit, with a factory image of each environment:
   - BOOT (GPIO9) held 3 s opens setup;
   - after the first MQTT connection, the console's `lowest free heap since
     boot` line shows the TLS headroom.
+- **ESP32-C6 (`esp32c6-min4m-r1`, on the ESP32-C6-DevKitC-1):**
+  - esptool reports an ESP32-C6, a revision from v0.0 to v0.99, and at least
+    4 MiB of flash; the boot log shows DIO at 80 MHz;
+  - setup and a claim over each port, the first reply right after the port
+    opens;
+  - an update that restarts before it is confirmed goes back by itself with
+    the pack's loader; until then the SDK doesn't list that loader as proven.

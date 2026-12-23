@@ -49,9 +49,9 @@ SCHEMA = "nivalo.board-pack.v1"
 # one; the flash mode and frequency the bootloader and the application must declare.
 SCHEMA_V2 = "nivalo.board-pack.v2"
 DESCRIPTOR_FILE = "board-pack.json"
-# Image header byte 2 (SPI mode) and the low nibble of byte 3 (SPI frequency), as esptool writes them.
+# Image header byte 2 (SPI mode), as esptool writes it. The low nibble of byte 3, the flash clock, is the chip's own
+# (CHIPS below).
 FLASH_MODES = {"qio": 0, "qout": 1, "dio": 2, "dout": 3}
-FLASH_FREQUENCIES_MHZ = {40: 0x0, 26: 0x1, 20: 0x2, 80: 0xF}
 ENVIRONMENTS = ("staging", "production")
 ERASED = 0xFF
 
@@ -240,17 +240,39 @@ LAYOUTS = {
 }
 
 
-def chip_pack(target: str, family: str, chip_id: int, revisions: tuple[str, str], bootloader_offset: int,
-              cores: int, layout: str = "min4m-v1") -> dict[str, Any]:
-    """A chip target's pack (schema v2): the template's recipe for that chip (templates/platformio,
-    environment <target>), for any board that carries it. The chip's own facts come from the pinned
-    toolchain: its image chip ID, the revisions its prebuilt SDK accepts (CONFIG_<CHIP>_REV_MIN_FULL
-    and REV_MAX_FULL, which the image headers don't enforce), its second-stage loader offset
-    (CONFIG_BOOTLOADER_OFFSET_IN_FLASH) and the cores its FreeRTOS was built for (a chip with fewer is
-    refused). The flash is a minimum: a board with more runs the same bytes in its first 4 MiB. The flash
-    clock is 80 MHz: the core's prebuilt libraries run the flash at 80 MHz on every chip
-    (CONFIG_ESPTOOLPY_FLASHFREQ_80M), and the headers say so."""
+# The chip targets of the starter template, each with its own facts from the pinned toolchain: its image chip ID, the
+# revisions its prebuilt SDK accepts (CONFIG_<CHIP>_REV_MIN_FULL and REV_MAX_FULL, which the image headers don't
+# enforce), its second-stage loader offset (CONFIG_BOOTLOADER_OFFSET_IN_FLASH), the cores its FreeRTOS was built for
+# (a chip with fewer is refused), and the code its image headers give an 80 MHz flash clock (the low nibble of byte
+# 3, docs/board-packs.md "Chip packs"): 0xF, except on the ESP32-C6, whose ROM takes 0x0 (esptool's own table for
+# the chip: "workaround for wrong mspi HS div value in ROM").
+#   target: (label, image chip ID, revisions, loader offset, cores, 80 MHz flash clock code)
+CHIPS: dict[str, tuple[str, int, tuple[str, str], int, int, int]] = {
+    "esp32": ("ESP32", 0, ("v0.0", "v3.99"), 0x1000, 2, 0xF),
+    "esp32s2": ("ESP32-S2", 2, ("v0.0", "v1.99"), 0x1000, 1, 0xF),
+    "esp32s3": ("ESP32-S3", 9, ("v0.0", "v0.99"), 0x0, 2, 0xF),
+    "esp32c3": ("ESP32-C3", 5, ("v0.3", "v1.99"), 0x0, 1, 0xF),
+    "esp32c6": ("ESP32-C6", 13, ("v0.0", "v0.99"), 0x0, 1, 0x0),
+}
+FLASH_CLOCK_CODES_80MHZ = {chip[1]: chip[5] for chip in CHIPS.values()}
 
+
+def flash_clock_code(image_chip_id: int, frequency_mhz: int) -> int:
+    """The low nibble of image header byte 3 a chip pack's images must carry: only 80 MHz is a chip pack's clock."""
+
+    if frequency_mhz != 80 or image_chip_id not in FLASH_CLOCK_CODES_80MHZ:
+        raise BoardPackError(f"no flash clock code for {frequency_mhz} MHz on chip ID {image_chip_id}")
+    return FLASH_CLOCK_CODES_80MHZ[image_chip_id]
+
+
+def chip_pack(target: str, layout: str = "min4m-v1") -> dict[str, Any]:
+    """A chip target's pack (schema v2): the template's recipe for that chip (templates/platformio,
+    environment <target>), for any board that carries it, with the chip's facts (CHIPS). The flash is a
+    minimum: a board with more runs the same bytes in its first 4 MiB. The flash clock is 80 MHz: the
+    core's prebuilt libraries run the flash at 80 MHz on every chip (CONFIG_ESPTOOLPY_FLASHFREQ_80M), and
+    the headers say so in the chip's code."""
+
+    family, chip_id, revisions, bootloader_offset, cores, _ = CHIPS[target]
     shape = LAYOUTS[layout]
     profile: dict[str, Any] = {
         "packId": f"{target}-{layout.split('-')[0]}-r1",
@@ -285,12 +307,7 @@ def chip_pack(target: str, family: str, chip_id: int, revisions: tuple[str, str]
     return profile
 
 
-# The four chip targets of the starter template.
-ESP32_MIN4M = chip_pack("esp32", "ESP32", 0, ("v0.0", "v3.99"), 0x1000, 2)
-ESP32S2_MIN4M = chip_pack("esp32s2", "ESP32-S2", 2, ("v0.0", "v1.99"), 0x1000, 1)
-ESP32S3_MIN4M = chip_pack("esp32s3", "ESP32-S3", 9, ("v0.0", "v0.99"), 0x0, 2)
-ESP32C3_MIN4M = chip_pack("esp32c3", "ESP32-C3", 5, ("v0.3", "v1.99"), 0x0, 1)
-CHIP_PACKS = (ESP32_MIN4M, ESP32S2_MIN4M, ESP32S3_MIN4M, ESP32C3_MIN4M)
+CHIP_PACKS = tuple(chip_pack(target) for target in CHIPS)
 
 PROFILES = {
     profile["packId"]: profile
@@ -309,6 +326,7 @@ PINNED_PACKS = {
     "esp32s2-min4m-r1": "f15dcde82cb31a4306b9574d0af2b2058846fe0ce947381aa28a3a89643c29e4",
     "esp32s3-min4m-r1": "7666e7fc0b2de38858fbc87721a4f3744a99ef6fc9f9332a4d9d949af7ba53be",
     "esp32c3-min4m-r1": "9decc0f4accd51aadc7661470d62ed213d8461bc30b25a3886f0e6ffdcc62892",
+    "esp32c6-min4m-r1": "a3049c35a52918c80e8484c2371495e1b432ef3370d0ffcb13661ea6627c04bd",
 }
 COMPONENTS = (("bootloader", "bootloader.bin"), ("partition-table", "partitions.bin"), ("ota-selector", "otadata.bin"))
 SOURCE_KEYS = ["framework", "partitions", "platform", "template"]
@@ -386,8 +404,8 @@ def check_flash_header(header: bytes, profile: dict[str, Any], what: str) -> Non
         return
     if header[2] != FLASH_MODES[flash["mode"]]:
         raise BoardPackError(f"{what} does not declare {flash['mode']} flash")
-    if header[3] & 0x0F != FLASH_FREQUENCIES_MHZ[flash["frequencyMHz"]]:
-        raise BoardPackError(f"{what} does not declare {flash['frequencyMHz']} MHz flash")
+    if header[3] & 0x0F != flash_clock_code(profile["chip"]["imageChipId"], flash["frequencyMHz"]):
+        raise BoardPackError(f"{what} does not declare {flash['frequencyMHz']} MHz flash in this chip's code")
 
 
 # --- Components --------------------------------------------------------------------------------

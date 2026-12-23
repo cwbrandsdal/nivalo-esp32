@@ -10,7 +10,7 @@ include(FetchContent)
 
 # --- Protocol fixtures -------------------------------------------------------------------------
 # The v1.1 tests replay nivalo-protocol's fixtures and vectors. CI checks out the pinned commit
-# (NIVALO_PROTOCOL_REF in .github/workflows/ci.yml); locally point NIVALO_PROTOCOL_DIR at a checkout.
+# (.github/nivalo-protocol-ref); locally point NIVALO_PROTOCOL_DIR at a checkout.
 if(NOT DEFINED NIVALO_PROTOCOL_DIR AND DEFINED ENV{NIVALO_PROTOCOL_DIR})
     set(NIVALO_PROTOCOL_DIR "$ENV{NIVALO_PROTOCOL_DIR}")
 endif()
@@ -466,6 +466,7 @@ set(NIVALO_PRESET_PIN_CASES
     "FEATHER|CONFIG_IDF_TARGET=\"esp32\",CONFIG_IDF_TARGET_ESP32=1,ARDUINO_ESP32_DEV=1|NIVALO_PRESET_FEATHERESP32=1"
     "S3|CONFIG_IDF_TARGET=\"esp32s3\",CONFIG_IDF_TARGET_ESP32S3=1,ARDUINO_ESP32S3_DEV=1|NIVALO_PRESET_ESP32_S3_DEVKITC_1=1"
     "C3|CONFIG_IDF_TARGET=\"esp32c3\",CONFIG_IDF_TARGET_ESP32C3=1,ARDUINO_ESP32C3_DEV=1|NIVALO_PRESET_ESP32_C3_DEVKITM_1=1"
+    "C6|CONFIG_IDF_TARGET=\"esp32c6\",CONFIG_IDF_TARGET_ESP32C6=1|NIVALO_PRESET_ESP32_C6_DEVKITC_1=1"
     "BARE|CONFIG_IDF_TARGET=\"esp32\",CONFIG_IDF_TARGET_ESP32=1,ARDUINO_ESP32_DEV=1|-")
 foreach(case IN LISTS NIVALO_PRESET_PIN_CASES)
     string(REPLACE "|" ";" fields "${case}")
@@ -625,7 +626,7 @@ add_test(NAME nivalo_firmware_trust_tests COMMAND nivalo_firmware_trust_tests)
 # Build profile probes (build_config_probe.cpp), compiled as gnu++20, as Arduino-ESP32 4.0.0 compiles a sketch: each
 # valid profile resolves its environment, trust, identity and board as documented...
 foreach(probe DEFAULTS DEVELOPER_OWN_KEYS GENERIC_AFTER_PIXEL_DEFAULTS STAGING_FEATHER_USB_ONLY PRODUCTION_S3_BOUND STAGING_C3_BOUND
-        PORTABLE_PRESET_FEATHER PORTABLE_PRESET_S3 PORTABLE_PRESET_C3 PORTABLE_BARE KIT_WITH_OWN_PRESET)
+        PORTABLE_PRESET_FEATHER PORTABLE_PRESET_S3 PORTABLE_PRESET_C3 PORTABLE_PRESET_C6 PORTABLE_BARE KIT_WITH_OWN_PRESET)
     string(TOLOWER "nivalo_build_config_accepts_${probe}" target)
     # The probe compiles NivaloFirmwareTrust.cpp into itself, with its own flags.
     add_executable(${target} build_config_probe.cpp ../../src/NivaloUrlHost.cpp)
@@ -670,6 +671,7 @@ if(NOT MSVC)
         "PRESET_FEATHER_ON_OTHER_CHIP=NIVALO_PRESET_FEATHERESP32 is the Feather ESP32's wiring, but this build is for another chip"
         "PRESET_S3_ON_OTHER_CHIP=NIVALO_PRESET_ESP32_S3_DEVKITC_1 is the ESP32-S3-DevKitC-1's wiring, but this build is for another chip"
         "PRESET_C3_ON_OTHER_CHIP=NIVALO_PRESET_ESP32_C3_DEVKITM_1 is the ESP32-C3-DevKitM-1's wiring, but this build is for another chip"
+        "PRESET_C6_ON_OTHER_CHIP=NIVALO_PRESET_ESP32_C6_DEVKITC_1 is the ESP32-C6-DevKitC-1's wiring, but this build is for another chip"
         "TWO_PRESETS=Select one board preset"
         "PRESET_OF_OTHER_KIT=The board preset is another kit's than this build's board profile"
         "IDENTITY_SOURCE_TWO=NIVALO_IDENTITY_SOURCE=1 takes this build's identity from src/nivalo_build_identity.cpp: set it to 1"
@@ -934,13 +936,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
     set_tests_properties(nivalo_virtual_storage PROPERTIES
         ENVIRONMENT "NIVALO_STORAGE_TEST_FOLDER=${CMAKE_CURRENT_BINARY_DIR}/virtual-storage")
 
-    # Every other recipe this repository has a sketch for, compiled: Hello on the other three chip targets, each chip
-    # target with its kit's preset, and the Feather kit's legacy project (its board recipe, examples/Esp32Only). Off by
+    # Every other recipe this repository has a sketch for, compiled: Hello on the other chip targets, each chip target
+    # with its kit's preset, and the Feather kit's legacy project (its board recipe, examples/Esp32Only). Off by
     # default, so CI stays under its 5 minutes; nivalo-platform's packaging check builds every template on every recipe.
     option(NIVALO_VIRTUAL_MATRIX "Compile every virtual recipe (README, \"Virtual board\")" OFF)
     if(NIVALO_VIRTUAL_MATRIX)
         set(hello ../../templates/platformio/src/main.cpp)
-        foreach(chip esp32 esp32s2 esp32s3)
+        foreach(chip esp32 esp32s2 esp32s3 esp32c6)
             nivalo_virtual_library(nivalo_virtual_${chip}_staging CHIP ${chip} ENVIRONMENT staging COMPILE_ONLY)
             nivalo_virtual_program(nivalo_virtual_hello_${chip} LIBRARY nivalo_virtual_${chip}_staging SOURCES ${hello})
         endforeach()
@@ -950,6 +952,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
                                SOURCES ${hello} PRESET NIVALO_PRESET_ESP32_S3_DEVKITC_1)
         nivalo_virtual_program(nivalo_virtual_hello_esp32c3_kit_preset LIBRARY nivalo_virtual_esp32c3_production
                                SOURCES ${hello} PRESET NIVALO_PRESET_ESP32_C3_DEVKITM_1)
+        nivalo_virtual_program(nivalo_virtual_hello_esp32c6_kit_preset LIBRARY nivalo_virtual_esp32c6_staging
+                               SOURCES ${hello} PRESET NIVALO_PRESET_ESP32_C6_DEVKITC_1)
         nivalo_virtual_library(nivalo_virtual_featheresp32_staging CHIP esp32 ENVIRONMENT staging
                                BOARD NIVALO_BOARD_FEATHER_ESP32 COMPILE_ONLY)
         nivalo_virtual_program(nivalo_virtual_feather_kit_hello LIBRARY nivalo_virtual_featheresp32_staging

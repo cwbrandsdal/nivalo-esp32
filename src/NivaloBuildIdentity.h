@@ -37,8 +37,8 @@
 //          74  kind             0 application; 1 is taken (an evaluation artifact this SDK no longer builds)
 //          75  reserved         0
 //          76  boardProfile[32] the board profile's ID (NivaloBoard.h), or in a chip-target recipe's image
-//                               (NIVALO_PORTABLE_TARGET=1) its chip target (esp32, esp32s2, esp32s3,
-//                               esp32c3); NUL padded; empty otherwise.
+//                               (NIVALO_PORTABLE_TARGET=1) its chip target (NIVALO_CHIP_TARGET); NUL
+//                               padded; empty otherwise.
 //         108  check            FNV-1a-32, little endian, of bytes 0-107
 // The trailer (protocol v1.2 section 11.4) follows extension 1, read only by a device that installs the image:
 //         112  magic[8]         4E 56 4C 46 A1 5C 0E 93
@@ -126,7 +126,7 @@ static_assert(offsetof(NivaloImageDescriptorLayout, trailerMagic) == 64U + 48U, 
 static_assert(sizeof(NivaloImageDescriptorLayout) == 64U + 48U + 16U, "descriptor trailer layout");
 
 // A chip target's pack (docs/board-packs.md, "Chip packs") takes an image whose field is that chip
-// target, which only the four reviewed recipes write (NIVALO_PORTABLE_TARGET); a board profile's pack
+// target, which only the reviewed chip-target recipes write (NIVALO_PORTABLE_TARGET); a board profile's pack
 // one whose field is that profile. Any other build, a host build too, leaves it empty.
 #if NIVALO_BOARD_PROFILE_SELECTED
 #define NIVALO_IMAGE_BOARD_PROFILE NIVALO_BOARD_NAME

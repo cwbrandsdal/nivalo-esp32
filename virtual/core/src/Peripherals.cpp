@@ -77,6 +77,8 @@ const char *EspClass::getChipModel()
     return "Nivalo virtual ESP32-S2";
 #elif defined(CONFIG_IDF_TARGET_ESP32S3)
     return "Nivalo virtual ESP32-S3";
+#elif defined(CONFIG_IDF_TARGET_ESP32C6)
+    return "Nivalo virtual ESP32-C6";
 #else
     return "Nivalo virtual ESP32-C3";
 #endif

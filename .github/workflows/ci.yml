@@ -16,7 +16,6 @@ permissions:
   contents: read
 
 env:
-  NIVALO_PROTOCOL_REF: edc56674e3ddbb39a921e62dad674935430ab83e
   NIVALO_PROTOCOL_DIR: ${{ github.workspace }}/.ci/nivalo-protocol
 
 concurrency:
@@ -29,12 +28,15 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      # The nivalo-protocol commit this workflow and the registry release test against: .github/nivalo-protocol-ref.
       - name: Require immutable private dependency key
         env:
           NIVALO_PROTOCOL_DEPLOY_KEY: ${{ secrets.NIVALO_PROTOCOL_DEPLOY_KEY }}
         run: |
-          [[ "$NIVALO_PROTOCOL_REF" =~ ^[0-9a-f]{40}$ ]]
+          ref="$(cat .github/nivalo-protocol-ref)"
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
           [[ -n "$NIVALO_PROTOCOL_DEPLOY_KEY" ]]
+          echo "NIVALO_PROTOCOL_REF=$ref" >> "$GITHUB_ENV"
       - name: Check out authoritative protocol contracts
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -150,28 +152,27 @@ jobs:
             tar -xJf "$RUNNER_TEMP/libs.tar.xz" -C "$libs" --strip-components=1 esp32-arduino-libs/esp32c6
             rm "$RUNNER_TEMP/libs.tar.xz"
           fi
-      # Hello on the Feather kit, and the advanced sketch on the ESP32-S3 with USB CDC on boot (the advanced sketch's
-      # Feather production build is made where the board-pack checks need it, below). And the five chip targets as a
-      # user's project builds them (one render, Hello, this checkout as the SDK), on every run: each image is for its
-      # chip and fits both OTA slots, and its partition table is byte for byte its chip pack's (the OTA selector is the
-      # framework's). The browser installs the pack's boot loader, so the build's own isn't compared; a PlatformIO
-      # upload writes the build's own. A recipe or toolchain change that moves a layout fails here. Composing product
-      # images into the packs is below. The builds run side by side (.github/ci/pio-builds.sh): the examples, and the
-      # render and a copy of it with two or three chip targets each.
-      - name: Build Hello on the Feather, the advanced sketch on the ESP32-S3 and the five chip targets
+      # The advanced sketch on the ESP32-S3 with USB CDC on boot (its Feather production build, and Hello on the kits,
+      # are made where the board-pack checks need them, below). And the five chip targets as a user's project builds
+      # them (one render, Hello, this checkout as the SDK), on every run: each image is for its chip and fits both OTA
+      # slots, and its partition table is byte for byte its chip pack's (the OTA selector is the framework's). The
+      # browser installs the pack's boot loader. On the ESP32, S2, S3 and C3 that is 2.0.17's, so the build's own isn't
+      # compared (a PlatformIO upload writes it, and it starts these images too); the C6's pack holds the build's own,
+      # so a toolchain that changes it fails here. A recipe or toolchain change that moves a layout fails here too.
+      # Composing product images into the packs is below. The builds run side by side (.github/ci/pio-builds.sh): the
+      # example, and copies of the render with one or two chip targets each.
+      - name: Build the advanced sketch on the ESP32-S3 and Hello for the five chip targets
         run: |
           targets="$RUNNER_TEMP/template-targets"
           framework="$HOME/.platformio/packages/framework-arduinoespressif32"
           python scripts/render_template.py --output "$targets" --sdk-path "$GITHUB_WORKSPACE"
           cp -r "$targets" "$targets-2"
-          project() { case "$1" in esp32 | esp32s2 | esp32c6) echo "$targets" ;; *) echo "$targets-2" ;; esac; }
+          cp -r "$targets" "$targets-3"
+          project() { case "$1" in esp32 | esp32s2) echo "$targets" ;; esp32c6) echo "$targets-3" ;; *) echo "$targets-2" ;; esac; }
           bash .github/ci/pio-builds.sh 3 "$RUNNER_TEMP/builds" \
-            "examples=examples/Esp32Only:featheresp32,esp32-s3-devkitc-1-staging" \
-            "esp32-esp32s2-and-esp32c6=$targets:esp32,esp32s2,esp32c6" "esp32s3-and-esp32c3=$targets-2:esp32s3,esp32c3"
-          python scripts/inspect_firmware_image.py examples/Esp32Only/.pio/build/featheresp32 --chip esp32
-          # The ESP32-C6 has no chip pack yet: its image only.
-          python scripts/inspect_firmware_image.py "$targets/.pio/build/esp32c6" --chip esp32c6
-          for target in esp32 esp32s2 esp32s3 esp32c3; do
+            "example=examples/Esp32Only:esp32-s3-devkitc-1-staging" "esp32-and-esp32s2=$targets:esp32,esp32s2" \
+            "esp32s3-and-esp32c3=$targets-2:esp32s3,esp32c3" "esp32c6=$targets-3:esp32c6"
+          for target in esp32 esp32s2 esp32s3 esp32c3 esp32c6; do
             build="$(project "$target")/.pio/build/$target"
             pack="board-packs/$target-min4m-r1"
             python scripts/inspect_firmware_image.py "$build" --chip "$target"
@@ -179,6 +180,7 @@ jobs:
             cmp "$build/partitions.bin" "$pack/partitions.bin"
             cmp "$framework/tools/partitions/boot_app0.bin" "$pack/otadata.bin"
           done
+          cmp "$(project esp32c6)/.pio/build/esp32c6/bootloader.bin" board-packs/esp32c6-min4m-r1/bootloader.bin
           # PSRAM starts at boot only in a build with BOARD_HAS_PSRAM (the core's esp32-hal-psram.h compiles the start out
           # otherwise). The S2 needs it for TLS; on the original ESP32 the probe would touch GPIO16 and GPIO17 before setup().
           bin="$HOME/.platformio/packages/toolchain-xtensa-esp-elf/bin"
@@ -266,8 +268,9 @@ jobs:
           restore-keys: |
             platformio-6.2.0-pack-objects-${{ runner.os }}-
       # docs/board-packs.md: the committed packs don't change with the toolchain. New boards keep their boot loaders and
-      # partition tables, so every application the template makes has to compose into its pack, start on that loader
-      # and fit its slots; only the partition table is the template's own build (checked above, on every run). The
+      # partition tables (the C6's are the pinned core's own), so every application the template makes has to compose
+      # into its pack, start on that loader and fit its slots; the partition table is the template's own build, and the
+      # C6's loader too (checked above, on every run). The
       # template is rendered as a user's project would be. Its USB-only render's sketch is empty: it never reaches the
       # SDK, and its images must still carry exactly one image descriptor (src/nivalo_build_identity.cpp keeps it; the
       # inspector counts them), and without that file the project must not link.
@@ -326,7 +329,7 @@ jobs:
             builds+=("$board=$RUNNER_TEMP/template-$board-production")
           done
           # The chip packs, from each target's own product-bound production render, as Nivalo Build makes it.
-          for target in esp32 esp32s2 esp32s3 esp32c3; do
+          for target in esp32 esp32s2 esp32s3 esp32c3 esp32c6; do
             python scripts/render_template.py --output "$RUNNER_TEMP/template-$target" --sdk-path "$GITHUB_WORKSPACE" \
               --board "$target" --environment production --product-id "$product_id" --security-version 1 --firmware-version 1.0.0
             builds+=("$target=$RUNNER_TEMP/template-$target")
@@ -363,7 +366,7 @@ jobs:
           done
           refused board-packs/esp32-c3-devkitm-1-r1 \
             --app "$RUNNER_TEMP/template-esp32-c3-devkitm-1-production/.pio/build/esp32-c3-devkitm-1/firmware.bin" production "does not fit an OTA slot"
-          for target in esp32 esp32s2 esp32s3 esp32c3; do
+          for target in esp32 esp32s2 esp32s3 esp32c3 esp32c6; do
             pack="board-packs/$target-min4m-r1"
             build="$RUNNER_TEMP/template-$target/.pio/build/$target"
             python scripts/inspect_firmware_image.py "$build" --chip "$target" --product-id "$product_id" --security-version 1
@@ -371,6 +374,9 @@ jobs:
             refused "$pack" --build "$build" staging "was built for production, not staging"
           done
           refused board-packs/esp32-min4m-r1 --app "$RUNNER_TEMP/template-esp32s3/.pio/build/esp32s3/firmware.bin" production "chip ID 0x0009, not esp32"
+          # The two RISC-V chips with the same recipe: neither pack takes the other's image.
+          refused board-packs/esp32c3-min4m-r1 --app "$RUNNER_TEMP/template-esp32c6/.pio/build/esp32c6/firmware.bin" production "chip ID 0x000d, not esp32c3"
+          refused board-packs/esp32c6-min4m-r1 --app "$RUNNER_TEMP/template-esp32c3/.pio/build/esp32c3/firmware.bin" production "chip ID 0x0005, not esp32c6"
           refused board-packs/esp32-min4m-r1 --app "$advanced/firmware.bin" production "board profile (none), not esp32"
       - name: Keep the compiled objects the board pack checks read or wrote
         if: github.ref == 'refs/heads/main' && steps.packs.outputs.compose == 'true' && steps.pack-objects.outputs.cache-hit != 'true'

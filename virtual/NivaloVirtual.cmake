@@ -4,7 +4,7 @@
 #
 # Include this file, set the three dependency folders, then:
 #
-#   nivalo_virtual_library(<target> CHIP <esp32|esp32s2|esp32s3|esp32c3> ENVIRONMENT <staging|production>
+#   nivalo_virtual_library(<target> CHIP <esp32|esp32s2|esp32s3|esp32c3|esp32c6> ENVIRONMENT <staging|production>
 #                          [BOARD <NIVALO_BOARD_* macro of a reference kit>] [COMPILE_ONLY])
 #   nivalo_virtual_program(<target> LIBRARY <library target> SOURCES <sketch files...> [PRESET <NIVALO_PRESET_* macro>])
 #
@@ -68,8 +68,8 @@ function(nivalo_virtual_library target)
     cmake_parse_arguments(ARG "COMPILE_ONLY" "CHIP;ENVIRONMENT;BOARD" "" ${ARGN})
     nivalo_virtual_check_dependencies()
     nivalo_virtual_mbedtls()
-    if(NOT ARG_CHIP MATCHES "^(esp32|esp32s2|esp32s3|esp32c3)$")
-        message(FATAL_ERROR "nivalo_virtual_library(${target}): CHIP is esp32, esp32s2, esp32s3 or esp32c3")
+    if(NOT ARG_CHIP MATCHES "^(esp32|esp32s2|esp32s3|esp32c3|esp32c6)$")
+        message(FATAL_ERROR "nivalo_virtual_library(${target}): CHIP is esp32, esp32s2, esp32s3, esp32c3 or esp32c6")
     endif()
     if(NOT ARG_ENVIRONMENT MATCHES "^(staging|production)$")
         message(FATAL_ERROR "nivalo_virtual_library(${target}): ENVIRONMENT is staging or production")
@@ -106,12 +106,14 @@ function(nivalo_virtual_library target)
         ARDUINOJSON_USE_LONG_LONG=1
         ARDUINOJSON_USE_DOUBLE=1)
     # The PlatformIO board's own macro (its manifest's extra_flags), which the board profiles check, and the
-    # hardware name a virtual device reports in its birth.
-    set(board_macros esp32 ARDUINO_ESP32_DEV esp32s2 ARDUINO_ESP32S2_DEV esp32s3 ARDUINO_ESP32S3_DEV esp32c3 ARDUINO_ESP32C3_DEV)
+    # hardware name a virtual device reports in its birth. The C6 recipe's board (esp32-c6-devkitc-1) sets none, and
+    # no profile checks one there; the virtual board names it as boards.txt does.
+    set(board_macros esp32 ARDUINO_ESP32_DEV esp32s2 ARDUINO_ESP32S2_DEV esp32s3 ARDUINO_ESP32S3_DEV esp32c3 ARDUINO_ESP32C3_DEV
+        esp32c6 ARDUINO_ESP32C6_DEV)
     list(FIND board_macros ${ARG_CHIP} at)
     math(EXPR at "${at} + 1")
     list(GET board_macros ${at} board_macro)
-    set(names esp32 "ESP32" esp32s2 "ESP32-S2" esp32s3 "ESP32-S3" esp32c3 "ESP32-C3")
+    set(names esp32 "ESP32" esp32s2 "ESP32-S2" esp32s3 "ESP32-S3" esp32c3 "ESP32-C3" esp32c6 "ESP32-C6")
     list(FIND names ${ARG_CHIP} at)
     math(EXPR at "${at} + 1")
     list(GET names ${at} chip_name)

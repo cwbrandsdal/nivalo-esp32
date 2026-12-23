@@ -32,7 +32,8 @@ typedef enum
     CHIP_ESP32 = 1,
     CHIP_ESP32S2 = 2,
     CHIP_ESP32S3 = 9,
-    CHIP_ESP32C3 = 5
+    CHIP_ESP32C3 = 5,
+    CHIP_ESP32C6 = 13
 } esp_chip_model_t;
 
 #define CHIP_FEATURE_EMB_FLASH (1UL << 0)

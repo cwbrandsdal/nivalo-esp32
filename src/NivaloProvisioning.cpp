@@ -230,8 +230,8 @@ static bool nivaloStationConfiguredFor(const String &ssid, const String &passwor
     return same;
 }
 
-// Why the chip reset, as the guard's restart budget counts it. On the ESP32-C3 and ESP32-S3 a chip-level
-// brown-out and a super watchdog reset read as ESP_RST_POWERON (NivaloGuardRestarts).
+// Why the chip reset, as the guard's restart budget counts it. On the ESP32-C3, C6 and S3 a chip-level
+// brown-out reads as ESP_RST_POWERON, on the C3 and S3 a super watchdog reset too (NivaloGuardRestarts).
 static NivaloGuardReset guardReset()
 {
     switch (esp_reset_reason())

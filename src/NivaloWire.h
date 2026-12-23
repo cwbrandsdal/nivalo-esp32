@@ -61,7 +61,8 @@ bool nivaloIsFunctionName(const char *value);
 // Text (common#/$defs/text) of at most maxBytes UTF-8 bytes: valid UTF-8, no leading or
 // trailing space, no C0 control or DEL anywhere.
 bool nivaloIsText(const char *value, size_t maxBytes);
-// firmware.chipTarget (nivalo-protocol#14): esp32, esp32s2, esp32s3 or esp32c3.
+// firmware.chipTarget (nivalo-protocol#14): esp32, esp32s2, esp32s3, esp32c3 or esp32c6 (in the C6's own build
+// and a host build; NivaloWire.cpp).
 bool nivaloIsChipTarget(const char *value);
 // firmware.layoutId: 1-32 bytes of lowercase letters, digits and inner hyphens.
 bool nivaloIsLayoutId(const char *value);

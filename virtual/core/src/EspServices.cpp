@@ -377,6 +377,8 @@ void esp_chip_info(esp_chip_info_t *out)
     out->model = CHIP_ESP32S2;
 #elif defined(CONFIG_IDF_TARGET_ESP32S3)
     out->model = CHIP_ESP32S3;
+#elif defined(CONFIG_IDF_TARGET_ESP32C6)
+    out->model = CHIP_ESP32C6;
 #else
     out->model = CHIP_ESP32C3;
 #endif

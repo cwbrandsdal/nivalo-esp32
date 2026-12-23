@@ -324,12 +324,14 @@ class FourMegabyteLayoutTest(unittest.TestCase):
 
 
 # The chip packs (schema v2): the template's chip target recipes. Each target: its pack, image chip ID,
-# header byte 3 (4 MiB at 80 MHz, the stock libraries' flash clock) and where its second-stage loader goes.
+# header byte 3 (4 MiB at 80 MHz, the stock libraries' flash clock, in the chip's code: 0x0 on the C6, so one
+# chip's header is another flash recipe for the other) and where its second-stage loader goes.
 CHIP_TARGETS = (
     ("esp32", "esp32-min4m-r1", 0x0000, 0x2F, 0x1000),
     ("esp32s2", "esp32s2-min4m-r1", 0x0002, 0x2F, 0x1000),
     ("esp32s3", "esp32s3-min4m-r1", 0x0009, 0x2F, 0x0),
     ("esp32c3", "esp32c3-min4m-r1", 0x0005, 0x2F, 0x0),
+    ("esp32c6", "esp32c6-min4m-r1", 0x000D, 0x20, 0x0),
 )
 
 

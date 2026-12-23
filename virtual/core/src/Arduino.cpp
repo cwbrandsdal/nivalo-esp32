@@ -117,7 +117,7 @@ uint32_t divider(uint64_t clockHz, uint32_t freq, uint32_t precision)
 }
 
 // The frequency the LEDC driver sets for a timer of this channel's group, or 0 when no clock it may use can make
-// it: S2, S3 and C3 use the 40 MHz XTAL (the HAL's LEDC_USE_XTAL_CLK); the ESP32 picks automatically, as ESP-IDF
+// it: S2, S3, C3 and C6 use the 40 MHz XTAL (the HAL's LEDC_USE_XTAL_CLK); the ESP32 picks automatically, as ESP-IDF
 // 6.1's LEDC_AUTO_CLK does: its timer-specific clock (the 1 MHz REF_TICK) first, then the 80 MHz APB, and for its
 // low-speed channels the ~8 MHz RC_FAST.
 uint32_t achievable(int channel, uint32_t freq, uint8_t bits)
