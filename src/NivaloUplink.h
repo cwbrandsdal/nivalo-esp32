@@ -34,18 +34,6 @@ struct NivaloFirmwareInfo
 
 bool nivaloValidFirmwareInfo(const NivaloFirmwareInfo &firmware);
 
-// v1.2's features (section 18.1), as a set of bits: what a birth offers and a welcome agrees.
-enum NivaloFeature : uint8_t
-{
-    NIVALO_FEATURE_SETTINGS = 1U,
-    NIVALO_FEATURE_SLEEP = 2U,
-    NIVALO_FEATURE_STORE = 4U,
-    NIVALO_FEATURE_TRIAL = 8U
-};
-static const uint8_t NivaloFeatureCount = 4U;
-// The feature's bit for a name this version knows, 0 for any other.
-uint8_t nivaloFeatureBit(const char *name);
-
 // The birth's x (section 3, v1.2). Every member but features is left out when unknown: a NULL text,
 // hasCmd false, trial 0, crash NULL.
 struct NivaloBirthExtension

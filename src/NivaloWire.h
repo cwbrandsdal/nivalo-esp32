@@ -138,6 +138,21 @@ private:
 // trimmed) within +-4294967295.999999 (telemetry value, section 4.2).
 bool nivaloFormatDecimal(double value, char *output, size_t capacity);
 
+// --- Features (section 18.1, v1.2) -------------------------------------------------------------
+
+// As a set of bits: what a birth offers and a welcome agrees.
+enum NivaloFeature : uint8_t
+{
+    NIVALO_FEATURE_SETTINGS = 1U,
+    NIVALO_FEATURE_SLEEP = 2U,
+    NIVALO_FEATURE_STORE = 4U,
+    NIVALO_FEATURE_TRIAL = 8U
+};
+static const uint8_t NivaloFeatureCount = 4U;
+// The feature's bit for a name this version knows, 0 for any other; its name for one bit.
+uint8_t nivaloFeatureBit(const char *name);
+const char *nivaloFeatureName(uint8_t bit);
+
 // --- Session epoch (section 8.1) ---------------------------------------------------------------
 
 struct NivaloEpoch

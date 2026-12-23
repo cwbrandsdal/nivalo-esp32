@@ -66,8 +66,6 @@ void writeEpoch(NivaloJsonWriter &writer, const char *kind, const char *status, 
 
 bool validEpoch(const NivaloEpoch &epoch) { return epoch.boot > 0U && epoch.connection > 0U; }
 
-const char *const FeatureNames[NivaloFeatureCount] = {"settings", "sleep", "store", "trial"};
-
 // The SDK's version: 1-24 bytes of letters, digits and ._+-
 bool validSdkVersion(const char *value)
 {
@@ -104,7 +102,7 @@ void writeExtension(NivaloJsonWriter &writer, const NivaloBirthExtension &x)
     writer.beginArray();
     for (uint8_t i = 0U; i < NivaloFeatureCount; i++)
     {
-        if ((x.features & (1U << i)) != 0U) writer.string(FeatureNames[i]);
+        if ((x.features & (1U << i)) != 0U) writer.string(nivaloFeatureName((uint8_t)(1U << i)));
     }
     writer.endArray();
     if (x.hasCmd)
@@ -169,14 +167,6 @@ void writeExtension(NivaloJsonWriter &writer, const NivaloBirthExtension &x)
 }
 } // namespace
 
-uint8_t nivaloFeatureBit(const char *name)
-{
-    for (uint8_t i = 0U; name != NULL && i < NivaloFeatureCount; i++)
-    {
-        if (strcmp(name, FeatureNames[i]) == 0) return (uint8_t)(1U << i);
-    }
-    return 0U;
-}
 
 bool nivaloValidFirmwareInfo(const NivaloFirmwareInfo &firmware)
 {

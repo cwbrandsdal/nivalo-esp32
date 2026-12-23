@@ -202,6 +202,29 @@ bool nivaloIsToken(const char *value)
     return true;
 }
 
+namespace
+{
+const char *const FeatureNames[NivaloFeatureCount] = {"settings", "sleep", "store", "trial"};
+}
+
+uint8_t nivaloFeatureBit(const char *name)
+{
+    for (uint8_t i = 0U; name != NULL && i < NivaloFeatureCount; i++)
+    {
+        if (strcmp(name, FeatureNames[i]) == 0) return (uint8_t)(1U << i);
+    }
+    return 0U;
+}
+
+const char *nivaloFeatureName(uint8_t bit)
+{
+    for (uint8_t i = 0U; i < NivaloFeatureCount; i++)
+    {
+        if (bit == (uint8_t)(1U << i)) return FeatureNames[i];
+    }
+    return NULL;
+}
+
 bool nivaloIsKind(const char *value)
 {
     if (value == NULL) return false;

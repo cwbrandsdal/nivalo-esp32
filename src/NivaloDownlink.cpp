@@ -6,7 +6,6 @@
 
 #include "NivaloJsonStrict.h"
 #include "NivaloOtaPolicy.h"
-#include "NivaloUplink.h"
 
 namespace
 {
