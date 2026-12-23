@@ -232,6 +232,10 @@ public:
     // The MQTT session as the broker confirmed it (NivaloSession.h). A disconnect the transport
     // already knows of ends it here, before the next loop() pass.
     NivaloSession session();
+    // v1.2 (section 18): the welcomes the server has sent this device and it counted, one per poll it
+    // answered, over every connection since begin(). After each one the device publishes the present
+    // value of every variable (section 12.6): the starter API's from the sketch's task (NivaloReporter).
+    uint32_t welcomes() const { return _welcomes; }
     // Sends an MQTT PINGREQ whenever the broker has been silent for intervalSeconds (5-55), so a
     // silent broker ends session().confirmed within intervalSeconds + 10 s instead of about 70 s.
     // 0 (the default) turns it off. False for any other value.
@@ -300,11 +304,23 @@ private:
     void serviceHeartbeat();
     void serviceWhileBusy();
     void processInbox();
+    // v1.2: the birth's x, the poll and the welcome (section 18.2), the kept crash (section 8.2).
+    void prepareBirth();
+    bool publishBirth();
+    bool publishPoll();
+    void servicePoll();
+    void processWelcome();
+    void takeCrash(uint32_t lastBoot);
+    void publishVariablesAfterWelcome();
 
     int64_t monotonicUs() const;
     bool nextMessageId(char output[37]);
     bool publishEnvelope(const char *topic, const char *payload, size_t length, const char *correlationId,
                          const NivaloFirmwareInfo *firmware, bool retained);
+    // The envelope stamped with messageId and sentAtMs, so a repeat sends the same bytes (section 3).
+    bool publishFixedEnvelope(const char *topic, const char *messageId, int64_t sentAtMs, const char *payload,
+                              size_t length, const NivaloFirmwareInfo *firmware, const NivaloEnvelopeExtras &extras,
+                              size_t maxBytes, bool retained);
     // Builds (when bytes is empty) and publishes an ACK with message (NULL: none); the envelope
     // stays in bytes for a retry.
     bool publishAck(const NivaloAck &ack, const char *message, char *bytes, size_t capacity, uint16_t *length);
@@ -390,6 +406,38 @@ private:
     NivaloOtaManager _otaPins;
     NivaloStatusPixel _statusPixel;
     NivaloPinMap _pins;
+
+    // v1.2 (section 18): the birth's x, the poll and the welcome. The virtual board speaks v1.1 for now, unless a
+    // local run against a platform that answers polls builds it with NIVALO_VIRTUAL_V12=1.
+#if defined(NIVALO_VIRTUAL_BOARD) && !(defined(NIVALO_VIRTUAL_V12) && NIVALO_VIRTUAL_V12)
+    static constexpr bool SpeaksV12 = false;
+#else
+    static constexpr bool SpeaksV12 = true;
+#endif
+    // This connection's birth as it went out, so each
+    // repeat before the first welcome is the same bytes; the poll, its open q and the welcome counted for
+    // it; the crash the device keeps (8.2), of this identity, until a welcome names its id.
+    NivaloPoller _poller;
+    NivaloBirthExtension _birthX;
+    NivaloCrashRecord _birthCrash;
+    char _birthMessageId[37] = {0};
+    int64_t _birthSentAtMs = 0;
+    char _pollMessageId[37] = {0};
+    int64_t _pollSentAtMs = 0;
+    NivaloPoll _poll;
+    // A welcome copied out of PubSubClient's buffer, handled on the next loop pass.
+    NivaloWelcome _welcomeInbox;
+    bool _welcomeInboxFull = false;
+    // A welcome asked for the catalog: the next poll goes once the refresh is out.
+    bool _pollAfterCatalog = false;
+    uint32_t _welcomes = 0U;
+    NivaloCrashRecord _crash;
+    bool _hasCrash = false;
+    // What this boot reports in every birth's x: why it started, the running program's ELF SHA-256 and
+    // the flash family.
+    const char *_resetReason = NULL;
+    char _imageSha256[65] = {0};
+    const char *_flashFamily = NULL;
 
     // Session epoch (section 8.1).
     bool _sessionReady = false;

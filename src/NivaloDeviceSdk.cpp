@@ -186,7 +186,7 @@ bool NivaloDevice::sealCatalog()
     {
         // Damaged or unreadable is not a first enrollment: read again, never write over it.
         NivaloCatalogState stored;
-        _catalogRead = _store.loadCatalog(&stored);
+        _catalogRead = _store.loadCatalog(_deviceId.c_str(), &stored);
         if (_catalogRead == NIVALO_STORE_OK)
         {
             _catalog = stored;
@@ -197,9 +197,16 @@ bool NivaloDevice::sealCatalog()
             return false;
         }
     }
+    // A new revision is durable before any packet carries it; the record names this identity (section 15).
     NivaloCatalogState next;
-    const NivaloCatalogDecision decision =
-        nivaloPlanCatalog(_sdkRegistry, _catalogRead == NIVALO_STORE_OK ? &_catalog : NULL, &next);
+    bool storeFailed = false;
+    const NivaloCatalogDecision decision = _store.commitCatalog(
+        _deviceId.c_str(), _sdkRegistry, _catalogRead == NIVALO_STORE_OK ? &_catalog : NULL, &next, &storeFailed);
+    if (storeFailed)
+    {
+        _log.line(NIVALO_LOG_WARNING, "device: capability catalog revision could not be stored; retrying");
+        return false;
+    }
     if (decision == NIVALO_CATALOG_INVALID)
     {
         _log.line(NIVALO_LOG_ERROR, "device: capability catalog cannot be reported (revision exhausted or too many entries)");
@@ -211,12 +218,6 @@ bool NivaloDevice::sealCatalog()
         _log.line(NIVALO_LOG_ERROR, "device: capability catalog change refused: more than 16 retired names, or a name with two "
                        "retired case twins; the reported catalog stays as it is");
         _catalogUnreportable = true;
-        return false;
-    }
-    // A new revision is durable before any packet carries it.
-    if (decision == NIVALO_CATALOG_CHANGED && !_store.writeCatalog(next))
-    {
-        _log.line(NIVALO_LOG_WARNING, "device: capability catalog revision could not be stored; retrying");
         return false;
     }
     _catalog = next;
@@ -234,6 +235,12 @@ NivaloRefreshOutcome NivaloDevice::publishCatalog()
     {
         // A refused or invalid catalog stays so until the firmware changes: no retries.
         _catalogRefreshPending = !_catalogUnreportable;
+        if (_catalogUnreportable && _pollAfterCatalog)
+        {
+            // Nothing more can be sent: the next poll goes anyway.
+            _pollAfterCatalog = false;
+            _poller.ask();
+        }
         return NIVALO_REFRESH_NOT_STARTED;
     }
     DefinitionsPublisher publisher(
@@ -245,6 +252,12 @@ NivaloRefreshOutcome NivaloDevice::publishCatalog()
     if (nivaloRefreshCatalog(_sdkRegistry, _catalog, NivaloTelemetryBatch::PayloadCapacity, publisher))
     {
         _catalogRefreshPending = false;
+        if (_pollAfterCatalog)
+        {
+            // A welcome asked for it: the next poll says it is out (section 18.2 step 4).
+            _pollAfterCatalog = false;
+            _poller.ask();
+        }
         return NIVALO_REFRESH_COMPLETE;
     }
     _log.line(NIVALO_LOG_WARNING, "device: capability refresh incomplete; retrying");

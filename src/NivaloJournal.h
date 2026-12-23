@@ -87,6 +87,40 @@ struct NivaloFloorRecord
     uint32_t floor = 0U;
 };
 
+// The one crash the device keeps (specs/cloud-mqtt-v1.1.md sections 3 and 8.2, v1.2): taken from the
+// core dump at the next start, kept until a welcome names its id, reported in every birth till then.
+// Crashes after it are only counted (missed). It belongs to the device identity it was recorded under
+// (section 15): a record of another identity counts as none.
+enum NivaloCrashCause : uint8_t
+{
+    NIVALO_CRASH_UNKNOWN = 0,
+    NIVALO_CRASH_PANIC = 1,
+    NIVALO_CRASH_WATCHDOG = 2
+};
+static const size_t NivaloCrashMaxPc = 16U;
+struct NivaloCrashRecord
+{
+    // The device ID of the identity the crash was recorded under.
+    char owner[37] = {0};
+    // A random UUID chosen when it was recorded.
+    char id[37] = {0};
+    // The boot that crashed: the boot counter of the last start before the crash was found.
+    uint32_t boot = 0U;
+    uint8_t cause = NIVALO_CRASH_UNKNOWN;
+    // The crashed program's ELF SHA-256, 64 lowercase hex digits; empty when unknown.
+    char image[65] = {0};
+    // The task that crashed ("loop" for the sketch's loop); empty when unknown.
+    char task[17] = {0};
+    // Instruction addresses, the faulting one first.
+    uint8_t pcCount = 0U;
+    uint32_t pc[NivaloCrashMaxPc] = {};
+    // Crashes after this one that weren't kept.
+    uint32_t missed = 0U;
+};
+const char *nivaloCrashCauseName(uint8_t cause);
+// x.crash.task's pattern: 1-16 bytes of letters, digits and _.-
+bool nivaloIsCrashTask(const char *value);
+
 static const size_t NivaloJournalBlobBytes = 128U;
 static const size_t NivaloPendingBlobBytes = 128U;
 static const size_t NivaloFloorBlobBytes = 64U;
@@ -97,6 +131,9 @@ size_t nivaloEncodePending(const NivaloPendingRecord &pending, uint8_t *output, 
 bool nivaloDecodePending(const uint8_t *data, size_t length, NivaloPendingRecord *pending);
 size_t nivaloEncodeFloor(const NivaloFloorRecord &floor, uint8_t *output, size_t capacity);
 bool nivaloDecodeFloor(const uint8_t *data, size_t length, NivaloFloorRecord *floor);
+static const size_t NivaloCrashBlobBytes = 240U;
+size_t nivaloEncodeCrash(const NivaloCrashRecord &crash, uint8_t *output, size_t capacity);
+bool nivaloDecodeCrash(const uint8_t *data, size_t length, NivaloCrashRecord *crash);
 
 uint32_t nivaloCrc32(const uint8_t *data, size_t length);
 

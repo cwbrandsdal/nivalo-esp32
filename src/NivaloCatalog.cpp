@@ -3,7 +3,7 @@
 #include <new>
 #include <string.h>
 
-#include <mbedtls/sha256.h>
+#include "NivaloSha256.h"
 
 #include "NivaloJournal.h"
 
@@ -216,9 +216,8 @@ NivaloCatalogDecision nivaloPlanCatalog(const NivaloCatalogSource &source, const
     {
         return NIVALO_CATALOG_INVALID;
     }
-    mbedtls_sha256_context sha;
-    mbedtls_sha256_init(&sha);
-    bool ok = mbedtls_sha256_starts_ret(&sha, 0) == 0;
+    NivaloSha256 sha;
+    bool ok = true;
     for (size_t k = 0U; ok && k < count; k++)
     {
         const size_t i = order[k];
@@ -227,15 +226,11 @@ NivaloCatalogDecision nivaloPlanCatalog(const NivaloCatalogSource &source, const
         NivaloJsonWriter writer(definition, OpCapacity);
         source.writeDefinition(i, writer);
         const uint8_t zero = 0U;
-        ok = !writer.failed() && nivaloIsName(name) && mbedtls_sha256_update_ret(&sha, &kind, 1U) == 0 &&
-             mbedtls_sha256_update_ret(&sha, reinterpret_cast<const uint8_t *>(name), strlen(name)) == 0 &&
-             mbedtls_sha256_update_ret(&sha, &zero, 1U) == 0 &&
-             mbedtls_sha256_update_ret(&sha, reinterpret_cast<const uint8_t *>(writer.c_str()), writer.length()) == 0 &&
-             mbedtls_sha256_update_ret(&sha, &zero, 1U) == 0;
+        ok = !writer.failed() && nivaloIsName(name) && sha.update(&kind, 1U) && sha.update(name, strlen(name)) && sha.update(&zero, 1U) &&
+             sha.update(writer.c_str(), writer.length()) && sha.update(&zero, 1U);
     }
     uint8_t digest[32];
-    ok = ok && mbedtls_sha256_finish_ret(&sha, digest) == 0;
-    mbedtls_sha256_free(&sha);
+    ok = ok && sha.finish(digest);
     delete[] definition;
     if (!ok)
     {
@@ -311,9 +306,15 @@ size_t nivaloEncodeCatalog(const NivaloCatalogState &state, uint8_t *output, siz
             put((uint8_t)entry.name[i]);
         }
     };
+    // Version 2 names its identity after the header (36 zero bytes when it has none); version 1 didn't.
     put('N');
     put('C');
-    put(1U);
+    put(2U);
+    const size_t ownerLength = strnlen(state.owner, 36U);
+    for (size_t i = 0U; i < 36U; i++)
+    {
+        put(i < ownerLength ? (uint8_t)state.owner[i] : 0U);
+    }
     for (int i = 0; i < 4; i++)
     {
         put((uint8_t)(state.revision >> (8 * i)));
@@ -343,7 +344,7 @@ size_t nivaloEncodeCatalog(const NivaloCatalogState &state, uint8_t *output, siz
 bool nivaloDecodeCatalog(const uint8_t *data, size_t length, NivaloCatalogState *state)
 {
     if (data == NULL || state == NULL || length < 3U + 4U + 32U + 2U + 4U || data[0] != 'N' || data[1] != 'C' ||
-        data[2] != 1U)
+        (data[2] != 1U && data[2] != 2U) || (data[2] == 2U && length < 3U + 36U + 4U + 32U + 2U + 4U))
     {
         return false;
     }
@@ -356,6 +357,16 @@ bool nivaloDecodeCatalog(const uint8_t *data, size_t length, NivaloCatalogState 
     const size_t end = length - 4U;
     size_t position = 3U;
     NivaloCatalogState decoded;
+    if (data[2] == 2U)
+    {
+        memcpy(decoded.owner, data + position, 36U);
+        decoded.owner[36] = '\0';
+        position += 36U;
+        if (decoded.owner[0] != '\0' && !nivaloIsUuid(decoded.owner))
+        {
+            return false;
+        }
+    }
     for (int i = 0; i < 4; i++)
     {
         decoded.revision |= (uint32_t)data[position++] << (8 * i);
@@ -427,20 +438,21 @@ bool nivaloRefreshCatalog(const NivaloCatalogSource &source, const NivaloCatalog
     size_t lengths[2] = {0U, 0U};
     for (size_t i = 0U; ok && i < count; i++)
     {
-        // A live entry and the tombstone of its case twin form a case-only rename: one packet.
-        size_t groupSize = 0U;
+        // A live entry and the tombstone of its case twin form a case-only rename: one packet, the
+        // upsert first.
+        size_t groupSize = 1U;
         const uint8_t kind = (uint8_t)source.capabilityKind(i);
-        for (size_t r = 0U; ok && groupSize == 0U && r < state.retiredCount; r++)
+        ok = writeUpsert(source, i, ops[0], OpCapacity, &lengths[0]);
+        for (size_t r = 0U; ok && groupSize == 1U && r < state.retiredCount; r++)
         {
             if (!used[r] && state.retired[r].kind == kind && nivaloAsciiCaseEqual(state.retired[r].name, source.capabilityName(i)))
             {
-                ok = writeRemove(state.retired[r], ops[0], OpCapacity, &lengths[0]);
+                ok = writeRemove(state.retired[r], ops[1], OpCapacity, &lengths[1]);
                 used[r] = true;
-                groupSize = 1U;
+                groupSize = 2U;
             }
         }
-        ok = ok && writeUpsert(source, i, ops[groupSize], OpCapacity, &lengths[groupSize]);
-        ok = ok && packer.group(ops, lengths, groupSize + 1U);
+        ok = ok && packer.group(ops, lengths, groupSize);
     }
     for (size_t r = 0U; ok && r < state.retiredCount; r++)
     {

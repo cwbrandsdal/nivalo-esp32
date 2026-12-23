@@ -1,7 +1,7 @@
 #ifndef NIVALO_WIRE_H
 #define NIVALO_WIRE_H
 
-// Wire primitives of Nivalo cloud MQTT v1.1 (nivalo-protocol specs/cloud-mqtt-v1.1.md).
+// Wire primitives of Nivalo cloud MQTT v1.1 and v1.2 (nivalo-protocol specs/cloud-mqtt-v1.1.md).
 // Arduino-free so the host tests drive the same code as the firmware.
 
 #include <stddef.h>
@@ -16,6 +16,10 @@ static const char TopicRoot[] = "nivalo/v1.1/devices/";
 static const size_t MaxUplinkBytes = 3072U;
 static const size_t MaxCommandBytes = 1536U;
 static const size_t MaxOtaBytes = 2048U;
+// v1.2's routes: the poll on x/up, the welcome on x/down.
+static const size_t MaxXUpBytes = 2304U;
+static const size_t MaxXDownBytes = 1536U;
+static const unsigned MaxFeatures = 16U;
 static const unsigned MaxDepth = 8U;
 static const unsigned MaxValues = 192U;
 static const unsigned MaxSamples = 8U;
@@ -39,6 +43,8 @@ static const uint32_t HeartbeatJitterMs = 30000UL;
 static const size_t UuidLength = 36U;
 static const size_t MaxNameLength = 64U;
 static const size_t UtcCapacity = 25U; // YYYY-MM-DDTHH:MM:SS.mmmZ plus NUL
+// Section 4.1: every timestamp is a date in 2020-2099 (common#/$defs/utc2099), in 64-bit time.
+static const int MaxYear = 2099;
 } // namespace NivaloV11
 
 // --- Text and identifiers ----------------------------------------------------------------------
@@ -67,12 +73,17 @@ bool nivaloUtf8Next(const char *value, size_t length, size_t *index, uint32_t *c
 bool nivaloAsciiCaseEqual(const char *left, const char *right);
 // Lowercase hex digits only, exactly length characters.
 bool nivaloIsLowerHex(const char *value, size_t length);
+// v1.2's open value (common#/$defs/token): 1-16 bytes of lowercase letters, digits and inner hyphens,
+// starting with a letter.
+bool nivaloIsToken(const char *value);
+// A payload kind on x/up or x/down (common#/$defs/kind): ^[a-z][A-Za-z0-9]{0,31}$.
+bool nivaloIsKind(const char *value);
 
 // --- Time --------------------------------------------------------------------------------------
 
-// common#/$defs/utc: YYYY-MM-DDTHH:MM:SS[.mmm]Z on a real calendar date in 2020-2037.
+// common#/$defs/utc2099: YYYY-MM-DDTHH:MM:SS[.mmm]Z on a real calendar date in 2020-2099.
 bool nivaloParseUtc(const char *value, int64_t *epochMs);
-// Formats epochMs with exactly three fractional digits. False outside 2020-2037.
+// Formats epochMs with exactly three fractional digits. False outside 2020-2099.
 bool nivaloFormatUtc(int64_t epochMs, char *output, size_t capacity);
 
 // --- Identifiers -------------------------------------------------------------------------------
@@ -127,6 +138,35 @@ private:
 // trimmed) within +-4294967295.999999 (telemetry value, section 4.2).
 bool nivaloFormatDecimal(double value, char *output, size_t capacity);
 
+// --- Features (section 18.1, v1.2) -------------------------------------------------------------
+
+// As a set of bits: what a birth offers and a welcome agrees.
+enum NivaloFeature : uint8_t
+{
+    NIVALO_FEATURE_SETTINGS = 1U,
+    NIVALO_FEATURE_SLEEP = 2U,
+    NIVALO_FEATURE_STORE = 4U,
+    NIVALO_FEATURE_TRIAL = 8U
+};
+static const uint8_t NivaloFeatureCount = 4U;
+// The feature's bit for a name this version knows, 0 for any other; its name for one bit.
+uint8_t nivaloFeatureBit(const char *name);
+const char *nivaloFeatureName(uint8_t bit);
+
+// --- Session epoch (section 8.1) ---------------------------------------------------------------
+
+struct NivaloEpoch
+{
+    uint32_t boot = 0U;
+    uint32_t connection = 0U;
+};
+
+inline bool operator==(const NivaloEpoch &left, const NivaloEpoch &right)
+{
+    return left.boot == right.boot && left.connection == right.connection;
+}
+inline bool operator!=(const NivaloEpoch &left, const NivaloEpoch &right) { return !(left == right); }
+
 // --- Topics ------------------------------------------------------------------------------------
 
 enum NivaloOperationClass
@@ -148,6 +188,9 @@ public:
     const char *availability() const { return _availability; }
     const char *commandsFilter() const { return _commandsFilter; }
     const char *otaFilter() const { return _otaFilter; }
+    // v1.2: the poll goes up on x/up, the welcome comes down on x/down (a filter of its own exact topic).
+    const char *xUp() const { return _xUp; }
+    const char *xDown() const { return _xDown; }
     // commands/{id}/ack or ota/{id}/ack.
     bool ack(NivaloOperationClass operationClass, const char *operationId, char *output, size_t capacity) const;
     // Exactly nivalo/v1.1/devices/{deviceId}/commands/{uuid} or .../ota/{uuid}.
@@ -163,6 +206,8 @@ private:
     char _availability[80] = {0};
     char _commandsFilter[80] = {0};
     char _otaFilter[80] = {0};
+    char _xUp[80] = {0};
+    char _xDown[80] = {0};
 };
 
 #endif

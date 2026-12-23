@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include "NivaloDevice.h"
+#include "NivaloSdkCommit.h"
 #include "NivaloWifiPower.h"
 
 #include <ArduinoJson.h>
@@ -13,6 +14,8 @@ namespace
 static constexpr size_t UartMessageJsonCapacity = 2048;
 // A connect attempt while the station is down; reported in place of the MQTT reason.
 static constexpr int WifiDownReason = -100;
+// The features this SDK offers in its birth: none yet.
+static constexpr uint8_t OfferedFeatures = 0U;
 } // namespace
 
 int64_t NivaloDevice::monotonicUs() const
@@ -64,6 +67,8 @@ void NivaloDevice::loop()
     {
         _statusPixel.set(255, 0, 0);
     }
+    processWelcome();
+    servicePoll();
     serviceCompletion();
     serviceReconciliation();
     processInbox();
@@ -128,6 +133,11 @@ void NivaloDevice::serviceConnection()
         return;
     }
     _connection.service(millis());
+    if (!_connection.connected())
+    {
+        // The connection's poll and what its welcome agreed end with it (section 18.2).
+        _poller.stop();
+    }
     notePowerOutcome();
     if (_connection.takeJustConnected())
     {
@@ -217,13 +227,149 @@ void NivaloDevice::reportConnection()
     }
 }
 
+void NivaloDevice::prepareBirth()
+{
+    // Fixed for the connection: each repeat before its first welcome is this birth, byte for byte
+    // (section 18.2), so it names the journal's highWater and the crash as they are now.
+    _birthX = NivaloBirthExtension();
+    _birthX.features = OfferedFeatures;
+    // Left out when the journal can't be read (section 3).
+    _birthX.hasCmd = !_executor.blocked();
+    _birthX.cmd = _executor.journal().highWater;
+    _birthX.reset = _resetReason;
+    _birthX.sdk = NIVALO_LIBRARY_VERSION;
+    _birthX.commit = nivaloSdkCommit();
+    _birthX.image = _imageSha256[0] != '\0' ? _imageSha256 : NULL;
+    _birthX.flash = _flashFamily;
+    if (_hasCrash)
+    {
+        _birthCrash = _crash;
+        _birthX.crash = &_birthCrash;
+    }
+    nextMessageId(_birthMessageId);
+    const NivaloClockReading now = nivaloReadSystemClock();
+    _birthSentAtMs = now.valid ? now.utcMs : 0;
+}
+
+bool NivaloDevice::publishBirth()
+{
+    char payload[128];
+    const size_t length = nivaloBirthPayload(_epoch, payload, sizeof(payload));
+    NivaloEnvelopeExtras extras;
+    extras.x = SpeaksV12 ? &_birthX : NULL;
+    return length > 0U && _birthSentAtMs > 0 &&
+           publishFixedEnvelope(_topics.availability(), _birthMessageId, _birthSentAtMs, payload, length, &_firmware,
+                                extras, NivaloV11::MaxUplinkBytes, true);
+}
+
+bool NivaloDevice::publishPoll()
+{
+    char payload[64];
+    const size_t length = nivaloPollPayload(_poll, payload, sizeof(payload));
+    NivaloEnvelopeExtras extras;
+    const NivaloEpoch session = _poller.epoch();
+    extras.session = &session;
+    return length > 0U && publishFixedEnvelope(_topics.xUp(), _pollMessageId, _pollSentAtMs, payload, length, NULL,
+                                               extras, NivaloV11::MaxXUpBytes, false);
+}
+
+void NivaloDevice::servicePoll()
+{
+    if (!_poller.active() || !_connection.connected())
+    {
+        return;
+    }
+    const int64_t nowMs = monotonicUs() / 1000LL;
+    switch (_poller.due(nowMs))
+    {
+    case NivaloPoller::SEND_NEW:
+    {
+        // A new poll needs an honest sentAt; its repeats keep that one.
+        const NivaloClockReading now = nivaloReadSystemClock();
+        if (!now.valid)
+        {
+            return;
+        }
+        _poll = NivaloPoll();
+        _poll.q = _poller.nextQ();
+        nextMessageId(_pollMessageId);
+        _pollSentAtMs = now.utcMs;
+        (void)publishPoll();
+        _poller.opened(nowMs);
+        break;
+    }
+    case NivaloPoller::REPEAT_WITH_BIRTH:
+        // Until the connection's first welcome a lost birth would never be noticed: it goes again first.
+        (void)publishBirth();
+        (void)publishPoll();
+        _poller.repeated(nowMs);
+        break;
+    case NivaloPoller::REPEAT:
+        (void)publishPoll();
+        _poller.repeated(nowMs);
+        break;
+    case NivaloPoller::RECONNECT:
+        // q is spent: a new connection numbers its polls from 1 (section 18.2 step 6).
+        _poller.stop();
+        _connection.drop();
+        break;
+    case NivaloPoller::NOTHING:
+        break;
+    }
+}
+
+void NivaloDevice::processWelcome()
+{
+    if (!_welcomeInboxFull)
+    {
+        return;
+    }
+    _welcomeInboxFull = false;
+    // Only a welcome of this connection's session for its open poll counts (section 18.2 step 2).
+    if (!_connection.connected() || !_poller.take(_welcomeInbox))
+    {
+        return;
+    }
+    _welcomes++;
+    if (_welcomes == 1U || _poller.q() == 1U)
+    {
+        _log.line(NIVALO_LOG_INFO, "MQTT: welcomed by Nivalo (poll %lu)", (unsigned long)_poller.q());
+    }
+    // The server has stored the kept crash: no later birth carries it.
+    if (_hasCrash && strcmp(_welcomeInbox.crash, _crash.id) == 0 && _store.clearCrash())
+    {
+        _hasCrash = false;
+    }
+    if (_welcomeInbox.sendDefinitions)
+    {
+        // The whole catalog, then the next poll (publishCatalog() asks for it once the refresh is out).
+        _pollAfterCatalog = true;
+        (void)publishCatalog();
+    }
+    publishVariablesAfterWelcome();
+}
+
+void NivaloDevice::publishVariablesAfterWelcome()
+{
+    // Section 12.6: the present value of every variable, so a control's position is fresh. The starter
+    // API's variables are read on the sketch's task (welcomes(), NivaloReporter); these are the ones
+    // registered here with a reference.
+    for (size_t i = 0U; i < _sdkRegistry.variableCount(); i++)
+    {
+        if (_sdkRegistry.variableAt(i).reference != NULL)
+        {
+            (void)publishVariables();
+            return;
+        }
+    }
+}
+
 void NivaloDevice::onConnected()
 {
     _statusPixel.set(52, 204, 235);
     _heartbeatSeq = 0U;
-    char payload[128];
-    const size_t length = nivaloBirthPayload(_epoch, payload, sizeof(payload));
-    if (length == 0U || !publishEnvelope(_topics.availability(), payload, length, NULL, &_firmware, true))
+    prepareBirth();
+    if (!publishBirth())
     {
         _log.line(NIVALO_LOG_WARNING, "MQTT: the birth message could not be published; reconnecting");
         // No DISCONNECT: the broker publishes the registered Will.
@@ -237,7 +383,15 @@ void NivaloDevice::onConnected()
     const unsigned variables = (unsigned)_sdkRegistry.variableCount();
     _log.state(NIVALO_LOG_INFO, "MQTT: online as device %s (%u function%s, %u variable%s)", _deviceId.c_str(),
                functions, functions == 1U ? "" : "s", variables, variables == 1U ? "" : "s");
+    _pollAfterCatalog = false;
     (void)publishCatalog();
+    if (SpeaksV12)
+    {
+        // Birth, refresh, then the connection's first poll (sections 8.1, 18.2).
+        _welcomeInboxFull = false;
+        _poller.start(_epoch, OfferedFeatures);
+        servicePoll();
+    }
     _executor.republishResult();
     drainAcks();
     flushTelemetryBuffer();
@@ -292,6 +446,7 @@ void NivaloDevice::shutdown()
     nivaloForgetClockSampleObserver(this);
     _sessionReady = false;
     _shutDown = true;
+    _poller.stop();
     bool ended = false;
     if (_connection.connected() && clockValid())
     {

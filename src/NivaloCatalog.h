@@ -5,7 +5,9 @@
 // revision advances whenever a definition changes, a name is renamed or removed, and stays when
 // the same entries are reported again. Removed names are kept as tombstones and re-sent as
 // removes with every refresh. The revision, a digest of the live definitions and the names are
-// persisted (one blob), so the decision survives reboots and firmware updates.
+// persisted (one blob), so the decision survives reboots and firmware updates. The record belongs to
+// the device identity it names (section 15); one from before v1.2 names none and counts as the present
+// identity's, until the first start names it.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -43,6 +45,8 @@ struct NivaloCatalogName
 
 struct NivaloCatalogState
 {
+    // The device ID of the identity the record belongs to; empty in a record from before v1.2.
+    char owner[37] = {0};
     uint32_t revision = 0U;
     uint8_t digest[32] = {0};
     uint8_t liveCount = 0U;

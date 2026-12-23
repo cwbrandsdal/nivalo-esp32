@@ -24,7 +24,7 @@ message(STATUS "nivalo-protocol fixtures: ${NIVALO_PROTOCOL_DIR}")
 
 # --- Pinned third-party sources ----------------------------------------------------------------
 # ArduinoJson and mbedtls at the versions the firmware builds against (ArduinoJson 6.21.6 from
-# library.json; mbedtls 2.28.7 is the one bundled with Arduino-ESP32 2.0.17 / ESP-IDF 4.4.7).
+# library.json; mbedtls 3.6.7 is the one bundled with Arduino-ESP32 3.3.13 / ESP-IDF 5.5).
 # ArduinoJson's single header is vendored (third_party/arduinojson, #103): GitHub's release downloads
 # failed CI now and then. It must be the release asset byte for byte.
 set(NIVALO_ARDUINOJSON_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/third_party/arduinojson/ArduinoJson-v6.21.6.h")
@@ -38,8 +38,8 @@ if(NOT NIVALO_ARDUINOJSON_ACTUAL STREQUAL NIVALO_ARDUINOJSON_SHA256)
 endif()
 FetchContent_Declare(
     mbedtls
-    URL https://github.com/Mbed-TLS/mbedtls/archive/refs/tags/v2.28.7.tar.gz
-    URL_HASH SHA256=1df6073f0cf6a4e1953890bf5e0de2a8c7e6be50d6d6c69fa9fefcb1d14e981a
+    URL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.7/mbedtls-3.6.7.tar.bz2
+    URL_HASH SHA256=a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6
     # Download only; the sources are compiled below with a minimal configuration.
     SOURCE_SUBDIR do-not-add
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE

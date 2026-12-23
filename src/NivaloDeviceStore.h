@@ -3,8 +3,13 @@
 
 // Durable protocol state in its own NVS namespace ("nivalo-dev"). Wi-Fi changes, credential
 // resets and factoryReset() of the provisioning store leave it alone (specs/cloud-mqtt-v1.1.md
-// section 15): boot counter, command journal, OTA pending record and floor, capability catalog.
-// Every critical write is read back before it is relied on.
+// section 15): boot counter, command journal, OTA pending record and floor, capability catalog,
+// kept crash. Every critical write is read back before it is relied on.
+//
+// The device identity is the journal's device ID. The catalog and the crash name the identity they
+// belong to, and the pending update record counts only for a claimed record of the journal, so a new
+// claim's journal is the record that decides: written first, it makes every record of the earlier
+// identity count as none, also when a reset stops the claim before it erases them.
 //
 // The native NVS API is used, not Preferences: Preferences reports every lookup error as an
 // absent key, and an unreadable floor or journal must never pass for a missing one. Only
@@ -51,9 +56,22 @@ public:
     NivaloStoreRead loadFloor(const char *productId, uint32_t *floor);
     bool writeFloor(const char *productId, uint32_t floor);
 
-    // Never write over a catalog that did not read OK or MISSING.
+    // Never write over a catalog that did not read OK or MISSING. With deviceId, a record of another
+    // identity reads as MISSING; one that names none (from before v1.2) as this identity's.
     NivaloStoreRead loadCatalog(NivaloCatalogState *state);
+    NivaloStoreRead loadCatalog(const char *deviceId, NivaloCatalogState *state);
     bool writeCatalog(const NivaloCatalogState &state);
+    // The catalog of deviceId's identity for the current registrations (sections 12.1, 15): planned
+    // against stored (NULL when none was read, or another identity's), and durable before any packet
+    // carries it when it is a new revision or names its identity for the first time. Leaves *next
+    // owned by deviceId. NIVALO_CATALOG_INVALID with *storeFailed set when the write failed.
+    NivaloCatalogDecision commitCatalog(const char *deviceId, const NivaloCatalogSource &source,
+                                        const NivaloCatalogState *stored, NivaloCatalogState *next, bool *storeFailed);
+
+    // The kept crash of deviceId's identity: a record of another identity reads as MISSING.
+    NivaloStoreRead loadCrash(const char *deviceId, NivaloCrashRecord *crash);
+    bool writeCrash(const NivaloCrashRecord &crash);
+    bool clearCrash();
 
     // --- Identity (section 15) -------------------------------------------------------------------
     // The journal's high-water mark and the boot counter are the replay and presence history of a
@@ -73,7 +91,9 @@ public:
     NivaloIdentityAdmission admitDeveloperFixture(const char *deviceId);
     // After a claim of deviceId or an admitted fixture enrollment: a journal of deviceId that reads
     // back is kept, anything else is replaced by a fresh one (highWater 0); a readable boot
-    // counter is kept, otherwise it starts at 0. Idempotent, so an interrupted commit repeats it.
+    // counter is kept, otherwise it starts at 0. A new identity's journal is written first, then the
+    // earlier identity's catalog, crash and pending update are erased. Idempotent, so an interrupted
+    // commit repeats it.
     bool initializeIdentity(const char *deviceId);
     // The journal of deviceId and the boot counter both read back.
     bool identityReady(const char *deviceId);
@@ -82,6 +102,7 @@ private:
     NivaloIdentityAdmission admit(const char *deviceId, bool allowFirstEnrollment);
     bool commit();
     bool writeBlob(const char *key, const uint8_t *data, size_t length);
+    bool eraseKey(const char *key);
     // OK with *length bytes in data, MISSING, UNREADABLE, or CORRUPT when the stored blob is
     // empty or larger than capacity (no record of this format).
     NivaloStoreRead readBlob(const char *key, uint8_t *data, size_t capacity, size_t *length);

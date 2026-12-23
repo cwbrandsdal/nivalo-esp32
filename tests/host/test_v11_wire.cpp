@@ -1,7 +1,8 @@
-// Codec conformance against nivalo-protocol fixtures/v1.1: messages.json (complete messages with
-// the first failing rule) and the schema fixtures for every payload the device receives.
+// Codec conformance against nivalo-protocol fixtures/v1.1 and fixtures/v1.2: messages.json (complete
+// messages with the first failing rule) and the schema fixtures for every payload the device receives.
 
 #include "NivaloDownlink.h"
+#include "NivaloUplink.h"
 #include "NivaloJsonStrict.h"
 #include "NivaloOtaPolicy.h"
 #include "NivaloWire.h"
@@ -99,12 +100,70 @@ int messageCases()
     return checked;
 }
 
+// v1.2's messages through the device's receivers: its own commands/{id}, ota/{id} and x/down. Uplink
+// routes are never taken as downlinks. On x/down this part takes the welcome; settings and saved come with
+// the parts that bring settings and stored readings, so until then they never count as a welcome.
+int messageCasesV12()
+{
+    std::unique_ptr<DynamicJsonDocument> document = loadFixture("fixtures/v1.2/messages.json");
+    const std::set<std::string> unidentified = {"topic", "size", "encoding", "json", "duplicate-member", "depth",
+                                                "value-count", "identity", "correlation", "command-seq"};
+    NivaloTopics topics;
+    topics.configure(DeviceId);
+    int checked = 0;
+    for (JsonObjectConst message : (*document)["cases"].as<JsonArrayConst>())
+    {
+        context() = std::string("v1.2 messages.json ") + str(message["id"]) + ": " + str(message["description"]);
+        const std::string topic = str(message["topic"]);
+        const std::string bytes = bytesOf(message);
+        const std::string expect = str(message["expect"]);
+        const std::string rule = str(message["rule"]);
+        const uint8_t *data = reinterpret_cast<const uint8_t *>(bytes.data());
+        NivaloWelcome welcome;
+        const NivaloXDownOutcome xdown = nivaloParseXDown(topics, topic.c_str(), data, bytes.size(), &welcome);
+        NivaloOperation operation;
+        const NivaloDownlinkOutcome outcome = nivaloParseDownlink(topics, topic.c_str(), data, bytes.size(), &operation);
+        const bool operationRoute = !endsWith(topic, "/ack") && (topic.find("/commands/") != std::string::npos ||
+                                                                 topic.find("/ota/") != std::string::npos);
+        if (topic == topics.xDown())
+        {
+            V11_CHECK(outcome == NIVALO_DOWNLINK_DROPPED, "x/down taken as an operation");
+            const bool welcomeKind = bytes.find("\"kind\":\"welcome\"") != std::string::npos;
+            if (expect == "accept" && welcomeKind)
+                V11_CHECK(xdown == NIVALO_XDOWN_WELCOME, "welcome not taken (" << xdown << ")");
+            else if (expect == "ignore")
+                V11_CHECK(xdown == NIVALO_XDOWN_IGNORED, "an unknown kind was not ignored (" << xdown << ")");
+            else if (expect == "reject" && (welcomeKind || rule == "size" || rule == "session-placement"))
+                V11_CHECK(xdown == NIVALO_XDOWN_DROPPED, "a " << rule << " violation was taken (" << xdown << ")");
+            else
+                V11_CHECK(xdown != NIVALO_XDOWN_WELCOME, "a set or a receipt was taken as a welcome");
+        }
+        else
+        {
+            V11_CHECK(xdown == NIVALO_XDOWN_DROPPED, "another route taken as x/down");
+            if (!operationRoute)
+                V11_CHECK(outcome == NIVALO_DOWNLINK_DROPPED, "an uplink route was taken as a downlink");
+            else if (expect == "accept")
+                V11_CHECK(outcome == NIVALO_DOWNLINK_IDENTIFIED && operation.valid, "valid downlink not accepted");
+            else if (unidentified.count(rule))
+                V11_CHECK(outcome == NIVALO_DOWNLINK_DROPPED, "a " << rule << " violation was identified");
+            else
+                V11_CHECK(!(outcome == NIVALO_DOWNLINK_IDENTIFIED && operation.valid), "a " << rule << " violation was accepted");
+        }
+        checked++;
+    }
+    return checked;
+}
+
 typedef bool (*Validator)(JsonVariantConst);
 
 bool textValue(JsonVariantConst value) { return nivaloValidTextValue(value, (size_t)-1); }
+bool tokenValue(JsonVariantConst value) { return value.is<const char *>() && nivaloIsToken(value.as<const char *>()); }
+bool kindValue(JsonVariantConst value) { return value.is<const char *>() && nivaloIsKind(value.as<const char *>()); }
 
 struct SchemaBinding
 {
+    // Under fixtures/: v1.1/schemas/ or v1.2/schemas/.
     const char *file;
     const char *schemaSuffix;
     Validator validator;
@@ -112,32 +171,36 @@ struct SchemaBinding
 
 int schemaCases()
 {
+    // A v1.2 device reads dates to 2099 (utc2099); v1.1's utc is what a device without v1.2 reads.
     static const SchemaBinding Bindings[] = {
-        {"command.json", "command.schema.json", nivaloValidCommandPayload},
-        {"ota-command.json", "ota-command.schema.json", nivaloValidOtaPayload},
-        {"ota-command.json", "ota-manifest.schema.json", nivaloValidOtaManifest},
-        {"mqtt-envelope.json", "mqtt-envelope.schema.json", nivaloValidEnvelope},
-        {"common.json", "#/$defs/uuid", nivaloValidUuidValue},
-        {"common.json", "#/$defs/utc", nivaloValidUtcValue},
-        {"common.json", "#/$defs/name", nivaloValidNameValue},
-        {"common.json", "#/$defs/functionName", nivaloValidFunctionNameValue},
-        {"common.json", "#/$defs/text", textValue},
-        {"common.json", "#/$defs/positiveUint32", nivaloValidPositiveUint32},
-        {"common.json", "#/$defs/firmware", nivaloValidFirmware},
+        {"v1.1/schemas/command.json", "command.schema.json", nivaloValidCommandPayload},
+        {"v1.1/schemas/ota-command.json", "ota-command.schema.json", nivaloValidOtaPayload},
+        {"v1.1/schemas/ota-command.json", "ota-manifest.schema.json", nivaloValidOtaManifest},
+        {"v1.1/schemas/mqtt-envelope.json", "mqtt-envelope.schema.json", nivaloValidEnvelope},
+        {"v1.1/schemas/common.json", "#/$defs/uuid", nivaloValidUuidValue},
+        {"v1.1/schemas/common.json", "#/$defs/name", nivaloValidNameValue},
+        {"v1.1/schemas/common.json", "#/$defs/functionName", nivaloValidFunctionNameValue},
+        {"v1.1/schemas/common.json", "#/$defs/text", textValue},
+        {"v1.1/schemas/common.json", "#/$defs/positiveUint32", nivaloValidPositiveUint32},
+        {"v1.1/schemas/common.json", "#/$defs/firmware", nivaloValidFirmware},
+        {"v1.2/schemas/common.json", "#/$defs/utc2099", nivaloValidUtcValue},
+        {"v1.2/schemas/common.json", "#/$defs/token", tokenValue},
+        {"v1.2/schemas/common.json", "#/$defs/kind", kindValue},
+        {"v1.2/schemas/mqtt-envelope.json", "mqtt-envelope.schema.json", nivaloValidEnvelope},
+        {"v1.2/schemas/welcome.json", "welcome.schema.json", nivaloValidWelcomePayload},
     };
     int checked = 0;
     std::set<std::string> seen;
     for (const SchemaBinding &binding : Bindings)
     {
-        std::unique_ptr<DynamicJsonDocument> document =
-            loadFixture(std::string("fixtures/v1.1/schemas/") + binding.file);
+        std::unique_ptr<DynamicJsonDocument> document = loadFixture(std::string("fixtures/") + binding.file);
         for (JsonObjectConst group : (*document)["groups"].as<JsonArrayConst>())
         {
             if (!endsWith(str(group["schema"]), binding.schemaSuffix))
             {
                 continue;
             }
-            seen.insert(binding.schemaSuffix);
+            seen.insert(std::string(binding.file) + binding.schemaSuffix);
             for (JsonObjectConst testCase : group["cases"].as<JsonArrayConst>())
             {
                 context() = std::string(binding.file) + " " + binding.schemaSuffix + ": " + str(testCase["description"]);
@@ -159,12 +222,15 @@ int primitiveCases()
     context() = "utc round trip";
     int64_t ms = 0;
     char text[NivaloV11::UtcCapacity];
-    V11_CHECK(nivaloParseUtc("2036-02-29T23:59:59.999Z", &ms) && nivaloFormatUtc(ms, text, sizeof(text)) &&
-                  std::string(text) == "2036-02-29T23:59:59.999Z",
+    V11_CHECK(nivaloParseUtc("2096-02-29T23:59:59.999Z", &ms) && nivaloFormatUtc(ms, text, sizeof(text)) &&
+                  std::string(text) == "2096-02-29T23:59:59.999Z",
               text);
     V11_CHECK(nivaloParseUtc("2026-11-24T12:00:00Z", &ms) && ms == 1795521600000LL, ms);
-    V11_CHECK(!nivaloFormatUtc(2145916800000LL, text, sizeof(text)), "2038 is outside the wire range");
-    checked += 3;
+    // 64-bit time: past 2038 and up to the last millisecond of 2099, never wrapped.
+    V11_CHECK(nivaloFormatUtc(2145916800000LL, text, sizeof(text)) && std::string(text) == "2038-01-01T00:00:00.000Z", text);
+    V11_CHECK(nivaloParseUtc("2099-12-31T23:59:59.999Z", &ms) && ms == 4102444799999LL, ms);
+    V11_CHECK(!nivaloFormatUtc(4102444800000LL, text, sizeof(text)), "2100 is outside the wire range");
+    checked += 5;
 
     context() = "topics";
     NivaloTopics topics;
@@ -190,12 +256,12 @@ int primitiveCases()
 
 int main()
 {
-    const int messages = messageCases();
+    const int messages = messageCases() + messageCasesV12();
     const int schemas = schemaCases();
     const int primitives = primitiveCases();
     std::printf("messages %d, schema instances %d, primitives %d\n", messages, schemas, primitives);
     context() = "fixture coverage";
-    V11_CHECK(messages >= 99 && schemas >= 158, "fixture sections were not found");
+    V11_CHECK(messages >= 99 + 126 && schemas >= 158, "fixture sections were not found");
     const int checked = messages + schemas + primitives;
     return finish("v1.1 wire conformance", checked);
 }

@@ -34,28 +34,48 @@ struct NivaloFirmwareInfo
 
 bool nivaloValidFirmwareInfo(const NivaloFirmwareInfo &firmware);
 
+// The birth's x (section 3, v1.2). Every member but features is left out when unknown: a NULL text,
+// hasCmd false, trial 0, crash NULL.
+struct NivaloBirthExtension
+{
+    uint8_t features = 0U;
+    bool hasCmd = false;
+    uint32_t cmd = 0U;
+    // Tokens and texts the builder checks: reset (power-on, software, ...), the SDK's version and
+    // commit, the running program's ELF SHA-256, the flash family (quad or octal).
+    const char *reset = NULL;
+    const char *sdk = NULL;
+    const char *commit = NULL;
+    const char *image = NULL;
+    const char *flash = NULL;
+    uint32_t trial = 0U;
+    const NivaloCrashRecord *crash = NULL;
+};
+
 // What a birth may report as firmware.otaSlotBytes for an OTA partition of partitionBytes: the size
 // itself when the protocol's bounds take it (whole 4 KiB sectors, 64 KiB to 16 MiB), otherwise 0,
 // so an odd partition table leaves the field out rather than make the birth invalid.
 uint32_t nivaloReportableOtaSlot(uint32_t partitionBytes);
 
-// Envelope around payload (an object). correlationId and firmware may be NULL. Returns the
-// envelope length, or 0 if it is invalid, too large or does not fit output.
+// What only some envelopes carry (v1.2): the birth's x, and the session of a message on x/up.
+struct NivaloEnvelopeExtras
+{
+    const NivaloBirthExtension *x = NULL;
+    const NivaloEpoch *session = NULL;
+};
+
+// Envelope around payload (an object). correlationId, firmware and extras may be NULL. Returns the
+// envelope length, or 0 if it is invalid, over maxBytes (the route's limit) or does not fit output.
 size_t nivaloBuildEnvelope(const char *deviceId, const char *messageId, int64_t sentAtMs, const char *correlationId,
                            const NivaloFirmwareInfo *firmware, const char *payload, size_t payloadLength,
-                           char *output, size_t capacity);
+                           char *output, size_t capacity, const NivaloEnvelopeExtras *extras = NULL,
+                           size_t maxBytes = NivaloV11::MaxUplinkBytes);
 // Whether the envelope nivaloBuildEnvelope() makes around payload (without correlationId or
 // firmware) is within the message limits: the whole message's bytes, depth and values. Exact: the
 // envelope's own bytes and values are fixed, so this is the check the build makes, before it.
 bool nivaloUplinkFits(const char *payload, size_t payloadLength);
 
 // --- Availability (section 8.1) ----------------------------------------------------------------
-
-struct NivaloEpoch
-{
-    uint32_t boot = 0U;
-    uint32_t connection = 0U;
-};
 
 struct NivaloHealth
 {
@@ -71,6 +91,17 @@ size_t nivaloBirthPayload(const NivaloEpoch &epoch, char *output, size_t capacit
 size_t nivaloHeartbeatPayload(const NivaloEpoch &epoch, uint32_t seq, const NivaloHealth &health, char *output,
                               size_t capacity);
 size_t nivaloEndPayload(const NivaloEpoch &epoch, bool shutdown, char *output, size_t capacity);
+
+// --- Poll (section 18, v1.2) --------------------------------------------------------------------
+
+// A poll as the device sends it on x/up: q numbers the connection's polls from 1. Later parts add
+// the settings, the spool and backBy.
+struct NivaloPoll
+{
+    uint32_t q = 0U;
+};
+
+size_t nivaloPollPayload(const NivaloPoll &poll, char *output, size_t capacity);
 
 // --- ACK (section 10.5) ------------------------------------------------------------------------
 

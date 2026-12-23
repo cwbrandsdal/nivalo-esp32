@@ -5,6 +5,17 @@
 // from loop(): the executor never runs inside PubSubClient and the PUBACK goes out at once.
 void NivaloDevice::mqttCallback(char *topic, byte *message, unsigned int length)
 {
+    // v1.2's x/down: a welcome is copied out the same way and handled by processWelcome().
+    if (topic != NULL && strcmp(topic, _topics.xDown()) == 0)
+    {
+        NivaloWelcome welcome;
+        if (!_welcomeInboxFull && nivaloParseXDown(_topics, topic, message, length, &welcome) == NIVALO_XDOWN_WELCOME)
+        {
+            _welcomeInbox = welcome;
+            _welcomeInboxFull = true;
+        }
+        return;
+    }
     if (_inboxFull)
     {
         // Not consumed: the gateway republishes a live operation every 30 s.
@@ -51,6 +62,8 @@ void NivaloDevice::serviceWhileBusy()
     _log.pump();
     serviceConnection();
     serviceSession();
+    processWelcome();
+    servicePoll();
     processInbox();
     drainAcks();
     serviceHeartbeat();

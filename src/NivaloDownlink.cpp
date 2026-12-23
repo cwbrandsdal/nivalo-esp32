@@ -2,7 +2,7 @@
 
 #include <string.h>
 
-#include <mbedtls/sha256.h>
+#include "NivaloSha256.h"
 
 #include "NivaloJsonStrict.h"
 #include "NivaloOtaPolicy.h"
@@ -170,6 +170,31 @@ bool copyText(char *destination, size_t capacity, const char *source)
     return true;
 }
 
+// An array of at most maximum distinct tokens (common#/$defs/token), as features and send are.
+bool tokenSet(JsonVariantConst value, size_t maximum)
+{
+    if (!value.is<JsonArrayConst>()) return false;
+    JsonArrayConst items = value.as<JsonArrayConst>();
+    if (items.size() > maximum) return false;
+    for (size_t i = 0U; i < items.size(); i++)
+    {
+        const char *item = text(items[i]);
+        if (!nivaloIsToken(item)) return false;
+        for (size_t earlier = 0U; earlier < i; earlier++)
+        {
+            if (strcmp(item, text(items[earlier])) == 0) return false;
+        }
+    }
+    return true;
+}
+
+// The envelope's x (common#/$defs/birthExtension) as far as a downlink's receiver needs it: an object with
+// its features. Any x on a downlink then fails x-placement.
+bool validBirthExtension(JsonVariantConst value)
+{
+    return value.is<JsonObjectConst>() && tokenSet(value["features"], NivaloV11::MaxFeatures);
+}
+
 bool lifetimeValid(int64_t issuedAtMs, int64_t expiresAtMs, int64_t maximumMs)
 {
     const int64_t lifetime = expiresAtMs - issuedAtMs;
@@ -291,20 +316,21 @@ bool nivaloValidSessionStamp(JsonVariantConst value)
 bool nivaloValidEnvelope(JsonVariantConst value)
 {
     static const char *const Members[] = {"schema",   "messageId", "deviceId", "sentAt", "correlationId",
-                                          "firmware", "session",   "payload"};
+                                          "firmware", "session",   "x",        "payload"};
     if (!value.is<JsonObjectConst>())
     {
         return false;
     }
     JsonObjectConst envelope = value.as<JsonObjectConst>();
     const char *schema = text(envelope["schema"]);
-    return onlyMembers(envelope, Members, 8U) && schema != NULL && strcmp(schema, NivaloV11::SchemaMarker) == 0 &&
+    // x (v1.2) belongs to a birth only; a receiver of anything else rejects it by x-placement, after the schema.
+    return onlyMembers(envelope, Members, 9U) && schema != NULL && strcmp(schema, NivaloV11::SchemaMarker) == 0 &&
            nivaloValidUuidValue(envelope["messageId"]) && nivaloValidUuidValue(envelope["deviceId"]) &&
            nivaloValidUtcValue(envelope["sentAt"]) &&
            (!has(envelope, "correlationId") || nivaloValidUuidValue(envelope["correlationId"])) &&
            (!has(envelope, "firmware") || nivaloValidFirmware(envelope["firmware"])) &&
            (!has(envelope, "session") || nivaloValidSessionStamp(envelope["session"])) &&
-           envelope["payload"].is<JsonObjectConst>();
+           (!has(envelope, "x") || validBirthExtension(envelope["x"])) && envelope["payload"].is<JsonObjectConst>();
 }
 
 bool nivaloValidCommandPayload(JsonVariantConst value)
@@ -396,7 +422,7 @@ NivaloDownlinkOutcome nivaloParseDownlink(const NivaloTopics &topics, const char
         return NIVALO_DOWNLINK_DROPPED;
     }
     // The fingerprint covers the payload value exactly as received, before anything is copied.
-    if (mbedtls_sha256_ret(payload + scan.payloadOffset, scan.payloadLength, operation->fingerprint, 0) != 0)
+    if (!nivaloSha256(payload + scan.payloadOffset, scan.payloadLength, operation->fingerprint))
     {
         return NIVALO_DOWNLINK_DROPPED;
     }
@@ -446,8 +472,9 @@ NivaloDownlinkOutcome nivaloParseDownlink(const NivaloTopics &topics, const char
         operation->stampConnection = envelope["session"]["connection"].as<uint32_t>();
     }
 
-    // firmware-placement (section 4.3): envelope firmware belongs on availability birth only.
-    if (has(envelope.as<JsonObjectConst>(), "firmware"))
+    // firmware-placement and x-placement (section 4.3): envelope firmware and x belong on availability
+    // birth only.
+    if (has(envelope.as<JsonObjectConst>(), "firmware") || has(envelope.as<JsonObjectConst>(), "x"))
     {
         return NIVALO_DOWNLINK_IDENTIFIED;
     }
@@ -494,4 +521,106 @@ NivaloDownlinkOutcome nivaloParseDownlink(const NivaloTopics &topics, const char
     operation->manifest.securityVersion = manifest["securityVersion"].as<uint32_t>();
     operation->manifest.sizeBytes = manifest["sizeBytes"].as<uint32_t>();
     return NIVALO_DOWNLINK_IDENTIFIED;
+}
+
+// --- x/down ------------------------------------------------------------------------------------
+
+bool nivaloValidWelcomePayload(JsonVariantConst value)
+{
+    // Open: members it doesn't know are ignored, whatever they hold.
+    if (!value.is<JsonObjectConst>()) return false;
+    JsonObjectConst payload = value.as<JsonObjectConst>();
+    const char *kind = text(payload["kind"]);
+    const char *work = text(payload["work"]);
+    if (kind == NULL || strcmp(kind, "welcome") != 0 || !nivaloValidPositiveUint32(payload["q"]) ||
+        !tokenSet(payload["features"], NivaloV11::MaxFeatures) || !nivaloIsToken(work) ||
+        (has(payload, "backBy") && !nivaloValidUtcValue(payload["backBy"])) ||
+        (has(payload, "crash") && !nivaloValidUuidValue(payload["crash"])) ||
+        (has(payload, "send") && !tokenSet(payload["send"], 8U)))
+    {
+        return false;
+    }
+    // work sleep comes with the poll's backBy.
+    return strcmp(work, "sleep") != 0 || has(payload, "backBy");
+}
+
+NivaloXDownOutcome nivaloParseXDown(const NivaloTopics &topics, const char *topic, const uint8_t *payload,
+                                    size_t length, NivaloWelcome *welcome)
+{
+    if (welcome == NULL || payload == NULL || topic == NULL || topics.deviceId()[0] == '\0' ||
+        strcmp(topic, topics.xDown()) != 0 || length > NivaloV11::MaxXDownBytes)
+    {
+        return NIVALO_XDOWN_DROPPED;
+    }
+    *welcome = NivaloWelcome();
+    const char *bytes = reinterpret_cast<const char *>(payload);
+    NivaloJsonScan scan;
+    if (nivaloScanJson(bytes, length, NivaloV11::MaxDepth, NivaloV11::MaxValues, &scan) != NIVALO_JSON_OK ||
+        !scan.rootIsObject || !scan.hasPayload)
+    {
+        return NIVALO_XDOWN_DROPPED;
+    }
+    // Read-only input: ArduinoJson copies strings instead of moving bytes inside the buffer.
+    DynamicJsonDocument document(JSON_OBJECT_SIZE(NivaloV11::MaxValues) + length + 64U);
+    if (deserializeJson(document, bytes, length) != DeserializationError::Ok)
+    {
+        return NIVALO_XDOWN_DROPPED;
+    }
+    JsonVariantConst envelope = document.as<JsonVariantConst>();
+    JsonObjectConst members = envelope.as<JsonObjectConst>();
+    // Envelope schema, identity, correlation (none on x/down).
+    if (!nivaloValidEnvelope(envelope) || strcmp(text(envelope["deviceId"]), topics.deviceId()) != 0 ||
+        has(members, "correlationId"))
+    {
+        return NIVALO_XDOWN_DROPPED;
+    }
+    // The payload schema its kind names; a kind this version doesn't know skips it (section 4.4).
+    JsonVariantConst body = envelope["payload"];
+    const char *kind = text(body["kind"]);
+    if (!nivaloIsKind(kind))
+    {
+        return NIVALO_XDOWN_DROPPED;
+    }
+    const bool isWelcome = strcmp(kind, "welcome") == 0;
+    if (isWelcome && !nivaloValidWelcomePayload(body))
+    {
+        return NIVALO_XDOWN_DROPPED;
+    }
+    // firmware-placement, session-placement (required here), x-placement.
+    if (has(members, "firmware") || !has(members, "session") || has(members, "x"))
+    {
+        return NIVALO_XDOWN_DROPPED;
+    }
+    if (!isWelcome)
+    {
+        // settings and saved are taken by the parts that bring settings and stored readings.
+        return NIVALO_XDOWN_IGNORED;
+    }
+    welcome->session.boot = envelope["session"]["boot"].as<uint32_t>();
+    welcome->session.connection = envelope["session"]["connection"].as<uint32_t>();
+    welcome->q = body["q"].as<uint32_t>();
+    for (JsonVariantConst feature : body["features"].as<JsonArrayConst>())
+    {
+        welcome->features |= nivaloFeatureBit(text(feature));
+    }
+    const char *work = text(body["work"]);
+    welcome->work = strcmp(work, "none") == 0    ? NIVALO_WORK_NONE
+                    : strcmp(work, "sleep") == 0 ? NIVALO_WORK_SLEEP
+                                                 : NIVALO_WORK_WAIT;
+    if (has(body.as<JsonObjectConst>(), "backBy"))
+    {
+        (void)nivaloParseUtc(text(body["backBy"]), &welcome->backByMs);
+    }
+    if (has(body.as<JsonObjectConst>(), "crash"))
+    {
+        memcpy(welcome->crash, text(body["crash"]), sizeof(welcome->crash));
+    }
+    if (has(body.as<JsonObjectConst>(), "send"))
+    {
+        for (JsonVariantConst item : body["send"].as<JsonArrayConst>())
+        {
+            welcome->sendDefinitions = welcome->sendDefinitions || strcmp(text(item), "definitions") == 0;
+        }
+    }
+    return NIVALO_XDOWN_WELCOME;
 }

@@ -45,6 +45,21 @@ bool NivaloDevice::publishEnvelope(const char *topic, const char *payload, size_
     return envelope > 0U && _connection.publish(topic, _envelope, retained);
 }
 
+bool NivaloDevice::publishFixedEnvelope(const char *topic, const char *messageId, int64_t sentAtMs, const char *payload,
+                                        size_t length, const NivaloFirmwareInfo *firmware,
+                                        const NivaloEnvelopeExtras &extras, size_t maxBytes, bool retained)
+{
+    // The same inputs build the same bytes: a repeat is the message it repeats (section 3).
+    if (!_connection.connected() || topic == NULL)
+    {
+        return false;
+    }
+    const size_t envelope = nivaloBuildEnvelope(_deviceId.c_str(), messageId, sentAtMs, NULL, firmware, payload, length,
+                                                _envelope, sizeof(_envelope), &extras, maxBytes);
+    feedWatchdog();
+    return envelope > 0U && _connection.publish(topic, _envelope, retained);
+}
+
 // --- ACKs ----------------------------------------------------------------------------------------
 
 bool NivaloDevice::publishAck(const NivaloAck &ack, const char *message, char *bytes, size_t capacity,

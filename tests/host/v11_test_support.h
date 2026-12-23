@@ -101,7 +101,7 @@ inline std::string compact(JsonVariantConst value)
 inline std::string sha256Hex(const std::string &bytes)
 {
     unsigned char digest[32];
-    mbedtls_sha256_ret(reinterpret_cast<const unsigned char *>(bytes.data()), bytes.size(), digest, 0);
+    mbedtls_sha256(reinterpret_cast<const unsigned char *>(bytes.data()), bytes.size(), digest, 0);
     static const char hex[] = "0123456789abcdef";
     std::string output;
     for (unsigned char byte : digest)

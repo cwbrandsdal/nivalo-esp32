@@ -17,9 +17,9 @@
 #include <WiFiClientSecure.h>
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
-#include <esp_spi_flash.h>
+#include <spi_flash_mmap.h>
 #include <esp_task_wdt.h>
-#include <mbedtls/sha256.h>
+#include "NivaloSha256.h"
 #include <new>
 
 namespace
@@ -276,9 +276,8 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     }
     NivaloStagedImageWriter staged(writeOtaSlot, &handle);
 
-    mbedtls_sha256_context sha;
-    mbedtls_sha256_init(&sha);
-    bool ok = mbedtls_sha256_starts_ret(&sha, 0) == 0;
+    NivaloSha256 sha;
+    bool ok = true;
     NivaloImageDescriptorScanner scanner;
     WiFiClient *stream = http.getStreamPtr();
     uint32_t received = 0U;
@@ -338,7 +337,7 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
                 break;
             }
         }
-        ok = mbedtls_sha256_update_ret(&sha, chunk, (size_t)read) == 0 && staged.append(chunk, (size_t)read);
+        ok = sha.update(chunk, (size_t)read) && staged.append(chunk, (size_t)read);
         scanner.update(chunk, (size_t)read);
         received += (uint32_t)read;
         lastData = millis();
@@ -358,8 +357,7 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
         ok = false;
     }
     uint8_t digest[32];
-    ok = ok && received == manifest.sizeBytes && staged.finish() && mbedtls_sha256_finish_ret(&sha, digest) == 0;
-    mbedtls_sha256_free(&sha);
+    ok = ok && received == manifest.sizeBytes && staged.finish() && sha.finish(digest);
     delete[] chunk;
     session.closeDownload();
 
@@ -537,21 +535,19 @@ bool NivaloDevice::Platform::hashRunningSlot(uint32_t sizeBytes, char sha256Hex[
     {
         return false;
     }
-    mbedtls_sha256_context sha;
-    mbedtls_sha256_init(&sha);
-    bool ok = mbedtls_sha256_starts_ret(&sha, 0) == 0;
+    NivaloSha256 sha;
+    bool ok = true;
     // Only the signed sizeBytes; the rest of the slot is padding.
     for (uint32_t offset = 0U; ok && offset < sizeBytes;)
     {
         const size_t count = min((size_t)ChunkBytes, (size_t)(sizeBytes - offset));
         ok = esp_partition_read(running, offset, chunk, count) == ESP_OK &&
-             mbedtls_sha256_update_ret(&sha, chunk, count) == 0;
+             sha.update(chunk, count);
         offset += (uint32_t)count;
         _device.feedWatchdog();
     }
     uint8_t digest[32];
-    ok = ok && mbedtls_sha256_finish_ret(&sha, digest) == 0;
-    mbedtls_sha256_free(&sha);
+    ok = ok && sha.finish(digest);
     delete[] chunk;
     if (ok)
     {

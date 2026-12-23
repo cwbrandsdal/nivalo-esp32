@@ -27,6 +27,7 @@
 #include "NivaloBuildProfile.h"
 #include "NivaloHandoff.h"
 #include "NivaloReporter.h"
+#include "NivaloWatchdog.h"
 #include "NivaloSerialPorts.h"
 #include "NivaloServicePolicy.h"
 #include "NivaloSketchFunctions.h"
@@ -107,6 +108,8 @@ public:
     bool connected() const { return _connected.load(std::memory_order_acquire); }
     // The device starts so far: what the sketch's messages are admitted for (an identity).
     uint32_t generation() const { return _generation.load(std::memory_order_acquire); }
+    // The welcomes the device has counted (protocol v1.2): after each, the sketch's variables go again.
+    uint32_t welcomes() const { return _welcomes.load(std::memory_order_acquire); }
     NivaloHandoff &handoff() { return _handoff; }
     NivaloLogLines &logLines() { return _logLines; }
 
@@ -134,6 +137,7 @@ private:
     bool _wasConnected = false;
     std::atomic<bool> _connected{false};
     std::atomic<uint32_t> _generation{0U};
+    std::atomic<uint32_t> _welcomes{0U};
 };
 
 // Set once the service task exists. Read and written on the sketch's task only.
@@ -240,7 +244,7 @@ void Service::watch()
 void Service::run()
 {
     _log.configure(NivaloLogConfig());
-    (void)esp_task_wdt_init(ServiceWatchdogSeconds, true);
+    (void)nivaloConfigureTaskWatchdog(ServiceWatchdogSeconds);
     watch();
     NivaloProvisioningConfig config;
     nivaloApplyBuildProfile(config);
@@ -370,6 +374,7 @@ void Service::publish()
 {
     const bool connected = _policy.running() && _device.session().confirmed && _device.clockValid();
     _connected.store(connected, std::memory_order_release);
+    _welcomes.store(_device.welcomes(), std::memory_order_release);
     // Claim and MQTT TLS have both run by now: the bench figures for this task's stack and the heap.
     if (connected && !_wasConnected)
     {
@@ -421,6 +426,7 @@ NivaloReporterSession sketchSession()
     {
         session.usable = service->connected();
         session.generation = service->generation();
+        session.welcomes = service->welcomes();
     }
     const NivaloClockReading now = nivaloReadSystemClock();
     session.clockValid = now.valid;
