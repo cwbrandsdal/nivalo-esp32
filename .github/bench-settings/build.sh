@@ -43,15 +43,16 @@ build() {  # $1: tag, $2: sdk folder, $3: sketch file
       grep -A2 "Processing $target " "$out/$tag.log" | grep -E "RAM:|Flash:" || true
       python "$here/chains.py" "$result/all.ci" "${roots[@]}"
     } > "$result/summary.txt"
-    if [ "$tag" = settings-after ]; then
-      mkdir -p "$out/images/settings-$target"
-      cp "$build/firmware.bin" "$build/bootloader.bin" "$build/partitions.bin" "$sketch" "$out/images/settings-$target/"
+    if [ "$tag" = settings-after ] || [ "$tag" = settings-v2 ]; then
+      mkdir -p "$out/images/$tag-$target"
+      cp "$build/firmware.bin" "$build/bootloader.bin" "$build/partitions.bin" "$sketch" "$out/images/$tag-$target/"
     fi
   done
 }
 build hello-before "$work/before" "$sdk/templates/platformio/src/main.cpp"
 build hello-after "$sdk" "$sdk/templates/platformio/src/main.cpp"
 build settings-after "$sdk" "$sdk/tests/host/virtual_settings.cpp"
+build settings-v2 "$sdk" "$here/settings_v2.cpp"
 for target in esp32s3 esp32c3; do
   echo "##### $target: static symbols of Hello that differ" >> "$out/static-diff.txt"
   diff <(cut -d' ' -f2- "$out/hello-before-$target/static.txt" | sort -k3) \
