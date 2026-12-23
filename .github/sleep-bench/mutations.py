@@ -42,7 +42,7 @@ MUTATIONS = [
      "if (static_cast<int32_t>(_snapshotWelcomes.load(std::memory_order_acquire) - firstWelcome) < 0)",
      "if (false)", "nivalo_reporter_tests"),
     ("every call holds the sleep poll, not only the request's first", "src/NivaloReporter.cpp",
-     "    if (!first)\n    {\n        return;\n    }", "    if (false)\n    {\n        return;\n    }",
+     "    if (!first)\n    {\n        return;\n    }", "    if (!first && false)\n    {\n        return;\n    }",
      "nivalo_reporter_tests"),
     ("the request's batch isn't posted at once", "src/NivaloReporter.cpp",
      "const bool posted = _batch.readings() == 0U || postBatch();", "const bool posted = _batch.readings() == 0U;",
