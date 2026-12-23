@@ -1,4 +1,4 @@
-// The virtual board's Arduino.h (README, "Virtual board"): the Arduino-ESP32 2.0.17 surface a sketch and the
+// The virtual board's Arduino.h (README, "Virtual board"): the Arduino-ESP32 4.0.0 surface a sketch and the
 // SDK use, on Linux. Constants and signatures follow Arduino-ESP32; the code is the virtual board's own.
 // What the virtual board doesn't have is a compile-time error that names it, or, for a header the SDK itself
 // includes, a run-time refusal with one serial line.
@@ -28,9 +28,9 @@
 #include "esp32-hal-log.h"
 #include "esp32-hal-psram.h"
 
-#define ESP_ARDUINO_VERSION_MAJOR 2
+#define ESP_ARDUINO_VERSION_MAJOR 4
 #define ESP_ARDUINO_VERSION_MINOR 0
-#define ESP_ARDUINO_VERSION_PATCH 17
+#define ESP_ARDUINO_VERSION_PATCH 0
 
 #define PI 3.1415926535897932384626433832795
 #define HALF_PI 1.5707963267948966192313216916398
@@ -170,8 +170,8 @@ void digitalWrite(uint8_t pin, uint8_t val);
 int digitalRead(uint8_t pin);
 
 void analogWrite(uint8_t pin, int value);
-void analogWriteResolution(uint8_t bits);
-void analogWriteFrequency(uint32_t freq);
+void analogWriteResolution(uint8_t pin, uint8_t resolution);
+void analogWriteFrequency(uint8_t pin, uint32_t freq);
 uint16_t analogRead(uint8_t pin);
 uint32_t analogReadMilliVolts(uint8_t pin);
 void analogReadResolution(uint8_t bits);
@@ -182,19 +182,26 @@ void analogSetAttenuation(int attenuation);
 void analogSetPinAttenuation(uint8_t pin, int attenuation);
 void analogSetClockDiv(uint8_t clockDiv);
 
-uint32_t ledcSetup(uint8_t channel, uint32_t freq, uint8_t resolution_bits);
-void ledcWrite(uint8_t channel, uint32_t duty);
-uint32_t ledcRead(uint8_t channel);
-uint32_t ledcReadFreq(uint8_t channel);
-void ledcAttachPin(uint8_t pin, uint8_t channel);
-void ledcDetachPin(uint8_t pin);
-uint32_t ledcChangeFrequency(uint8_t channel, uint32_t freq, uint8_t resolution_bits);
+// LEDC as Arduino-ESP32 4.0.0 has it: by pin (esp32-hal-ledc.h).
 typedef enum
 {
     NOTE_C, NOTE_Cs, NOTE_D, NOTE_Eb, NOTE_E, NOTE_F, NOTE_Fs, NOTE_G, NOTE_Gs, NOTE_A, NOTE_Bb, NOTE_B, NOTE_MAX
 } note_t;
-uint32_t ledcWriteTone(uint8_t channel, uint32_t freq);
-uint32_t ledcWriteNote(uint8_t channel, note_t note, uint8_t octave);
+bool ledcAttach(uint8_t pin, uint32_t freq, uint8_t resolution);
+bool ledcAttachChannel(uint8_t pin, uint32_t freq, uint8_t resolution, uint8_t channel);
+bool ledcWrite(uint8_t pin, uint32_t duty);
+bool ledcWriteChannel(uint8_t channel, uint32_t duty);
+uint32_t ledcWriteTone(uint8_t pin, uint32_t freq);
+uint32_t ledcWriteNote(uint8_t pin, note_t note, uint8_t octave);
+uint32_t ledcRead(uint8_t pin);
+uint32_t ledcReadFreq(uint8_t pin);
+bool ledcDetach(uint8_t pin);
+uint32_t ledcChangeFrequency(uint8_t pin, uint32_t freq, uint8_t resolution);
+bool ledcOutputInvert(uint8_t pin, bool out_invert);
+bool ledcFade(uint8_t pin, uint32_t start_duty, uint32_t target_duty, int max_fade_time_ms);
+bool ledcFadeWithInterrupt(uint8_t pin, uint32_t start_duty, uint32_t target_duty, int max_fade_time_ms, void (*userFunc)(void));
+bool ledcFadeWithInterruptArg(uint8_t pin, uint32_t start_duty, uint32_t target_duty, int max_fade_time_ms,
+                              void (*userFunc)(void *), void *arg);
 
 void attachInterrupt(uint8_t pin, voidFuncPtr handler, int mode);
 void attachInterruptArg(uint8_t pin, voidFuncPtrArg handler, void *arg, int mode);
@@ -245,7 +252,7 @@ uint16_t makeWord(uint16_t w);
 uint16_t makeWord(uint8_t h, uint8_t l);
 #define word(...) makeWord(__VA_ARGS__)
 
-// Arduino-ESP32 2.0.17's C++ declarations, with their default arguments.
+// Arduino-ESP32 4.0.0's C++ declarations, with their default arguments.
 unsigned long pulseIn(uint8_t pin, uint8_t state, unsigned long timeout = 1000000L);
 unsigned long pulseInLong(uint8_t pin, uint8_t state, unsigned long timeout = 1000000L);
 extern "C" bool getLocalTime(struct tm *info, uint32_t ms = 5000);
