@@ -8,6 +8,8 @@
 // - a start-over with the power cut at every write and erase, and again at every write and erase of its repair,
 //   leaves nothing of the old identity, and a start-over that fails leaves the log the old identity's (unused);
 // - a sealed batch whose entries no longer check goes out as a gap `storage` with the same number and total;
+// - a version on trial that goes back leaves the previous program (format 1) where it left off: the same stream,
+//   erased number and total, the same batch on its way byte for byte, every reading once;
 // - the batch on the way goes again on session.json's schedule (schedules.stored), waits while a live message does,
 //   and a new batch goes no sooner than a second after the last.
 #include "flash_model.h"
@@ -908,6 +910,43 @@ int main()
         STORED_CHECK(failed && !sent && log.status() == NIVALO_LOG_READY, "the batch waits, the log stays");
         const Drained drained = drain(log);
         STORED_CHECK(drained.values.size() == 3U, drained.values.size() << " rows");
+        ++checked;
+    }
+
+    // --- updates on trial (11.5): a version that goes back ------------------------------------------------------------
+    {
+        storedtest::context() = "a version on trial goes back with a batch on its way";
+        FlashModel flash(8U);
+        NivaloReadingsLog trial(flash, randomBytes);
+        trial.open(OldDevice);
+        for (long i = 0; i < 40; ++i) store(trial, i, true, Base + i * 1000);
+        // The version on trial sends a batch and erases it at its receipt, then seals the next one.
+        static char sent[3072];
+        NivaloLogBatch first;
+        STORED_CHECK(trial.batch(sent, sizeof(sent), &first) &&
+                         trial.receipt(trial.spool().stream, first.n) == NIVALO_LOG_RECEIPT_ERASED,
+                     "the first batch erased");
+        NivaloLogBatch onTheWay;
+        STORED_CHECK(trial.batch(sent, sizeof(sent), &onTheWay) && onTheWay.n == first.n + 1U, "the next on its way");
+        const std::string body(sent, onTheWay.length);
+        const NivaloLogSpool before = trial.spool();
+        // The previous program starts on the same flash (format 1): where the version on trial left off, the same
+        // batch byte for byte until a receipt covers it, every reading once, in order.
+        NivaloReadingsLog previous(flash, randomBytes);
+        STORED_CHECK(previous.open(OldDevice) == NIVALO_LOG_READY && !previous.otherIdentity(), "reads on");
+        STORED_CHECK(previous.spool().exists && std::string(previous.spool().stream) == before.stream &&
+                         previous.spool().erased == before.erased && previous.spool().total == before.total,
+                     "the same stream, erased number and total");
+        static char again[3072];
+        NivaloLogBatch batch;
+        STORED_CHECK(previous.batch(again, sizeof(again), &batch) && batch.n == onTheWay.n &&
+                         batch.total == onTheWay.total && std::string(again, batch.length) == body,
+                     "the same batch");
+        const Drained drained = drain(previous);
+        bool inOrder = drained.gaps.empty() && drained.values.size() == 40U - first.total;
+        for (size_t i = 0U; inOrder && i < drained.values.size(); ++i)
+            inOrder = drained.values[i] == (long)(first.total + i);
+        STORED_CHECK(inOrder, drained.values.size() << " readings after the first batch's " << first.total);
         ++checked;
     }
 
