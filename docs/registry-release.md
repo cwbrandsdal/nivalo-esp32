@@ -9,7 +9,7 @@ on (Publication switch).
 
 | Package | PlatformIO name | Source metadata version | Release tag |
 |---|---|---|---|
-| Device library | `NivaloDevice` | `1.1.0` | `v1.1.0` |
+| Device library | `NivaloDevice` | `2.0.0` | `v2.0.0` |
 | Maintained DAP fork | `Nivalo Adafruit DAP` | `1.8.3-nivalo.2` | `dap-v1.8.3-nivalo.2` |
 
 Tags are immutable release identities. Never move or reuse one. Version changes
@@ -17,11 +17,12 @@ must update `library.json`, `library.properties` and the boot banner's
 `NIVALO_LIBRARY_VERSION` in `src/NivaloConsole.h`; DAP changes must also update
 `fork-manifest.json`. The release validator rejects mismatches.
 
-`1.1.0` builds on Arduino-ESP32 4.0.0 (the pioarduino platform 61.04.00,
-PlatformIO 6.2.0); `1.0.0`, on Arduino-ESP32 2.0.17, is the facade release
-(`Nivalo.h`, the starter template, Hello as the `Esp32Only` default). Neither
-is published to the PlatformIO Registry yet (owner decision); until then, a
-release is taken from GitHub at its commit (Release from GitHub).
+`2.0.0` speaks protocol v1.2 (CHANGELOG.md); like `1.1.0` it builds on
+Arduino-ESP32 4.0.0 (the pioarduino platform 61.04.00, PlatformIO 6.2.0).
+`1.0.0`, on Arduino-ESP32 2.0.17, is the facade release (`Nivalo.h`, the
+starter template, Hello as the `Esp32Only` default). None is published to the
+PlatformIO Registry yet (owner decision); until then, a release is taken from
+GitHub at its commit (Release from GitHub).
 
 The device package intentionally does not declare DAP as an unconditional
 dependency because standalone devices do not compile the bridge. Registry users

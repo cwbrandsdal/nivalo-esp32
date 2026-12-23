@@ -1,0 +1,7 @@
+checks 1
+# A callback that waits, and then starts a timer that restarts the board (checks_timer_sketch.cpp, TIMER 3).
+within 2s pin 5 is high
+advance 1ms
+for 498ms pin 5 stays high
+within 1s pin 5 is low
+for 1h pin 4 stays high

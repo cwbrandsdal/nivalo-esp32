@@ -1024,6 +1024,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
         nivalo_virtual_program(nivalo_checks_timing_${timing} LIBRARY nivalo_virtual_esp32c3_production
                                SOURCES checks_timing_sketch.cpp DEFINES TIMING=${timing})
     endforeach()
+    # The sketch's own esp_timer (checks_timer_sketch.cpp): a periodic and a one-shot timer at their times, one
+    # started again at once from its callback, which the callback limit ends, and a callback that waits.
+    foreach(timer 1 2 3)
+        nivalo_virtual_program(nivalo_checks_timer_${timer} LIBRARY nivalo_virtual_esp32c3_production
+                               SOURCES checks_timer_sketch.cpp DEFINES TIMER=${timer})
+    endforeach()
     nivalo_virtual_program(nivalo_checks_filter LIBRARY nivalo_virtual_esp32c3_production
                            SOURCES checks_filter_sketch.cpp LINK nivalo_virtual_sensor_libraries)
     # Each other sensor through its library's own example: the file's values over its ranges, a change that comes
@@ -1049,7 +1055,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
                     temperature_never_read socket bosch call rounds no_sensor setup advance spin driven released fade
                     exact report_time filter long_word ina219 ina219_early ina219_address
                     si7021 si7021_heater sht31 sht31_heater bh1750 bh1750_early bh1750_onetime bh1750_typical ds18b20 ds18b20_early ds18b20_steps ds18b20_pin
-                    dht22 dht22_early dht22_pin analog_sensor)
+                    dht22 dht22_early dht22_pin analog_sensor timer timer_limit timer_wait)
             add_test(NAME nivalo_checks_${run}
                 COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/verify_check_run.py"
                     $<TARGET_FILE_DIR:nivalo_checks_fan> "${CMAKE_CURRENT_SOURCE_DIR}/checks_runs.json" ${run})
