@@ -1,0 +1,539 @@
+// Sleep (protocol v1.2, specs/cloud-mqtt-v1.1.md section 8.5 with 8.1's end and 18.2), the device's side: the
+// poll's and the end's backBy as fixtures/v1.2/vectors/sleep.json has them, the device's answer to every welcome
+// those vectors give a sleep poll, and what NivaloSleep decides on its own: when it may ask (only with nothing
+// left), when it may go, when a board that can't reach Nivalo sleeps all the same, and for how long.
+
+#include "NivaloDownlink.h"
+#include "NivaloSleep.h"
+#include "NivaloUplink.h"
+#include "NivaloWire.h"
+#include "v11_test_support.h"
+
+#include <memory>
+#include <string>
+#include <vector>
+
+using namespace v11test;
+
+namespace
+{
+const char DeviceId[] = "22222222-2222-4222-8222-222222222222";
+// 2026-11-24T12:00:00Z, the vectors' day.
+const int64_t Noon = 1795521600000LL;
+
+int64_t utc(const char *text)
+{
+    int64_t ms = 0;
+    V11_CHECK(nivaloParseUtc(text, &ms), "not a time: " << text);
+    return ms;
+}
+
+const char *actionName(NivaloSleep::Action action)
+{
+    switch (action)
+    {
+    case NivaloSleep::STAY: return "stay";
+    case NivaloSleep::POLL: return "poll";
+    case NivaloSleep::END_AND_SLEEP: return "end and sleep";
+    case NivaloSleep::SLEEP_SILENT: return "sleep silent";
+    case NivaloSleep::RECONNECT: return "reconnect";
+    }
+    return "?";
+}
+
+// A claimed board, online in a welcomed connection that agreed sleep, with nothing of its own left: what lets it ask.
+NivaloSleepFacts ready(int64_t nowMs)
+{
+    NivaloSleepFacts facts;
+    facts.nowMs = nowMs;
+    facts.claimed = true;
+    facts.clockValid = true;
+    facts.utcMs = Noon + nowMs;
+    facts.connected = true;
+    facts.welcomed = true;
+    facts.sleepAgreed = true;
+    return facts;
+}
+
+// A welcome as the server publishes it on x/down, through the device's parser.
+bool parsedWelcome(const std::string &payload, NivaloWelcome *welcome)
+{
+    const std::string envelope =
+        std::string("{\"schema\":\"nivalo.iot.v1.1\",\"messageId\":\"33333333-3333-4333-8333-3333000000aa\",\"deviceId\":\"") +
+        DeviceId + "\",\"sentAt\":\"2026-11-24T12:00:05Z\",\"session\":{\"boot\":8,\"connection\":1},\"payload\":" +
+        payload + "}";
+    NivaloTopics topics;
+    topics.configure(DeviceId);
+    std::vector<uint8_t> writable(envelope.begin(), envelope.end());
+    return nivaloParseXDown(topics, topics.xDown(), writable.data(), writable.size(), welcome) == NIVALO_XDOWN_WELCOME;
+}
+
+NivaloWelcome welcomeOf(uint32_t q, const char *work, int64_t backByMs)
+{
+    char backBy[NivaloV11::UtcCapacity] = {0};
+    std::string payload = std::string("{\"kind\":\"welcome\",\"q\":") + std::to_string(q) +
+                          ",\"features\":[\"settings\",\"sleep\",\"store\",\"trial\"],\"work\":\"" + work + "\"";
+    if (backByMs != 0 && nivaloFormatUtc(backByMs, backBy, sizeof(backBy)))
+    {
+        payload += std::string(",\"backBy\":\"") + backBy + "\"";
+    }
+    payload += "}";
+    NivaloWelcome welcome;
+    V11_CHECK(parsedWelcome(payload, &welcome), "welcome not taken: " << payload);
+    return welcome;
+}
+
+// A sleep that has asked and sent its poll q at nowMs; the poll's backBy is returned.
+int64_t asked(NivaloSleep &sleep, uint32_t q, int64_t nowMs)
+{
+    const NivaloSleep::Action action = sleep.decide(ready(nowMs));
+    V11_CHECK(action == NivaloSleep::POLL, "asked for no poll: " << actionName(action));
+    const int64_t backBy = sleep.pollBackByMs();
+    sleep.polled(q, nowMs);
+    return backBy;
+}
+
+// --- The vectors ---------------------------------------------------------------------------------------------------
+
+// The poll's and the end's backBy, built by the device, against every poll and end with backBy in the vectors (the
+// device writes milliseconds, so the values are compared, the rest byte for byte).
+int wireCases(JsonObjectConst root)
+{
+    int checked = 0;
+    for (JsonObjectConst testCase : root["cases"].as<JsonArrayConst>())
+    {
+        for (JsonObjectConst step : testCase["steps"].as<JsonArrayConst>())
+        {
+            context() = std::string("sleep.json ") + str(testCase["id"]) + " " + str(step["do"]);
+            const bool poll = std::string(str(step["do"])) == "poll" && !step["poll"]["backBy"].isNull();
+            const bool end = std::string(str(step["do"])) == "availability" &&
+                             std::string(str(step["payload"]["kind"])) == "end" && !step["payload"]["backBy"].isNull();
+            if (!poll && !end)
+            {
+                continue;
+            }
+            JsonObjectConst expected = poll ? step["poll"].as<JsonObjectConst>() : step["payload"].as<JsonObjectConst>();
+            const int64_t backBy = utc(str(expected["backBy"]));
+            char payload[NivaloEndPayloadCapacity + 64U];
+            size_t length = 0U;
+            if (poll)
+            {
+                NivaloPoll built;
+                built.q = expected["q"].as<uint32_t>();
+                built.backByMs = backBy;
+                length = nivaloPollPayload(built, payload, sizeof(payload));
+            }
+            else
+            {
+                NivaloEpoch epoch;
+                epoch.boot = expected["boot"].as<uint32_t>();
+                epoch.connection = expected["connection"].as<uint32_t>();
+                V11_CHECK(std::string(str(expected["reason"])) == "shutdown", "a Will with backBy in the vectors");
+                V11_CHECK(nivaloEndPayload(epoch, false, payload, sizeof(payload), backBy) == 0U,
+                          "a Will was built with backBy");
+                length = nivaloEndPayload(epoch, true, payload, sizeof(payload), backBy);
+            }
+            V11_CHECK(length > 0U, "not built");
+            DynamicJsonDocument built(1024);
+            V11_CHECK(!deserializeJson(built, payload, length), "not JSON: " << std::string(payload, length));
+            V11_CHECK(utc(str(built["backBy"])) == backBy, "backBy " << str(built["backBy"]));
+            built.remove("backBy");
+            DynamicJsonDocument rest(1024);
+            rest.set(expected);
+            rest.remove("backBy");
+            V11_CHECK(compact(built.as<JsonVariantConst>()) == compact(rest.as<JsonVariantConst>()),
+                      compact(built.as<JsonVariantConst>()) << " expected " << compact(rest.as<JsonVariantConst>()));
+            checked++;
+        }
+    }
+    // The largest end fits its buffer.
+    context() = "the largest end";
+    NivaloEpoch largest;
+    largest.boot = 4294967295UL;
+    largest.connection = 4294967295UL;
+    char end[NivaloEndPayloadCapacity];
+    V11_CHECK(nivaloEndPayload(largest, true, end, sizeof(end), utc("2099-12-31T23:59:59.999Z")) > 0U,
+              "doesn't fit NivaloEndPayloadCapacity");
+    checked++;
+    return checked;
+}
+
+// Every welcome the vectors give a sleep poll in a connection that agreed sleep, as the device takes it: only sleep
+// with the poll's backBy lets it go (8.5 item 2); wait, none and anything else keep it, and it asks again once
+// 5 s have passed without a downlink (item 3); no answer at all lets it go 15 s after the poll (item 4). The device's
+// own backBy stands in for the vector's.
+int answerCases(JsonObjectConst root)
+{
+    int checked = 0;
+    for (JsonObjectConst testCase : root["cases"].as<JsonArrayConst>())
+    {
+        bool sleepOn = false;
+        for (JsonVariantConst feature : testCase["switchedOn"].as<JsonArrayConst>())
+        {
+            sleepOn = sleepOn || std::string(str(feature)) == "sleep";
+        }
+        unsigned index = 0U;
+        for (JsonObjectConst step : testCase["steps"].as<JsonArrayConst>())
+        {
+            index++;
+            if (std::string(str(step["do"])) != "poll" || step["poll"]["backBy"].isNull() || !sleepOn)
+            {
+                continue;
+            }
+            context() = std::string("sleep.json ") + str(testCase["id"]) + " step " + std::to_string(index);
+            NivaloSleep sleep;
+            sleep.begin(0);
+            (void)sleep.request(3600U, 0);
+            const uint32_t q = step["poll"]["q"].as<uint32_t>();
+            const int64_t ours = asked(sleep, q, 1000);
+            JsonVariantConst answer = step["expect"]["answer"];
+            if (answer.isNull())
+            {
+                V11_CHECK(sleep.decide(ready(1000 + NivaloSleep::AnswerWaitMs - 1)) == NivaloSleep::STAY,
+                          "went before 15 s without an answer");
+                V11_CHECK(sleep.decide(ready(1000 + NivaloSleep::AnswerWaitMs)) == NivaloSleep::END_AND_SLEEP &&
+                              sleep.endBackByMs() == ours,
+                          "didn't go 15 s after its unanswered poll");
+                checked++;
+                continue;
+            }
+            const std::string work = str(answer["work"]);
+            const bool sameBackBy = !answer["backBy"].isNull() &&
+                                    utc(str(answer["backBy"])) == utc(str(step["poll"]["backBy"]));
+            NivaloWelcome welcome = welcomeOf(answer["q"].as<uint32_t>(), work.c_str(), sameBackBy ? ours : 0);
+            sleep.welcomed(welcome, 2000);
+            const NivaloSleep::Action action = sleep.decide(ready(2000));
+            if (work == "sleep" && sameBackBy)
+            {
+                V11_CHECK(action == NivaloSleep::END_AND_SLEEP && sleep.endBackByMs() == ours,
+                          "a grant didn't let it go: " << actionName(action));
+            }
+            else
+            {
+                V11_CHECK(action == NivaloSleep::STAY, work << " let it go: " << actionName(action));
+                V11_CHECK(sleep.decide(ready(2000 + NivaloSleep::QuietMs - 1)) == NivaloSleep::STAY,
+                          "asked again within 5 s");
+                V11_CHECK(sleep.decide(ready(2000 + NivaloSleep::QuietMs)) == NivaloSleep::POLL,
+                          "didn't ask again once quiet");
+            }
+            checked++;
+        }
+    }
+    return checked;
+}
+
+// --- The rest of 8.5, and the SDK's own rules (S1 to S5) -----------------------------------------------------------
+
+int requestCases()
+{
+    int checked = 0;
+    context() = "S1: limited to 5 s - 7 days; the latest call counts; 0 takes it back";
+    {
+        NivaloSleep sleep;
+        V11_CHECK(sleep.request(3U, 0) == NivaloSleep::RAISED && sleep.requestedSeconds() == 5U, "3 s");
+        V11_CHECK(sleep.request(8U * 24U * 3600U, 0) == NivaloSleep::LOWERED &&
+                      sleep.requestedSeconds() == NivaloSleep::MaximumSeconds,
+                  "8 days");
+        V11_CHECK(sleep.request(900U, 0) == NivaloSleep::AS_ASKED && sleep.requestedSeconds() == 900U, "900 s");
+        V11_CHECK(sleep.request(0U, 0) == NivaloSleep::AS_ASKED && sleep.requestedSeconds() == 0U, "taken back");
+        checked++;
+    }
+    context() = "S1: taken back while the sleep poll is open, its grant starts a new connection";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        const int64_t backBy = asked(sleep, 2U, 1000);
+        (void)sleep.request(0U, 1500);
+        V11_CHECK(sleep.decide(ready(1600)) == NivaloSleep::STAY, "went after it was taken back");
+        sleep.welcomed(welcomeOf(2U, "sleep", backBy), 2000);
+        V11_CHECK(sleep.decide(ready(2000)) == NivaloSleep::RECONNECT, "the unused grant kept the connection");
+        V11_CHECK(sleep.decide(ready(3000)) == NivaloSleep::STAY, "asked again without a request");
+        checked++;
+    }
+    return checked;
+}
+
+int onlyWhenNothingIsLeftCases()
+{
+    int checked = 0;
+    struct Blocker
+    {
+        const char *name;
+        void (*set)(NivaloSleepFacts &facts);
+    };
+    const Blocker blockers[] = {
+        {"busy", [](NivaloSleepFacts &f) { f.busy = true; }},
+        {"a result not yet published", [](NivaloSleepFacts &f) { f.resultUnsent = true; }},
+        {"a set being written", [](NivaloSleepFacts &f) { f.writingSet = true; }},
+        {"readings not yet handed over", [](NivaloSleepFacts &f) { f.readingsUnsent = true; }},
+        {"a poll open", [](NivaloSleepFacts &f) { f.pollOpen = true; }},
+        {"no valid clock", [](NivaloSleepFacts &f) { f.clockValid = false; }},
+        {"on trial", [](NivaloSleepFacts &f) { f.onTrial = true; }},
+        {"no claim", [](NivaloSleepFacts &f) { f.claimed = false; }},
+        {"setup open", [](NivaloSleepFacts &f) { f.setupOpen = true; }},
+    };
+    for (const Blocker &blocker : blockers)
+    {
+        context() = std::string("S2/S4: no sleep poll with ") + blocker.name;
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        NivaloSleepFacts facts = ready(1000);
+        blocker.set(facts);
+        const NivaloSleep::Action action = sleep.decide(facts);
+        V11_CHECK(action == NivaloSleep::STAY && sleep.pollBackByMs() == 0, actionName(action));
+        V11_CHECK(sleep.decide(ready(2000)) == NivaloSleep::POLL, "didn't ask once it was clear");
+        checked++;
+    }
+
+    context() = "S2: something that began after the poll keeps the board: the unused grant starts a new connection";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        const int64_t backBy = asked(sleep, 2U, 1000);
+        sleep.welcomed(welcomeOf(2U, "sleep", backBy), 1500);
+        NivaloSleepFacts facts = ready(1500);
+        facts.busy = true;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::RECONNECT, "went while busy");
+        checked++;
+    }
+
+    context() = "S2: a result or readings that came after the poll don't hold a grant (they go before the end)";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        const int64_t backBy = asked(sleep, 2U, 1000);
+        sleep.welcomed(welcomeOf(2U, "sleep", backBy), 1500);
+        NivaloSleepFacts facts = ready(1500);
+        facts.resultUnsent = true;
+        facts.readingsUnsent = true;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::END_AND_SLEEP, "held");
+        checked++;
+    }
+
+    context() = "8.5 item 2: sleep with another backBy doesn't let it go";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        const int64_t backBy = asked(sleep, 2U, 1000);
+        sleep.welcomed(welcomeOf(2U, "sleep", backBy + 1000), 1500);
+        V11_CHECK(sleep.decide(ready(1500)) == NivaloSleep::STAY, "another backBy let it go");
+        checked++;
+    }
+
+    context() = "8.5 item 2: a grant whose backBy is too close by now: the board stays, in a new connection";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(5U, 0);
+        const int64_t backBy = asked(sleep, 2U, 1000);
+        sleep.welcomed(welcomeOf(2U, "sleep", backBy), 1500);
+        // backBy is the planned wake (5 s), the join allowance and the error: past it less the allowance, no time
+        // is left for a sleep.
+        const int64_t late = 1000 + (backBy - (Noon + 1000)) - NivaloSleep::JoinAllowanceMs;
+        V11_CHECK(sleep.decide(ready(late)) == NivaloSleep::RECONNECT, "went too late");
+        checked++;
+    }
+
+    context() = "8.5 item 3: a downlink after wait puts the next sleep poll 5 s after it";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        (void)asked(sleep, 2U, 1000);
+        sleep.welcomed(welcomeOf(2U, "wait", 0), 1500);
+        sleep.downlink(4000);
+        V11_CHECK(sleep.decide(ready(8999)) == NivaloSleep::STAY, "asked within 5 s of the downlink");
+        V11_CHECK(sleep.decide(ready(9000)) == NivaloSleep::POLL, "didn't ask 5 s after it");
+        checked++;
+    }
+
+    context() = "8.5: a welcome for another q doesn't answer the sleep poll";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        const int64_t backBy = asked(sleep, 2U, 1000);
+        sleep.welcomed(welcomeOf(3U, "sleep", backBy), 1500);
+        V11_CHECK(sleep.decide(ready(1500)) == NivaloSleep::STAY, "another q let it go");
+        checked++;
+    }
+
+    context() = "8.5 item 4: no answer, but busy at 15 s: it waits, and goes once clear";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        const int64_t backBy = asked(sleep, 2U, 1000);
+        NivaloSleepFacts facts = ready(16000);
+        facts.busy = true;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "went while busy");
+        V11_CHECK(sleep.decide(ready(20000)) == NivaloSleep::END_AND_SLEEP && sleep.endBackByMs() == backBy,
+                  "didn't go once clear");
+        checked++;
+    }
+
+    context() = "8.5 item 5 / 18.2: the connection ends with its sleep poll: nothing of it counts in the next";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        const int64_t backBy = asked(sleep, 2U, 1000);
+        sleep.connectionEnded();
+        sleep.welcomed(welcomeOf(2U, "sleep", backBy), 1500);
+        V11_CHECK(sleep.decide(ready(1500)) == NivaloSleep::POLL, "a grant of the ended connection counted");
+        checked++;
+    }
+
+    context() = "8.5: without sleep agreed the board still sleeps, with an end without backBy";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        NivaloSleepFacts facts = ready(1000);
+        facts.sleepAgreed = false;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::END_AND_SLEEP && sleep.endBackByMs() == 0 &&
+                      sleep.timerMs() == 899000,
+                  "didn't go without backBy");
+        checked++;
+    }
+    return checked;
+}
+
+int offlineCases()
+{
+    int checked = 0;
+    context() = "S3: claimed but never welcomed: a minute after the call, without a word, keeping the rhythm";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 2000);
+        NivaloSleepFacts facts = ready(61999);
+        facts.connected = false;
+        facts.welcomed = false;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "went within the minute");
+        // A call on every pass doesn't move the minute.
+        (void)sleep.request(900U, 61999);
+        facts.nowMs = 62000;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::SLEEP_SILENT && sleep.timerMs() == 900000 - 62000,
+                  "didn't go silently, or lost the rhythm: " << sleep.timerMs());
+        checked++;
+    }
+    context() = "S3: connected but not welcomed (the server away) counts as no connection";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        NivaloSleepFacts facts = ready(60000);
+        facts.welcomed = false;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::SLEEP_SILENT, "stayed for a server that is away");
+        checked++;
+    }
+    context() = "S3: the minute counts from the device's start when the call came before it";
+    {
+        NivaloSleep sleep;
+        (void)sleep.request(900U, 1000);
+        sleep.begin(30000);
+        NivaloSleepFacts facts = ready(89999);
+        facts.connected = false;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "went within a minute of the start");
+        facts.nowMs = 90000;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::SLEEP_SILENT, "didn't go a minute after the start");
+        checked++;
+    }
+    context() = "S3: offline, what runs on the board finishes first; a result in the journal doesn't hold it";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        NivaloSleepFacts facts = ready(70000);
+        facts.connected = false;
+        facts.busy = true;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "went while busy");
+        facts.busy = false;
+        facts.resultUnsent = true;
+        facts.readingsUnsent = true;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::SLEEP_SILENT, "an unsent result held it");
+        checked++;
+    }
+    context() = "S3: a start longer than the interval sleeps the shortest sleep";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(30U, 0);
+        NivaloSleepFacts facts = ready(60000);
+        facts.connected = false;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::SLEEP_SILENT && sleep.timerMs() == NivaloSleep::ShortestSleepMs,
+                  "timer " << sleep.timerMs());
+        checked++;
+    }
+    context() = "S4: without a claim, or with setup open, it never sleeps, also offline";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(900U, 0);
+        NivaloSleepFacts facts = ready(600000);
+        facts.connected = false;
+        facts.claimed = false;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "slept without a claim");
+        facts.claimed = true;
+        facts.setupOpen = true;
+        V11_CHECK(sleep.decide(facts) == NivaloSleep::STAY, "slept with setup open");
+        checked++;
+    }
+    return checked;
+}
+
+int backByCases()
+{
+    int checked = 0;
+    // For every interval: the poll's backBy is 5 s to 7 days after its sentAt (back-by), in whole seconds, and a
+    // grant's timer, at the slow clock's worst, still leaves the join allowance before backBy.
+    const uint32_t intervals[] = {5U, 60U, 900U, 3600U, 86400U, NivaloSleep::MaximumSeconds};
+    for (uint32_t interval : intervals)
+    {
+        context() = std::string("S5: backBy and the timer for ") + std::to_string(interval) + " s";
+        NivaloSleep sleep;
+        sleep.begin(0);
+        (void)sleep.request(interval, 0);
+        const int64_t nowMs = 8000;
+        const int64_t sentAt = Noon + nowMs;
+        const int64_t backBy = asked(sleep, 2U, nowMs);
+        V11_CHECK(backBy % 1000 == 0, "not whole seconds");
+        V11_CHECK(backBy >= sentAt + 5000 && backBy <= sentAt + (int64_t)NivaloSleep::MaximumSeconds * 1000LL,
+                  "backBy " << (backBy - sentAt) << " ms after sentAt");
+        sleep.welcomed(welcomeOf(2U, "sleep", backBy), nowMs + 300);
+        V11_CHECK(sleep.decide(ready(nowMs + 300)) == NivaloSleep::END_AND_SLEEP, "didn't go");
+        const int64_t timer = sleep.timerMs();
+        const int64_t worst = timer + timer * (int64_t)NivaloSleep::ClockErrorPermille / 1000LL;
+        V11_CHECK(Noon + nowMs + 300 + worst + NivaloSleep::JoinAllowanceMs <= backBy,
+                  "late at the clock's worst: timer " << timer);
+        // The rhythm: the next start is due at this start plus the interval (from the start, not from the sleep),
+        // unless that is beyond what backBy allows.
+        const int64_t fromStart = (int64_t)interval * 1000LL - (nowMs + 300);
+        const int64_t planned = fromStart >= NivaloSleep::ShortestSleepMs ? fromStart : NivaloSleep::ShortestSleepMs;
+        V11_CHECK(timer <= planned && (interval == NivaloSleep::MaximumSeconds || timer == planned),
+                  "timer " << timer << " for a planned " << planned);
+        checked++;
+    }
+    return checked;
+}
+} // namespace
+
+int main()
+{
+    std::unique_ptr<DynamicJsonDocument> document = loadFixture("fixtures/v1.2/vectors/sleep.json");
+    JsonObjectConst root = document->as<JsonObjectConst>();
+    int checked = 0;
+    checked += wireCases(root);
+    checked += answerCases(root);
+    checked += requestCases();
+    checked += onlyWhenNothingIsLeftCases();
+    checked += offlineCases();
+    checked += backByCases();
+    return finish("sleep", checked);
+}

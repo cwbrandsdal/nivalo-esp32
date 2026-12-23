@@ -191,6 +191,7 @@ add_library(nivalo_v11 STATIC
     ../../src/NivaloInvocation.cpp
     ../../src/NivaloUrlHost.cpp
     ../../src/NivaloTrialGuard.cpp
+    ../../src/NivaloSleep.cpp
 )
 target_include_directories(nivalo_v11 PUBLIC ../../src "${NIVALO_HOST_INCLUDE}")
 target_compile_features(nivalo_v11 PUBLIC cxx_std_11)
@@ -219,6 +220,14 @@ target_link_libraries(nivalo_v12_trial_tests PRIVATE nivalo_v11)
 target_compile_definitions(nivalo_v12_trial_tests PRIVATE NIVALO_PROTOCOL_DIR="${NIVALO_PROTOCOL_DIR}")
 nivalo_warnings(nivalo_v12_trial_tests)
 add_test(NAME nivalo_v12_trial_tests COMMAND nivalo_v12_trial_tests)
+
+# Sleep (v1.2, section 8.5): the poll's and the end's backBy against fixtures/v1.2/vectors/sleep.json, the device's
+# answer to each welcome those vectors give, and NivaloSleep's own rules.
+add_executable(nivalo_v12_sleep_tests test_v12_sleep.cpp)
+target_link_libraries(nivalo_v12_sleep_tests PRIVATE nivalo_v11)
+target_compile_definitions(nivalo_v12_sleep_tests PRIVATE NIVALO_PROTOCOL_DIR="${NIVALO_PROTOCOL_DIR}")
+nivalo_warnings(nivalo_v12_sleep_tests)
+add_test(NAME nivalo_v12_sleep_tests COMMAND nivalo_v12_sleep_tests)
 
 # The durable protocol state (NivaloDeviceStore) against a map-backed stand-in for the native NVS
 # API, so identity changes and unreadable records are exercised on the real store code.

@@ -343,6 +343,16 @@ size_t nivaloPollPayload(const NivaloPoll &poll, char *output, size_t capacity)
     writer.string("poll");
     writer.key("q");
     writer.uint(poll.q);
+    if (poll.backByMs != 0)
+    {
+        char backBy[NivaloV11::UtcCapacity];
+        if (!nivaloFormatUtc(poll.backByMs, backBy, sizeof(backBy)))
+        {
+            return 0U;
+        }
+        writer.key("backBy");
+        writer.string(backBy);
+    }
     writer.endObject();
     return finish(writer);
 }
@@ -376,9 +386,11 @@ size_t nivaloHeartbeatPayload(const NivaloEpoch &epoch, uint32_t seq, const Niva
     return finish(writer);
 }
 
-size_t nivaloEndPayload(const NivaloEpoch &epoch, bool shutdown, char *output, size_t capacity)
+size_t nivaloEndPayload(const NivaloEpoch &epoch, bool shutdown, char *output, size_t capacity, int64_t backByMs)
 {
-    if (!validEpoch(epoch))
+    char backBy[NivaloV11::UtcCapacity];
+    // backBy only on a graceful end (8.1).
+    if (!validEpoch(epoch) || (backByMs != 0 && (!shutdown || !nivaloFormatUtc(backByMs, backBy, sizeof(backBy)))))
     {
         return 0U;
     }
@@ -386,6 +398,11 @@ size_t nivaloEndPayload(const NivaloEpoch &epoch, bool shutdown, char *output, s
     writeEpoch(writer, "end", "offline", epoch);
     writer.key("reason");
     writer.string(shutdown ? "shutdown" : "will");
+    if (backByMs != 0)
+    {
+        writer.key("backBy");
+        writer.string(backBy);
+    }
     writer.endObject();
     return finish(writer);
 }

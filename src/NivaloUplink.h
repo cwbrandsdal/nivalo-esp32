@@ -90,15 +90,22 @@ struct NivaloHealth
 size_t nivaloBirthPayload(const NivaloEpoch &epoch, char *output, size_t capacity);
 size_t nivaloHeartbeatPayload(const NivaloEpoch &epoch, uint32_t seq, const NivaloHealth &health, char *output,
                               size_t capacity);
-size_t nivaloEndPayload(const NivaloEpoch &epoch, bool shutdown, char *output, size_t capacity);
+// A graceful end (shutdown) before a sleep carries backBy, when the device will be back (UTC ms, 8.5); the Will never
+// does. 0: none.
+size_t nivaloEndPayload(const NivaloEpoch &epoch, bool shutdown, char *output, size_t capacity, int64_t backByMs = 0);
+// The largest end, with its NUL: both epoch numbers at 4294967295 and a backBy.
+static const size_t NivaloEndPayloadCapacity = 128U;
 
 // --- Poll (section 18, v1.2) --------------------------------------------------------------------
 
 // A poll as the device sends it on x/up: q numbers the connection's polls from 1. Later parts add
-// the settings, the spool and backBy.
+// the settings and the spool.
 struct NivaloPoll
 {
     uint32_t q = 0U;
+    // The sleep it asks for: when the device will be back (UTC ms, 8.5), 0 for none. 5 s to 7 days after the
+    // poll's sentAt (back-by), which NivaloSleep keeps.
+    int64_t backByMs = 0;
 };
 
 size_t nivaloPollPayload(const NivaloPoll &poll, char *output, size_t capacity);
