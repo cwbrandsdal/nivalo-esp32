@@ -163,7 +163,7 @@ int main()
     evaluation[74] = 1U;
     reseal(evaluation);
     check(decide(scanned(evaluation, false), NULL, App1) == NIVALO_UPDATE_ALLOWED,
-          "a staging browser evaluation image, which v1 defines");
+          "a staging image of kind 1 (an evaluation artifact), which v1 defines");
     check(decide(scanned(descriptorFor(""), false), NULL, App1, &portable) == NIVALO_UPDATE_ALLOWED && !portable,
           "an unprofiled image on an unknown layout");
     // Octal flash refuses only a chip-target image: any other one carries its own build's flash settings.

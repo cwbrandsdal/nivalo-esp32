@@ -4,10 +4,7 @@ ESP32 Arduino/PlatformIO library for Nivalo devices. It implements Nivalo cloud
 MQTT **v1.1** (`nivalo-protocol` `specs/cloud-mqtt-v1.1.md`); protocol v1 is
 gone, with no dual-read.
 
-The explicit original-ESP32 browser-provisioning artifact build and its
-independent partition fingerprint procedure are documented in
-[`docs/browser-flash-artifact.md`](docs/browser-flash-artifact.md). The
-factory board packs, from which the platform composes a USB install image
+The factory board packs, from which the platform composes a USB install image
 around a signed OTA application, are documented in
 [`docs/board-packs.md`](docs/board-packs.md).
 
@@ -56,7 +53,7 @@ src/
   NivaloLink*, NivaloOta.*, NivaloStatusPixel.*  bridge transport, pins, status LED
 examples/
   Esp32Only/           Hello (src/main.cpp, the default) on the reference kits, and the
-                       advanced sketch (src/advanced/) with its release and browser targets
+                       advanced sketch (src/advanced/) with its release targets
   Esp32Stm32Bridge/
   NivaloRuntimeProvisioning/
 templates/
@@ -149,7 +146,7 @@ keeps the old default (`statusPixel = true`, GPIO27 without a profile).
 
 The image descriptor records the profile, in its extension after the original
 64 bytes: the environment (none for a build without an environment flag), the
-kind (application or browser evaluation artifact) and the board profile ID, or
+kind (an application) and the board profile ID, or
 for a build of the four chip-target recipes (`NIVALO_PORTABLE_TARGET=1`) its
 chip target; any other build without a board profile leaves it empty. A
 factory board pack composes only an application whose environment and board
@@ -2786,8 +2783,8 @@ image composed into its chip pack and refused for staging
 (`docs/board-packs.md`, "Validation").
 The PlatformIO cache also keeps
 PlatformIO's build cache, so unchanged objects are not compiled again. Every other example environment
-(the browser-provisioning, staging and NodeMCU builds), the Arduino-sketch build,
-the factory-image inspection and the clean-cache registry archive builds,
+(the staging and NodeMCU builds), the Arduino-sketch build and the clean-cache
+registry archive builds,
 including the archived starter template built from GitHub at its stamped release
 commit, run in the `Registry release` workflow (see `docs/registry-release.md`).
 

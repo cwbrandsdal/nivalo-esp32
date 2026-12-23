@@ -151,8 +151,8 @@ class BoardPackTest(unittest.TestCase):
             with self.assertRaisesRegex(BoardPackError, f"board profile {re.escape(shown)}, not featheresp32"):
                 compose_bytes(PACK, app_for("staging", board=board), "staging", pack_id=FEATHER_ID)
 
-    def test_refuses_the_browser_evaluation_app(self) -> None:
-        with self.assertRaisesRegex(BoardPackError, "browser-evaluation image"):
+    def test_refuses_an_evaluation_app(self) -> None:
+        with self.assertRaisesRegex(BoardPackError, "evaluation image, not an application"):
             compose_bytes(PACK, app_for("staging", kind=1), "staging", pack_id=FEATHER_ID)
 
     def test_refuses_an_invalid_descriptor_extension(self) -> None:
