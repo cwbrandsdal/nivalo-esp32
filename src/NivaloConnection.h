@@ -70,6 +70,9 @@ public:
     bool subscribeXDown();
     // Graceful: DISCONNECT, so the broker discards the Will.
     void disconnect();
+    // Held: no new connection is made (an update's download, NivaloOtaDownload.h) until it is released.
+    void hold(bool held) { _held = held; }
+    bool held() const { return _held; }
     // Closes the transport without DISCONNECT, so the broker publishes the Will.
     void drop();
     PubSubClient &client();
@@ -120,6 +123,7 @@ private:
     bool _plaintext = false;
     bool _justConnected = false;
     bool _endpointRefused = false;
+    bool _held = false;
     uint32_t _failures = 0U;
     int _lastFailure = 0;
     int _lastTlsError = 0;

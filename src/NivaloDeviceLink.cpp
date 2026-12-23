@@ -1,4 +1,5 @@
 #include "NivaloDevice.h"
+#include "NivaloMemory.h"
 
 #include <ArduinoJson.h>
 #include <WiFi.h>
@@ -67,10 +68,11 @@ void NivaloDevice::publishNivaloLinkHeartbeat(const char *payload)
     }
 
     JsonObject heap = esp32.createNestedObject("heap");
-    heap["totalBytes"] = ESP.getHeapSize();
-    heap["freeBytes"] = ESP.getFreeHeap();
-    heap["minFreeBytes"] = ESP.getMinFreeHeap();
-    heap["maxAllocBytes"] = ESP.getMaxAllocHeap();
+    const NivaloMemory memory = nivaloMemory();
+    heap["totalBytes"] = memory.totalBytes;
+    heap["freeBytes"] = memory.freeBytes;
+    heap["minFreeBytes"] = memory.lowestBytes;
+    heap["maxAllocBytes"] = memory.largestBlockBytes;
 
     JsonObject sketch = esp32.createNestedObject("sketch");
     sketch["sizeBytes"] = ESP.getSketchSize();

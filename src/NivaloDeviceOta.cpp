@@ -22,6 +22,7 @@
 #include <spi_flash_mmap.h>
 #include <esp_task_wdt.h>
 #include "NivaloSha256.h"
+#include "NivaloMemory.h"
 #include <new>
 
 namespace
@@ -117,7 +118,9 @@ void NivaloDevice::reportOtaAck(const NivaloAck &ack)
     case NIVALO_CODE_OTA_REJECTED:
         if (accepted || !current)
         {
-            snprintf(reason, sizeof(reason), "the image was rejected (see above)");
+            // What happened to the download, when it failed.
+            const char *message = otaMessageFor(ack);
+            snprintf(reason, sizeof(reason), "%s", message != NULL ? message : "the image was rejected (see above)");
             break;
         }
         // Not accepted: a precheck refused it; the executor kept which one (no second verification).
@@ -198,11 +201,13 @@ void NivaloDevice::reportOtaAck(const NivaloAck &ack)
               result.status == NIVALO_ACK_INDETERMINATE ? "unconfirmed" : (accepted ? "failed" : "refused"), reason);
 }
 
-NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &operation)
+NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOtaManifest &manifest, const char *url,
+                                                     NivaloDownloadFailure *why, int *httpStatus)
 {
     _otaTarget = NULL;
     _otaStaged = NULL;
-    const NivaloOtaManifest &manifest = operation.manifest;
+    *why = NIVALO_DOWNLOAD_FAILURE_SLOT;
+    *httpStatus = 0;
     const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
     if (target == NULL || target->size < manifest.sizeBytes)
     {
@@ -235,9 +240,10 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     http.setReuse(false);
     http.setConnectTimeout(HttpConnectTimeoutMs);
     http.setTimeout(HttpReadTimeoutMs);
-    if (!http.begin(tls, operation.url))
+    if (!http.begin(tls, url))
     {
         _log.line(NIVALO_LOG_WARNING, "OTA: the download URL could not be used");
+        *why = NIVALO_DOWNLOAD_FAILURE_REFUSED;
         return NIVALO_DOWNLOAD_REJECTED;
     }
     // GET blocks for DNS, connect, handshake and the response headers, each bounded.
@@ -248,6 +254,12 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     // An exact Content-Length is required: a chunked body would be read with its framing.
     if (status != HTTP_CODE_OK || contentLength < 0 || (uint32_t)contentLength != manifest.sizeBytes)
     {
+        // No connection (DNS, TCP, TLS) and a server error are worth another try; any other answer isn't.
+        *why = status < 0 ? NIVALO_DOWNLOAD_FAILURE_CONNECTION
+               : status >= 500 && status <= 599 ? NIVALO_DOWNLOAD_FAILURE_SERVER
+               : status != HTTP_CODE_OK         ? NIVALO_DOWNLOAD_FAILURE_REFUSED
+                                                : NIVALO_DOWNLOAD_FAILURE_IMAGE;
+        *httpStatus = status > 0 ? status : 0;
         // Only when the line is wanted: errorToString() builds a String.
         if (status < 0 && _log.enabled(NIVALO_LOG_WARNING))
             _log.line(NIVALO_LOG_WARNING, "OTA: download failed: %s", HTTPClient::errorToString(status).c_str());
@@ -263,6 +275,7 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     if (chunk == NULL)
     {
         _log.line(NIVALO_LOG_WARNING, "OTA: no memory for the download");
+        *why = NIVALO_DOWNLOAD_FAILURE_MEMORY;
         return NIVALO_DOWNLOAD_REJECTED;
     }
     esp_ota_handle_t handle = 0;
@@ -390,6 +403,9 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
             _log.line(NIVALO_LOG_WARNING, "OTA: download stopped (the update expired or the clock became invalid)");
             return NIVALO_DOWNLOAD_ABORTED;
         }
+        // A transfer that broke off or stalled is worth another try; an image that is wrong isn't.
+        *why = (!otherChip && received < manifest.sizeBytes) ? NIVALO_DOWNLOAD_FAILURE_TRANSFER
+                                                             : NIVALO_DOWNLOAD_FAILURE_IMAGE;
         if (otherChip)
             _log.line(NIVALO_LOG_WARNING, "OTA: image rejected: it is not an image for this chip (%s)", CONFIG_IDF_TARGET);
         else if (received < manifest.sizeBytes)
@@ -413,6 +429,7 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     if (decision != NIVALO_UPDATE_ALLOWED)
     {
         esp_ota_abort(handle);
+        *why = NIVALO_DOWNLOAD_FAILURE_IMAGE;
     }
     switch (decision)
     {
@@ -463,20 +480,119 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOperation &oper
     }
     if (esp_ota_end(handle) != ESP_OK)
     {
+        *why = NIVALO_DOWNLOAD_FAILURE_IMAGE;
         return clearReleased("image validation failed");
     }
     _otaTarget = target;
     _otaStaged = target;
     _otaTargetPortable = portable;
     _log.line(NIVALO_LOG_INFO, "OTA: image downloaded and verified");
+    *why = NIVALO_DOWNLOAD_FAILURE_NONE;
     return NIVALO_DOWNLOAD_VERIFIED;
 }
 
 NivaloDownloadOutcome NivaloDevice::Platform::downloadImage(const NivaloOperation &operation, uint32_t token)
 {
-    // Synchronous on this device: the token of the completion path is not needed.
-    (void)token;
-    return _device.downloadFirmware(operation);
+    // Alone (NivaloOtaDownload.h): serviceDownload() ends the connection once the acceptance has reached the broker,
+    // runs the tries and completes the download with token.
+    _device._downloadManifest = operation.manifest;
+    memcpy(_device._downloadUrl, operation.url, sizeof(_device._downloadUrl));
+    _device._downloadUrl[sizeof(_device._downloadUrl) - 1U] = '\0';
+    _device._downloadSeq = operation.seq;
+    _device._otaMessage[0] = '\0';
+    _device._download.start(token, (uint32_t)(_device.monotonicUs() / 1000LL));
+    return NIVALO_DOWNLOAD_PENDING;
+}
+
+// Each pass while an update downloads: the steps of NivaloOtaDownload, the tries themselves on this task.
+void NivaloDevice::serviceDownload()
+{
+    if (!_download.active())
+    {
+        return;
+    }
+    const uint32_t nowMs = (uint32_t)(monotonicUs() / 1000LL);
+    // A fresh reading against the update's deadline only when a try is due or waited for.
+    const bool permitted = !_download.away() || _executor.deadlinePermits();
+    switch (_download.next(nowMs, _acks.count() == 0U, (uint32_t)_connection.lastInboundMs(), permitted))
+    {
+    case NivaloOtaDownload::SEND_PING:
+        // Its answer comes after the acceptance's PUBLISH, which the broker then has.
+        (void)_connection.sendPing();
+        break;
+    case NivaloOtaDownload::END_CONNECTION:
+        endForDownload();
+        _download.ended();
+        break;
+    case NivaloOtaDownload::TRY_NOW:
+    {
+        NivaloDownloadFailure why = NIVALO_DOWNLOAD_FAILURE_NONE;
+        int httpStatus = 0;
+        const NivaloDownloadOutcome outcome = downloadFirmware(_downloadManifest, _downloadUrl, &why, &httpStatus);
+        _download.tried((uint32_t)(monotonicUs() / 1000LL), outcome, why, httpStatus);
+        if (outcome == NIVALO_DOWNLOAD_REJECTED && nivaloDownloadRetryable(why) &&
+            _download.tries() < NivaloOtaDownload::MaxTries)
+        {
+            _log.line(NIVALO_LOG_WARNING, "OTA: download failed (%s), trying again in %lu s",
+                      NivaloOtaDownload::describe(why), (unsigned long)(_download.waitMs() / 1000U));
+        }
+        break;
+    }
+    case NivaloOtaDownload::COMPLETE:
+        // The connection comes back (a verified image restarts the board first); the result goes out on it, with
+        // what happened to the download.
+        if (_download.message()[0] != '\0')
+        {
+            memcpy(_otaMessage, _download.message(), sizeof(_otaMessage));
+            _otaMessageSeq = _downloadSeq;
+        }
+        _connection.hold(false);
+        (void)_executor.completeDownload(_download.token(), _download.outcome());
+        break;
+    case NivaloOtaDownload::NOTHING:
+        break;
+    }
+}
+
+// The connection ends for the download: a graceful `end` (section 8.1), DISCONNECT, which gives the TLS client's
+// memory back, and no new connection until the download is over. The session is the same: the connection that
+// comes back afterwards is the next of this boot.
+void NivaloDevice::endForDownload()
+{
+    _log.line(NIVALO_LOG_INFO, "OTA: ending the MQTT connection for the download");
+    _poller.stop();
+    bool ended = false;
+    if (_connection.connected() && clockValid())
+    {
+        char payload[128];
+        const size_t length = nivaloEndPayload(_epoch, true, payload, sizeof(payload));
+        ended = length > 0U && publishEnvelope(_topics.availability(), payload, length, NULL, NULL, true);
+    }
+    if (ended)
+    {
+        _connection.disconnect();
+    }
+    else
+    {
+        // Without the end, closing the transport lets the broker publish the prebuilt Will.
+        _connection.drop();
+    }
+    _connection.hold(true);
+    _sessionMonitor.markLost();
+    const NivaloMemory memory = nivaloMemory();
+    _log.line(NIVALO_LOG_INFO, "OTA: downloading alone: %lu bytes free, largest block %lu",
+              (unsigned long)memory.freeBytes, (unsigned long)memory.largestBlockBytes);
+    _log.pump();
+}
+
+const char *NivaloDevice::otaMessageFor(const NivaloAck &ack) const
+{
+    if (ack.operationClass != NIVALO_OPERATION_OTA || ack.seq != _otaMessageSeq || _otaMessage[0] == '\0' ||
+        ack.result.status == NIVALO_ACK_ACCEPTED || ack.result.status == NIVALO_ACK_RUNNING)
+    {
+        return NULL;
+    }
+    return _otaMessage;
 }
 
 NivaloActivationOutcome NivaloDevice::Platform::activateImage()

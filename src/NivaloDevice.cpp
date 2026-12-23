@@ -2,6 +2,7 @@
 #include "NivaloDevice.h"
 #include "NivaloSdkCommit.h"
 #include "NivaloWifiPower.h"
+#include "NivaloMemory.h"
 
 #include <ArduinoJson.h>
 #include <WiFi.h>
@@ -73,6 +74,8 @@ void NivaloDevice::loop()
     serviceReconciliation();
     processInbox();
     drainAcks();
+    // An update's download, once its acceptance is out (NivaloOtaDownload.h).
+    serviceDownload();
     serviceHeartbeat();
     serviceCatalogRetry();
 #if NIVALO_HAS_SECONDARY_MCU
@@ -639,8 +642,9 @@ void NivaloDevice::serviceHeartbeat()
     _heartbeatSeq++;
     NivaloHealth health;
     health.uptimeS = (uint32_t)(now / 1000000LL);
-    health.heapTotalB = ESP.getHeapSize();
-    health.heapFreeB = min((uint32_t)ESP.getFreeHeap(), health.heapTotalB);
+    const NivaloMemory memory = nivaloMemory();
+    health.heapTotalB = memory.totalBytes;
+    health.heapFreeB = memory.freeBytes;
     if (WiFi.status() == WL_CONNECTED)
     {
         const int32_t rssi = WiFi.RSSI();

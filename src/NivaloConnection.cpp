@@ -144,7 +144,7 @@ void NivaloConnection::service(unsigned long now)
 {
     if (_mqtt.connected()) { _mqtt.loop(); return; }
     const uint32_t nowMs = static_cast<uint32_t>(now);
-    if (_willBuilder == NULL || !_retryPolicy.isAttemptDue(nowMs)) { return; }
+    if (_held || _willBuilder == NULL || !_retryPolicy.isAttemptDue(nowMs)) { return; }
     const char *will = _willBuilder(_willContext);
     // The whole CONNECT (fixed header, variable header, client ID, Will topic and message, user
     // name, password) must fit the packet buffer, or PubSubClient would refuse it mid-write.

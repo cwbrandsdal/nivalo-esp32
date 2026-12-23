@@ -24,6 +24,7 @@
 #include "NivaloLayout.h"
 #include "NivaloLinkSpiTransport.h"
 #include "NivaloOta.h"
+#include "NivaloOtaDownload.h"
 #include "NivaloOtaPolicy.h"
 #include "NivaloSdkRegistry.h"
 #include "NivaloSession.h"
@@ -359,6 +360,12 @@ private:
     void onConnected();
     void serviceHeartbeat();
     void serviceWhileBusy();
+    // An update's download, alone (NivaloOtaDownload.h): after its acceptance has reached the broker the connection
+    // ends (endForDownload()), the tries run, and the result goes to the executor; the connection comes back.
+    void serviceDownload();
+    void endForDownload();
+    // The message of the update's result, while its ACK can still go out (republished after a birth).
+    const char *otaMessageFor(const NivaloAck &ack) const;
     void processInbox();
     // v1.2: the birth's x, the poll and the welcome (section 18.2), the kept crash (section 8.2).
     void prepareBirth();
@@ -400,7 +407,10 @@ private:
     bool openSample();
     bool sealCatalog();
     NivaloRefreshOutcome publishCatalog();
-    NivaloDownloadOutcome downloadFirmware(const NivaloOperation &operation);
+    // One try: the image at url into the update slot, checked against manifest; why and the HTTP status when not
+    // verified.
+    NivaloDownloadOutcome downloadFirmware(const NivaloOtaManifest &manifest, const char *url, NivaloDownloadFailure *why,
+                                           int *httpStatus);
     bool advanceConnection();
     // Serial console reports.
     boolean startFailed(NivaloStartResult result, const char *format, ...) __attribute__((format(printf, 3, 4)));
@@ -602,6 +612,13 @@ private:
     bool _mqttReportedAtMaximum = false;
     uint32_t _otaAcceptedSeq = 0U;
     uint32_t _otaReportedSeq = 0U;
+    // The download in progress, what it downloads, and its result's message (for the update with that sequence).
+    NivaloOtaDownload _download;
+    NivaloOtaManifest _downloadManifest;
+    char _downloadUrl[sizeof(NivaloOperation::url)] = {0};
+    uint32_t _downloadSeq = 0U;
+    uint32_t _otaMessageSeq = 0U;
+    char _otaMessage[NivaloOtaDownload::MessageBytes + 1U] = {0};
 
     bool _watchdogEnabled = false;
     // The TLS handshake bound the watchdog leaves room for (nivaloTlsHandshakeTimeoutS()): the

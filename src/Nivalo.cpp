@@ -36,6 +36,7 @@
 #include "NivaloTrialGuard.h"
 
 #include "NivaloServiceWake.h"
+#include "NivaloMemory.h"
 
 class NivaloFacadeKey
 {
@@ -469,10 +470,11 @@ void Service::publish()
     // Claim and MQTT TLS have both run by now: the bench figures for this task's stack and the heap.
     if (connected && !_wasConnected)
     {
+        const NivaloMemory memory = nivaloMemory();
         _log.line(NIVALO_LOG_INFO,
                   "service: %u of %u stack bytes never used; lowest free heap since boot %u bytes, largest block now %u",
                   (unsigned)uxTaskGetStackHighWaterMark(NULL), (unsigned)ServiceStackBytes,
-                  (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+                  (unsigned)memory.lowestBytes, (unsigned)memory.largestBlockBytes);
     }
     _wasConnected = connected;
 }
