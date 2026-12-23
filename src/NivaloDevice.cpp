@@ -125,6 +125,13 @@ void NivaloDevice::serviceConnection()
     {
         return;
     }
+    // The connection's poll and what its welcome agreed end with it (section 18.2), and so does what it showed a
+    // trial (section 11.5 step 5): at every disconnect seen, also one no reconnect follows yet.
+    if (!_connection.connected())
+    {
+        _poller.stop();
+        _trialGuard.disconnected();
+    }
     // Without a valid clock the device opens no TLS/MQTT connection (section 9).
     if (!_connection.connected() && !clockValid())
     {
@@ -134,8 +141,6 @@ void NivaloDevice::serviceConnection()
     _connection.service(millis());
     if (!_connection.connected())
     {
-        // The connection's poll and what its welcome agreed end with it (section 18.2), and so does what it
-        // showed a trial (section 11.5 step 5).
         _poller.stop();
         _trialGuard.disconnected();
     }
@@ -388,7 +393,7 @@ void NivaloDevice::onConnected()
     // The birth is out: a new connection for the trial, whose check is asked again (section 11.5 step 5).
     if (_trialGuard.active())
     {
-        _trialGuard.connected();
+        _trialGuard.connected(monotonicUs() / 1000LL);
     }
     const unsigned functions = (unsigned)_sdkRegistry.functionCount();
     const unsigned variables = (unsigned)_sdkRegistry.variableCount();

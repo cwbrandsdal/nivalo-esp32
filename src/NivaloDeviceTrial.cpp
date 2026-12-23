@@ -71,6 +71,15 @@ void NivaloDevice::serviceTrial()
         return;
     }
     const NivaloTrialGuard::Outcome outcome = _trialGuard.service(_executor, nowMs);
+    if (outcome == NivaloTrialGuard::RUNS)
+    {
+        return;
+    }
+    // Kept: the catalog the trial held is stored and published now, as at any start.
+    if (_catalogRefreshPending && _connection.connected() && clockValid())
+    {
+        (void)publishCatalog();
+    }
     if (outcome == NivaloTrialGuard::CONFIRMED && _trialGuard.confirmedUpdate())
     {
         // The result is ACKed; the poll follows it (section 11.5 step 5).
@@ -94,7 +103,7 @@ void NivaloDevice::goBackUnstarted()
         journal.phase == NIVALO_PHASE_CLAIMED && journal.operationClass == NIVALO_OPERATION_OTA &&
         _store.loadPending(&pending) == NIVALO_STORE_OK && pending.commandSeq == journal.seq)
     {
-        (void)_store.writeTrialReason(_trialGuard.reason());
+        (void)_store.writeTrialReason(journal.seq, _trialGuard.reason());
     }
     _platform.goBack();
 }

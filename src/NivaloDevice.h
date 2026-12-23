@@ -305,9 +305,13 @@ private:
         NivaloImageState runningImageState() override;
         bool markRunningValid() override;
         void goBack() override;
+        bool trialStillOpen() override;
+        bool checkStorage() override;
+        NivaloStoreRead readJournal(NivaloJournal *journal) override;
+        bool bootRecordNamesRunning() override;
         bool otherSlotRejected(const NivaloPendingRecord &pending) override;
-        NivaloStoreRead readTrialReason(uint8_t *reason) override;
-        bool writeTrialReason(uint8_t reason) override;
+        NivaloStoreRead readTrialReason(uint32_t *commandSeq, uint8_t *reason) override;
+        bool writeTrialReason(uint32_t commandSeq, uint8_t reason) override;
         bool clearTrialReason() override;
         uint8_t lastResetReason() override;
         bool otaPhase(NivaloOtaPhase phase) override;

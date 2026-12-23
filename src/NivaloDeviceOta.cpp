@@ -166,6 +166,10 @@ void NivaloDevice::reportOtaAck(const NivaloAck &ack)
                      nivaloBuildIsProduction() ? "production" : "staging", host);
             break;
         }
+        case NIVALO_OTA_PRECHECK_BOOT_RECORD:
+            snprintf(reason, sizeof(reason), "this board runs from a slot its boot record doesn't name, so a failed "
+                                             "update couldn't go back; install the firmware once over USB");
+            break;
         default:
             snprintf(reason, sizeof(reason), "the update was rejected");
             break;
@@ -591,12 +595,34 @@ bool NivaloDevice::Platform::markRunningValid()
 {
     if (!nivaloTrialMarkValid())
     {
-        _device._log.line(NIVALO_LOG_WARNING, "update: the new version couldn't be marked valid yet; trying again");
+        _device._log.line(NIVALO_LOG_WARNING, "update: the new version couldn't be marked valid, or the mark couldn't be "
+                                              "read back; restarting, and the next start decides");
         return false;
     }
-    _device._store.keepEarlierFormats(false);
+    // Kept: from here the catalog is stored and published as at any start.
+    _device._store.holdCatalog(false);
     _device._log.line(NIVALO_LOG_INFO, "update: the new version passed its trial and is kept");
     return true;
+}
+
+bool NivaloDevice::Platform::trialStillOpen()
+{
+    return _device._trialGuard.stillOpen(_device.monotonicUs() / 1000LL, _device._connection.connected());
+}
+
+bool NivaloDevice::Platform::checkStorage()
+{
+    return _device._store.checkWrite();
+}
+
+NivaloStoreRead NivaloDevice::Platform::readJournal(NivaloJournal *journal)
+{
+    return _device._store.loadJournal(journal);
+}
+
+bool NivaloDevice::Platform::bootRecordNamesRunning()
+{
+    return nivaloTrialBootRecordNamesRunning();
 }
 
 void NivaloDevice::Platform::goBack()
@@ -615,14 +641,14 @@ bool NivaloDevice::Platform::otherSlotRejected(const NivaloPendingRecord &pendin
     return slot != NULL && hashSlot(slot, pending.sizeBytes, digest) && strcmp(digest, pending.sha256) == 0;
 }
 
-NivaloStoreRead NivaloDevice::Platform::readTrialReason(uint8_t *reason)
+NivaloStoreRead NivaloDevice::Platform::readTrialReason(uint32_t *commandSeq, uint8_t *reason)
 {
-    return _device._store.loadTrialReason(reason);
+    return _device._store.loadTrialReason(commandSeq, reason);
 }
 
-bool NivaloDevice::Platform::writeTrialReason(uint8_t reason)
+bool NivaloDevice::Platform::writeTrialReason(uint32_t commandSeq, uint8_t reason)
 {
-    return _device._store.writeTrialReason(reason);
+    return _device._store.writeTrialReason(commandSeq, reason);
 }
 
 bool NivaloDevice::Platform::clearTrialReason()

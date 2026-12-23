@@ -433,12 +433,13 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     {
         return startFailed(NIVALO_START_RETRY, "device: device state storage could not be opened");
     }
-    // v1.2 (section 11.5): until an image on trial is confirmed, the store writes only what the version it may
-    // go back to reads. A board whose boot loader goes back offers trial (NivaloTrial.h), and then takes only
-    // images that handle it.
+    // v1.2 (section 11.5): until an image on trial is confirmed, its catalog isn't stored or published, so the
+    // version it may go back to finds its own. A board whose boot loader goes back, from a slot its boot record
+    // names, offers trial when this image handles it (NivaloTrial.h), and then takes only images that handle it.
     startTrial();
-    _store.keepEarlierFormats(_trialGuard.active());
-    _offersTrial = nivaloTrialStartedUnconfirmed() || nivaloTrialLoaderGoesBack();
+    _store.holdCatalog(_trialGuard.active());
+    _offersTrial = nivaloTrialHandled() && nivaloTrialBootRecordNamesRunning() &&
+                   (nivaloTrialStartedUnconfirmed() || nivaloTrialLoaderGoesBack());
     _offeredFeatures = _offersTrial ? (uint8_t)NIVALO_FEATURE_TRIAL : 0U;
     uint32_t boot = 0U;
     const NivaloStoreRead bootRead = _store.loadBoot(&boot);
@@ -530,9 +531,14 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
         _log.line(NIVALO_LOG_ERROR,
                   "device: command journal missing or unusable; commands are refused until the device is claimed again");
     }
+    else if (_executor.heldForTrial())
+    {
+        _log.line(NIVALO_LOG_WARNING, "OTA: this version is unconfirmed, but its records don't show it is the interrupted "
+                                      "update's; it isn't kept, and goes back when its trial ends");
+    }
     else if (_executor.reconciling())
     {
-        _log.line(NIVALO_LOG_WARNING, "OTA: interrupted update cannot be reconciled yet (record unreadable); retrying");
+        _log.line(NIVALO_LOG_WARNING, "OTA: interrupted update cannot be reconciled yet (a record or the running slot unreadable); retrying");
     }
     else if (otaInterrupted)
     {

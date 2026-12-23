@@ -4,13 +4,16 @@
 
 #if defined(ESP_PLATFORM) && !defined(NIVALO_VIRTUAL_BOARD)
 
+#include <bootloader_common.h>
 #include <esp_flash.h>
+#include <esp_flash_partitions.h>
 #include <esp_ota_ops.h>
 #include <esp_private/esp_clk.h>
 #include <esp_system.h>
 #include <esp_timer.h>
 #include <hal/wdt_hal.h>
 #include <new>
+#include <nvs_flash.h>
 #include <soc/rtc.h>
 #include <string.h>
 
@@ -19,13 +22,62 @@
 
 namespace
 {
-// Set once, in nivaloTrialStart(), before any task but the main one runs.
-bool startedUnconfirmed = false;
+// Set in nivaloTrialStart(), before any task but the main one runs; changed after only by the SDK's own mark, on
+// the device's task.
+bool handled = false;
+NivaloImageView view;
 
-bool runningState(esp_ota_img_states_t *state)
+// The boot loader's record of the running slot. ESP-IDF's esp_ota_get_state_partition() answers "not found" both
+// for a slot no record names and for OTA data it couldn't map, so a "not found" is read again here, entry by entry,
+// before it counts as settled.
+NivaloImageRecord readRecord()
 {
     const esp_partition_t *running = esp_ota_get_running_partition();
-    return running != NULL && esp_ota_get_state_partition(running, state) == ESP_OK;
+    if (running == NULL)
+    {
+        return NIVALO_RECORD_UNREADABLE;
+    }
+    esp_ota_img_states_t state;
+    const esp_err_t error = esp_ota_get_state_partition(running, &state);
+    if (error == ESP_OK)
+    {
+        return state == ESP_OTA_IMG_PENDING_VERIFY ? NIVALO_RECORD_PENDING
+               : state == ESP_OTA_IMG_VALID        ? NIVALO_RECORD_VALID
+                                                   : NIVALO_RECORD_SETTLED;
+    }
+    if (error == ESP_ERR_NOT_SUPPORTED)
+    {
+        // A factory or test slot: nothing goes back from it.
+        return NIVALO_RECORD_SETTLED;
+    }
+    if (error != ESP_ERR_NOT_FOUND)
+    {
+        return NIVALO_RECORD_UNREADABLE;
+    }
+    const esp_partition_t *otadata = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, NULL);
+    if (otadata == NULL)
+    {
+        // No OTA data: no update, so no trial.
+        return NIVALO_RECORD_SETTLED;
+    }
+    const uint8_t slots = esp_ota_get_app_partition_count();
+    esp_ota_select_entry_t entries[2];
+    if (slots == 0U || esp_partition_read(otadata, 0U, &entries[0], sizeof(entries[0])) != ESP_OK ||
+        esp_partition_read(otadata, otadata->erase_size, &entries[1], sizeof(entries[1])) != ESP_OK)
+    {
+        return NIVALO_RECORD_UNREADABLE;
+    }
+    // As esp_ota_get_state_partition() matches them: an entry with a good check that names the running slot means
+    // the mapped read failed, so nothing is known.
+    const uint32_t slot = (uint32_t)(running->subtype - ESP_PARTITION_SUBTYPE_APP_OTA_MIN);
+    for (size_t i = 0U; i < 2U; i++)
+    {
+        if ((entries[i].ota_seq - 1U) % slots == slot && entries[i].crc == bootloader_common_ota_select_crc(&entries[i]))
+        {
+            return NIVALO_RECORD_UNREADABLE;
+        }
+    }
+    return NIVALO_RECORD_SETTLED;
 }
 
 // Slow-clock ticks in ms, by the clock's calibration from startup (the RC oscillator's rate varies from chip to
@@ -102,41 +154,46 @@ bool loaderMatches(const NivaloLoader &loader)
 
 extern "C" bool nivaloTrialStart(void)
 {
-    esp_ota_img_states_t state;
-    if (!runningState(&state) || state != ESP_OTA_IMG_PENDING_VERIFY)
-    {
-        return false;
-    }
-    startedUnconfirmed = true;
-    // From program start: what the boot so far took is taken off.
+    handled = true;
+    // Armed before anything is read, so a read that hangs is guarded too; from program start, what the boot so far
+    // took is taken off.
     const int64_t elapsedMs = esp_timer_get_time() / 1000LL;
     armWatchdog(elapsedMs < (int64_t)NivaloTrialWatchdogMs ? NivaloTrialWatchdogMs - (uint32_t)elapsedMs : 1000U);
+    if (!view.start(readRecord()))
+    {
+        disarmWatchdog();
+        return false;
+    }
+    // On these two answers Arduino erases the whole partition next, with the claim, the credentials and the
+    // update's records that the previous program needs: go back with them as they are. An image found pending is
+    // marked invalid; one whose record couldn't be read is restarted only.
+    const esp_err_t nvs = nvs_flash_init();
+    if (nvs == ESP_ERR_NVS_NO_FREE_PAGES || nvs == ESP_ERR_NVS_NEW_VERSION_FOUND)
+    {
+        nivaloTrialGoBack();
+    }
     return true;
+}
+
+bool nivaloTrialHandled()
+{
+    return handled;
 }
 
 bool nivaloTrialStartedUnconfirmed()
 {
-    return startedUnconfirmed;
+    return view.knownPending();
 }
 
 NivaloImageState nivaloTrialImageState()
 {
-    esp_ota_img_states_t state;
-    if (!runningState(&state))
-    {
-        return NIVALO_IMAGE_SETTLED;
-    }
-    // Only this SDK's trial marks one of its images valid; an image without it is marked valid by Arduino at its
-    // first start, and nothing installed by this SDK's update runs without it.
-    return state == ESP_OTA_IMG_PENDING_VERIFY ? NIVALO_IMAGE_UNCONFIRMED
-           : state == ESP_OTA_IMG_VALID        ? NIVALO_IMAGE_CONFIRMED
-                                               : NIVALO_IMAGE_SETTLED;
+    return view.state();
 }
 
 bool nivaloTrialMarkValid()
 {
-    esp_ota_img_states_t state;
-    if (esp_ota_mark_app_valid_cancel_rollback() != ESP_OK || !runningState(&state) || state != ESP_OTA_IMG_VALID)
+    const bool marked = esp_ota_mark_app_valid_cancel_rollback() == ESP_OK;
+    if (!view.marked(marked, readRecord()))
     {
         return false;
     }
@@ -148,8 +205,18 @@ void nivaloTrialGoBack()
 {
     // Restarts when it marks the image invalid; when it can't, the restart below leaves the image unconfirmed,
     // and the boot loader rejects it all the same.
-    (void)esp_ota_mark_app_invalid_rollback_and_reboot();
+    if (view.knownPending())
+    {
+        (void)esp_ota_mark_app_invalid_rollback_and_reboot();
+    }
     esp_restart();
+}
+
+bool nivaloTrialBootRecordNamesRunning()
+{
+    const esp_partition_t *boot = esp_ota_get_boot_partition();
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    return boot != NULL && running != NULL && boot->address == running->address;
 }
 
 const esp_partition_t *nivaloTrialRejectedSlot()
@@ -202,6 +269,16 @@ bool nivaloTrialLoaderGoesBack()
 extern "C" bool nivaloTrialStart(void)
 {
     return false;
+}
+
+bool nivaloTrialHandled()
+{
+    return false;
+}
+
+bool nivaloTrialBootRecordNamesRunning()
+{
+    return true;
 }
 
 bool nivaloTrialStartedUnconfirmed()

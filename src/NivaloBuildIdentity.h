@@ -44,7 +44,8 @@
 //         112  magic[8]         4E 56 4C 46 A1 5C 0E 93
 //         120  version          1
 //         121  features         bit 0: the image handles updates on trial (it never confirms itself; the SDK
-//                               does, after its trial)
+//                               does, after its trial). Set for an image with a product identity on a core that
+//                               calls Arduino's verifyRollbackLater() (NIVALO_IMAGE_HANDLES_TRIAL below).
 //         122  reserved[2]      0
 //         124  check            FNV-1a-32, little endian, of bytes 0-123
 //
@@ -84,6 +85,21 @@
 #include <stdint.h>
 
 #include "NivaloBuildConfig.h"
+
+#if defined(ESP_PLATFORM) && !defined(NIVALO_VIRTUAL_BOARD)
+#include <sdkconfig.h>
+#endif
+
+// This image handles updates on trial: it can update over the air (a product identity), and its core calls
+// verifyRollbackLater() at the start, under the same condition as Arduino's call in initArduino()
+// (CONFIG_APP_ROLLBACK_ENABLE, esp32-hal-misc.c). A USB-only image doesn't get the SDK's hook, so a sketch may keep
+// its own there.
+#if defined(ESP_PLATFORM) && !defined(NIVALO_VIRTUAL_BOARD) && defined(CONFIG_APP_ROLLBACK_ENABLE) && \
+    defined(NIVALO_SECURITY_VERSION) && (NIVALO_SECURITY_VERSION) > 0
+#define NIVALO_IMAGE_HANDLES_TRIAL 1
+#else
+#define NIVALO_IMAGE_HANDLES_TRIAL 0
+#endif
 
 struct NivaloImageDescriptorLayout
 {
@@ -131,7 +147,7 @@ constexpr uint8_t ExtensionMagic[8] = {NIVALO_IMAGE_EXTENSION_MAGIC};
 constexpr uint8_t TrailerMagic[8] = {NIVALO_IMAGE_TRAILER_MAGIC};
 constexpr uint8_t TrailerVersion = 1U;
 // Bit 0: the image handles updates on trial.
-constexpr uint8_t TrailerFeatures = 1U;
+constexpr uint8_t TrailerFeatures = NIVALO_IMAGE_HANDLES_TRIAL ? 1U : 0U;
 constexpr uint32_t Version = (uint32_t)(NIVALO_BUILD_SECURITY_VERSION);
 constexpr uint8_t ExtensionVersion = 1U;
 // A release profile's environment, which also fixes its origin and firmware keys
@@ -233,12 +249,13 @@ __attribute__((used)) const NivaloImageDescriptorLayout nivaloImageDescriptor = 
     {(uint8_t)(TrailerCheck & 0xFFU), (uint8_t)((TrailerCheck >> 8U) & 0xFFU), (uint8_t)((TrailerCheck >> 16U) & 0xFFU),
      (uint8_t)((TrailerCheck >> 24U) & 0xFFU)}};
 
-#if defined(ESP_PLATFORM) && !defined(NIVALO_VIRTUAL_BOARD)
+#if NIVALO_IMAGE_HANDLES_TRIAL
 // Updates on trial (protocol v1.2 section 11.5), which the trailer above says this image handles. Arduino calls
 // this first in initArduino(), before NVS, the network and setup(), and marks the image valid itself only when it
 // returns false. nivaloTrialStart() (NivaloTrial.cpp) starts the five minutes of an image the boot loader holds
 // unconfirmed and returns true for it, so only the SDK confirms it. Defined here, beside the descriptor, so an
-// image that says it handles the trial always has it; a sketch that defines its own fails to link.
+// image that says it handles the trial always has it; a sketch with a product identity that defines its own fails
+// to link (README, "Updates on trial").
 extern "C" bool nivaloTrialStart(void);
 extern "C" bool verifyRollbackLater(void)
 {

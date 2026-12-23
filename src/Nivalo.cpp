@@ -168,6 +168,8 @@ bool registrationRefused = false;
 NivaloOtaCallback otaCallback = nullptr;
 // Nivalo.onTrial(): written on the sketch's task before begin(), and read there (Nivalo.loop() runs it).
 NivaloTrialCheck trialCheck = nullptr;
+// The last question the check gave a final answer to (Nivalo.loop()). Sketch's task only.
+uint32_t trialAnswered = 0U;
 static_assert((int)NivaloTrial::Wait == NIVALO_TRIAL_NOT_YET && (int)NivaloTrial::Good == NIVALO_TRIAL_GOOD &&
                   (int)NivaloTrial::GoBack == NIVALO_TRIAL_GO_BACK,
               "the starter API's answers are the guard's");
@@ -611,13 +613,19 @@ void NivaloClass::loop()
     if (handoff.runPhase(otaCallback) || handoff.runOffered()) NIVALO_SERVICE_WAKE();
     if (!handoff.insideCallback())
     {
-        // Updates on trial: this loop's progress, and the sketch's check for the connection's open question.
+        // Updates on trial: this loop's progress, and the sketch's check for the connection's open question. The
+        // first final answer to a question stands: the check isn't asked it again, so a later yes never replaces a
+        // no the service hasn't taken yet.
         service->trialLoopSeen((uint32_t)millis());
         const uint32_t question = service->trialQuestion();
-        if (question != 0U && trialCheck != nullptr)
+        if (question != 0U && question != trialAnswered && trialCheck != nullptr)
         {
             const NivaloTrial answer = trialCheck();
-            if (answer != NivaloTrial::Wait) service->trialAnswer(question, answer);
+            if (answer != NivaloTrial::Wait)
+            {
+                trialAnswered = question;
+                service->trialAnswer(question, answer);
+            }
         }
     }
     // The reporting's own work (a batch due, a refused snapshot's retry), not from inside a callback.
