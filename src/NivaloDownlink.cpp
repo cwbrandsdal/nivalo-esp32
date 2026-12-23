@@ -549,10 +549,10 @@ void skipSpace(const char *text, size_t length, size_t *position)
 }
 
 // The numbers of a set's values object, read from its text before the in-place parse cuts it: each member's
-// number in millionths, at the member's place in numbers (NivaloSettingsMax of them). False when one isn't an exact
-// decimal within +-4294967295.999999 (the schema's decimal), which a double can't tell. The text has passed the
-// strict scan; a value that is neither a number, a string nor true or false fails the schema afterwards.
-bool readExactNumbers(const char *text, size_t length, int64_t *numbers)
+// number in millionths, at the member's place in set (NULL: only checked). False when one isn't an exact decimal
+// within +-4294967295.999999 (the schema's decimal), which a double can't tell. The text has passed the strict
+// scan; a value that is neither a number, a string nor true or false fails the schema afterwards.
+bool readExactNumbers(const char *text, size_t length, NivaloSettingsSet *set)
 {
     size_t position = 0U;
     skipSpace(text, length, &position);
@@ -607,9 +607,9 @@ bool readExactNumbers(const char *text, size_t length, int64_t *numbers)
             {
                 return false;
             }
-            if (member < NivaloSettingsMax)
+            if (set != NULL && member < NivaloSettingsMax)
             {
-                numbers[member] = micro;
+                set->entries[member].number = micro;
             }
         }
         skipSpace(text, length, &position);
@@ -705,15 +705,14 @@ NivaloXDownOutcome nivaloParseXDown(const NivaloTopics &topics, const char *topi
         return NIVALO_XDOWN_DROPPED;
     }
     // A set's values as sent, before the parse below cuts their text: their size (settings-bytes) and each number
-    // read exactly. Counted only if the payload turns out to be a set.
-    int64_t numbers[NivaloSettingsMax] = {0};
+    // read exactly, into *set. Counted only if the payload turns out to be a set.
     NivaloJsonScan values;
     values.captureMember = "values";
     const bool hasValues = nivaloScanJson(bytes + scan.payloadOffset, scan.payloadLength, NivaloV11::MaxDepth,
                                           NivaloV11::MaxValues, &values) == NIVALO_JSON_OK &&
                            values.rootIsObject && values.hasPayload;
     const bool exactNumbers =
-        hasValues && readExactNumbers(bytes + scan.payloadOffset + values.payloadOffset, values.payloadLength, numbers);
+        hasValues && readExactNumbers(bytes + scan.payloadOffset + values.payloadOffset, values.payloadLength, set);
     // Parsed in place (the strings stay in the buffer, which is the caller's to change), in one slot per value
     // the scan counted: at most 192 slots, 3 KB on the board, whatever the payload's size.
     DynamicJsonDocument document(JSON_OBJECT_SIZE(scan.values + 1U));
@@ -760,16 +759,18 @@ NivaloXDownOutcome nivaloParseXDown(const NivaloTopics &topics, const char *topi
         {
             return NIVALO_XDOWN_IGNORED;
         }
-        *set = NivaloSettingsSet();
         set->session.boot = envelope["session"]["boot"].as<uint32_t>();
         set->session.connection = envelope["session"]["connection"].as<uint32_t>();
         set->cat = body["cat"].as<uint32_t>();
         set->rev = body["rev"].as<uint32_t>();
-        // In the order they were sent, as the numbers were read.
+        set->count = 0U;
+        // In the order they were sent, as the numbers were read (their places hold them already).
         for (JsonPairConst member : body["values"].as<JsonObjectConst>())
         {
             NivaloSettingsSet::Entry &entry = set->entries[set->count];
             entry.name = member.key().c_str();
+            entry.text = NULL;
+            entry.textLength = 0U;
             if (member.value().is<bool>())
             {
                 entry.type = NIVALO_SETTING_BOOL;
@@ -780,11 +781,11 @@ NivaloXDownOutcome nivaloParseXDown(const NivaloTopics &topics, const char *topi
                 entry.type = NIVALO_SETTING_TEXT;
                 entry.text = member.value().as<const char *>();
                 entry.textLength = strlen(entry.text);
+                entry.number = 0;
             }
             else
             {
                 entry.type = NIVALO_SETTING_NUMBER;
-                entry.number = numbers[set->count];
             }
             set->count++;
         }

@@ -10,9 +10,9 @@ void NivaloDevice::mqttCallback(char *topic, byte *message, unsigned int length)
     if (topic != NULL && strcmp(topic, _topics.xDown()) == 0)
     {
         NivaloWelcome welcome;
-        NivaloSettingsSet set;
-        const NivaloXDownOutcome outcome =
-            nivaloParseXDown(_topics, topic, message, length, &welcome, _settings != NULL ? &set : NULL);
+        // A set is read into the settings' own buffer: without settings, none is taken.
+        NivaloSettingsSet *set = _settings != NULL ? _settings->receiving() : NULL;
+        const NivaloXDownOutcome outcome = nivaloParseXDown(_topics, topic, message, length, &welcome, set);
         if (outcome == NIVALO_XDOWN_WELCOME && !_welcomeInboxFull)
         {
             _welcomeInbox = welcome;
@@ -20,7 +20,7 @@ void NivaloDevice::mqttCallback(char *topic, byte *message, unsigned int length)
         }
         else if (outcome == NIVALO_XDOWN_SETTINGS)
         {
-            receiveSettings(set);
+            receiveSettings(*set);
         }
         return;
     }

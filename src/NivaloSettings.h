@@ -62,7 +62,6 @@ enum NivaloSettingRefusal : uint8_t
     NIVALO_SETTING_TOO_LARGE,
     NIVALO_SETTING_NO_MEMORY
 };
-const char *nivaloSettingRefusalText(NivaloSettingRefusal refusal);
 
 // What the device does with a set (section 20.4 step 2).
 enum NivaloSettingsOutcome : uint8_t
@@ -91,6 +90,8 @@ public:
     virtual void catalog(uint32_t revision) = 0;
     // A new connection: a refusal is reported only in the connection that refused (section 20.3).
     virtual void connected() = 0;
+    // Where a set on x/down is parsed into (nivaloParseXDown()), so it takes no room on the MQTT callback's stack.
+    virtual NivaloSettingsSet *receiving() = 0;
     // A set of a welcomed connection with settings agreed, inside the MQTT callback (its names and texts live
     // only that long): checked whole, nothing written yet.
     virtual NivaloSettingsOutcome check(const NivaloSettingsSet &set) = 0;
@@ -101,7 +102,25 @@ public:
     virtual void describe(char *line, size_t capacity) const = 0;
 };
 
-class NivaloSettings : public NivaloDeviceSettings
+// What the starter API (Nivalo.cpp) asks of the sketch's settings on the sketch's task. Through it and
+// NivaloDeviceSettings, a sketch without settings links none of NivaloSettings.
+class NivaloSketchSettings
+{
+public:
+    virtual ~NivaloSketchSettings() {}
+    // The declarations taken.
+    virtual size_t declared() const = 0;
+    // Before begin(): the block a set needs; false when it doesn't fit. Declarations are frozen from here on.
+    virtual bool prepare() = 0;
+    // Between two rounds of loop(): the present values into the sketch's variables, all at once. True when a
+    // variable changed. Never waits: while the device's task holds the values, the next call copies them.
+    virtual bool apply() = 0;
+    // The console's line for the declarations refused (the first, and how many); false when none was.
+    virtual bool describeRefused(char *line, size_t capacity) const = 0;
+    virtual NivaloDeviceSettings *device() = 0;
+};
+
+class NivaloSettings : public NivaloDeviceSettings, public NivaloSketchSettings
 {
 public:
     NivaloSettings() {}
@@ -111,17 +130,18 @@ public:
 
     // --- The sketch's task, before begin() ------------------------------------------------------
     // reference is the sketch's variable, of type variable, with static lifetime: its value now is the default.
-    // min and max are NaN when not given; unit and label NULL. Anything refused is left out.
+    // min and max are NaN when not given; unit and label NULL. Anything refused is left out, and noted for
+    // describeRefused().
     NivaloSettingRefusal declare(const char *name, NivaloSettingVariable variable, void *reference, double min,
                                  double max, const char *unit, const char *label);
-    // The block a set needs; false when it doesn't fit. Declarations are frozen from here on.
-    bool prepare();
+    bool prepare() override;
     size_t count() const { return _count; }
+    size_t declared() const override { return _count; }
+    bool describeRefused(char *line, size_t capacity) const override;
+    NivaloDeviceSettings *device() override { return this; }
 
     // --- The sketch's task, after begin() -------------------------------------------------------
-    // Between two rounds of loop(): the present values into the sketch's variables, all at once. True when a
-    // variable changed. Never waits: while the device's task holds the values, the next call copies them.
-    bool apply();
+    bool apply() override;
 
     // --- NivaloCatalogSource (the setting entries) ------------------------------------------------
     size_t capabilityCount() const override { return _count; }
@@ -133,6 +153,7 @@ public:
     void start(NivaloDeviceStore &store, const char *deviceId) override;
     void catalog(uint32_t revision) override;
     void connected() override { _refused = false; }
+    NivaloSettingsSet *receiving() override { return &_received; }
     NivaloSettingsOutcome check(const NivaloSettingsSet &set) override;
     NivaloSettingsOutcome write() override;
     void describe(char *line, size_t capacity) const override;
@@ -199,10 +220,18 @@ private:
     // The present values as a generation in _record; its length.
     size_t encodePresent(uint32_t write, uint32_t cat, uint32_t rev) const;
     void refuseAll(uint32_t rev, uint8_t reason);
+    NivaloSettingRefusal declareOne(const char *name, NivaloSettingVariable variable, void *reference, double min,
+                                    double max, const char *unit, const char *label);
 
     Slot *_slots = nullptr;
     size_t _count = 0U;
     bool _prepared = false;
+    // The declarations refused: how many, the first one's name and why.
+    unsigned _refusedDeclarations = 0U;
+    char _firstRefusedName[25] = {0};
+    NivaloSettingRefusal _firstRefusal = NIVALO_SETTING_DECLARED;
+    // A set as nivaloParseXDown() reads it, inside the MQTT callback.
+    NivaloSettingsSet _received;
     // The present set's catalog revision and revision; _catalogKnown once this start's catalog is stored.
     uint32_t _cat = 0U;
     uint32_t _rev = 0U;

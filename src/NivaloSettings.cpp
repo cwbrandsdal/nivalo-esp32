@@ -119,9 +119,8 @@ struct Problem
     const char *name;
     uint8_t reason;
 };
-} // namespace
 
-const char *nivaloSettingRefusalText(NivaloSettingRefusal refusal)
+const char *refusalText(NivaloSettingRefusal refusal)
 {
     switch (refusal)
     {
@@ -141,6 +140,7 @@ const char *nivaloSettingRefusalText(NivaloSettingRefusal refusal)
     default: return "not enough memory";
     }
 }
+} // namespace
 
 NivaloSettings::~NivaloSettings()
 {
@@ -153,6 +153,33 @@ NivaloSettings::~NivaloSettings()
 
 NivaloSettingRefusal NivaloSettings::declare(const char *name, NivaloSettingVariable variable, void *reference,
                                              double min, double max, const char *unit, const char *label)
+{
+    const NivaloSettingRefusal refusal = declareOne(name, variable, reference, min, max, unit, label);
+    if (refusal != NIVALO_SETTING_DECLARED && _refusedDeclarations++ == 0U)
+    {
+        snprintf(_firstRefusedName, sizeof(_firstRefusedName), "%s", name != nullptr ? name : "(no name)");
+        _firstRefusal = refusal;
+    }
+    return refusal;
+}
+
+bool NivaloSettings::describeRefused(char *line, size_t capacity) const
+{
+    if (_refusedDeclarations == 0U || line == nullptr || capacity == 0U)
+    {
+        return false;
+    }
+    if (_refusedDeclarations == 1U)
+        snprintf(line, capacity, "start: setting \"%s\" was refused (%s); the sketch goes on without it", _firstRefusedName,
+                 refusalText(_firstRefusal));
+    else
+        snprintf(line, capacity, "start: %u settings were refused, the first \"%s\" (%s); the sketch goes on without them",
+                 _refusedDeclarations, _firstRefusedName, refusalText(_firstRefusal));
+    return true;
+}
+
+NivaloSettingRefusal NivaloSettings::declareOne(const char *name, NivaloSettingVariable variable, void *reference,
+                                                double min, double max, const char *unit, const char *label)
 {
     if (_prepared)
     {

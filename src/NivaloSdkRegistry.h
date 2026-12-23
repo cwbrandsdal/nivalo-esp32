@@ -70,7 +70,6 @@ struct NivaloRegisteredFunction
     String argumentExample;
     String returnType;
     String dangerLevel; // empty: no level stated
-    String reports;     // empty: none
     uint16_t timeoutSeconds = 30U;
     int sortOrder = 0;
     NivaloFunctionHandler handler = NULL;
@@ -93,8 +92,18 @@ struct NivaloRegisteredVariable
 class NivaloSdkRegistry : public NivaloCatalogSource
 {
 public:
+    NivaloSdkRegistry() {}
+    ~NivaloSdkRegistry() override { delete[] _reports; }
+    NivaloSdkRegistry(const NivaloSdkRegistry &) = delete;
+    NivaloSdkRegistry &operator=(const NivaloSdkRegistry &) = delete;
+
     // v1.2: the sketch's settings (NivaloSettings.h) as the catalog's setting entries. NULL: none.
     void attachSettings(const NivaloCatalogSource *settings) { _settings = settings; }
+    // v1.2: the variable the function at index reports (NivaloFunctionMetadata::reports); "" for none.
+    const char *functionReports(size_t index) const
+    {
+        return _reports != NULL && index < _functionCount ? _reports[index].c_str() : "";
+    }
     bool addFunction(const char *name, NivaloFunctionHandler handler, const NivaloFunctionMetadata &metadata);
     // The same rules, for a starter-API handler and its adapter.
     bool addSketchFunction(const char *name, NivaloSketchAdapter adapter, NivaloSketchHandler handler,
@@ -142,6 +151,9 @@ private:
     size_t _variableCount = 0U;
     bool _sealed = false;
     const NivaloCatalogSource *_settings = NULL;
+    // What each function reports, made by the first function that reports one: a registry without any costs a
+    // pointer, as the static empty one of the starter API does.
+    String *_reports = NULL;
 };
 
 #endif

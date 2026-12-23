@@ -160,22 +160,21 @@ int setupButtonPin = -1;
 bool wifiScanOffered = true;
 char refusedName[48] = {0};
 // Nivalo.setting() (README, "Settings"): made by the first declaration, given its block by begin() and handed to
-// the device, never deleted. Its values reach the sketch's variables in Nivalo.loop(), on the sketch's task.
-NivaloSettings *settings = NULL;
+// the device, never deleted. Its values reach the sketch's variables in Nivalo.loop(), on the sketch's task. Only
+// through the interface here, so a sketch without settings links none of it.
+NivaloSketchSettings *settings = NULL;
 // Nivalo.onSettings(): written and read on the sketch's task only.
 NivaloSettingsCallback settingsCallback = nullptr;
-// The first declaration refused, why, and how many were: begin() says so, and the sketch goes on without them.
-char refusedSetting[25] = {0};
-NivaloSettingRefusal refusedSettingReason = NIVALO_SETTING_DECLARED;
-unsigned refusedSettings = 0U;
+// A declaration found no memory for the settings: begin() says so, and the sketch goes on without them.
+bool settingsWithoutMemory = false;
 
 bool Service::adopt(const NivaloSdkRegistry *registered)
 {
     _device.handOffInvocations(_handoff);
     // The settings the sketch declared (none taken: nothing is offered for them).
-    if (settings != NULL && settings->count() > 0U)
+    if (settings != NULL && settings->declared() > 0U)
     {
-        _device.useSettings(settings);
+        _device.useSettings(settings->device());
     }
     // The catalog's variables: definitions only, as the sketch's task alone reads the values.
     for (size_t index = 0U; registered != NULL && index < registered->variableCount(); ++index)
@@ -194,7 +193,7 @@ bool Service::adopt(const NivaloSdkRegistry *registered)
         metadata.displayName = function.displayName.length() > 0U ? function.displayName.c_str() : NULL;
         metadata.argumentExample = function.argumentExample.length() > 0U ? function.argumentExample.c_str() : NULL;
         metadata.dangerLevel = function.dangerLevel.length() > 0U ? function.dangerLevel.c_str() : NULL;
-        metadata.reports = function.reports.length() > 0U ? function.reports.c_str() : NULL;
+        metadata.reports = registered->functionReports(index)[0] != '\0' ? registered->functionReports(index) : NULL;
         metadata.sortOrder = function.sortOrder;
         if (!_device.function(function.name.c_str(), function.adapter, function.sketchHandler, metadata))
         {
@@ -493,42 +492,32 @@ void reportRefusedFunction()
     console.service();
 }
 
-// The sketch's task, before the service task starts.
+// The sketch's task, before the service task starts: the declarations refused, which the sketch goes on without.
 void reportRefusedSettings()
 {
+    char line[224];
+    const bool refused = settings != NULL && settings->describeRefused(line, sizeof(line));
+    if (!refused && !settingsWithoutMemory) return;
     NivaloConsole console;
     console.configure(NivaloLogConfig());
-    if (refusedSettings == 1U)
-        console.line(NIVALO_LOG_WARNING, "start: setting \"%s\" was refused (%s); the sketch goes on without it",
-                     refusedSetting, nivaloSettingRefusalText(refusedSettingReason));
-    else
-        console.line(NIVALO_LOG_WARNING,
-                     "start: %u settings were refused, the first \"%s\" (%s); the sketch goes on without them",
-                     refusedSettings, refusedSetting, nivaloSettingRefusalText(refusedSettingReason));
+    if (refused) console.line(NIVALO_LOG_WARNING, "%s", line);
+    if (settingsWithoutMemory)
+        console.line(NIVALO_LOG_WARNING, "start: settings were refused (not enough memory); the sketch goes on without them");
     console.service();
 }
 
 bool declareSetting(const char *name, NivaloSettingVariable variable, void *reference, const NivaloSettingOptions &options)
 {
-    if (settings == NULL && service == NULL)
+    // Declarations are frozen once the service runs.
+    if (service != NULL) return false;
+    if (settings == NULL) settings = new (std::nothrow) NivaloSettings();
+    if (settings == NULL)
     {
-        settings = new (std::nothrow) NivaloSettings();
+        settingsWithoutMemory = true;
+        return false;
     }
-    const NivaloSettingRefusal refusal =
-        service != NULL    ? NIVALO_SETTING_TOO_LATE
-        : settings == NULL ? NIVALO_SETTING_NO_MEMORY
-                           : settings->declare(name, variable, reference, options.min, options.max, options.unit,
-                                               options.label);
-    if (refusal == NIVALO_SETTING_DECLARED)
-    {
-        return true;
-    }
-    if (refusedSettings++ == 0U)
-    {
-        snprintf(refusedSetting, sizeof(refusedSetting), "%s", name != NULL ? name : "(no name)");
-        refusedSettingReason = refusal;
-    }
-    return false;
+    return static_cast<NivaloSettings *>(settings)->declare(name, variable, reference, options.min, options.max,
+                                                            options.unit, options.label) == NIVALO_SETTING_DECLARED;
 }
 } // namespace
 
@@ -571,11 +560,8 @@ bool NivaloClass::begin()
     }
     // Settings (README, "Settings"): a refused declaration is left out, and said so; the rest get one block now, so
     // nothing is allocated for them once the service runs.
-    if (refusedSettings > 0U)
-    {
-        reportRefusedSettings();
-    }
-    if (settings != NULL && settings->count() > 0U && !settings->prepare())
+    reportRefusedSettings();
+    if (settings != NULL && settings->declared() > 0U && !settings->prepare())
     {
         reportStartFailure("not enough memory for the settings");
         return false;

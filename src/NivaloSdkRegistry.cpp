@@ -1,5 +1,6 @@
 #include "NivaloSdkRegistry.h"
 
+#include <new>
 #include <string.h>
 
 #include "NivaloJsonStrict.h"
@@ -106,12 +107,24 @@ bool NivaloSdkRegistry::add(const char *name, NivaloFunctionHandler handler, Niv
     if (!copied(registered.name, name) || !copied(registered.displayName, metadata.displayName) ||
         !copied(registered.description, metadata.description) ||
         !copied(registered.argumentExample, metadata.argumentExample) ||
-        !copied(registered.returnType, metadata.returnType) || !copied(registered.dangerLevel, metadata.dangerLevel) ||
-        !copied(registered.reports, metadata.reports))
+        !copied(registered.returnType, metadata.returnType) || !copied(registered.dangerLevel, metadata.dangerLevel))
     {
         // Nothing half-copied is registered.
         registered = NivaloRegisteredFunction();
         return false;
+    }
+    if (metadata.reports != NULL)
+    {
+        if (_reports == NULL)
+        {
+            _reports = new (std::nothrow) String[NIVALO_MAX_REGISTERED_FUNCTIONS];
+        }
+        if (_reports == NULL || !copied(_reports[_functionCount], metadata.reports))
+        {
+            registered = NivaloRegisteredFunction();
+            if (_reports != NULL) _reports[_functionCount] = "";
+            return false;
+        }
     }
     registered.timeoutSeconds = metadata.timeoutSeconds;
     registered.sortOrder = metadata.sortOrder < 0 ? (int)_functionCount : metadata.sortOrder;
@@ -313,10 +326,11 @@ void NivaloSdkRegistry::writeDefinition(size_t index, NivaloJsonWriter &writer) 
     }
     writer.key("sortOrder");
     writer.uint((uint32_t)function.sortOrder);
-    if (function.reports.length() > 0U)
+    const char *reports = functionReports(index - _variableCount);
+    if (reports[0] != '\0')
     {
         writer.key("reports");
-        writer.string(function.reports.c_str());
+        writer.string(reports);
     }
     writer.endObject();
 }
