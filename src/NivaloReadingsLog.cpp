@@ -133,6 +133,15 @@ void uuidText(const uint8_t bytes[16], char out[37])
     out[o] = '\0';
 }
 
+// Copies a device ID (at most 36 characters) with its NUL.
+void copyId(char (&to)[37], const char *from)
+{
+    size_t length = 0U;
+    while (from != nullptr && length < 36U && from[length] != '\0') ++length;
+    if (length > 0U) memcpy(to, from, length);
+    to[length] = '\0';
+}
+
 bool zero16(const uint8_t bytes[16])
 {
     for (size_t i = 0U; i < 16U; ++i)
@@ -616,7 +625,7 @@ bool NivaloReadingsLog::startLog()
 bool NivaloReadingsLog::startOver(const char *deviceId, const char *stream)
 {
     if (deviceId == nullptr || !nivaloIsUuid(deviceId)) return false;
-    strncpy(_deviceId, deviceId, sizeof(_deviceId) - 1U);
+    copyId(_deviceId, deviceId);
     _otherIdentity = false;
     uint8_t chosen[16] = {0};
     const bool given = stream != nullptr && uuidBytes(stream, chosen);
@@ -851,7 +860,7 @@ bool NivaloReadingsLog::scanControl(uint32_t sector, bool apply)
 NivaloLogStatus NivaloReadingsLog::open(const char *deviceIdIn, uint32_t boot)
 {
     char deviceId[37] = {0};
-    if (deviceIdIn != nullptr) strncpy(deviceId, deviceIdIn, sizeof(deviceId) - 1U);
+    copyId(deviceId, deviceIdIn);
     // Everything but the test hooks starts again.
     const uint32_t limit = _readingLimit;
     const bool beginStream = _beginStream;
@@ -870,7 +879,7 @@ NivaloLogStatus NivaloReadingsLog::open(const char *deviceIdIn, uint32_t boot)
     _beginTotal = beginTotal;
 
     _boot = boot;
-    strncpy(_deviceId, deviceId, sizeof(_deviceId) - 1U);
+    copyId(_deviceId, deviceId);
     _sectors = _flash.sectors();
     if (_sectors < 4U)
     {
