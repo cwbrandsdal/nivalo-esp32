@@ -32,7 +32,6 @@ typedef uint32_t StackType_t;
 #define tskIDLE_PRIORITY ((UBaseType_t)0U)
 #define tskNO_AFFINITY ((BaseType_t)0x7FFFFFFF)
 #define portNUM_PROCESSORS SOC_CPU_CORES_NUM
-#define configNUMBER_OF_CORES SOC_CPU_CORES_NUM
 #define xPortGetCoreID() 0
 
 // Critical sections: one lock per portMUX_TYPE, recursive as on the board's spinlocks per core.
