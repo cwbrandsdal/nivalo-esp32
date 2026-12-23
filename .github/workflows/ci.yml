@@ -79,8 +79,9 @@ jobs:
       # libraries of chips nothing here builds, about 7 of the installed 12 GB.
       # The platform, its installed packages and PlatformIO's build cache, saved right after the builds every run
       # makes (below), so a run whose board pack checks fail or are cancelled still leaves them for the next one. It
-      # leaves out the downloaded archives, the installer's second copy of the toolchains and the libraries of chips
-      # Nivalo doesn't build for. The board pack checks' own objects are a second entry, saved after them.
+      # leaves out the downloaded archives, the installer's second copy of the toolchains, and what no target here
+      # links: the libraries of chips Nivalo doesn't build for, picolibc (every target links newlib) and the RISC-V
+      # library sets other than the C3's rv32imc. The board pack checks' own objects are a second entry, saved after them.
       - name: Restore PlatformIO platform, toolchains and compiled objects
         id: pio-cache
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
@@ -96,6 +97,10 @@ jobs:
             !~/.platformio/packages/framework-arduinoespressif32-libs/esp32p4
             !~/.platformio/packages/framework-arduinoespressif32-libs/esp32p4_es
             !~/.platformio/packages/framework-arduinoespressif32-libs/esp32s31
+            !~/.platformio/packages/toolchain-riscv32-esp/picolibc
+            !~/.platformio/packages/toolchain-xtensa-esp-elf/picolibc
+            !~/.platformio/packages/toolchain-riscv32-esp/riscv32-esp-elf/lib/rv32i_*
+            !~/.platformio/packages/toolchain-riscv32-esp/riscv32-esp-elf/lib/rv32ima*
           key: platformio-6.2.0-${{ runner.os }}-${{ hashFiles('examples/*/platformio.ini', 'templates/*/platformio.ini') }}
           restore-keys: |
             platformio-6.2.0-${{ runner.os }}-
@@ -158,6 +163,10 @@ jobs:
             !~/.platformio/packages/framework-arduinoespressif32-libs/esp32p4
             !~/.platformio/packages/framework-arduinoespressif32-libs/esp32p4_es
             !~/.platformio/packages/framework-arduinoespressif32-libs/esp32s31
+            !~/.platformio/packages/toolchain-riscv32-esp/picolibc
+            !~/.platformio/packages/toolchain-xtensa-esp-elf/picolibc
+            !~/.platformio/packages/toolchain-riscv32-esp/riscv32-esp-elf/lib/rv32i_*
+            !~/.platformio/packages/toolchain-riscv32-esp/riscv32-esp-elf/lib/rv32ima*
           key: ${{ steps.pio-cache.outputs.cache-primary-key }}
       # Composing the template's images into the board packs, and the starter template's own checks, take a dozen more
       # PlatformIO builds, and their result changes only with their inputs. So they run only when the inputs differ
