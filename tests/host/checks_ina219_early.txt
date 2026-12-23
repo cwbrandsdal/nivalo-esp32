@@ -1,0 +1,7 @@
+checks 1
+# The sketch reads every 2 s; at 4 s it reads as the current changes, and gets the conversion that began before.
+sensor amps ina219 at 0x40
+start amps.current 100 mA
+advance 4s
+set amps.current 200 mA
+within 1s current is 200 +- 0.1
