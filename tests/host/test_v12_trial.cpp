@@ -480,7 +480,9 @@ void checkResult(const NivaloResult &result, JsonVariantConst expected, const st
     {
         return;
     }
-    V11_CHECK(std::strcmp(nivaloAckStatusName(result.status), str(expected["status"])) == 0, what << " status");
+    const char *status = nivaloAckStatusName(result.status);
+    V11_CHECK(status != NULL && std::strcmp(status, str(expected["status"])) == 0,
+              what << " status " << (status == NULL ? "none" : status));
     const char *code = nivaloAckCodeName(result.code);
     V11_CHECK(expected["code"].isNull() ? code == NULL : code != NULL && std::strcmp(code, str(expected["code"])) == 0,
               what << " code " << (code == NULL ? "none" : code));
