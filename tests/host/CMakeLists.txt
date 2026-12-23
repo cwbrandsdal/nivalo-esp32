@@ -783,6 +783,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
         PASS_REGULAR_EXPRESSION "SPI isn't available on the virtual device")
     # GCC quotes the name with ' or with typographic quotes, by locale.
     set_tests_properties(nivalo_virtual_spi_hidden PROPERTIES PASS_REGULAR_EXPRESSION "SPI[^ ]* was not declared")
+    # These four build a target of this build tree, so they take turns when ctest runs tests side by side.
+    set_tests_properties(nivalo_virtual_preset_mismatch nivalo_virtual_preset_header_first nivalo_virtual_spi_after_sdk
+        nivalo_virtual_spi_hidden PROPERTIES RESOURCE_LOCK nivalo_build_tree)
 
     # The virtual provisioning never re-seeds a store that held this device's history: after enrolment the boot
     # counter is lost, or the boot counter and the journal, and a second begin() must end as state lost.

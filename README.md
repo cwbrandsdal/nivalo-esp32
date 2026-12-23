@@ -3020,11 +3020,15 @@ their production images (too large for the 1,280 KiB slots), and each chip
 target's product-bound production image composed into its chip pack and
 refused for staging (`docs/board-packs.md`, "Validation").
 CI caches PlatformIO's folder (the platform and the packages the builds use, keyed by
-the `platformio.ini` files) and PlatformIO's build cache, so unchanged objects are not
-compiled again: one entry for the builds every run makes and one for the pack checks,
-keyed by the sources the builds compile. Only runs on `main` save an entry, right after
-its builds, and an objects entry keeps only what its builds read or wrote. So every
-branch starts from main's newest objects, and the cache stays within GitHub's 10 GB.
+the `platformio.ini` files), PlatformIO's build cache, and the host tests' ccache, so
+unchanged objects are not compiled again: one entry for the builds every run makes, one
+for the pack checks and one for the host tests, keyed by the sources they compile. Only
+runs on `main` save an entry, right after its builds, and an objects or ccache entry
+keeps only what that run read or wrote. So every branch starts from main's newest
+objects, and the cache stays within GitHub's 10 GB. The host tests run beside the board
+builds, once the caches are restored and at a lower priority, with their tests side by
+side; the board builds, and the pack checks' builds, run three at a time, each in a
+project folder of its own (`.github/ci/`).
 The bridge example
 (`examples/Esp32Stm32Bridge`) doesn't build with this core, and CI doesn't build it. Every other example environment
 (the staging and NodeMCU builds), the Arduino-sketch build and the clean-cache
