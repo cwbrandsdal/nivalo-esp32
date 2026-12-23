@@ -16,11 +16,37 @@
 //   'D'  serial was dropped: the bytes dropped since the last 'D' (4 bytes LE)
 //   'C'  in check mode, one result as a line of JSON (README, "Checks"); never dropped. Without the socket it is
 //        a line "check <JSON>" on stderr
+//   'O'  an input's outcome (below): the input's number (4 bytes LE), 0 (applied) or 1 (refused), then for a
+//        refusal why, as text (at most 256 bytes); never dropped
 // Writes never block the sketch. Serial may be dropped when the reader falls behind (then a 'D' record
 // follows), and a run writes at most 8 MiB of it across restarts, then one notice. A pin's latest state is
 // never dropped: it stays pending until written, and a snapshot follows every reconnect and every drop. The
-// reader may send nothing yet; what it sends is discarded, and its closing the socket is noticed even while
-// the board is idle.
+// reader's closing the socket is noticed even while the board is idle.
+//
+// Inputs (README, "Inputs"). On the program's connection the reader may send records, framed the same way. The
+// program reads one kind and skips every other:
+//   'I'  an input: its number (4 bytes LE), then one set or release line of the checks' language (checks/grammar.md),
+//        as UTF-8 text of 1 to 256 bytes, without a line end: "set room.temperature 27 C", "set pin 5 high",
+//        "set analog 34 1650 mV", "release pin 5"
+// and answers each with an 'O' record. The first input of a run is number 1, and each one after it is one more:
+// - The next number (one more than the last input's) is read with the language's own reader, against the sensors the
+//   wiring placed, then applied or refused. A refusal says why in the reader's words, or one of these:
+//   "only set and release lines are inputs", "GPIO <pin> doesn't exist on the <chip>", "GPIO <pin> has no ADC on
+//   the <chip>", "GPIO <pin> is the sketch's output; an input can't drive it", "a check takes no inputs".
+// - The last input's number again is answered as it was, and isn't applied twice (an answer that was lost).
+// - Any other number is refused, "input <n> is out of order: the next is <next>", and changes nothing.
+// - A payload of fewer than 5 bytes is skipped without an answer (it has no number, or no line); a line longer than
+//   256 bytes is refused, as is one with a line end, a control character or invalid UTF-8 in it.
+// An applied input holds until another input changes it; the sketch sees it at its next read. A restart of the
+// board keeps the numbers, the last answer and the last value of every input in the run's memory
+// (NIVALO_VIRTUAL_RUN_FD), and applies those values again before setup(); a new run starts from number 1. In check
+// mode every input is refused, and a check's results are as without them.
+//
+// Wiring. NIVALO_VIRTUAL_WIRING names a checks file (Nivalo Build: /in/checks.txt, the file a check reads) whose
+// sensor and start lines wire a device run before setup(): its sensors answer as in a check, from their start
+// values. A file the language's reader refuses, or one whose pins the chip doesn't have, wires nothing: one serial
+// line names the line and says why, and the board starts as without it. NIVALO_VIRTUAL_CHECKS (check mode) wins
+// over it.
 //
 // Only GPIOs the chip has exist (ESP-IDF 6.1.1's masks); records always carry a physical GPIO. The kits' RGB LED,
 // which the S2, S3, C3 and C6 variants number SOC_GPIO_PIN_COUNT + its GPIO (LED_BUILTIN), shows as an output on its
