@@ -85,9 +85,10 @@ public:
     NivaloStoreRead loadCatalog(const char *deviceId, NivaloCatalogState *state);
     bool writeCatalog(const NivaloCatalogState &state);
     // v1.2: the settings' names beside the catalog record (NivaloCatalog.h), of deviceId's identity: a record of
-    // another identity reads as MISSING. hasCatalogSettings(): a record of some identity is stored.
+    // another identity reads as MISSING. findCatalogSettings(): OK when a record of some identity is stored, MISSING
+    // when none is, UNREADABLE when the lookup failed, which is never absence.
     NivaloStoreRead loadCatalogSettings(const char *deviceId, NivaloCatalogSettings *settings);
-    bool hasCatalogSettings();
+    NivaloStoreRead findCatalogSettings();
     // The catalog of deviceId's identity for the current registrations (sections 12.1, 15): planned
     // against stored (NULL when none was read, or another identity's), and durable before any packet
     // carries it when it is a new revision or names its identity for the first time. Leaves *next

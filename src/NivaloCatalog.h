@@ -71,7 +71,8 @@ struct NivaloCatalogState
 static_assert(std::is_trivially_copyable<NivaloCatalogState>::value, "a catalog state is cleared with memset");
 
 // The settings' names of a catalog record (v1.2): live and retired, beside the record. It names its identity; one
-// of another identity counts as none. Every member defaults to zero.
+// of another identity counts as none. The retired ones oldest first: past 16, the oldest is dropped. Every member
+// defaults to zero.
 struct NivaloCatalogSettingName
 {
     char name[25] = {0};

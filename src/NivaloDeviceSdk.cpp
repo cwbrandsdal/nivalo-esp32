@@ -69,6 +69,15 @@ void NivaloDevice::useSettings(NivaloDeviceSettings *settings)
     _sdkRegistry.attachSettings(settings);
 }
 
+void NivaloDevice::readSettings(const char *deviceId)
+{
+    // The store opened here stays open for the device's start, on this same task.
+    if (_settings != NULL && deviceId != NULL && deviceId[0] != '\0' && _store.begin())
+    {
+        _settings->start(_store, deviceId);
+    }
+}
+
 void NivaloDevice::handOffInvocations(NivaloHandoff &handoff)
 {
     _handsOff = true;
@@ -210,11 +219,19 @@ bool NivaloDevice::sealCatalog()
         }
     }
     // v1.2: the settings' names beside the record (NivaloCatalog.h), when there are any: the sketch's, or an earlier
-    // sketch's, which are retired then. One that can't be read counts as none: those names only tidy the server's
-    // catalog, where a setting counts only while a poll names it (section 20.5 step 2).
+    // sketch's, which are retired then. Like the record, names that can't be read (or a lookup that failed) are never
+    // taken as none, which would lose a rename's remove: the refresh waits and tries again.
     NivaloCatalogSettings *nextSettings = NULL;
     bool settingsStored = false;
-    if (SpeaksV12 && (_settings != NULL || _catalogSettings != NULL || _store.hasCatalogSettings()))
+    const NivaloStoreRead named = !SpeaksV12                                       ? NIVALO_STORE_MISSING
+                                  : _settings != NULL || _catalogSettings != NULL ? NIVALO_STORE_OK
+                                                                                   : _store.findCatalogSettings();
+    if (named == NIVALO_STORE_UNREADABLE)
+    {
+        _log.line(NIVALO_LOG_WARNING, "device: stored settings' names unreadable; refresh deferred");
+        return false;
+    }
+    if (named == NIVALO_STORE_OK)
     {
         if (_catalogSettings == NULL)
         {
@@ -227,8 +244,16 @@ bool NivaloDevice::sealCatalog()
             _log.line(NIVALO_LOG_WARNING, "device: no memory to plan the capability catalog; retrying");
             return false;
         }
-        settingsStored = _catalogRead == NIVALO_STORE_OK &&
-                         _store.loadCatalogSettings(_deviceId.c_str(), _catalogSettings) == NIVALO_STORE_OK;
+        const NivaloStoreRead read = _catalogRead == NIVALO_STORE_OK
+                                         ? _store.loadCatalogSettings(_deviceId.c_str(), _catalogSettings)
+                                         : NIVALO_STORE_MISSING;
+        if (read == NIVALO_STORE_UNREADABLE || read == NIVALO_STORE_CORRUPT)
+        {
+            delete nextSettings;
+            _log.line(NIVALO_LOG_WARNING, "device: stored settings' names unreadable; refresh deferred");
+            return false;
+        }
+        settingsStored = read == NIVALO_STORE_OK;
     }
     // A new revision is durable before any packet carries it; the record names this identity (section 15). The
     // planned state is 2.4 KB: on the heap, never on the stack of the task that runs this (the sketch's, for

@@ -110,7 +110,9 @@ struct NivaloFunctionOptions {
 
 // A setting's declaration beyond its type and default (README, "Settings"): for a number its range and unit,
 // for any the label the console shows. Name what you set: {.min = 5, .max = 600, .unit = "s", .label = "Measure
-// every"}, in this order.
+// every"}, in this order. Numbers are kept in millionths: a float's default is its shortest decimal (100.1f is
+// 100.1), and the value the sketch gets back is that same float; a bound is rounded to the nearest millionth, so one
+// finer than that (0.0000006) can let a value just past it through.
 struct NivaloSettingOptions {
     double min = NAN;
     double max = NAN;
@@ -151,8 +153,10 @@ public:
     /// Settings (README, "Settings"), before begin: a variable of the sketch, of static lifetime, whose
     /// value Nivalo keeps. Its value now is the default; from here on it holds the present value, which
     /// changes only inside Nivalo.loop(), every setting of a set at once, and survives restarts and
-    /// updates. Don't assign it yourself. False when refused: the sketch goes on without it, and
-    /// begin() says why on the serial console.
+    /// updates: begin() puts the value the board kept into it. Don't assign it yourself. A variable is
+    /// one setting only. False when refused: the sketch goes on without it, and begin() says why on the
+    /// serial console. A set that comes before the sketch has copied the one before replaces it: a
+    /// setting is how the board behaves from now on, so the sketch may skip a set.
     bool setting(const char *name, float &value, NivaloSettingOptions options = {});
     bool setting(const char *name, double &value, NivaloSettingOptions options = {});
     bool setting(const char *name, int &value, NivaloSettingOptions options = {});
@@ -167,8 +171,9 @@ public:
                       "or String, not const and not a temporary");
         return false;
     }
-    /// Called from Nivalo.loop() right after new values reached the setting variables, to configure
-    /// the sketch from them. It is told, nothing more: Nivalo never calls a function because a setting
+    /// Called from Nivalo.loop() right after new values reached the setting variables (the first
+    /// Nivalo.loop() too, when begin() put the values the board kept into them), to configure the
+    /// sketch from them. It is told, nothing more: Nivalo never calls a function because a setting
     /// changed. nullptr removes it.
     bool onSettings(NivaloSettingsCallback callback);
 

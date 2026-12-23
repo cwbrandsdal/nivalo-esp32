@@ -302,8 +302,10 @@ void NivaloDevice::servicePoll()
         }
         _poll = NivaloPoll();
         _poll.q = _poller.nextQ();
-        // A device that offers settings and has a catalog revision reports them in every poll (section 20.3).
-        _poll.settings = _settings != NULL && _catalogReady ? _settings : NULL;
+        // A device that offers settings and has a catalog revision reports them in every poll (section 20.3), once
+        // the sketch has this start's values.
+        _poll.settings = _settings != NULL && _catalogReady && _settings->reportable() ? _settings : NULL;
+        _pollWithoutSettings = _settings != NULL && _poll.settings == NULL;
         nextMessageId(_pollMessageId);
         _pollSentAtMs = now.utcMs;
         (void)publishPoll();
@@ -415,22 +417,31 @@ void NivaloDevice::serviceSettings()
     {
         return;
     }
-    const NivaloSettingsOutcome outcome = _settings->write();
-    if (outcome == NIVALO_SETTINGS_IGNORED)
+    char line[160];
+    // Written, the set waits for the sketch's next pass; refused, the device polls (section 20.4 step 3).
+    if (_settings->write() == NIVALO_SETTINGS_REFUSED)
+    {
+        _poller.ask();
+        _settings->describe(line, sizeof(line));
+        _log.line(NIVALO_LOG_WARNING, "settings: %s; the values stay as they were", line);
+    }
+    // Once the sketch has it, the device polls; an open poll's repeats stay the same bytes, so not before its answer.
+    if (_poller.active() && _poller.open())
     {
         return;
     }
-    // Taken or refused, the device polls (section 20.4 step 3); the sketch sees the values on its next pass.
-    _poller.ask();
-    char line[160];
-    _settings->describe(line, sizeof(line));
-    if (outcome == NIVALO_SETTINGS_TAKEN)
+    if (_settings->taken())
     {
+        _poller.ask();
+        _settings->describe(line, sizeof(line));
         _log.line(NIVALO_LOG_INFO, "settings: took %s", line);
     }
-    else
+    // A poll went without settings (the catalog wasn't stored, or the sketch hadn't this start's values): the next
+    // one has them (section 20.3).
+    if (_pollWithoutSettings && _catalogReady && _settings->reportable())
     {
-        _log.line(NIVALO_LOG_WARNING, "settings: %s; the values stay as they were", line);
+        _pollWithoutSettings = false;
+        _poller.ask();
     }
 }
 
@@ -443,6 +454,7 @@ void NivaloDevice::onConnected()
     {
         _settings->connected();
     }
+    _pollWithoutSettings = false;
     prepareBirth();
     if (!publishBirth())
     {

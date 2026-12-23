@@ -8,6 +8,7 @@
 
 #include "NivaloDeviceStore.h"
 #include "NivaloJournal.h"
+#include "NivaloServiceWake.h"
 
 #if defined(ARDUINO)
 #include <freertos/FreeRTOS.h>
@@ -23,6 +24,9 @@
 // Which record decides: of the two generations, the complete one of this identity with the higher write number. A
 // set or a new catalog's values are written into the other one and read back before they count, so a power cut at
 // any byte leaves the generation before it (a torn one fails its CRC and counts as none).
+//
+// Three copies of each value: the default; the offered one, the newest set's, which the sketch's task copies; the
+// present one, which polls report: the offered one once the sketch has copied it (taken()).
 
 namespace
 {
@@ -75,6 +79,37 @@ bool toMicro(double value, int64_t *micro)
     }
     *micro = (int64_t)rounded;
     return true;
+}
+
+// A float as its shortest decimal of at most six places that reads back as the same float (100.1f is 100.1, not
+// the 100.099998 its double is), in millionths; the nearest millionth when it has none. Read back, the millionths
+// give the same float (Nivalo.h).
+bool floatToMicro(float value, int64_t *micro)
+{
+    if (!toMicro((double)value, micro))
+    {
+        return false;
+    }
+    char text[48];
+    for (int places = 0; places <= 6; places++)
+    {
+        const int length = snprintf(text, sizeof(text), "%.*f", places, (double)value);
+        if (length > 0 && (size_t)length < sizeof(text) && strtof(text, nullptr) == value)
+        {
+            return nivaloParseMicro(text, (size_t)length, micro);
+        }
+    }
+    return true;
+}
+
+bool sameValue(uint8_t type, int64_t aNumber, const char *aText, size_t aLength, int64_t bNumber, const char *bText,
+               size_t bLength)
+{
+    if (type != NIVALO_SETTING_TEXT)
+    {
+        return aNumber == bNumber;
+    }
+    return aLength == bLength && memcmp(aText, bText, aLength) == 0;
 }
 
 // The bytes a value takes in the writers' one form (section 20.1).
@@ -137,6 +172,7 @@ const char *refusalText(NivaloSettingRefusal refusal)
                "without control characters";
     case NIVALO_SETTING_TOO_MANY: return "a sketch declares at most 16 settings";
     case NIVALO_SETTING_TOO_LARGE: return "the defaults of all settings would take more than 1,024 bytes";
+    case NIVALO_SETTING_SAME_VARIABLE: return "a variable is one setting only";
     default: return "not enough memory";
     }
 }
@@ -159,6 +195,13 @@ NivaloSettingRefusal NivaloSettings::declare(const char *name, NivaloSettingVari
     {
         snprintf(_firstRefusedName, sizeof(_firstRefusedName), "%s", name != nullptr ? name : "(no name)");
         _firstRefusal = refusal;
+        for (size_t i = 0U; refusal == NIVALO_SETTING_SAME_VARIABLE && i < _count; i++)
+        {
+            if (_slots[i].reference == reference)
+            {
+                memcpy(_firstRefusedOwner, _slots[i].name, sizeof(_firstRefusedOwner));
+            }
+        }
     }
     return refusal;
 }
@@ -169,9 +212,19 @@ bool NivaloSettings::describeRefused(char *line, size_t capacity) const
     {
         return false;
     }
-    if (_refusedDeclarations == 1U)
+    if (_refusedDeclarations == 1U && _firstRefusal == NIVALO_SETTING_SAME_VARIABLE)
+        snprintf(line, capacity,
+                 "start: setting \"%s\" was refused (its variable is setting \"%s\"'s already: a variable is one setting "
+                 "only); the sketch goes on without it",
+                 _firstRefusedName, _firstRefusedOwner);
+    else if (_refusedDeclarations == 1U)
         snprintf(line, capacity, "start: setting \"%s\" was refused (%s); the sketch goes on without it", _firstRefusedName,
                  refusalText(_firstRefusal));
+    else if (_firstRefusal == NIVALO_SETTING_SAME_VARIABLE)
+        snprintf(line, capacity,
+                 "start: %u settings were refused, the first \"%s\" (its variable is setting \"%s\"'s already); the sketch "
+                 "goes on without them",
+                 _refusedDeclarations, _firstRefusedName, _firstRefusedOwner);
     else
         snprintf(line, capacity, "start: %u settings were refused, the first \"%s\" (%s); the sketch goes on without them",
                  _refusedDeclarations, _firstRefusedName, refusalText(_firstRefusal));
@@ -194,6 +247,14 @@ NivaloSettingRefusal NivaloSettings::declareOne(const char *name, NivaloSettingV
         if (nivaloAsciiCaseEqual(_slots[i].name, name))
         {
             return NIVALO_SETTING_BAD_NAME;
+        }
+    }
+    // Two settings on one variable would both be reported, but the sketch would hold only the one copied last.
+    for (size_t i = 0U; i < _count; i++)
+    {
+        if (_slots[i].reference == reference)
+        {
+            return NIVALO_SETTING_SAME_VARIABLE;
         }
     }
     if (_count == NivaloSettingsMax)
@@ -257,9 +318,8 @@ NivaloSettingRefusal NivaloSettings::declareOne(const char *name, NivaloSettingV
     }
     default:
         slot.type = NIVALO_SETTING_NUMBER;
-        if (!toMicro(variable == NIVALO_SETTING_IS_FLOAT ? (double)*static_cast<float *>(reference)
-                                                          : *static_cast<double *>(reference),
-                     &slot.defaultValue.number) ||
+        if (!(variable == NIVALO_SETTING_IS_FLOAT ? floatToMicro(*static_cast<float *>(reference), &slot.defaultValue.number)
+                                                   : toMicro(*static_cast<double *>(reference), &slot.defaultValue.number)) ||
             (!isnan(min) && !toMicro(min, &slot.min)) || (!isnan(max) && !toMicro(max, &slot.max)))
         {
             return NIVALO_SETTING_BAD_RANGE;
@@ -291,6 +351,12 @@ NivaloSettingRefusal NivaloSettings::declareOne(const char *name, NivaloSettingV
     {
         return NIVALO_SETTING_TOO_LARGE;
     }
+    // Room for any value now, so taking one later allocates nothing (an allocation that failed then would leave the
+    // String empty, after the other settings of its set were copied).
+    if (variable == NIVALO_SETTING_IS_STRING && !static_cast<String *>(reference)->reserve(64U))
+    {
+        return NIVALO_SETTING_NO_MEMORY;
+    }
     Slot *grown = new (std::nothrow) Slot[_count + 1U];
     if (grown == nullptr)
     {
@@ -300,12 +366,8 @@ NivaloSettingRefusal NivaloSettings::declareOne(const char *name, NivaloSettingV
     delete[] _slots;
     _slots = grown;
     slot.value = slot.defaultValue;
+    slot.offered = slot.defaultValue;
     _slots[_count++] = slot;
-    if (variable == NIVALO_SETTING_IS_STRING)
-    {
-        // Room for any value now, so taking one later allocates nothing.
-        (void)static_cast<String *>(reference)->reserve(64U);
-    }
     return NIVALO_SETTING_DECLARED;
 }
 
@@ -457,7 +519,7 @@ bool NivaloSettings::takeValues(size_t length)
     Header header;
     for (size_t i = 0U; i < _count; i++)
     {
-        _slots[i].value = _slots[i].defaultValue;
+        _slots[i].offered = _slots[i].defaultValue;
     }
     if (!readHeader(length, &header))
     {
@@ -507,27 +569,27 @@ bool NivaloSettings::takeValues(size_t length)
             whole = false;
             continue;
         }
-        slot.value.number = number;
-        slot.value.textLength = (uint8_t)textLength;
-        memset(slot.value.text, 0, sizeof(slot.value.text));
-        if (textLength > 0U) memcpy(slot.value.text, text, textLength);
+        slot.offered.number = number;
+        slot.offered.textLength = (uint8_t)textLength;
+        memset(slot.offered.text, 0, sizeof(slot.offered.text));
+        if (textLength > 0U) memcpy(slot.offered.text, text, textLength);
     }
     // More than 1,024 bytes kept takes every default (section 20.4 step 5).
     size_t bytes = 1U;
     for (size_t i = 0U; i < _count; i++)
     {
-        bytes += memberBytes(_slots[i].name, _slots[i].type, _slots[i].value.number, _slots[i].value.text,
-                             _slots[i].value.textLength);
+        bytes += memberBytes(_slots[i].name, _slots[i].type, _slots[i].offered.number, _slots[i].offered.text,
+                             _slots[i].offered.textLength);
     }
     if (bytes > NivaloSettingsValuesBytes)
     {
-        for (size_t i = 0U; i < _count; i++) _slots[i].value = _slots[i].defaultValue;
+        for (size_t i = 0U; i < _count; i++) _slots[i].offered = _slots[i].defaultValue;
         return false;
     }
     return whole;
 }
 
-size_t NivaloSettings::encodePresent(uint32_t write, uint32_t cat, uint32_t rev) const
+size_t NivaloSettings::encodeOffered(uint32_t write, uint32_t cat, uint32_t rev) const
 {
     uint8_t *record = _record;
     record[0] = 'N';
@@ -549,17 +611,17 @@ size_t NivaloSettings::encodePresent(uint32_t write, uint32_t cat, uint32_t rev)
         record[position++] = slot.type;
         if (slot.type == NIVALO_SETTING_NUMBER)
         {
-            for (int b = 0; b < 8; b++) record[position++] = (uint8_t)((uint64_t)slot.value.number >> (8 * b));
+            for (int b = 0; b < 8; b++) record[position++] = (uint8_t)((uint64_t)slot.offered.number >> (8 * b));
         }
         else if (slot.type == NIVALO_SETTING_BOOL)
         {
-            record[position++] = slot.value.number != 0 ? 1U : 0U;
+            record[position++] = slot.offered.number != 0 ? 1U : 0U;
         }
         else
         {
-            record[position++] = slot.value.textLength;
-            memcpy(record + position, slot.value.text, slot.value.textLength);
-            position += slot.value.textLength;
+            record[position++] = slot.offered.textLength;
+            memcpy(record + position, slot.offered.text, slot.offered.textLength);
+            position += slot.offered.textLength;
         }
     }
     putU32(record + position, nivaloCrc32(record, position));
@@ -596,7 +658,7 @@ void NivaloSettings::start(NivaloDeviceStore &store, const char *deviceId)
     memset(_owner, 0, sizeof(_owner));
     if (deviceId != nullptr) memcpy(_owner, deviceId, strnlen(deviceId, 36U));
     _catalogKnown = _exactFit = _storageUnknown = _refused = _pending = _held = false;
-    _cat = _rev = _recordCat = _recordRev = 0U;
+    _cat = _rev = _offeredRev = _recordCat = _recordRev = 0U;
     _newest = -1;
     _newestWrite = 0U;
     if (!_prepared)
@@ -618,6 +680,10 @@ void NivaloSettings::start(NivaloDeviceStore &store, const char *deviceId)
                        : complete[0]              ? 0
                        : complete[1]              ? 1
                                                   : -1;
+    // When the sketch has the present values and they are this start's too (the device's start after the service's
+    // read, say), nothing is offered again: polls go on reporting them.
+    const uint32_t generation = _generation.load(std::memory_order_relaxed);
+    bool same = _reported == generation && _seen.load(std::memory_order_acquire) == generation;
     lockValues();
     bool read = newest == 1;
     if (newest == 0)
@@ -630,7 +696,7 @@ void NivaloSettings::start(NivaloDeviceStore &store, const char *deviceId)
     _exactFit = read && takeValues(lengths[newest]);
     if (!read)
     {
-        for (size_t i = 0U; i < _count; i++) _slots[i].value = _slots[i].defaultValue;
+        for (size_t i = 0U; i < _count; i++) _slots[i].offered = _slots[i].defaultValue;
     }
     if (newest >= 0 && read)
     {
@@ -639,8 +705,20 @@ void NivaloSettings::start(NivaloDeviceStore &store, const char *deviceId)
         _recordCat = headers[newest].cat;
         _recordRev = headers[newest].rev;
     }
-    _generation.fetch_add(1U, std::memory_order_acq_rel);
+    for (size_t i = 0U; same && i < _count; i++)
+    {
+        const Slot &slot = _slots[i];
+        same = sameValue(slot.type, slot.offered.number, slot.offered.text, slot.offered.textLength, slot.value.number,
+                         slot.value.text, slot.value.textLength);
+    }
+    if (!same)
+    {
+        _generation.fetch_add(1U, std::memory_order_acq_rel);
+    }
     unlockValues();
+    // Not reported before the sketch has them (reportable()).
+    for (size_t i = 0U; i < _count; i++) _slots[i].value = _slots[i].offered;
+    _reported = _generation.load(std::memory_order_relaxed);
 }
 
 void NivaloSettings::catalog(uint32_t revision)
@@ -653,16 +731,16 @@ void NivaloSettings::catalog(uint32_t revision)
     _cat = revision;
     if (_exactFit && _recordCat == revision)
     {
-        _rev = _recordRev;
+        _rev = _offeredRev = _recordRev;
         return;
     }
     // New declarations, or the same ones again under another revision: revision 0 for this catalog, written before
     // it is reported. Without a generation of this identity there is nothing to keep: the defaults need no record.
     // A write that fails leaves the generation these values come from, which gives the same ones again.
-    _rev = 0U;
+    _rev = _offeredRev = 0U;
     if (_newest >= 0 && !_storageUnknown && !_held)
     {
-        (void)writeRecord(encodePresent(_newestWrite + 1U, revision, 0U));
+        (void)writeRecord(encodeOffered(_newestWrite + 1U, revision, 0U));
     }
 }
 
@@ -693,19 +771,20 @@ NivaloSettingsOutcome NivaloSettings::check(const NivaloSettingsSet &set)
     {
         return NIVALO_SETTINGS_IGNORED;
     }
-    // Another catalog's: ignored, and the device polls. A lower revision is a late repeat; an equal one is answered
-    // with a poll and never written, even with other values (section 20.4 step 2).
+    // Another catalog's: ignored, and the device polls. A lower revision than the newest written is a late repeat;
+    // an equal one is answered with a poll and never written, even with other values (section 20.4 step 2). The
+    // poll for a set the sketch hasn't copied yet comes once it has (taken()).
     if (set.cat != _cat)
     {
         return NIVALO_SETTINGS_POLL;
     }
-    if (set.rev < _rev)
+    if (set.rev < _offeredRev)
     {
         return NIVALO_SETTINGS_IGNORED;
     }
-    if (set.rev == _rev)
+    if (set.rev == _offeredRev)
     {
-        return NIVALO_SETTINGS_POLL;
+        return _generation.load(std::memory_order_relaxed) == _reported ? NIVALO_SETTINGS_POLL : NIVALO_SETTINGS_IGNORED;
     }
     // A higher one is checked whole.
     Problem problems[2U * NivaloSettingsMax];
@@ -761,7 +840,7 @@ NivaloSettingsOutcome NivaloSettings::check(const NivaloSettingsSet &set)
         refuseAll(set.rev, REASON_STORAGE);
         return NIVALO_SETTINGS_REFUSED;
     }
-    // The set as a generation, in the declarations' order; the present values stay as they are until it is written.
+    // The set as a generation, in the declarations' order; the offered values stay as they are until it is written.
     uint8_t *record = _record;
     record[0] = 'N';
     record[1] = 'V';
@@ -819,14 +898,34 @@ NivaloSettingsOutcome NivaloSettings::write()
         refuseAll(_pendingRev, REASON_STORAGE);
         return NIVALO_SETTINGS_REFUSED;
     }
-    // Written and read back: now it is the present set, all of it at once.
+    // Written and read back: offered to the sketch, all of it at once. It is the present set once the sketch has
+    // copied it (taken()); until then polls report the one before.
     lockValues();
     (void)takeValues(_pendingLength);
-    _rev = _pendingRev;
+    _offeredRev = _pendingRev;
     _generation.fetch_add(1U, std::memory_order_acq_rel);
     unlockValues();
-    _refused = false;
-    return NIVALO_SETTINGS_TAKEN;
+    return NIVALO_SETTINGS_WRITTEN;
+}
+
+bool NivaloSettings::taken()
+{
+    const uint32_t generation = _generation.load(std::memory_order_relaxed);
+    if (generation == _reported || _seen.load(std::memory_order_acquire) != generation)
+    {
+        return false;
+    }
+    for (size_t i = 0U; i < _count; i++) _slots[i].value = _slots[i].offered;
+    _rev = _offeredRev;
+    _reported = generation;
+    // A refusal of a set older than this one is over (section 20.3).
+    _refused = _refused && _refusedRev > _rev;
+    return true;
+}
+
+bool NivaloSettings::reportable() const
+{
+    return _catalogKnown && (int32_t)(_seen.load(std::memory_order_acquire) - _reported) >= 0;
 }
 
 bool NivaloSettings::writePollSettings(NivaloJsonWriter &writer) const
@@ -897,7 +996,7 @@ void NivaloSettings::describe(char *line, size_t capacity) const
 
 bool NivaloSettings::apply()
 {
-    if (_generation.load(std::memory_order_acquire) == _applied)
+    if (_generation.load(std::memory_order_acquire) == _seen.load(std::memory_order_relaxed))
     {
         return false;
     }
@@ -907,20 +1006,21 @@ bool NivaloSettings::apply()
         // The device's task is writing them: the next pass copies them all.
         return false;
     }
-    _applied = _generation.load(std::memory_order_relaxed);
+    const uint32_t copying = _generation.load(std::memory_order_relaxed);
     bool changed = false;
     for (size_t i = 0U; i < _count; i++)
     {
         const Slot &slot = _slots[i];
-        const int64_t whole = slot.value.number / 1000000;
-        const double number = (double)slot.value.number / 1000000.0;
+        // A float gets its value by way of the double: the same float as from the decimal itself (floatToMicro()).
+        const int64_t whole = slot.offered.number / 1000000;
+        const double number = (double)slot.offered.number / 1000000.0;
         switch (slot.variable)
         {
         case NIVALO_SETTING_IS_BOOL:
         {
             bool &variable = *static_cast<bool *>(slot.reference);
-            changed = changed || variable != (slot.value.number != 0);
-            variable = slot.value.number != 0;
+            changed = changed || variable != (slot.offered.number != 0);
+            variable = slot.offered.number != 0;
             break;
         }
         case NIVALO_SETTING_IS_INT:
@@ -954,16 +1054,19 @@ bool NivaloSettings::apply()
         default:
         {
             String &variable = *static_cast<String *>(slot.reference);
-            if (variable.c_str() == nullptr || variable.length() != slot.value.textLength ||
-                memcmp(variable.c_str(), slot.value.text, slot.value.textLength) != 0)
+            if (variable.c_str() == nullptr || variable.length() != slot.offered.textLength ||
+                memcmp(variable.c_str(), slot.offered.text, slot.offered.textLength) != 0)
             {
-                variable = slot.value.text;
+                variable = slot.offered.text;
                 changed = true;
             }
             break;
         }
         }
     }
+    // Copied, whether or not a value changed: the device's task reports the set now (taken()).
+    _seen.store(copying, std::memory_order_release);
     _lock.store(0U, std::memory_order_release);
+    NIVALO_SERVICE_WAKE();
     return changed;
 }

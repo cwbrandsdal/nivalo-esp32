@@ -655,13 +655,9 @@ bool nivaloValidSettingsPayload(JsonVariantConst value)
             if (!nivaloIsSettingText(setting.as<const char *>(), strlen(setting.as<const char *>()))) return false;
             continue;
         }
-        if (setting.is<int64_t>())
-        {
-            const int64_t number = setting.as<int64_t>();
-            if (number > 4294967295LL || number < -4294967295LL) return false;
-            continue;
-        }
-        if (!setting.is<double>() || !(fabs(setting.as<double>()) <= 4294967295.999999))
+        // A number by its type only: its range and its six decimals are the exact scan's (readExactNumbers()), as a
+        // double can't tell them (4294967295.999999 reads as more).
+        if (!setting.is<double>())
         {
             return false;
         }

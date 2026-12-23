@@ -361,10 +361,10 @@ NivaloStoreRead NivaloDeviceStore::loadCatalogSettings(const char *deviceId, Niv
     return result;
 }
 
-bool NivaloDeviceStore::hasCatalogSettings()
+NivaloStoreRead NivaloDeviceStore::findCatalogSettings()
 {
     size_t length = 0U;
-    return _opened && nvs_get_blob(_handle, CatalogSettingsKey, NULL, &length) == ESP_OK;
+    return _opened ? readStatus(nvs_get_blob(_handle, CatalogSettingsKey, NULL, &length)) : NIVALO_STORE_UNREADABLE;
 }
 
 NivaloStoreRead NivaloDeviceStore::loadSettings(uint8_t slot, uint8_t *data, size_t capacity, size_t *length)

@@ -205,6 +205,10 @@ public:
     // server's sets for them; the sketch's task copies the values into its variables. The virtual board speaks
     // v1.1, which has none: there they keep their defaults.
     void useSettings(NivaloDeviceSettings *settings);
+    // The starter API's service, at its start on the device's task, before any network: the stored values of
+    // deviceId (NULL or empty: none known yet) for the sketch (section 20.4 step 4). Only reads; begin() reads them
+    // again and writes what it must.
+    void readSettings(const char *deviceId);
     // The starter API's: a payload built on the sketch's task with the uplink builders, published on
     // its route now, in its envelope. True only once MQTT took it; the caller keeps it otherwise.
     bool publishUplink(NivaloUplinkKind kind, const char *payload, size_t length);
@@ -355,7 +359,7 @@ private:
     void takeCrash(uint32_t lastBoot);
     void publishVariablesAfterWelcome();
     // v1.2: settings (section 20.4). A set of the MQTT callback is checked there; serviceSettings() writes what it
-    // took on the next pass.
+    // took on the next pass, and polls once the sketch has it.
     bool takesSettings(const NivaloEpoch &session);
     void receiveSettings(const NivaloSettingsSet &set);
     void serviceSettings();
@@ -495,6 +499,9 @@ private:
     // (NivaloCatalog.h): made only when there are any, now or from an earlier sketch.
     NivaloDeviceSettings *_settings = NULL;
     NivaloCatalogSettings *_catalogSettings = NULL;
+    // A poll of this connection went without settings (none reportable yet): the first one that can report them
+    // follows (serviceSettings()).
+    bool _pollWithoutSettings = false;
     NivaloCrashRecord _crash;
     bool _hasCrash = false;
     // What this boot reports in every birth's x: why it started, the running program's ELF SHA-256 and

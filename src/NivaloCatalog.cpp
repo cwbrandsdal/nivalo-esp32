@@ -32,12 +32,37 @@ bool settingLive(const NivaloCatalogSettings &settings, const char *name)
     return false;
 }
 
-// As appendRetired(), within the settings' own budget.
+bool liveCaseTwin(const NivaloCatalogSettings &settings, const char *name)
+{
+    for (size_t i = 0U; i < settings.liveCount; i++)
+    {
+        if (nivaloAsciiCaseEqual(name, settings.live[i].name))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// As appendRetired(), within the settings' own budget, after the live ones are in. At the 17th the oldest goes: its
+// remove has gone out with every refresh since it was retired, and the server goes by the names in the poll (section
+// 20.5 step 2). Never a live setting's case twin, which a case-only rename sends with it; false only when every one is.
 bool appendRetiredSetting(NivaloCatalogSettings &settings, const char *name)
 {
     if (settings.retiredCount == NivaloCatalogMaxRetiredSettings)
     {
-        return false;
+        size_t oldest = 0U;
+        while (oldest < settings.retiredCount && liveCaseTwin(settings, settings.retired[oldest].name))
+        {
+            oldest++;
+        }
+        if (oldest == settings.retiredCount)
+        {
+            return false;
+        }
+        memmove(&settings.retired[oldest], &settings.retired[oldest + 1U],
+                (settings.retiredCount - oldest - 1U) * sizeof(settings.retired[0]));
+        settings.retiredCount--;
     }
     memcpy(settings.retired[settings.retiredCount++].name, name, strlen(name) + 1U);
     return true;

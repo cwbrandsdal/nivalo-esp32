@@ -21,11 +21,11 @@ NivaloReply setLight(NivaloArgs args)
     return NivaloReply::ok(on ? "Light on" : "Light off");
 }
 
-void showSettings()
+void showSettings(const char *when = "")
 {
-    char line[160];
-    snprintf(line, sizeof(line), "settings: interval %g, gain %g, steps %d, offset %ld, enabled %s, mode %s", interval, gain,
-             steps, offset, enabled ? "true" : "false", mode.c_str());
+    char line[176];
+    snprintf(line, sizeof(line), "settings%s: interval %g, gain %g, steps %d, offset %ld, enabled %s, mode %s", when,
+             interval, gain, steps, offset, enabled ? "true" : "false", mode.c_str());
     Nivalo.log(line);
 }
 
@@ -43,6 +43,8 @@ void setup()
                     NivaloFunctionOptions("Light", NivaloDanger::Operational, "{\"on\":true}").reports("light"));
     Nivalo.onSettings([] { showSettings(); });
     Nivalo.begin();
+    // The values the board kept, there on the line after begin(), also without Wi-Fi or network time.
+    showSettings(" after begin()");
 }
 
 void loop()

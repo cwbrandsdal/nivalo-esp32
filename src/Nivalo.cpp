@@ -58,6 +58,8 @@ const UBaseType_t ServicePriority = 1U;
 // task it watches. Generous, so only a hang resets the board: a whole claim (its exchange
 // bounded at 40 s, then the broker probe, about 55 s) or an MQTT connect (about 65 s) fits within it.
 const uint16_t ServiceWatchdogSeconds = 120U;
+// How long begin() waits, at most, for the service to read the settings the board kept (README, "Settings").
+const uint32_t SettingsReadWaitMs = 1000U;
 
 // The sketch's reporting (NivaloReporter.h): its helpers run on the sketch's task, deliver() on the
 // service's. Made only when reporting is used: by begin() when variables are registered, otherwise
@@ -122,6 +124,8 @@ public:
         _trialAnswer.store((question << 2U) | (uint32_t)answer, std::memory_order_release);
     }
     void trialLoopSeen(uint32_t atMs) { _trialLoopMs.store(atMs, std::memory_order_release); }
+    // The settings the board kept are read, or there were none to read (begin() waits for it).
+    bool settingsRead() const { return _settingsRead.load(std::memory_order_acquire); }
 
 private:
     static void onHandlerTimer(void *argument);
@@ -153,6 +157,7 @@ private:
     std::atomic<uint32_t> _trialAnswer{0U};
     std::atomic<uint32_t> _trialLoopMs{0U};
     uint32_t _trialLoopTaken = 0U;
+    std::atomic<bool> _settingsRead{false};
 };
 
 // Set once the service task exists. Read and written on the sketch's task only.
@@ -188,6 +193,9 @@ NivaloSketchSettings *settings = NULL;
 NivaloSettingsCallback settingsCallback = nullptr;
 // A declaration found no memory for the settings: begin() says so, and the sketch goes on without them.
 bool settingsWithoutMemory = false;
+// begin() put the values the board kept into the variables: the first Nivalo.loop() calls onSettings. The sketch's
+// task only.
+bool settingsChangedAtBegin = false;
 
 bool Service::adopt(const NivaloSdkRegistry *registered)
 {
@@ -294,7 +302,15 @@ void Service::run()
     // A refusal (credentials need encrypted NVS, an unreadable record) is on the console, and so is
     // what isn't as it should be of the serial ports it serves. The loop still answers the CLI over
     // USB, so the board can be identified.
-    (void)_provisioning.begin(config);
+    const bool provisioned = _provisioning.begin(config);
+    // Settings (README, "Settings"): the values this identity's board kept, for the sketch before Wi-Fi and the clock
+    // (section 20.4 step 4), once storage has decided what this board is, and only when its saved session is this
+    // build's (one of the other environment's is kept unused). Only read: the device's start reads them again and
+    // writes what it must, and on trial nothing until the image is kept. Nivalo.begin() waits for this.
+    _device.readSettings(provisioned && _provisioning.storedSession() == NivaloSessionEnvironment::USE
+                             ? _provisioning.credentials().deviceId.c_str()
+                             : NULL);
+    _settingsRead.store(true, std::memory_order_release);
 #if CONFIG_IDF_TARGET_ESP32S2
     // An ESP32-S2 has too little internal RAM for TLS once Wi-Fi runs: the core's Mbed TLS takes two
     // 16 KiB record buffers from internal RAM. Its PSRAM takes Wi-Fi, lwIP and allocations above 4 KiB,
@@ -654,6 +670,17 @@ bool NivaloClass::begin()
     }
     service = created;
     // staged stays: the sketch's task reads the variables from it.
+    // Settings: the values the board kept are in the variables when begin() returns, read by the service before any
+    // network. A read that takes longer than a second brings them with a later Nivalo.loop().
+    if (settings != NULL && settings->declared() > 0U)
+    {
+        const uint32_t startedMs = millis();
+        while (!created->settingsRead() && millis() - startedMs < SettingsReadWaitMs)
+        {
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+        settingsChangedAtBegin = settings->apply();
+    }
     return true;
 }
 
@@ -663,10 +690,16 @@ void NivaloClass::loop()
     // come in order, and the download waits for STARTING), else a function handler.
     if (service == NULL) return;
     NivaloHandoff &handoff = service->handoff();
-    // Settings: new values reach the variables only here, every one of a set at once, and then the sketch is told.
-    if (settings != NULL && !handoff.insideCallback() && settings->apply() && settingsCallback != nullptr)
+    // Settings: new values reach the variables only here (and in begin()), every one of a set at once, and then the
+    // sketch is told, guarded like the callbacks: a Nivalo.loop() inside it does nothing.
+    if (settings != NULL && !handoff.insideCallback())
     {
-        settingsCallback();
+        const bool changed = settings->apply() || settingsChangedAtBegin;
+        settingsChangedAtBegin = false;
+        if (changed && settingsCallback != nullptr)
+        {
+            (void)handoff.runGuarded([](void *) { settingsCallback(); }, NULL);
+        }
     }
     if (handoff.runPhase(otaCallback) || handoff.runOffered()) NIVALO_SERVICE_WAKE();
     if (!handoff.insideCallback())

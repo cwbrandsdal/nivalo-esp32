@@ -144,8 +144,8 @@ enum NivaloXDownOutcome
 NivaloXDownOutcome nivaloParseXDown(const NivaloTopics &topics, const char *topic, uint8_t *payload, size_t length,
                                     NivaloWelcome *welcome, NivaloSettingsSet *set = NULL);
 bool nivaloValidWelcomePayload(JsonVariantConst payload);
-// The settings payload's schema (settings.schema.json). Numbers are checked by value here; a set on x/down also
-// has each number's text read exactly (nivaloParseMicro()), which this can't do.
+// The settings payload's schema (settings.schema.json). Numbers are checked by type only here: a set on x/down has
+// each number's text read exactly (nivaloParseMicro()), for its range and decimals, which a double can't tell.
 bool nivaloValidSettingsPayload(JsonVariantConst payload);
 
 // Schema checks, exposed for the conformance tests.

@@ -104,6 +104,17 @@ std::string pollSettings(const NivaloSettings &settings)
     return compactOf(document["settings"]);
 }
 
+// The device's poll payload as it writes it (pollSettings() reads its numbers back as doubles).
+std::string pollText(const NivaloSettings &settings)
+{
+    static char payload[NivaloV11::MaxXUpBytes];
+    NivaloPoll poll;
+    poll.q = 1U;
+    poll.settings = &settings;
+    const size_t length = nivaloPollPayload(poll, payload, sizeof(payload));
+    return std::string(payload, length);
+}
+
 // The sketch's variables for a vector's declarations, each kind in an array of its own so references stay put.
 struct Sketch
 {
@@ -216,8 +227,16 @@ const char *outcomeName(NivaloSettingsOutcome outcome)
     case NIVALO_SETTINGS_POLL: return "poll";
     case NIVALO_SETTINGS_REFUSED: return "refused";
     case NIVALO_SETTINGS_WRITE: return "write";
-    default: return "taken";
+    default: return "written";
     }
+}
+
+// The device writes the set it checked, and the sketch's next pass copies it: then it is taken.
+bool writeAndTake(NivaloSettings &settings)
+{
+    if (settings.write() != NIVALO_SETTINGS_WRITTEN) return false;
+    (void)settings.apply();
+    return settings.taken();
 }
 
 // The slot a write changed, and its bytes before and after.
@@ -276,6 +295,12 @@ int deviceVectorCases()
                         V11_CHECK(slot >= 0, "step " << stepIndex << ": nothing was written");
                         if (slot >= 0) nvs().entries[SlotKeys[slot]].bytes.resize(nvs().entries[SlotKeys[slot]].bytes.size() / 2U);
                         result = "cut";
+                    }
+                    else if (outcome == NIVALO_SETTINGS_WRITTEN)
+                    {
+                        // The sketch's next pass copies it, and then it is taken.
+                        (void)device->settings.apply();
+                        result = device->settings.taken() ? "taken" : "not taken";
                     }
                 }
                 V11_CHECK(result == str(expect["result"]), "step " << stepIndex << ": " << result);
@@ -381,7 +406,7 @@ int numberCases()
             std::vector<uint8_t> buffer;
             NivaloSettingsSet set;
             V11_CHECK(parseSet("{\"kind\":\"settings\",\"cat\":3,\"rev\":1,\"values\":{\"gain\":0.1}}", buffer, &set) &&
-                          settings.check(set) == NIVALO_SETTINGS_WRITE && settings.write() == NIVALO_SETTINGS_TAKEN,
+                          settings.check(set) == NIVALO_SETTINGS_WRITE && writeAndTake(settings),
                       "taken");
         }
         (void)settings.apply();
@@ -426,6 +451,116 @@ int numberCases()
                   "each value at its place");
     }
     checked++;
+
+    // The largest decimals, which a double reads as more than they are (4294967295.9999995), are taken and reported
+    // exactly: the range is the exact reading's.
+    context() = "the largest decimals are taken";
+    nvs().reset();
+    {
+        NivaloDeviceStore store;
+        V11_CHECK(store.initializeIdentity(DeviceId), "claim");
+        double high = 0;
+        double low = 0;
+        NivaloSettings settings;
+        V11_CHECK(settings.declare("high", NIVALO_SETTING_IS_DOUBLE, &high, NAN, NAN, NULL, NULL) == NIVALO_SETTING_DECLARED &&
+                      settings.declare("low", NIVALO_SETTING_IS_DOUBLE, &low, NAN, NAN, NULL, NULL) == NIVALO_SETTING_DECLARED &&
+                      settings.prepare(),
+                  "declared");
+        settings.start(store, DeviceId);
+        settings.catalog(3U);
+        std::vector<uint8_t> buffer;
+        NivaloSettingsSet set;
+        V11_CHECK(parseSet("{\"kind\":\"settings\",\"cat\":3,\"rev\":1,\"values\":{\"high\":4294967295.999999,"
+                           "\"low\":-4294967295.999999}}",
+                           buffer, &set) &&
+                      set.entries[0].number == NivaloMaxMicro && set.entries[1].number == -NivaloMaxMicro,
+                  "dropped off x/down");
+        V11_CHECK(settings.check(set) == NIVALO_SETTINGS_WRITE && writeAndTake(settings) &&
+                      pollText(settings).find(
+                          "\"settings\":{\"cat\":3,\"rev\":1,\"values\":{\"high\":4294967295.999999,\"low\":-4294967295.999999}}") !=
+                          std::string::npos,
+                  pollText(settings));
+        (void)pollSettings(settings);
+    }
+    checked++;
+
+    // A float's default is its shortest decimal (100.1f is 100.1), so a bound of that decimal takes it, and the value
+    // the sketch gets back from the server's set of that default is the same float, bit for bit.
+    context() = "a float comes back as it was written";
+    {
+        float limit = 100.1f;
+        NivaloSettings settings;
+        V11_CHECK(settings.declare("limit", NIVALO_SETTING_IS_FLOAT, &limit, 100.1, 200, NULL, NULL) == NIVALO_SETTING_DECLARED,
+                  "100.1f with min 100.1 was refused");
+        char text[256];
+        NivaloJsonWriter writer(text, sizeof(text));
+        settings.writeDefinition(0U, writer);
+        V11_CHECK(std::strcmp(text, "{\"type\":\"number\",\"min\":100.1,\"max\":200,\"default\":100.1}") == 0, text);
+        float third = 1.0f / 3.0f;
+        (void)settings.declare("third", NIVALO_SETTING_IS_FLOAT, &third, NAN, NAN, NULL, NULL);
+        NivaloJsonWriter thirds(text, sizeof(text));
+        settings.writeDefinition(1U, thirds);
+        V11_CHECK(std::strcmp(text, "{\"type\":\"number\",\"default\":0.333333}") == 0, text);
+    }
+    {
+        // Decimals of up to six places, as a sketch writes them (a float with no such decimal, 1.0f / 3, takes the
+        // nearest millionth, 0.333333, as a double does).
+        std::vector<float> floats = {0.1f, 0.3f, 100.1f, 3.14159f, 0.000001f, 2.5f, -2.5f, 123456.7f, 16777217.0f,
+                                     4.0e9f, -4294967040.0f, 0.0f, 0.7f, 0.000007f};
+        uint32_t seed = 12345U;
+        for (int i = 0; i < 400; i++)
+        {
+            seed = seed * 1103515245U + 12345U;
+            const int places = (int)((seed >> 8) % 7U);
+            seed = seed * 1103515245U + 12345U;
+            const long digits = (long)((seed >> 4) % 10000000U);
+            long scale = 1L;
+            for (int p = 0; p < places; p++) scale *= 10L;
+            char decimal[32];
+            if (places == 0)
+                std::snprintf(decimal, sizeof(decimal), "%s%ld", i % 5 == 0 ? "-" : "", digits);
+            else
+                std::snprintf(decimal, sizeof(decimal), "%s%ld.%0*ld", i % 5 == 0 ? "-" : "", digits / scale, places,
+                              digits % scale);
+            floats.push_back(std::strtof(decimal, NULL));
+        }
+        size_t different = 0U;
+        std::string first;
+        for (const float written : floats)
+        {
+            nvs().reset();
+            NivaloDeviceStore store;
+            V11_CHECK(store.initializeIdentity(DeviceId), "claim");
+            float value = written;
+            NivaloSettings settings;
+            V11_CHECK(settings.declare("value", NIVALO_SETTING_IS_FLOAT, &value, NAN, NAN, NULL, NULL) == NIVALO_SETTING_DECLARED &&
+                          settings.prepare(),
+                      "declared " << written);
+            // The default as the definition states it, its text as written.
+            char text[256];
+            NivaloJsonWriter writer(text, sizeof(text));
+            settings.writeDefinition(0U, writer);
+            const std::string definition = text;
+            const size_t at = definition.find("\"default\":");
+            const std::string defaultText =
+                at == std::string::npos ? "" : definition.substr(at + 10U, definition.find_first_of(",}", at) - at - 10U);
+            settings.start(store, DeviceId);
+            settings.catalog(1U);
+            value = 12.0f;
+            std::vector<uint8_t> buffer;
+            NivaloSettingsSet set;
+            V11_CHECK(parseSet("{\"kind\":\"settings\",\"cat\":1,\"rev\":1,\"values\":{\"value\":" + defaultText + "}}", buffer,
+                               &set) &&
+                          settings.check(set) == NIVALO_SETTINGS_WRITE && writeAndTake(settings),
+                      "the default " << defaultText);
+            uint32_t was = 0U, now = 0U;
+            std::memcpy(&was, &written, sizeof(was));
+            std::memcpy(&now, &value, sizeof(now));
+            if (was != now && different++ == 0U) first = defaultText;
+        }
+        V11_CHECK(different == 0U, different << " floats came back different, the first from " << first);
+    }
+    checked++;
     return checked;
 }
 
@@ -466,7 +601,7 @@ int powerCutCases()
             V11_CHECK(parseSet(std::string("{\"kind\":\"settings\",\"cat\":3,\"rev\":") + std::to_string(rev) +
                                    ",\"values\":" + values[rev - 1] + "}",
                                buffer, &set) &&
-                          settings.check(set) == NIVALO_SETTINGS_WRITE && settings.write() == NIVALO_SETTINGS_TAKEN,
+                          settings.check(set) == NIVALO_SETTINGS_WRITE && writeAndTake(settings),
                       "revision " << rev);
             if (rev == 3)
             {
@@ -550,7 +685,7 @@ int powerCutCases()
         V11_CHECK(pollSettings(settings) ==
                       "{\"cat\":3,\"rev\":3,\"values\":{\"interval\":45,\"mode\":\"\\\"quoted\\\"\",\"on\":true},\"refused\":{\"rev\":4,\"why\":{\"interval\":\"storage\",\"mode\":\"storage\",\"on\":\"storage\"}}}",
                   pollSettings(settings));
-        V11_CHECK(settings.check(set) == NIVALO_SETTINGS_WRITE && settings.write() == NIVALO_SETTINGS_TAKEN &&
+        V11_CHECK(settings.check(set) == NIVALO_SETTINGS_WRITE && settings.write() == NIVALO_SETTINGS_WRITTEN &&
                       nvs().entries[SlotKeys[target]].bytes == newest,
                   "the retry was written over the newest");
     }
@@ -652,8 +787,8 @@ int declarationCases()
                           "{\"cat\":2,\"rev\":0,\"values\":{\"steps\":3,\"level\":2},\"refused\":{\"rev\":1,\"why\":{\"level\":\"range\",\"steps\":\"range\"}}}",
                   pollSettings(settings));
         V11_CHECK(parseSet("{\"kind\":\"settings\",\"cat\":2,\"rev\":2,\"values\":{\"steps\":-2147483648,\"level\":9}}", buffer, &set) &&
-                      settings.check(set) == NIVALO_SETTINGS_WRITE && settings.write() == NIVALO_SETTINGS_TAKEN &&
-                      settings.apply() && steps == INT32_MIN && level == 9,
+                      settings.check(set) == NIVALO_SETTINGS_WRITE && settings.write() == NIVALO_SETTINGS_WRITTEN &&
+                      settings.apply() && settings.taken() && steps == INT32_MIN && level == 9,
                   "taken: " << steps << " " << level);
     }
     checked++;
@@ -677,7 +812,7 @@ int declarationCases()
             std::vector<uint8_t> buffer;
             NivaloSettingsSet set;
             V11_CHECK(parseSet("{\"kind\":\"settings\",\"cat\":3,\"rev\":5,\"values\":{\"interval\":600,\"mode\":\"fast\"}}", buffer, &set) &&
-                          settings.check(set) == NIVALO_SETTINGS_WRITE && settings.write() == NIVALO_SETTINGS_TAKEN,
+                          settings.check(set) == NIVALO_SETTINGS_WRITE && writeAndTake(settings),
                       "taken");
         }
         int interval = 30;
@@ -713,7 +848,7 @@ int declarationCases()
             std::vector<uint8_t> buffer;
             NivaloSettingsSet set;
             V11_CHECK(parseSet("{\"kind\":\"settings\",\"cat\":3,\"rev\":5,\"values\":{\"interval\":90}}", buffer, &set) &&
-                          settings.check(set) == NIVALO_SETTINGS_WRITE && settings.write() == NIVALO_SETTINGS_TAKEN,
+                          settings.check(set) == NIVALO_SETTINGS_WRITE && writeAndTake(settings),
                       "the earlier owner's set");
         }
         // A claim cut short before the settings are erased: the earlier owner's generation names that owner.
@@ -792,8 +927,8 @@ int trialCases()
                   "on trial: " << pollSettings(settings));
         // Kept: the same set again is taken.
         settings.hold(false);
-        V11_CHECK(settings.check(set) == NIVALO_SETTINGS_WRITE && settings.write() == NIVALO_SETTINGS_TAKEN &&
-                      settings.apply() && interval == 90,
+        V11_CHECK(settings.check(set) == NIVALO_SETTINGS_WRITE && settings.write() == NIVALO_SETTINGS_WRITTEN &&
+                      settings.apply() && settings.taken() && interval == 90,
                   "the set after the trial");
     }
     checked++;
@@ -885,7 +1020,7 @@ int handoverCases()
         V11_CHECK(parseSet("{\"kind\":\"settings\",\"cat\":1,\"rev\":" + value + ",\"values\":{\"a\":" + value + ",\"b\":" +
                                value + ",\"c\":" + value + ",\"d\":" + value + ",\"text\":\"" + value + "\"}}",
                            buffer, &set) &&
-                      settings.check(set) == NIVALO_SETTINGS_WRITE && settings.write() == NIVALO_SETTINGS_TAKEN,
+                      settings.check(set) == NIVALO_SETTINGS_WRITE && settings.write() == NIVALO_SETTINGS_WRITTEN,
                   "revision " << rev);
     }
     done.store(true);
@@ -893,6 +1028,135 @@ int handoverCases()
     V11_CHECK(halves.load() == 0, halves.load() << " passes saw half a set");
     V11_CHECK(a == Sets && d == Sets && applied.load() > 0, "the last set: " << a << ", " << applied.load() << " applied");
     return 1;
+}
+
+// --- Taken once the sketch has it (S2, section 20.4 step 3) -----------------------------------------------------
+
+int takenCases()
+{
+    int checked = 0;
+    context() = "a set is taken once the sketch has copied it";
+    nvs().reset();
+    NivaloDeviceStore store;
+    V11_CHECK(store.initializeIdentity(DeviceId), "claim");
+    {
+        double interval = 30;
+        NivaloSettings settings;
+        (void)settings.declare("interval", NIVALO_SETTING_IS_DOUBLE, &interval, 5, 600, NULL, NULL);
+        (void)settings.prepare();
+        settings.start(store, DeviceId);
+        settings.catalog(3U);
+        // Nothing stored: the sketch has the defaults, which polls report at once.
+        V11_CHECK(settings.reportable(), "the defaults weren't reportable");
+        const auto receive = [&](const std::string &values, uint32_t rev) {
+            static std::vector<uint8_t> buffer;
+            static NivaloSettingsSet set;
+            const bool parsed = parseSet("{\"kind\":\"settings\",\"cat\":3,\"rev\":" + std::to_string(rev) +
+                                             ",\"values\":" + values + "}",
+                                         buffer, &set);
+            return parsed ? settings.check(set) : NIVALO_SETTINGS_IGNORED;
+        };
+        V11_CHECK(receive("{\"interval\":60}", 1U) == NIVALO_SETTINGS_WRITE && settings.write() == NIVALO_SETTINGS_WRITTEN,
+                  "revision 1");
+        // Written, not yet copied: polls report the one before, and its repeat waits for the sketch (no poll).
+        V11_CHECK(!settings.taken() && pollSettings(settings) == "{\"cat\":3,\"rev\":0,\"values\":{\"interval\":30}}",
+                  "reported before the sketch had it: " << pollSettings(settings));
+        V11_CHECK(receive("{\"interval\":60}", 1U) == NIVALO_SETTINGS_IGNORED, "a repeat of the set the sketch hasn't copied");
+        // A newer one replaces it: the sketch skips revision 1.
+        V11_CHECK(receive("{\"interval\":90}", 2U) == NIVALO_SETTINGS_WRITE && settings.write() == NIVALO_SETTINGS_WRITTEN,
+                  "revision 2");
+        V11_CHECK(settings.apply() && interval == 90 && settings.taken() && !settings.taken() &&
+                      pollSettings(settings) == "{\"cat\":3,\"rev\":2,\"values\":{\"interval\":90}}",
+                  "revision 2 once copied: " << interval << " " << pollSettings(settings));
+        V11_CHECK(receive("{\"interval\":90}", 2U) == NIVALO_SETTINGS_POLL, "the present set's repeat");
+        // The same values under a new revision: copied all the same, then taken.
+        V11_CHECK(receive("{\"interval\":90}", 3U) == NIVALO_SETTINGS_WRITE && settings.write() == NIVALO_SETTINGS_WRITTEN &&
+                      !settings.taken() && !settings.apply() && settings.taken() &&
+                      pollSettings(settings) == "{\"cat\":3,\"rev\":3,\"values\":{\"interval\":90}}",
+                  "revision 3: " << pollSettings(settings));
+        // A refusal stays until a newer set is taken.
+        V11_CHECK(receive("{\"interval\":1000}", 4U) == NIVALO_SETTINGS_REFUSED, "revision 4 out of range");
+        V11_CHECK(receive("{\"interval\":120}", 5U) == NIVALO_SETTINGS_WRITE && settings.write() == NIVALO_SETTINGS_WRITTEN &&
+                      pollSettings(settings) ==
+                          "{\"cat\":3,\"rev\":3,\"values\":{\"interval\":90},\"refused\":{\"rev\":4,\"why\":{\"interval\":\"range\"}}}",
+                  "revision 5 before the sketch has it: " << pollSettings(settings));
+        V11_CHECK(settings.apply() && settings.taken() &&
+                      pollSettings(settings) == "{\"cat\":3,\"rev\":5,\"values\":{\"interval\":120}}",
+                  "revision 5: " << pollSettings(settings));
+    }
+    checked++;
+
+    // A restart: the stored values are offered to the sketch at once (no catalog, no connection), and polls report
+    // them only once it has them. The device's start reading them again offers nothing new.
+    context() = "the stored values reach the sketch before any connection";
+    {
+        double interval = 30;
+        NivaloSettings settings;
+        (void)settings.declare("interval", NIVALO_SETTING_IS_DOUBLE, &interval, 5, 600, NULL, NULL);
+        (void)settings.prepare();
+        settings.start(store, DeviceId);
+        V11_CHECK(settings.apply() && interval == 120, "the sketch before the catalog: " << interval);
+        settings.start(store, DeviceId);
+        settings.catalog(3U);
+        V11_CHECK(!settings.apply() && settings.reportable() &&
+                      pollSettings(settings) == "{\"cat\":3,\"rev\":5,\"values\":{\"interval\":120}}",
+                  "the second read: " << pollSettings(settings));
+    }
+    {
+        double interval = 30;
+        NivaloSettings settings;
+        (void)settings.declare("interval", NIVALO_SETTING_IS_DOUBLE, &interval, 5, 600, NULL, NULL);
+        (void)settings.prepare();
+        settings.start(store, DeviceId);
+        settings.catalog(3U);
+        V11_CHECK(!settings.reportable(), "reported before the sketch had the stored values");
+        (void)settings.apply();
+        V11_CHECK(settings.reportable() && interval == 120, "not reportable once copied");
+    }
+    checked++;
+    return checked;
+}
+
+// --- The settings' names beside the catalog (finding: an unreadable record isn't an absent one) -----------------
+
+int namesCases()
+{
+    int checked = 0;
+    context() = "settings' names that can't be read aren't taken as none";
+    nvs().reset();
+    NivaloDeviceStore store;
+    V11_CHECK(store.initializeIdentity(DeviceId), "claim");
+    NivaloCatalogSettings names;
+    V11_CHECK(store.findCatalogSettings() == NIVALO_STORE_MISSING &&
+                  store.loadCatalogSettings(DeviceId, &names) == NIVALO_STORE_MISSING,
+              "none stored");
+    NivaloCatalogSettings stored;
+    std::snprintf(stored.owner, sizeof(stored.owner), "%s", DeviceId);
+    stored.liveCount = 1U;
+    std::snprintf(stored.live[0].name, sizeof(stored.live[0].name), "Mode");
+    std::vector<uint8_t> blob(NivaloCatalogSettingsBlobBytes);
+    blob.resize(nivaloEncodeCatalogSettings(stored, blob.data(), blob.size()));
+    V11_CHECK(!blob.empty(), "encode");
+    FakeNvs::Entry entry;
+    entry.isBlob = true;
+    entry.bytes = blob;
+    nvs().entries["nivalo-dev/catalogSet"] = entry;
+    V11_CHECK(store.findCatalogSettings() == NIVALO_STORE_OK && store.loadCatalogSettings(DeviceId, &names) == NIVALO_STORE_OK &&
+                  std::strcmp(names.live[0].name, "Mode") == 0,
+              "stored");
+    V11_CHECK(store.loadCatalogSettings(OtherDeviceId, &names) == NIVALO_STORE_MISSING, "another identity's");
+    nvs().lookupErrors["nivalo-dev/catalogSet"] = ESP_FAIL;
+    V11_CHECK(store.findCatalogSettings() == NIVALO_STORE_UNREADABLE &&
+                  store.loadCatalogSettings(DeviceId, &names) == NIVALO_STORE_UNREADABLE,
+              "a failed lookup read as none");
+    nvs().lookupErrors.clear();
+    nvs().unreadable.insert("nivalo-dev/catalogSet");
+    V11_CHECK(store.loadCatalogSettings(DeviceId, &names) == NIVALO_STORE_UNREADABLE, "a failed read read as none");
+    nvs().unreadable.clear();
+    nvs().entries["nivalo-dev/catalogSet"].bytes[5] ^= 1U;
+    V11_CHECK(store.loadCatalogSettings(DeviceId, &names) == NIVALO_STORE_CORRUPT, "a damaged record read as none");
+    checked++;
+    return checked;
 }
 
 void writeSamples()
@@ -922,6 +1186,8 @@ int main()
     checked += declarationCases();
     checked += trialCases();
     checked += handoverCases();
+    checked += takenCases();
+    checked += namesCases();
     writeSamples();
     return finish("v1.2 settings", checked);
 }

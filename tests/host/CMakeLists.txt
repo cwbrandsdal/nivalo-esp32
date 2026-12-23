@@ -796,6 +796,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
     set_tests_properties(nivalo_virtual_spi_hidden PROPERTIES PASS_REGULAR_EXPRESSION "SPI[^ ]* was not declared")
     set_tests_properties(nivalo_virtual_setting_type PROPERTIES
         PASS_REGULAR_EXPRESSION "takes a variable of the sketch's own of type float, double, int, long, bool or String")
+    # A claimed board that restarts without a network has the values it kept on the line after Nivalo.begin(): the
+    # starter API on a v1.2 library (the virtual board's own speaks v1.1, which has no settings).
+    nivalo_virtual_library(nivalo_virtual_esp32c3_v12 CHIP esp32c3 ENVIRONMENT production)
+    target_compile_definitions(nivalo_virtual_esp32c3_v12_settings INTERFACE NIVALO_VIRTUAL_V12=1)
+    nivalo_virtual_program(nivalo_virtual_settings_offline LIBRARY nivalo_virtual_esp32c3_v12
+                           SOURCES virtual_settings_offline.cpp)
+    add_test(NAME nivalo_virtual_settings_offline COMMAND nivalo_virtual_settings_offline)
+    set_tests_properties(nivalo_virtual_settings_offline PROPERTIES
+        ENVIRONMENT "NIVALO_VIRTUAL_BOARD_SOCKET=;NIVALO_VIRTUAL_MQTT_SOCKET=;NIVALO_VIRTUAL_STATE_FILE=${CMAKE_CURRENT_BINARY_DIR}/virtual-settings-offline.bin;NIVALO_VIRTUAL_IDENTITY=${CMAKE_CURRENT_BINARY_DIR}/virtual-settings-offline.json"
+        PASS_REGULAR_EXPRESSION "settings offline: ok"
+        FAIL_REGULAR_EXPRESSION "FAILED"
+        TIMEOUT 20)
 
     # The virtual provisioning never re-seeds a store that held this device's history: after enrolment the boot
     # counter is lost, or the boot counter and the journal, and a second begin() must end as state lost.
