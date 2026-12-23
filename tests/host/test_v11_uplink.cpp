@@ -5,6 +5,7 @@
 
 #include "NivaloCatalog.h"
 #include "NivaloJournal.h"
+#include "NivaloOtaPolicy.h"
 #include "NivaloUplink.h"
 #include "NivaloWire.h"
 #include "v11_test_support.h"
@@ -61,6 +62,140 @@ bool emit(const char *topic, const char *payload, size_t length, const char *cor
     V11_CHECK(size <= NivaloV11::MaxUplinkBytes, "envelope size " << size);
     samples.push_back(Sample{topic, std::string(envelope, size)});
     return true;
+}
+
+bool emitExtras(const char *topic, const char *payload, size_t length, const NivaloFirmwareInfo *firmware,
+                const NivaloEnvelopeExtras &extras, size_t maxBytes, size_t *size = NULL)
+{
+    char envelope[NivaloV11::MaxUplinkBytes + 64];
+    const std::string messageId = nextMessageId();
+    const size_t built = nivaloBuildEnvelope(DeviceId, messageId.c_str(), SentAtMs, NULL, firmware, payload, length,
+                                             envelope, sizeof(envelope), &extras, maxBytes);
+    if (size != NULL) *size = built;
+    if (built == 0U)
+    {
+        return false;
+    }
+    samples.push_back(Sample{topic, std::string(envelope, built)});
+    return true;
+}
+
+// v1.2: the birth's x and the poll on x/up, through the reference model like every other uplink.
+int v12Cases()
+{
+    int checked = 0;
+    char payload[256];
+    NivaloEpoch epoch;
+    epoch.boot = 4294967295UL;
+    epoch.connection = 4294967295UL;
+    NivaloFirmwareInfo firmware;
+    firmware.version = "0.3.0";
+    firmware.hardware = "esp32s3";
+    firmware.otaSlotBytes = 1966080U;
+    firmware.chipTarget = "esp32s3";
+    firmware.layoutId = "min4m-v1";
+    firmware.firmwareProductId = "11111111-1111-4111-8111-111111111111";
+    firmware.securityVersion = 7U;
+    firmware.acceptsSessionStamp = true;
+
+    context() = "v1.2 birth with every member this SDK sends";
+    NivaloCrashRecord crash;
+    std::memcpy(crash.id, "88888888-8888-4888-8888-888888888888", 37U);
+    crash.boot = 4294967295UL;
+    crash.cause = NIVALO_CRASH_WATCHDOG;
+    std::memcpy(crash.image, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 65U);
+    std::memcpy(crash.task, "abcdefghijklmnop", 17U);
+    crash.pcCount = NivaloCrashMaxPc;
+    for (size_t i = 0U; i < NivaloCrashMaxPc; i++) crash.pc[i] = 0x40080000U + (uint32_t)i;
+    crash.missed = 4294967295UL;
+    NivaloBirthExtension x;
+    x.features = NIVALO_FEATURE_SETTINGS | NIVALO_FEATURE_SLEEP | NIVALO_FEATURE_STORE | NIVALO_FEATURE_TRIAL;
+    x.hasCmd = true;
+    x.cmd = 4294967295UL;
+    x.reset = "deep-sleep";
+    x.sdk = "123456789012345678901234";
+    x.commit = "cccccccccccccccccccccccccccccccccccccccc";
+    x.image = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    x.flash = "octal";
+    x.trial = 4294967295UL;
+    x.crash = &crash;
+    NivaloEnvelopeExtras extras;
+    extras.x = &x;
+    size_t length = nivaloBirthPayload(epoch, payload, sizeof(payload));
+    size_t size = 0U;
+    V11_CHECK(length > 0 && emitExtras(topics.availability(), payload, length, &firmware, extras,
+                                       NivaloV11::MaxUplinkBytes, &size),
+              "largest birth");
+    // Far below 3072: the birth always fits, also with the longest version and hardware texts.
+    V11_CHECK(size < 1536U, "largest birth takes " << size);
+    checked++;
+
+    context() = "v1.2 birth: image is the app description's 32 bytes as hex, the SHA-256 of the program's ELF";
+    {
+        // A real build (Hello, ESP32-S3, Arduino-ESP32 4.0.0): the app description's app_elf_sha256, at offset 144
+        // of the description at byte 32 of firmware.bin, and sha256sum of the same build's firmware.elf.
+        static const uint8_t AppElfSha256[32] = {0x74, 0xca, 0x18, 0x13, 0x63, 0x66, 0xc9, 0x5e, 0x81, 0x3a, 0xcc,
+                                                 0x03, 0xab, 0xca, 0xc1, 0xd4, 0xc2, 0xfb, 0xe5, 0x32, 0xa4, 0x1f,
+                                                 0x68, 0x83, 0xd1, 0x0a, 0xa9, 0xeb, 0x7c, 0x9f, 0x08, 0x29};
+        static const char ElfSha256[] = "74ca18136366c95e813acc03abcac1d4c2fbe532a41f6883d10aa9eb7c9f0829";
+        char image[65];
+        nivaloHexEncode(AppElfSha256, sizeof(AppElfSha256), image);
+        V11_CHECK(std::string(image) == ElfSha256, image);
+        NivaloBirthExtension real;
+        real.image = image;
+        NivaloEnvelopeExtras withImage;
+        withImage.x = &real;
+        length = nivaloBirthPayload(epoch, payload, sizeof(payload));
+        V11_CHECK(length > 0 && emitExtras(topics.availability(), payload, length, &firmware, withImage,
+                                           NivaloV11::MaxUplinkBytes),
+                  "birth with the real image");
+        checked++;
+    }
+
+    context() = "v1.2 birth with nothing known but its features";
+    NivaloBirthExtension none;
+    extras.x = &none;
+    NivaloEpoch small;
+    small.boot = 8U;
+    small.connection = 1U;
+    length = nivaloBirthPayload(small, payload, sizeof(payload));
+    V11_CHECK(length > 0 && emitExtras(topics.availability(), payload, length, &firmware, extras, NivaloV11::MaxUplinkBytes),
+              "birth with x {features:[]}");
+    checked++;
+
+    context() = "v1.2 poll on x/up with its session";
+    NivaloPoll poll;
+    poll.q = 4294967295UL;
+    length = nivaloPollPayload(poll, payload, sizeof(payload));
+    NivaloEnvelopeExtras conversation;
+    conversation.session = &epoch;
+    V11_CHECK(length > 0 && emitExtras(topics.xUp(), payload, length, NULL, conversation, NivaloV11::MaxXUpBytes), "poll");
+    poll.q = 1U;
+    length = nivaloPollPayload(poll, payload, sizeof(payload));
+    conversation.session = &small;
+    V11_CHECK(length > 0 && emitExtras(topics.xUp(), payload, length, NULL, conversation, NivaloV11::MaxXUpBytes), "poll 1");
+    checked++;
+
+    context() = "v1.2 placement: x only on a birth, a session never on one";
+    char envelope[NivaloV11::MaxUplinkBytes + 64];
+    extras.x = &x;
+    extras.session = NULL;
+    V11_CHECK(nivaloBuildEnvelope(DeviceId, "33333333-3333-4333-8333-333333333336", SentAtMs, NULL, NULL, payload, length,
+                                  envelope, sizeof(envelope), &extras) == 0U,
+              "x without the birth's firmware");
+    extras.session = &small;
+    V11_CHECK(nivaloBuildEnvelope(DeviceId, "33333333-3333-4333-8333-333333333336", SentAtMs, NULL, &firmware, payload,
+                                  length, envelope, sizeof(envelope), &extras) == 0U,
+              "a session on a birth");
+    NivaloCrashRecord unnamed = crash;
+    unnamed.id[0] = '\0';
+    x.crash = &unnamed;
+    extras.session = NULL;
+    V11_CHECK(nivaloBuildEnvelope(DeviceId, "33333333-3333-4333-8333-333333333336", SentAtMs, NULL, &firmware, payload,
+                                  length, envelope, sizeof(envelope), &extras) == 0U,
+              "a crash without its id");
+    checked++;
+    return checked;
 }
 
 int availabilityCases()
@@ -592,6 +727,7 @@ int main()
     checked += telemetryCases();
     checked += eventCases();
     checked += definitionCases();
+    checked += v12Cases();
     writeSamples();
     return finish("uplink builders", checked);
 }

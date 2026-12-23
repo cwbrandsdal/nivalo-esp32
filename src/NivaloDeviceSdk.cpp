@@ -1,5 +1,7 @@
 #include "NivaloDevice.h"
 
+#include <new>
+
 #include <ArduinoJson.h>
 
 namespace
@@ -185,21 +187,41 @@ bool NivaloDevice::sealCatalog()
     if (_catalogRead != NIVALO_STORE_OK && _catalogRead != NIVALO_STORE_MISSING)
     {
         // Damaged or unreadable is not a first enrollment: read again, never write over it.
-        NivaloCatalogState stored;
-        _catalogRead = _store.loadCatalog(&stored);
-        if (_catalogRead == NIVALO_STORE_OK)
-        {
-            _catalog = stored;
-        }
-        else if (_catalogRead != NIVALO_STORE_MISSING)
+        _catalogRead = _store.loadCatalog(_deviceId.c_str(), &_catalog);
+        if (_catalogRead != NIVALO_STORE_OK && _catalogRead != NIVALO_STORE_MISSING)
         {
             _log.line(NIVALO_LOG_WARNING, "device: stored capability catalog unreadable; refresh deferred");
             return false;
         }
     }
-    NivaloCatalogState next;
-    const NivaloCatalogDecision decision =
-        nivaloPlanCatalog(_sdkRegistry, _catalogRead == NIVALO_STORE_OK ? &_catalog : NULL, &next);
+    // A new revision is durable before any packet carries it; the record names this identity (section 15). The
+    // planned state is 2.4 KB: on the heap, never on the stack of the task that runs this (the sketch's, for
+    // NivaloDevice used directly).
+    NivaloCatalogState *next = new (std::nothrow) NivaloCatalogState;
+    if (next == NULL)
+    {
+        _log.line(NIVALO_LOG_WARNING, "device: no memory to plan the capability catalog; retrying");
+        return false;
+    }
+    bool storeFailed = false;
+    const NivaloCatalogDecision decision = _store.commitCatalog(
+        _deviceId.c_str(), _sdkRegistry, _catalogRead == NIVALO_STORE_OK ? &_catalog : NULL, next, &storeFailed);
+    if (decision == NIVALO_CATALOG_CHANGED || decision == NIVALO_CATALOG_UNCHANGED)
+    {
+        _catalog = *next;
+    }
+    delete next;
+    if (storeFailed)
+    {
+        _log.line(NIVALO_LOG_WARNING, "device: capability catalog revision could not be stored; retrying");
+        return false;
+    }
+    if (decision == NIVALO_CATALOG_NO_MEMORY)
+    {
+        // The stored revision and the wish to refresh stay; publishCatalog() tries again.
+        _log.line(NIVALO_LOG_WARNING, "device: no memory to plan the capability catalog; retrying");
+        return false;
+    }
     if (decision == NIVALO_CATALOG_INVALID)
     {
         _log.line(NIVALO_LOG_ERROR, "device: capability catalog cannot be reported (revision exhausted or too many entries)");
@@ -213,13 +235,6 @@ bool NivaloDevice::sealCatalog()
         _catalogUnreportable = true;
         return false;
     }
-    // A new revision is durable before any packet carries it.
-    if (decision == NIVALO_CATALOG_CHANGED && !_store.writeCatalog(next))
-    {
-        _log.line(NIVALO_LOG_WARNING, "device: capability catalog revision could not be stored; retrying");
-        return false;
-    }
-    _catalog = next;
     _catalogRead = NIVALO_STORE_OK;
     _catalogReady = true;
     _sdkRegistry.seal();
@@ -234,6 +249,7 @@ NivaloRefreshOutcome NivaloDevice::publishCatalog()
     {
         // A refused or invalid catalog stays so until the firmware changes: no retries.
         _catalogRefreshPending = !_catalogUnreportable;
+        // No poll follows: one goes only once the definitions were sent (section 18.2 step 4).
         return NIVALO_REFRESH_NOT_STARTED;
     }
     DefinitionsPublisher publisher(
@@ -245,6 +261,12 @@ NivaloRefreshOutcome NivaloDevice::publishCatalog()
     if (nivaloRefreshCatalog(_sdkRegistry, _catalog, NivaloTelemetryBatch::PayloadCapacity, publisher))
     {
         _catalogRefreshPending = false;
+        if (_pollAfterCatalog)
+        {
+            // A welcome asked for it: the next poll says it is out (section 18.2 step 4).
+            _pollAfterCatalog = false;
+            _poller.ask();
+        }
         return NIVALO_REFRESH_COMPLETE;
     }
     _log.line(NIVALO_LOG_WARNING, "device: capability refresh incomplete; retrying");

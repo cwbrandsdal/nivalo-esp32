@@ -1117,7 +1117,9 @@ void NivaloProvisioning::loop()
             const bool prepared = prepareClaimedState(_credentials.deviceId);
             if (!prepared || !_store.clearPending())
             {
-                _lastError = prepared ? "Committed claim cleanup failed" : "Device state could not be initialized";
+                _lastError = prepared ? "Committed claim cleanup failed"
+                                    : "Device state could not be initialized (the earlier owner's update record or "
+                                      "crash dump couldn't be erased, or a write failed)";
                 failClaim(NivaloClaimFailureStorage);
                 _state = NIVALO_PROVISIONING_ERROR;
                 _log.state(NIVALO_LOG_ERROR, "claim: claimed as device %s, but: %s; restart the board to finish",
@@ -2401,27 +2403,46 @@ bool NivaloProvisioning::createPendingAttempt(const String &claimCode, const Str
         ~RadioAwake() { (void)esp_wifi_force_wakeup_release(); }
     } radioAwake;
     (void)radioAwake;
-    NivaloClaimKey key;
-    unsigned char publicPem[512], privatePem[512];
-    int result = key.generate() && key.publicPem(publicPem, sizeof(publicPem)) &&
-                 key.privatePem(privatePem, sizeof(privatePem)) ? 0 : -1;
-    uint8_t nonceBytes[16] = {0}, credentialBytes[32] = {0};
-    if (result == 0) result = psa_generate_random(nonceBytes, sizeof(nonceBytes)) == PSA_SUCCESS ? 0 : -1;
-    if (result == 0) result = psa_generate_random(credentialBytes, sizeof(credentialBytes)) == PSA_SUCCESS ? 0 : -1;
+    // The key and the texts (about 1.3 KB) live in one heap block: this runs on the sketch's task. The texts
+    // are zero from the start (value-initialized) and wiped before the block goes; the key goes with it.
+    struct Texts
+    {
+        unsigned char publicPem[512], privatePem[512], credentialBase64[64], base64[128];
+        uint8_t nonceBytes[16], credentialBytes[32], credentialHash[32];
+    };
+    struct Scratch
+    {
+        NivaloClaimKey key;
+        Texts texts;
+    };
+    Scratch *scratch = new (std::nothrow) Scratch();
+    if (scratch == NULL)
+    {
+        _log.line(NIVALO_LOG_ERROR, "claim: no memory for the claim's keys; nothing was made or stored");
+        return false;
+    }
+    NivaloClaimKey &key = scratch->key;
+    Texts &texts = scratch->texts;
+    unsigned char *publicPem = texts.publicPem, *privatePem = texts.privatePem;
+    int result = key.generate() && key.publicPem(publicPem, sizeof(texts.publicPem)) &&
+                 key.privatePem(privatePem, sizeof(texts.privatePem)) ? 0 : -1;
+    uint8_t *nonceBytes = texts.nonceBytes, *credentialBytes = texts.credentialBytes;
+    if (result == 0) result = psa_generate_random(nonceBytes, sizeof(texts.nonceBytes)) == PSA_SUCCESS ? 0 : -1;
+    if (result == 0) result = psa_generate_random(credentialBytes, sizeof(texts.credentialBytes)) == PSA_SUCCESS ? 0 : -1;
     char nonceText[33]; for (size_t i=0;i<16;i++) snprintf(nonceText+i*2,3,"%02x",nonceBytes[i]);
-    unsigned char credentialBase64[64]; size_t credentialLength=0;
-    if(result==0) result=mbedtls_base64_encode(credentialBase64,sizeof(credentialBase64),&credentialLength,credentialBytes,sizeof(credentialBytes));
+    unsigned char *credentialBase64 = texts.credentialBase64; size_t credentialLength=0;
+    if(result==0) result=mbedtls_base64_encode(credentialBase64,sizeof(texts.credentialBase64),&credentialLength,credentialBytes,sizeof(texts.credentialBytes));
     if(result==0) credentialBase64[credentialLength]='\0';
     String credential=(char*)credentialBase64; credential.replace("+","-"); credential.replace("/","_"); credential.replace("=","");
-    uint8_t credentialHash[32] = {0}; char credentialHashText[65] = {0};
+    uint8_t *credentialHash = texts.credentialHash; char credentialHashText[65] = {0};
     if(result==0) result = nivaloSha256((const unsigned char*)credential.c_str(),credential.length(),credentialHash) ? 0 : -1;
     for(size_t i=0;i<32;i++) snprintf(credentialHashText+i*2,3,"%02x",credentialHash[i]);
     uint32_t a=esp_random(),b=esp_random(),c=esp_random(),d=esp_random(); char attempt[37];
     snprintf(attempt,sizeof(attempt),"%08lx-%04lx-%04lx-%04lx-%04lx%08lx",(unsigned long)a,(unsigned long)(b>>16),
         (unsigned long)((b&0x0fff)|0x4000),(unsigned long)(((c>>16)&0x3fff)|0x8000),(unsigned long)(c&0xffff),(unsigned long)d);
     String manifest = String("NIVALO-DEVICE-CLAIM-V1\n") + attempt + "\n" + claimCode + "\n" + hardwareId() + "\n" + nonceText + "\n" + credentialHashText + "\n";
-    unsigned char base64[128];
-    if (result == 0) result = key.signBase64(manifest.c_str(), manifest.length(), base64, sizeof(base64)) ? 0 : -1;
+    unsigned char *base64 = texts.base64;
+    if (result == 0) result = key.signBase64(manifest.c_str(), manifest.length(), base64, sizeof(texts.base64)) ? 0 : -1;
     if (result == 0) {
         _claimAttempt.wifiSsid=ssidValue; _claimAttempt.wifiPassword=wifiPasswordValue;
         _claimAttempt.claimCode=claimCode; _claimAttempt.attemptId=attempt; _claimAttempt.nonce=nonceText;
@@ -2429,7 +2450,8 @@ bool NivaloProvisioning::createPendingAttempt(const String &claimCode, const Str
         _claimAttempt.mqttCredential=credential; _claimAttempt.credentialSha256=credentialHashText; _claimAttempt.signatureBase64=(char*)base64;
         _claimAttempt.claimOrigin=claimOrigin;
     }
-    nivaloWipe(privatePem, sizeof(privatePem));
+    nivaloWipe(&texts, sizeof(texts));
+    delete scratch;
     return result == 0 && _claimAttempt.valid();
 }
 

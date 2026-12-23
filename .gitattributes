@@ -3,3 +3,5 @@
 board-packs/** -text
 # Vendored third-party files are pinned by their exact bytes too (tests/host/third_party).
 tests/host/third_party/** -text
+# git archive writes the commit into the SDK's commit header (src/NivaloSdkCommit.h).
+src/NivaloSdkCommit.h export-subst

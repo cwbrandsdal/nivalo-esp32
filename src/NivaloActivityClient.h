@@ -21,8 +21,9 @@ public:
     // Monotonic milliseconds since boot when the last complete packet of this connection arrived;
     // 0 before its first (the CONNACK).
     int64_t lastPacketMs() const { return _lastPacketMs; }
-    // When the second granted SUBACK of this connection arrived (the broker has both
-    // subscriptions); 0 before. A refused subscription never counts.
+    // When the broker had granted both the commands and the OTA subscription (the connection's first two
+    // SUBACKs, which come in the order of the SUBSCRIBEs); 0 before. A refused subscription never counts,
+    // nor does a later one (v1.2's x/down).
     int64_t subscribedAtMs() const { return _subscribedAtMs; }
 
     int connect(IPAddress ip, uint16_t port) override
@@ -82,6 +83,7 @@ public:
         _lastPacketMs = 0;
         _subscribedAtMs = 0;
         _subacks = 0U;
+        _granted = 0U;
     }
 
 private:
@@ -93,10 +95,16 @@ private:
             return;
         }
         _lastPacketMs = esp_timer_get_time() / 1000LL;
-        // The device subscribes to exactly two filters per connection (commands and OTA).
-        if (type == NivaloMqttFramer::Suback && _framer.subackGranted() && ++_subacks == 2U)
+        // The device subscribes to commands and OTA first, then (v1.2) to x/down, again at each poll repeat
+        // before a welcome: only the connection's first two SUBACKs count, refusals included, and the count
+        // stops there (it never wraps).
+        if (type == NivaloMqttFramer::Suback && _subacks < 2U)
         {
-            _subscribedAtMs = _lastPacketMs;
+            _subacks++;
+            if (_framer.subackGranted() && ++_granted == 2U)
+            {
+                _subscribedAtMs = _lastPacketMs;
+            }
         }
     }
 
@@ -105,6 +113,7 @@ private:
     int64_t _lastPacketMs = 0;
     int64_t _subscribedAtMs = 0;
     uint8_t _subacks = 0U;
+    uint8_t _granted = 0U;
 };
 
 #endif

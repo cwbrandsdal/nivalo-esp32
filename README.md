@@ -1829,7 +1829,7 @@ length lookup or gone by the read. Every other read failure is still logged.
 The host test holds the calls and outcomes to the previous version's, and its
 logged lines, key by key and in order, to the previous version's less those.
 
-## MQTT session (protocol v1.1)
+## MQTT session (protocol v1.1 and v1.2)
 
 All topics are `nivalo/v1.1/devices/{deviceId}/{route}`: uplinks `telemetry`,
 `events`, `state`, `definitions`, `availability`, `commands/{id}/ack` and
@@ -1863,9 +1863,9 @@ valid clock the device opens no TLS/MQTT connection and sends nothing.
 **Presence.** A persisted boot counter is advanced once per boot, before any
 connection; a RAM connection counter is advanced before every CONNECT attempt.
 `(boot, connection)` is the session epoch. Before each CONNECT the Last Will is
-rebuilt (fresh envelope, `end`/`will`, QoS 1, retained). After CONNECT both
-SUBSCRIBE packets must be written (PubSubClient cannot observe SUBACK);
-otherwise the device disconnects and retries. Then it publishes the retained
+rebuilt (fresh envelope, `end`/`will`, QoS 1, retained). After CONNECT every
+SUBSCRIBE packet (commands, OTA and v1.2's `x/down`) must be written
+(PubSubClient cannot observe SUBACK); otherwise the device disconnects and retries. Then it publishes the retained
 `birth` (with its firmware identity and `targets: ["esp32"]`), refreshes its
 capability catalog and repeats the last terminal ACK. The birth also reports
 `firmware.otaSlotBytes`, the size of the inactive OTA slot that an update is
@@ -1920,6 +1920,43 @@ configurable through `NivaloDeviceConfig`) and feeds it before each blocking
 write; a `begin()` that fails unsubscribes the task again. Below 90 seconds, a
 board whose network hands it several name servers that don't answer can
 restart before it connects: DNS alone can then take about 40 s.
+
+### What a board reports (protocol v1.2)
+
+A sketch needs no code for this. Every birth carries `x`: why the board
+restarted (`reset`), the SDK's version and commit, the running program's ELF
+SHA-256 (`image`), the flash family, the highest command number it has taken
+(`cmd`) and, after a crash, that crash. After the birth and the catalog the
+board polls on `x/up`; Nivalo's answer on `x/down`, the welcome, proves that the
+platform took this connection. Until the first welcome of a connection the poll
+goes again 2, 7 and 17 s after it was sent and every 30 s after that, each time
+after the same birth. After every welcome the board sends the present value of
+every variable, so the console shows fresh values after a reconnect. A platform
+that doesn't answer polls costs one retained birth and one small poll every
+30 s; the board works as before. Dates run to the end of 2099, in 64-bit time.
+The virtual board speaks v1.1.
+
+**Crashes.** The core writes a core dump to flash when the program crashes
+(every layout has the partition). At the next start the SDK keeps a short
+record of it (when, the task, up to 16 instruction addresses, the program's
+image when it is the one running) and erases the dump. The record goes with
+every birth until a welcome says Nivalo has stored it; crashes after it are
+only counted. A crash while the network was down is reported at the next start
+that gets online. The serial console says so in one line at the start.
+
+**The SDK's commit.** A git checkout (PlatformIO's git install, or a local
+`symlink://`) gets it from `scripts/nivalo_sdk_commit.py`, the library's build
+script, when the checkout has no changes. An archive (the registry's release,
+or a GitHub download added to the Arduino IDE) has it written into
+`src/NivaloSdkCommit.h` by `git archive`. Any build may set
+`-DNIVALO_SDK_COMMIT=\"<40 hex digits>\"`. Otherwise the birth leaves it out.
+
+**A new owner.** The catalog's record and the crash belong to the device
+identity they were made under. A claim writes the new identity first and then
+erases them, so a reset in between leaves nothing of the earlier owner usable:
+the new device starts at catalog revision 1 with nothing retired. A record made
+by an SDK before v1.2 names no identity and counts as the present one's; the
+first start names it.
 
 ## Telemetry, events and state
 
@@ -2515,7 +2552,9 @@ The SDK itself changes only under `NIVALO_VIRTUAL_BOARD`, and board builds are u
 - the bridge's `SPI.h` include (declared for the bridge's own file only), and the setup access point's
   `WebServer.h` and `DNSServer.h`;
 - a fixed-layout status pixel;
-- no chip target in the birth.
+- no chip target in the birth;
+- protocol v1.1: no `x` in the birth and no poll, unless a local run against a platform that answers polls
+  builds it with `-DNIVALO_VIRTUAL_V12=1` (Nivalo Build's relay refuses `x/up`).
 
 A Hello built from this branch and from `main` in the same path differs only in the 65 bytes of the embedded ELF
 hash, which moved line numbers change.
