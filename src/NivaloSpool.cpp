@@ -106,7 +106,6 @@ void NivaloSpool::begin(const char *deviceId, Say say, void *context)
     memcpy(_deviceId, deviceId, sizeof(_deviceId) - 1U);
     _deviceId[sizeof(_deviceId) - 1U] = '\0';
     _usable.store(false, std::memory_order_release);
-    _clockGiven = false;
     _schedule.stop();
     if (_log == nullptr)
     {
@@ -225,11 +224,8 @@ bool NivaloSpool::offer(const char *name, const double *value, const char *raw, 
 void NivaloSpool::service(bool clockValid, int64_t utcMs, int64_t monotonicMs)
 {
     if (_log == nullptr || !_begun) return;
-    if (clockValid && !_clockGiven)
-    {
-        _clockGiven = true;
-        _log->clock(utcMs, monotonicMs);
-    }
+    // Every pass while the clock is valid: a reading taken after it stops being valid is dated by the last one.
+    if (clockValid) _log->clock(utcMs, monotonicMs);
     Slot slot;
     for (int taken = 0; taken < 4 && _queue.take(slot); ++taken)
     {
@@ -248,9 +244,30 @@ void NivaloSpool::service(bool clockValid, int64_t utcMs, int64_t monotonicMs)
     if (status != NIVALO_LOG_BLANK && status != NIVALO_LOG_READY) _usable.store(false, std::memory_order_release);
 }
 
+bool NivaloSpool::pending() const { return _log != nullptr && _log->pending(); }
+
 bool NivaloSpool::batch(NivaloLogBatch *out)
 {
-    if (_log == nullptr) return false;
+    // Nothing waiting: no buffer and no scan of the flash.
+    if (!pending())
+    {
+        release();
+        return false;
+    }
     if (_body == nullptr) _body = new (std::nothrow) char[BodyCapacity];
     return _body != nullptr && _log->batch(_body, BodyCapacity, out);
+}
+
+NivaloLogReceipt NivaloSpool::receipt(const char *stream, uint32_t through)
+{
+    if (_log == nullptr) return NIVALO_LOG_RECEIPT_IGNORED;
+    const NivaloLogReceipt result = _log->receipt(stream, through);
+    if (!_log->pending()) release();
+    return result;
+}
+
+void NivaloSpool::release()
+{
+    delete[] _body;
+    _body = nullptr;
 }

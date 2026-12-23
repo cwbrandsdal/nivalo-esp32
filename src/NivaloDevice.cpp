@@ -410,13 +410,17 @@ void NivaloDevice::serviceStored()
     {
         schedule.start();
     }
+    // Live messages first: the sketch's readings, acknowledgements and buffered telemetry.
+    const bool liveWaiting = _liveWaiting || _acks.count() > 0U || _telemetryBufferCount > 0U;
     NivaloLogBatch batch;
-    switch (schedule.due(nowMs, _liveWaiting))
+    switch (schedule.due(nowMs, liveWaiting))
     {
     case NivaloStoredSchedule::SEND_NEW:
         // A new envelope (messageId, sentAt, session) around the batch on the way.
         if (!now.valid || !_spool.batch(&batch))
         {
+            // Nothing can go now (nothing waits, the clock, memory): looked at again a second later.
+            schedule.waited(nowMs);
             return;
         }
         nextMessageId(_storedMessageId);

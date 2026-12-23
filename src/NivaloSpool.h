@@ -63,6 +63,8 @@ public:
     }
     // A receipt erased the batch on the way: the next goes no sooner than a second after this one was first sent.
     void erased() { _onTheWay = false; }
+    // No batch could go at nowMs: the next look comes a second later.
+    void waited(int64_t nowMs) { _lastNewMs = nowMs; }
     bool onTheWay() const { return _onTheWay; }
 
 private:
@@ -97,13 +99,13 @@ public:
 
     // The service task, every pass: queued readings into the log, the clock, the open gap.
     void service(bool clockValid, int64_t utcMs, int64_t monotonicMs);
-    // The batch on the way, into the spool's body buffer: false when none can go now.
+    // Something waits to be sent (known in RAM).
+    bool pending() const;
+    // The batch on the way, into the spool's body buffer (made when something waits, freed when the log is empty):
+    // false when none can go now.
     bool batch(NivaloLogBatch *out);
     const char *body() const { return _body; }
-    NivaloLogReceipt receipt(const char *stream, uint32_t through)
-    {
-        return _log != nullptr ? _log->receipt(stream, through) : NIVALO_LOG_RECEIPT_IGNORED;
-    }
+    NivaloLogReceipt receipt(const char *stream, uint32_t through);
     NivaloLogSpool spool() const { return _log != nullptr ? _log->spool() : NivaloLogSpool(); }
     // A claim of deviceId while this spool runs (nivaloStartOverReadings()): its own log starts over.
     bool startOverFor(const char *deviceId);
@@ -124,6 +126,7 @@ public:
 
 private:
     bool thinned(const char *name, int64_t monotonicMs);
+    void release();
 
     // Made at the first begin(): the partition and its log.
     NivaloLogFlash *_flash = nullptr;
@@ -133,7 +136,6 @@ private:
     std::atomic<bool> _usable{false};
     bool _begun = false;
     char _deviceId[37] = {0};
-    bool _clockGiven = false;
     char *_body = nullptr;
     NivaloStoredSchedule _schedule;
     // Thinning, on the sketch's task only: the last time each of up to 16 names was kept.

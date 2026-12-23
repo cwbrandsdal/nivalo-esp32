@@ -37,6 +37,7 @@ public:
     bool read(uint32_t address, void *data, size_t length) override
     {
         if (failReads || address + length > _bytes.size()) return false;
+        if (failRead && failRead(address, length)) return false;
         memcpy(data, _bytes.data() + address, length);
         return true;
     }
@@ -48,9 +49,15 @@ public:
         ++writes;
         const uint8_t *source = static_cast<const uint8_t *>(data);
         const bool weak = _weak[address / SectorBytes];
-        if (ops == cutAt)
+        if (ops == cutAt || (cutWrite && cutWrite(address, source, length)))
         {
             if (cutWritesNothing) throw Cut();
+            if (cutBytes >= 0)
+            {
+                const size_t done = (size_t)cutBytes < length ? (size_t)cutBytes : length;
+                for (size_t i = 0U; i < done; ++i) program(address + (uint32_t)i, source[i], weak);
+                throw Cut();
+            }
             const size_t done = length == 0U ? 0U : (size_t)(_random() % (length + 1U));
             for (size_t i = 0U; i < done; ++i) program(address + (uint32_t)i, source[i], weak);
             if (done < length) program(address + (uint32_t)done, (uint8_t)(source[done] | (uint8_t)_random()), weak);
@@ -99,8 +106,12 @@ public:
     long cutAt = -1;
     long writes = 0;
     long erases = 0;
-    // A cut write leaves nothing written (the cut came just before it).
+    // A cut write leaves nothing written (the cut came just before it), or exactly this many bytes (-1: random).
     bool cutWritesNothing = false;
+    long cutBytes = -1;
+    // The power cut at a write this says yes to; a read this says yes to fails.
+    std::function<bool(uint32_t address, const uint8_t *data, size_t length)> cutWrite;
+    std::function<bool(uint32_t address, size_t length)> failRead;
     bool failWrites = false;
     bool failErases = false;
     bool failReads = false;

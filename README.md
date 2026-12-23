@@ -1963,16 +1963,20 @@ identity and counts as the present one's; the first start names it.
 
 A reading that `Nivalo.telemetry()` (or a changed `Nivalo.variable()`) can't
 send because the board is offline goes to flash with its own time, and arrives
-afterwards, in order, once. `telemetry()` returns true for it. While offline at
-most one reading per name is kept every 60 s; a thinned one returns false.
+afterwards, in order, once. This starts with `Nivalo.begin()`, also on a board
+that starts without a network. `telemetry()` returns true for it. While offline
+at most one reading per name is kept every 60 s; a thinned one returns false.
 `Nivalo.keepReadings(seconds)` changes that, and `Nivalo.keepReadings(0)` keeps
-none.
+none. Raw text over 64 bytes isn't kept while offline: `telemetry()` returns
+false for it.
 
 - **Where:** the partition named `spiffs`, which every layout has. 128 KiB holds
   about 3,800 readings: 2.6 days at one value a minute, 6 hours at ten. When it
   is full the oldest readings stay and the new ones are counted, so the chart
   shows the gap and why. A reading taken before the clock was valid gets its
   time once the clock is valid in the same start; otherwise it is counted too.
+  One taken after the clock stopped being valid (six hours without network
+  time) is dated from the last valid time.
 - **A sketch with its own files** (SPIFFS, LittleFS, FAT) calls its file
   system's `begin()` before `Nivalo.begin()`. A partition that holds its files is
   never touched, and the serial console then says once that readings aren't
@@ -1981,11 +1985,15 @@ none.
 - **Power cuts:** a cut at any moment loses nothing that was stored and repeats
   nothing that the server received. A reading taken within about a second
   before the cut may be lost without being counted: it hadn't reached the flash.
+  When the flash is full, a cut can also leave uncounted some of the readings
+  lost in the minute before it.
 - **What it costs:** writing to flash never holds up the sketch, but erasing a
   4 KiB sector stops code that runs from flash on both cores for about 45 ms.
   That happens once per sector of new readings: every 13 minutes offline at ten
   values a minute, every two hours at one. At ten values a minute, offline half
-  the time, the flash wears less than 1 % of its rated life a year.
+  the time, a sector of readings wears less than 1 % of its rated life a year;
+  a connection lost every two minutes, day and night, wears the two sectors
+  that keep the log's state about 2 % a year.
 - Nivalo sends the kept readings only to a platform that agrees in its welcome.
   The format is described at the head of `src/NivaloReadingsLog.h`.
 
@@ -2752,11 +2760,16 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   `nivalo_v12_stored_tests` runs the protocol's device vectors for stored
   readings; `nivalo_v12_stored_cuts_tests` runs a day of outages that fills
   the ring twice with a gap open, once with the power cut at every one of its
-  writes and erases, and with the sketch formatting the partition at many
-  points, and compares what a model of the server got with what was measured;
+  writes and erases, again with a second cut at every write and erase of the
+  repair after it, and with the sketch formatting the partition at many points,
+  loses every third receipt, and compares what a model of the server got with
+  what was measured, every reading accounted for;
   `nivalo_v12_stored_log_tests` checks the log's rules one by one (whose the
-  partition is, restarts in one sector, a damaged record, the clock record's
-  room, a start-over cut at every step, the send schedule);
+  partition is, torn first headers, a sketch's data inside a sector, restarts
+  in one sector, damaged records in closed sectors and in the head, the clock
+  record's room and its retry, a new run's first reading, short wakes with the
+  log full, a start-over cut at every step, torn swap intents, a take cut
+  short, reads and allocations that fail, the send schedule);
 - the virtual board ("Virtual board", Linux only): `nivalo_virtual_hello` builds the SDK and Hello for the
   ESP32-C3 chip target (production); `nivalo_virtual_preset_mismatch` and `nivalo_virtual_preset_header_first`
   check that a preset of another chip fails with the SDK's own message, whatever the include order;

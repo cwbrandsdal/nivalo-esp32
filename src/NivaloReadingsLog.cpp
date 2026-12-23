@@ -37,9 +37,12 @@ const uint8_t ReadingRaw = 2U;
 const uint8_t GapFrom = 1U;
 const uint8_t GapTo = 2U;
 
-// Room a control sector keeps for the intent of a swap or a start-over, and the head for a boot's clock record.
-const size_t ControlReserve = 24U;
+// The swap intent's own place, the last 16 bytes of a control sector: no other record is ever written there. The room
+// the head keeps for a boot's clock record, and the boot record.
+const uint32_t SwapSlot = NivaloLogFlash::SectorBytes - 16U;
 const size_t ClockRecordBytes = 24U;
+const size_t BootRecordBytes = 12U;
+const int64_t ClockRetryMs = 1000;
 const size_t RecordOverhead = 8U;
 const size_t MaxPayload = 10U + 64U + 32U + 512U;
 const size_t MaxRecord = RecordOverhead + MaxPayload;
@@ -203,18 +206,42 @@ NivaloReadingsLog::NivaloReadingsLog(NivaloLogFlash &flash, Random random) : _fl
 
 // --- flash access -----------------------------------------------------------------------------------------------
 
-bool NivaloReadingsLog::readHeader(uint32_t sector, uint8_t header[32])
+// Every read of the flash: a failure is remembered (open() then writes nothing, batch() sends nothing).
+bool NivaloReadingsLog::readFlash(uint32_t address, void *data, size_t length)
 {
-    return _flash.read(sectorAddress(sector), header, HeaderBytes);
+    if (_flash.read(address, data, length)) return true;
+    _readFailed = true;
+    return false;
 }
 
-bool NivaloReadingsLog::sectorBlank(uint32_t sector, uint32_t from)
+// Every Entry: an allocation that fails is remembered (batch() sends and seals nothing then). failAllocation() makes
+// one fail, for tests.
+NivaloReadingsLog::Entry *NivaloReadingsLog::newEntry()
+{
+    if (_failAllocation > 0U && --_failAllocation == 0U)
+    {
+        _short = true;
+        return nullptr;
+    }
+    Entry *entry = new (std::nothrow) Entry();
+    if (entry == nullptr) _short = true;
+    return entry;
+}
+
+bool NivaloReadingsLog::readHeader(uint32_t sector, uint8_t header[32])
+{
+    return readFlash(sectorAddress(sector), header, HeaderBytes);
+}
+
+bool NivaloReadingsLog::sectorBlank(uint32_t sector, uint32_t from) { return blankUpTo(sector, from, Sector); }
+
+bool NivaloReadingsLog::blankUpTo(uint32_t sector, uint32_t from, uint32_t until)
 {
     uint8_t chunk[256];
-    for (uint32_t offset = from; offset < Sector;)
+    for (uint32_t offset = from; offset < until;)
     {
-        const uint32_t take = Sector - offset < sizeof(chunk) ? Sector - offset : (uint32_t)sizeof(chunk);
-        if (!_flash.read(sectorAddress(sector) + offset, chunk, take)) return false;
+        const uint32_t take = until - offset < sizeof(chunk) ? until - offset : (uint32_t)sizeof(chunk);
+        if (!readFlash(sectorAddress(sector) + offset, chunk, take)) return false;
         if (!allFF(chunk, take)) return false;
         offset += take;
     }
@@ -239,7 +266,7 @@ void buildHeader(uint8_t h[32], uint8_t kind, const uint8_t logId[8], uint32_t s
     put32(h + 28, nivaloCrc32(h, 28U));
 }
 
-// The first four bytes keep every bit set that is set in the magic: a magic complete, unfinished or half erased.
+// The first four bytes keep every bit set that is set in the magic: a magic complete or unfinished.
 bool magicSoFar(const uint8_t h[4])
 {
     for (int i = 0; i < 4; ++i)
@@ -248,6 +275,10 @@ bool magicSoFar(const uint8_t h[4])
     }
     return true;
 }
+
+// What a cut can leave of a first header: the magic complete (then anything in the rest of the 32 bytes), or the
+// magic unfinished with the rest of the 32 bytes blank.
+bool tornStart(const uint8_t h[32]) { return memcmp(h, Magic, 4) == 0 || (magicSoFar(h) && allFF(h + 4, 28U)); }
 } // namespace
 
 // Magic first and alone, then the rest: a cut in between leaves a sector that says it was ours. Before each of the
@@ -294,13 +325,20 @@ bool NivaloReadingsLog::guard(int target)
     return true;
 }
 
+// A sector may be erased or written: what the last intent names, a header of ours, or blank throughout (a blank
+// header alone says nothing: a file system may have written further in).
 bool NivaloReadingsLog::targetFree(uint32_t sector)
+{
+    if (_lastIntent != INTENT_NONE && _intentSector == sector) return true;
+    return sectorOurs(sector);
+}
+
+bool NivaloReadingsLog::sectorOurs(uint32_t sector)
 {
     uint8_t h[32];
     if (!readHeader(sector, h)) return false;
-    if (allFF(h, sizeof(h))) return true;
     if (headerChecks(h) && h[4] == Format) return true;
-    return _lastIntent != INTENT_NONE && _intentSector == sector;
+    return allFF(h, sizeof(h)) && sectorBlank(sector, HeaderBytes);
 }
 
 bool NivaloReadingsLog::eraseSector(uint32_t sector) { return _flash.erase(sector); }
@@ -321,25 +359,25 @@ bool NivaloReadingsLog::writeRecord(uint32_t address, uint8_t type, uint8_t flag
 }
 
 bool NivaloReadingsLog::readRecord(uint32_t sector, uint32_t offset, uint8_t *type, uint8_t *flags, uint8_t *payload,
-                                   size_t *length, uint32_t *next, bool *damaged)
+                                   size_t *length, uint32_t *next, bool *damaged, uint32_t limit)
 {
     *damaged = false;
-    if (offset + RecordOverhead > Sector) return false;
+    if (offset + RecordOverhead > limit) return false;
     uint8_t head[4];
-    if (!_flash.read(sectorAddress(sector) + offset, head, sizeof(head)))
+    if (!readFlash(sectorAddress(sector) + offset, head, sizeof(head)))
     {
         *damaged = true;
         return false;
     }
     if (allFF(head, sizeof(head))) return false;
     const uint16_t total = get16(head);
-    if (total < RecordOverhead || total > MaxRecord || offset + total > Sector)
+    if (total < RecordOverhead || total > MaxRecord || offset + total > limit)
     {
         *damaged = true;
         return false;
     }
     uint8_t record[MaxRecord];
-    if (!_flash.read(sectorAddress(sector) + offset, record, total) ||
+    if (!readFlash(sectorAddress(sector) + offset, record, total) ||
         get32(record + total - 4U) != nivaloCrc32(record, total - 4U))
     {
         *damaged = true;
@@ -353,14 +391,14 @@ bool NivaloReadingsLog::readRecord(uint32_t sector, uint32_t offset, uint8_t *ty
     return true;
 }
 
-// A control record goes in only when the room for a swap's or start-over's intent stays behind it; else the other
-// control sector takes over first.
-bool NivaloReadingsLog::appendControl(uint8_t type, uint8_t flags, const uint8_t *payload, size_t length, bool reserved)
+// A control record goes in below the swap intent's place; when it doesn't fit there, the other control sector takes
+// over first.
+bool NivaloReadingsLog::appendControl(uint8_t type, uint8_t flags, const uint8_t *payload, size_t length)
 {
     const size_t need = align4(RecordOverhead + length);
-    if (_controlEnd + need + (reserved ? 0U : ControlReserve) > Sector)
+    if (_controlEnd + need > SwapSlot)
     {
-        if (reserved || !swapControl()) return false;
+        if (!swapControl() || _controlEnd + need > SwapSlot) return false;
     }
     if (!guard(-1)) return false;
     if (!writeRecord(sectorAddress(_control) + _controlEnd, type, flags, payload, length))
@@ -501,26 +539,46 @@ bool NivaloReadingsLog::writeSealRecord()
     return appendControl(REC_SEAL, 0U, payload, sizeof(payload));
 }
 
-// The other control sector takes over: intent in the full one, then erase, header, the present state and, last, the
-// checkpoint, which makes it count. An unfinished swap (a cut, a failed write) is finished without a new intent.
+// The other control sector takes over: the intent in the full one's last 16 bytes, then erase, header, the present
+// state and, last, the checkpoint, which makes it count. The intent's bytes are the same every time (target and
+// sequence follow from the full sector), so one a cut tore is written again whole; an unfinished swap (a cut, a
+// failed write) is finished without a new intent.
 bool NivaloReadingsLog::swapControl()
 {
     const uint32_t target = 1U - _control;
     const uint32_t seq = _controlSeq + 1U;
     if (!(_lastIntent == INTENT_SWAP && _intentSector == target && _intentSeq == seq))
     {
-        if (!guard((int)target)) return false;
+        // A ring sector whose taking didn't finish is erased first: the new control sector has no intent to explain it.
+        if (!endTake() || !guard((int)target)) return false;
         uint8_t payload[8];
         put16(payload, (uint16_t)target);
         payload[2] = 0xFFU;
         payload[3] = 0xFFU;
         put32(payload + 4, seq);
-        if (!appendControl(REC_INTENT, INTENT_SWAP, payload, sizeof(payload), true)) return false;
+        if (!guard(-1) || !writeRecord(sectorAddress(_control) + SwapSlot, REC_INTENT, INTENT_SWAP, payload,
+                                       sizeof(payload)))
+            return false;
         _lastIntent = INTENT_SWAP;
         _intentSector = target;
         _intentSeq = seq;
     }
     return finishSwap(target, seq);
+}
+
+// The last intent is a take that didn't finish (its sector holds neither its header nor blank): the sector is erased,
+// so that nothing has to explain it once a later intent replaces this one.
+bool NivaloReadingsLog::endTake()
+{
+    if (_lastIntent != INTENT_TAKE) return true;
+    _readFailed = false;
+    const uint32_t sector = _intentSector;
+    uint8_t h[32];
+    if (!readHeader(sector, h)) return false;
+    if (headerChecks(h) && memcmp(h + 8, _logId, 8) == 0 && get32(h + 16) == _intentSeq) return true;
+    if (allFF(h, sizeof(h)) && sectorBlank(sector, HeaderBytes)) return true;
+    if (_readFailed) return false;
+    return guard((int)sector) && eraseSector(sector);
 }
 
 bool NivaloReadingsLog::finishSwap(uint32_t target, uint32_t seq)
@@ -559,29 +617,30 @@ bool NivaloReadingsLog::finishSwap(uint32_t target, uint32_t seq)
 
 bool NivaloReadingsLog::startLog()
 {
-    // Blank throughout right before the first header (a sketch may have made its file system in setup()).
+    // Blank throughout right before the first header (a sketch may have made its file system in setup()). A read
+    // that fails stops the start, and it is tried again at the next reading.
+    _readFailed = false;
     for (uint32_t sector = 0U; sector < _sectors; ++sector)
     {
         if (sector == 0U && _sector0Dirty) continue;
         if (!sectorBlank(sector, 0U))
         {
-            _status = NIVALO_LOG_NOT_OURS;
+            if (!_readFailed) _status = NIVALO_LOG_NOT_OURS;
             return false;
         }
     }
     if (_sector0Dirty)
     {
+        // What open() found, read again right before the erase: a start a cut tore, or a header of ours.
         uint8_t h[32];
-        if (!readHeader(0U, h) || !magicSoFar(h) || !sectorBlank(0U, HeaderBytes))
+        if (!readHeader(0U, h)) return false;
+        const bool torn = tornStart(h) && sectorBlank(0U, HeaderBytes);
+        if (!torn && !(headerChecks(h) && h[4] == Format && h[5] == KindControl))
         {
-            // The rest of sector 0 is written: only a valid header of ours proves it was ours.
-            if (!headerChecks(h) || h[4] != Format || h[5] != KindControl)
-            {
-                _status = NIVALO_LOG_NOT_OURS;
-                return false;
-            }
+            _status = _readFailed ? _status : NIVALO_LOG_NOT_OURS;
+            return false;
         }
-        if (!eraseSector(0U)) return false;
+        if (_readFailed || !eraseSector(0U)) return false;
         _sector0Dirty = false;
     }
     _random(_logId, sizeof(_logId));
@@ -640,7 +699,16 @@ bool NivaloReadingsLog::startOver(const char *deviceId, const char *stream)
         }
         return true;
     }
-    if (_status != NIVALO_LOG_READY) return false;
+    if (_status != NIVALO_LOG_READY || !endTake()) return false;
+    // Every sector blank or ours before the intent: a start-over the next start resumes then explains no sector but
+    // the one its own cut left.
+    _readFailed = false;
+    for (uint32_t sector = 0U; sector < _sectors; ++sector)
+    {
+        if (sector == _control || sectorOurs(sector)) continue;
+        if (!_readFailed) _status = NIVALO_LOG_NOT_OURS;
+        return false;
+    }
     uint8_t logId[8];
     _random(logId, sizeof(logId));
     uint8_t payload[16];
@@ -648,10 +716,14 @@ bool NivaloReadingsLog::startOver(const char *deviceId, const char *stream)
     payload[1] = 0xFFU;
     payload[2] = 0xFFU;
     payload[3] = 0xFFU;
+    // A swap first when the intent doesn't fit (appendControl()): the sequence is the one after the sector it lands
+    // in, so it is set once there is room.
+    if (_controlEnd + align4(RecordOverhead + sizeof(payload)) > SwapSlot && !swapControl()) return false;
     put32(payload + 4, _controlSeq + 1U);
     memcpy(payload + 8, logId, 8);
-    if (!appendControl(REC_INTENT, INTENT_START_OVER, payload, sizeof(payload), true)) return false;
+    if (!appendControl(REC_INTENT, INTENT_START_OVER, payload, sizeof(payload))) return false;
     _lastIntent = INTENT_START_OVER;
+    _intentSector = 0xFFFFFFFFU;
     memcpy(_intentLogId, logId, sizeof(logId));
     _intentSeq = _controlSeq + 1U;
     if (given)
@@ -665,19 +737,34 @@ bool NivaloReadingsLog::startOver(const char *deviceId, const char *stream)
     {
         _beginStream = false;
     }
-    return finishStartOver(logId);
+    return finishStartOver(logId, false);
 }
 
 // Erases every sector but the present control one, makes the new log's control sector in the other one, then wipes
-// the old control sector (intent and done in the new one).
-bool NivaloReadingsLog::finishStartOver(const uint8_t logId[8])
+// the old control sector (intent and done in the new one). Each sector is checked right before its erase: blank, or a
+// header of ours. resumed (a start-over a cut stopped): the erases go in sector order, so the first sector that is
+// neither, with only blank ones before it, is the one the cut came in.
+bool NivaloReadingsLog::finishStartOver(const uint8_t logId[8], bool resumed)
 {
     const uint32_t oldControl = _control;
     const uint32_t target = 1U - oldControl;
+    bool onlyBlank = true;
     for (uint32_t sector = 0U; sector < _sectors; ++sector)
     {
         if (sector == oldControl) continue;
-        if (!guard(-1) || !eraseSector(sector)) return false;
+        if (!guard(-1)) return false;
+        uint8_t h[32];
+        if (!readHeader(sector, h)) return false;
+        const bool blank = allFF(h, sizeof(h)) && sectorBlank(sector, HeaderBytes);
+        const bool ours = headerChecks(h) && h[4] == Format;
+        if (_readFailed) return false;
+        if (!blank && !ours && !(resumed && onlyBlank))
+        {
+            _status = NIVALO_LOG_NOT_OURS;
+            return false;
+        }
+        if (!blank) onlyBlank = false;
+        if (!eraseSector(sector)) return false;
     }
     memcpy(_logId, logId, 8);
     uint8_t h[32];
@@ -702,8 +789,11 @@ bool NivaloReadingsLog::finishStartOver(const uint8_t logId[8])
     _gapsThrough = 0U;
     _ringGapMax = 0U;
     _liveReadings = 0U;
+    _liveGaps = 0U;
+    _sealGaps = 0U;
     _undatedThisBoot = false;
     _clockWritten = false;
+    _clockBootKnown = false;
     _bootWritten = false;
     _tail.seq = 1U;
     _tail.offset = (uint16_t)HeaderBytes;
@@ -721,7 +811,7 @@ bool NivaloReadingsLog::finishStartOver(const uint8_t logId[8])
     payload[2] = 0xFFU;
     payload[3] = 0xFFU;
     put32(payload + 4, 0U);
-    if (!appendControl(REC_INTENT, INTENT_WIPE, payload, sizeof(payload))) return false;
+    if (!guard((int)oldControl) || !appendControl(REC_INTENT, INTENT_WIPE, payload, sizeof(payload))) return false;
     _lastIntent = INTENT_WIPE;
     _intentSector = oldControl;
     return finishWipe(oldControl);
@@ -729,7 +819,7 @@ bool NivaloReadingsLog::finishStartOver(const uint8_t logId[8])
 
 bool NivaloReadingsLog::finishWipe(uint32_t target)
 {
-    if (!guard(-1) || !eraseSector(target)) return false;
+    if (!guard((int)target) || !eraseSector(target)) return false;
     if (!appendControl(REC_DONE, 0U, nullptr, 0U)) return false;
     _lastIntent = INTENT_NONE;
     return true;
@@ -757,19 +847,19 @@ bool NivaloReadingsLog::scanControl(uint32_t sector, bool apply)
     uint32_t intentSeq = 0U;
     uint8_t intentLog[8] = {0};
     bool done = false;
-    while (offset + RecordOverhead <= Sector)
+    while (offset + RecordOverhead <= SwapSlot)
     {
         uint8_t type = 0U;
         uint8_t flags = 0U;
         size_t length = 0U;
         uint32_t next = 0U;
         bool damaged = false;
-        if (!readRecord(sector, offset, &type, &flags, payload, &length, &next, &damaged))
+        if (!readRecord(sector, offset, &type, &flags, payload, &length, &next, &damaged, SwapSlot))
         {
             if (!damaged)
             {
                 // Blank here: the next record may still stand behind a torn one further on.
-                if (sectorBlank(sector, offset)) break;
+                if (blankUpTo(sector, offset, SwapSlot)) break;
             }
             offset += 4U;
             continue;
@@ -840,13 +930,29 @@ bool NivaloReadingsLog::scanControl(uint32_t sector, bool apply)
         _intentSector = intentSector;
         _intentSeq = intentSeq;
         memcpy(_intentLogId, intentLog, 8);
+        // A swap intent that checks in its own place is the sector's last intent (nothing is written here after
+        // it); one a cut tore doesn't count, and the next swap writes it again whole.
+        {
+            uint8_t type = 0U;
+            uint8_t flags = 0U;
+            size_t length = 0U;
+            uint32_t next = 0U;
+            bool damaged = false;
+            if (readRecord(sector, SwapSlot, &type, &flags, payload, &length, &next, &damaged) && type == REC_INTENT &&
+                flags == INTENT_SWAP && length >= 8U)
+            {
+                _lastIntent = INTENT_SWAP;
+                _intentSector = get16(payload);
+                _intentSeq = get32(payload + 4);
+            }
+        }
         // The next record goes behind everything written, a torn record included.
         uint32_t end = lastWritten;
         uint8_t chunk[256];
-        for (uint32_t at = lastWritten; at < Sector; at += sizeof(chunk))
+        for (uint32_t at = lastWritten; at < SwapSlot; at += sizeof(chunk))
         {
-            const uint32_t take = Sector - at < sizeof(chunk) ? Sector - at : (uint32_t)sizeof(chunk);
-            if (!_flash.read(sectorAddress(sector) + at, chunk, take)) break;
+            const uint32_t take = SwapSlot - at < sizeof(chunk) ? SwapSlot - at : (uint32_t)sizeof(chunk);
+            if (!readFlash(sectorAddress(sector) + at, chunk, take)) break;
             for (uint32_t i = 0U; i < take; ++i)
             {
                 if (chunk[i] != 0xFFU) end = (uint32_t)align4(at + i + 1U);
@@ -967,9 +1073,14 @@ NivaloLogStatus NivaloReadingsLog::open(const char *deviceIdIn)
         if (starting && classes[0] == CLASS_OTHER)
         {
             uint8_t h[32];
-            starting = readHeader(0U, h) && magicSoFar(h) && sectorBlank(0U, HeaderBytes);
+            starting = readHeader(0U, h) && tornStart(h) && sectorBlank(0U, HeaderBytes);
         }
         delete[] classes;
+        if (_readFailed)
+        {
+            _status = NIVALO_LOG_UNUSABLE;
+            return _status;
+        }
         if (starting)
         {
             _sector0Dirty = true;
@@ -987,6 +1098,14 @@ NivaloLogStatus NivaloReadingsLog::open(const char *deviceIdIn)
     readHeader(_control, _controlHeader);
     memcpy(_logId, _controlHeader + 8, 8);
     scanControl(_control, true);
+    // A read that failed anywhere so far may have hidden the newer control sector: nothing is written on what was
+    // read, and the log waits for the next start.
+    if (_readFailed)
+    {
+        delete[] classes;
+        _status = NIVALO_LOG_UNUSABLE;
+        return _status;
+    }
 
     // Every other sector is blank, ours, or what the last intent explains.
     for (uint32_t sector = 0U; sector < _sectors; ++sector)
@@ -1007,11 +1126,17 @@ NivaloLogStatus NivaloReadingsLog::open(const char *deviceIdIn)
     uint8_t present[16] = {0};
     _otherIdentity = !uuidBytes(_deviceId, present) || memcmp(present, _streamDevice, 16) != 0;
 
-    // Finish what a cut left unfinished.
+    // Finish what a cut left unfinished. A take: its sector erased when it holds neither its header nor blank.
+    if (_lastIntent == INTENT_TAKE && !endTake())
+    {
+        delete[] classes;
+        if (_status == NIVALO_LOG_READY) _status = NIVALO_LOG_UNUSABLE;
+        return _status;
+    }
     if (_lastIntent == INTENT_SWAP)
     {
         delete[] classes;
-        if (!finishSwap(_intentSector, _intentSeq)) _status = NIVALO_LOG_UNUSABLE;
+        if (!finishSwap(_intentSector, _intentSeq) && _status == NIVALO_LOG_READY) _status = NIVALO_LOG_UNUSABLE;
         return _status == NIVALO_LOG_READY ? open(deviceId) : _status;
     }
     if (_lastIntent == INTENT_START_OVER)
@@ -1020,13 +1145,13 @@ NivaloLogStatus NivaloReadingsLog::open(const char *deviceIdIn)
         const uint8_t *logId = _intentLogId;
         uint8_t copy[8];
         memcpy(copy, logId, 8);
-        if (!finishStartOver(copy)) _status = NIVALO_LOG_UNUSABLE;
+        if (!finishStartOver(copy, true) && _status == NIVALO_LOG_READY) _status = NIVALO_LOG_UNUSABLE;
         return _status == NIVALO_LOG_READY ? open(deviceId) : _status;
     }
     if (_lastIntent == INTENT_WIPE)
     {
         delete[] classes;
-        if (!finishWipe(_intentSector)) _status = NIVALO_LOG_UNUSABLE;
+        if (!finishWipe(_intentSector) && _status == NIVALO_LOG_READY) _status = NIVALO_LOG_UNUSABLE;
         return _status == NIVALO_LOG_READY ? open(deviceId) : _status;
     }
 
@@ -1042,7 +1167,7 @@ NivaloLogStatus NivaloReadingsLog::open(const char *deviceIdIn)
             payload[2] = 0xFFU;
             payload[3] = 0xFFU;
             put32(payload + 4, 0U);
-            if (!appendControl(REC_INTENT, INTENT_WIPE, payload, sizeof(payload)))
+            if (!guard((int)other) || !appendControl(REC_INTENT, INTENT_WIPE, payload, sizeof(payload)))
             {
                 delete[] classes;
                 return _status;
@@ -1050,7 +1175,7 @@ NivaloLogStatus NivaloReadingsLog::open(const char *deviceIdIn)
             _lastIntent = INTENT_WIPE;
             _intentSector = other;
             delete[] classes;
-            if (!finishWipe(other)) _status = NIVALO_LOG_UNUSABLE;
+            if (!finishWipe(other) && _status == NIVALO_LOG_READY) _status = NIVALO_LOG_UNUSABLE;
             return _status == NIVALO_LOG_READY ? open(deviceId) : _status;
         }
     }
@@ -1074,6 +1199,7 @@ NivaloLogStatus NivaloReadingsLog::open(const char *deviceIdIn)
     _boot = highestRun;
     delete[] classes;
     if (!scanRing()) return _status;
+    if (_readFailed) _status = NIVALO_LOG_UNUSABLE;
     return _status;
 }
 
@@ -1095,7 +1221,7 @@ bool NivaloReadingsLog::scanRing()
         uint8_t h[32];
         if (!readHeader(ringSector(seq), h) || !headerChecks(h) || memcmp(h + 8, _logId, 8) != 0 || get32(h + 16) != seq)
         {
-            _status = NIVALO_LOG_NOT_OURS;
+            _status = _readFailed ? NIVALO_LOG_UNUSABLE : NIVALO_LOG_NOT_OURS;
             return false;
         }
         if (seq == _headSeq)
@@ -1124,9 +1250,41 @@ bool NivaloReadingsLog::scanRing()
     }
     _headEnd = offset;
     _headClosed = !sectorBlank(ringSector(_headSeq), offset);
+    // Something behind the last good record: the records that still check behind it (found in steps of four bytes)
+    // count, and the damage once when any does, so the next sector's header counts them and nextEntry() makes them
+    // a gap `storage`. A record a cut tore has nothing behind it.
+    uint32_t headGapMax = 0U;
+    if (_headClosed)
+    {
+        uint32_t behind = 0U;
+        bool follows = false;
+        for (uint32_t at = offset + 4U; at + RecordOverhead <= Sector;)
+        {
+            uint8_t type = 0U;
+            uint8_t flags = 0U;
+            size_t length = 0U;
+            uint32_t next = 0U;
+            bool damaged = false;
+            if (!readRecord(ringSector(_headSeq), at, &type, &flags, payload, &length, &next, &damaged))
+            {
+                if (!damaged && sectorBlank(ringSector(_headSeq), at)) break;
+                at += 4U;
+                continue;
+            }
+            follows = true;
+            if (type == REC_READING) behind += 1U;
+            else if (type == REC_GAP && length >= 22U)
+            {
+                behind += get32(payload + 4);
+                if (get32(payload) > headGapMax) headGapMax = get32(payload);
+            }
+            at = next;
+        }
+        if (follows) _headCount += behind + 1U;
+    }
 
     // The live entries: readings (for the limit), the highest gap number, the batch on the way.
-    Entry *entry = new (std::nothrow) Entry();
+    Entry *entry = newEntry();
     if (entry == nullptr)
     {
         _status = NIVALO_LOG_UNUSABLE;
@@ -1134,8 +1292,10 @@ bool NivaloReadingsLog::scanRing()
     }
     Position cursor = _tail;
     _liveReadings = 0U;
-    _ringGapMax = 0U;
+    _liveGaps = 0U;
+    _ringGapMax = headGapMax;
     _sealReadings = 0U;
+    _sealGaps = 0U;
     _sealGapMax = 0U;
     const bool sealOnWay = _hasSeal && _seal.n == _erased + 1U;
     while (nextEntry(&cursor, entry))
@@ -1148,10 +1308,12 @@ bool NivaloReadingsLog::scanRing()
             _liveReadings++;
             if (inSeal) _sealReadings++;
         }
-        else if (entry->kind == Entry::GAP && !entry->synthetic)
+        else if (entry->kind == Entry::GAP)
         {
-            if (entry->number > _ringGapMax) _ringGapMax = entry->number;
-            if (inSeal && entry->number > _sealGapMax) _sealGapMax = entry->number;
+            _liveGaps++;
+            if (inSeal) _sealGaps++;
+            if (!entry->synthetic && entry->number > _ringGapMax) _ringGapMax = entry->number;
+            if (!entry->synthetic && inSeal && entry->number > _sealGapMax) _sealGapMax = entry->number;
         }
     }
     delete entry;
@@ -1323,7 +1485,7 @@ bool NivaloReadingsLog::findClock(Position from, uint32_t boot, int64_t *utcMs, 
         *monotonicMs = _clockBootMonotonic;
         return _clockBootFound;
     }
-    Entry *entry = new (std::nothrow) Entry();
+    Entry *entry = newEntry();
     if (entry == nullptr) return false;
     bool found = false;
     uint32_t current = boot;
@@ -1385,15 +1547,19 @@ void NivaloReadingsLog::countLost(uint8_t why, const NivaloLogReading *reading, 
     }
     _gap.hasTo = dated;
     _gap.toMs = dated ? reading->atMs : 0;
-    if (_gap.count == 1U ||
+    // Written when it opens, at the first loss of every run (a board that wakes for less than a minute), and
+    // whenever its count has doubled, at least a minute after the last time.
+    if (_gap.count == 1U || !_gapWrittenThisRun ||
         (_gap.count >= 2U * _gap.persistedCount && monotonicMs - _gap.persistedAtMs >= GapPersistMs))
-    {
-        if (_status == NIVALO_LOG_READY && writeOpenGap())
-        {
-            _gap.persistedCount = _gap.count;
-            _gap.persistedAtMs = monotonicMs;
-        }
-    }
+        persistGap(monotonicMs);
+}
+
+void NivaloReadingsLog::persistGap(int64_t monotonicMs)
+{
+    if (_status != NIVALO_LOG_READY || !writeOpenGap()) return;
+    _gap.persistedCount = _gap.count;
+    _gap.persistedAtMs = monotonicMs;
+    _gapWrittenThisRun = true;
 }
 
 bool NivaloReadingsLog::hasRoom(size_t bytes) const
@@ -1415,6 +1581,7 @@ bool NivaloReadingsLog::closeGap(size_t following)
                     sizeof(payload)))
         return false;
     _headCount += _gap.count;
+    _liveGaps += 1U;
     if (_gap.number > _ringGapMax) _ringGapMax = _gap.number;
     _gap = OpenGap();
     return true;
@@ -1422,13 +1589,14 @@ bool NivaloReadingsLog::closeGap(size_t following)
 
 void NivaloReadingsLog::maintain(int64_t monotonicMs)
 {
-    if (_status != NIVALO_LOG_READY || !_gap.open) return;
+    if (_status != NIVALO_LOG_READY) return;
+    // The clock record, tried again at most once a second while readings of this run wait for it.
+    if (_clockKnown && _undatedThisBoot && !_clockWritten && monotonicMs - _clockTriedMs >= ClockRetryMs)
+        writeClock(monotonicMs);
+    if (!_gap.open) return;
     if (!closeGap(64U) && _gap.count > _gap.persistedCount && _gap.count >= 2U * _gap.persistedCount &&
-        monotonicMs - _gap.persistedAtMs >= GapPersistMs && writeOpenGap())
-    {
-        _gap.persistedCount = _gap.count;
-        _gap.persistedAtMs = monotonicMs;
-    }
+        monotonicMs - _gap.persistedAtMs >= GapPersistMs)
+        persistGap(monotonicMs);
 }
 
 NivaloLogCapture NivaloReadingsLog::capture(const NivaloLogReading &input, int64_t monotonicMs)
@@ -1440,10 +1608,12 @@ NivaloLogCapture NivaloReadingsLog::capture(const NivaloLogReading &input, int64
     if (_status == NIVALO_LOG_BLANK && !startLog()) return NIVALO_LOG_REFUSED;
     if (_status != NIVALO_LOG_READY || _otherIdentity) return NIVALO_LOG_REFUSED;
     NivaloLogReading reading = input;
+    // Taken while the clock wasn't valid, after it was in this run: dated by the last valid clock.
     if (!reading.dated && _clockKnown)
     {
         reading.dated = true;
         reading.atMs = _clockUtcMs - (_clockMonotonicMs - input.atMs);
+        if (reading.atMs < 0) reading.atMs = 0;
     }
     if (!_hasStream)
     {
@@ -1481,24 +1651,32 @@ NivaloLogCapture NivaloReadingsLog::capture(const NivaloLogReading &input, int64
         countLost(NIVALO_LOG_WHY_FULL, &reading, monotonicMs);
         return NIVALO_LOG_COUNTED;
     }
-    // A reading of this boot in a sector that started in another: a boot record first. A new sector's header says
-    // the boot itself.
-    if (!_bootWritten && _hasHead && _headBoot != _boot && roomInHead(need + 12U, false))
+    // A reading of this run in a sector that started in another: a boot record first, in the same room as the
+    // reading. A new sector's header says the run itself; with neither, the reading is lost (`full`), never stored
+    // under another run.
+    if (!_bootWritten && _hasHead && _headBoot != _boot)
     {
-        uint8_t boot[4];
-        put32(boot, _boot);
-        if (!appendRing(REC_BOOT, 0U, boot, sizeof(boot)))
+        if (roomInHead(need + BootRecordBytes, false))
         {
-            countLost(NIVALO_LOG_WHY_STORAGE, &reading, monotonicMs);
+            uint8_t boot[4];
+            put32(boot, _boot);
+            if (!appendRing(REC_BOOT, 0U, boot, sizeof(boot)))
+            {
+                countLost(NIVALO_LOG_WHY_STORAGE, &reading, monotonicMs);
+                return _status == NIVALO_LOG_READY ? NIVALO_LOG_COUNTED : NIVALO_LOG_REFUSED;
+            }
+            _headBoot = _boot;
+            _bootWritten = true;
+        }
+        else if (!ringFull())
+        {
+            _headClosed = true;
+        }
+        else
+        {
+            countLost(NIVALO_LOG_WHY_FULL, &reading, monotonicMs);
             return _status == NIVALO_LOG_READY ? NIVALO_LOG_COUNTED : NIVALO_LOG_REFUSED;
         }
-        _headBoot = _boot;
-        _bootWritten = true;
-    }
-    else if (!_bootWritten && _hasHead && _headBoot != _boot && !ringFull())
-    {
-        // No room for both here: the reading opens the next sector, whose header names this boot.
-        _headClosed = true;
     }
     const uint8_t flags = (uint8_t)((reading.dated ? ReadingDated : 0U) | (reading.raw ? ReadingRaw : 0U));
     if (!appendRing(REC_READING, flags, payload, length))
@@ -1515,15 +1693,24 @@ NivaloLogCapture NivaloReadingsLog::capture(const NivaloLogReading &input, int64
 
 void NivaloReadingsLog::clock(int64_t utcMs, int64_t monotonicMs)
 {
-    if (_clockKnown) return;
-    _clockKnown = true;
     _clockUtcMs = utcMs;
     _clockMonotonicMs = monotonicMs;
+    if (_clockKnown) return;
+    _clockKnown = true;
+    _clockFirstUtcMs = utcMs;
+    _clockFirstMonotonicMs = monotonicMs;
+    writeClock(monotonicMs);
+}
+
+// The clock record: the run's first valid clock, which dates the readings stored before it.
+void NivaloReadingsLog::writeClock(int64_t monotonicMs)
+{
     if (_status != NIVALO_LOG_READY || !_undatedThisBoot || _clockWritten) return;
+    _clockTriedMs = monotonicMs;
     uint8_t payload[16];
     put32(payload, _boot);
-    put48(payload + 4, (uint64_t)utcMs);
-    put48(payload + 10, (uint64_t)monotonicMs);
+    put48(payload + 4, (uint64_t)_clockFirstUtcMs);
+    put48(payload + 10, (uint64_t)_clockFirstMonotonicMs);
     if (appendRing(REC_CLOCK, 0U, payload, sizeof(payload), true)) _clockWritten = true;
     _clockBootKnown = false;
 }
@@ -1580,7 +1767,7 @@ bool NivaloReadingsLog::buildBody(uint32_t n, uint64_t total, Position from, Pos
 {
     *unreadable = false;
     *length = 0U;
-    Entry *entry = new (std::nothrow) Entry();
+    Entry *entry = newEntry();
     if (entry == nullptr) return false;
     Position cursor = from;
     // The boot of each reading: its sector's header, then boot records.
@@ -1596,7 +1783,7 @@ bool NivaloReadingsLog::buildBody(uint32_t n, uint64_t total, Position from, Pos
             Position scan;
             scan.seq = bootSeq;
             scan.offset = (uint16_t)HeaderBytes;
-            Entry *probe = new (std::nothrow) Entry();
+            Entry *probe = newEntry();
             if (probe != nullptr)
             {
                 while (scan.seq == bootSeq && (scan.offset < e.at.offset) && nextEntry(&scan, probe))
@@ -1633,6 +1820,8 @@ bool NivaloReadingsLog::buildBody(uint32_t n, uint64_t total, Position from, Pos
         delete entry;
         return false;
     }
+    _builtReadings = 0U;
+    _builtGaps = 0U;
     if (entry->kind == Entry::GAP)
     {
         *count = entry->count;
@@ -1641,6 +1830,7 @@ bool NivaloReadingsLog::buildBody(uint32_t n, uint64_t total, Position from, Pos
         if (!seal && entry->synthetic) *unreadable = true;
         *length = gapBody(n, batchTotal, entry->count, entry->why, entry->hasFrom, entry->fromMs, entry->hasTo,
                           entry->toMs, body, capacity);
+        _builtGaps = 1U;
         if (seal)
         {
             _seal.end = last;
@@ -1694,6 +1884,7 @@ bool NivaloReadingsLog::buildBody(uint32_t n, uint64_t total, Position from, Pos
             runEnd = entry->next;
         } while (nextEntry(&cursor, entry));
         *count = run;
+        _builtReadings = run;
         const uint64_t batchTotal = seal ? _erasedTotal + run : total;
         *length = gapBody(n, batchTotal, run, NIVALO_LOG_WHY_CLOCK, false, 0, false, 0, body, capacity);
         if (seal)
@@ -1756,11 +1947,27 @@ bool NivaloReadingsLog::buildBody(uint32_t n, uint64_t total, Position from, Pos
         int64_t ms = firstMs;
         if (!first && timeOf(*entry, bootOf(*entry), &ms) <= 0) break;
         if (rows >= MaxRows) break;
+        char time[NivaloV11::UtcCapacity];
+        if (!formatTime(ms, time, sizeof(time)))
+        {
+            // A time no batch can write (outside the range 4.1 allows): the batch ends before it, and a batch of its
+            // own counts it in a gap `clock` in its place.
+            if (rows > 0U) break;
+            *count = 1U;
+            _builtReadings = 1U;
+            *length = gapBody(n, seal ? _erasedTotal + 1U : total, 1U, NIVALO_LOG_WHY_CLOCK, false, 0, false, 0, body,
+                              capacity);
+            if (seal)
+            {
+                _seal.end = entry->next;
+                _sealGapMax = 0U;
+            }
+            delete entry;
+            return *length > 0U;
+        }
         // The row, behind those before it.
         char *at = body + headRoom + rowsLength;
         const size_t room = capacity - headRoom - rowsLength;
-        char time[NivaloV11::UtcCapacity];
-        const bool timed = formatTime(ms, time, sizeof(time));
         const size_t comma = rows > 0U ? 1U : 0U;
         if (comma > 0U && room > 0U) at[0] = ',';
         NivaloJsonWriter row(at + comma, room > comma ? room - comma : 0U);
@@ -1787,14 +1994,15 @@ bool NivaloReadingsLog::buildBody(uint32_t n, uint64_t total, Position from, Pos
         row.endObject();
         const size_t headLength = headFor(seal ? _erasedTotal + rows + 1U : total);
         const size_t whole = headLength + rowsLength + comma + row.length() + 2U;
-        if (!timed || row.failed() || headLength == 0U || whole > limit)
+        if (row.failed() || headLength == 0U || whole > limit)
         {
             if (rows == 0U)
             {
                 // A reading no batch can carry: one gap `size` in its place.
                 *count = 1U;
+                _builtReadings = 1U;
                 const uint64_t sizeTotal = seal ? _erasedTotal + 1U : total;
-                *length = gapBody(n, sizeTotal, 1U, NIVALO_LOG_WHY_SIZE, timed, ms, timed, ms, body, capacity);
+                *length = gapBody(n, sizeTotal, 1U, NIVALO_LOG_WHY_SIZE, true, ms, true, ms, body, capacity);
                 if (seal)
                 {
                     _seal.end = entry->next;
@@ -1812,6 +2020,7 @@ bool NivaloReadingsLog::buildBody(uint32_t n, uint64_t total, Position from, Pos
     }
     delete entry;
     *count = rows;
+    _builtReadings = rows;
     const uint64_t batchTotal = seal ? _erasedTotal + rows : total;
     const size_t headLength = headFor(batchTotal);
     if (headLength == 0U || headLength + rowsLength + 2U > capacity) return false;
@@ -1831,15 +2040,19 @@ bool NivaloReadingsLog::buildBody(uint32_t n, uint64_t total, Position from, Pos
 
 bool NivaloReadingsLog::batch(char *body, size_t capacity, NivaloLogBatch *out)
 {
-    if (_status != NIVALO_LOG_READY || !_hasStream || _otherIdentity || body == nullptr || out == nullptr) return false;
+    if (!pending() || body == nullptr || out == nullptr) return false;
     size_t length = 0U;
     uint32_t count = 0U;
     bool unreadable = false;
+    // Memory short or a read that failed is no damage: nothing is sent or sealed, and it is tried again later.
+    _short = false;
+    _readFailed = false;
     if (_hasSeal)
     {
         // The batch on the way, built again from its entries: the same n and total until a receipt covers it.
         const bool built = buildBody(_seal.n, _seal.total, _tail, _seal.end, body, capacity, &length, &count, false,
                                      &unreadable);
+        if (_short || _readFailed) return false;
         if (!built || unreadable || count != _seal.count)
         {
             length = gapBody(_seal.n, _seal.total, _seal.count, NIVALO_LOG_WHY_STORAGE, false, 0, false, 0, body, capacity);
@@ -1853,7 +2066,9 @@ bool NivaloReadingsLog::batch(char *body, size_t capacity, NivaloLogBatch *out)
     if (_gap.open) (void)closeGap(0U);
     Position end;
     end.seq = 0xFFFFFFFFU;
-    if (!buildBody(_erased + 1U, 0U, _tail, end, body, capacity, &length, &count, true, &unreadable)) return false;
+    if (!buildBody(_erased + 1U, 0U, _tail, end, body, capacity, &length, &count, true, &unreadable) || _short ||
+        _readFailed)
+        return false;
     Seal seal;
     seal.n = _erased + 1U;
     seal.total = _erasedTotal + count;
@@ -1867,20 +2082,8 @@ bool NivaloReadingsLog::batch(char *body, size_t capacity, NivaloLogBatch *out)
     if (!writeSealRecord()) return false;
     _hasSeal = true;
     _sealGapMax = gapMax;
-    // The readings it holds, for the limit.
-    _sealReadings = 0U;
-    Entry *entry = new (std::nothrow) Entry();
-    if (entry != nullptr)
-    {
-        Position cursor = _tail;
-        while (nextEntry(&cursor, entry))
-        {
-            if (entry->at.seq > _seal.end.seq || (entry->at.seq == _seal.end.seq && entry->at.offset >= _seal.end.offset))
-                break;
-            if (entry->kind == Entry::READING) _sealReadings++;
-        }
-        delete entry;
-    }
+    _sealReadings = _builtReadings;
+    _sealGaps = _builtGaps;
     out->n = _seal.n;
     out->total = _seal.total;
     out->length = length;
@@ -1914,7 +2117,9 @@ NivaloLogReceipt NivaloReadingsLog::receipt(const char *stream, uint32_t through
         }
         _hasSeal = false;
         _liveReadings = _liveReadings >= _sealReadings ? _liveReadings - _sealReadings : 0U;
+        _liveGaps = _liveGaps >= _sealGaps ? _liveGaps - _sealGaps : 0U;
         _sealReadings = 0U;
+        _sealGaps = 0U;
         return NIVALO_LOG_RECEIPT_ERASED;
     }
     if (through < _erased) return NIVALO_LOG_RECEIPT_POLL;
