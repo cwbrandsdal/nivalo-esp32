@@ -28,9 +28,17 @@
 // (device start) drops what an earlier one left: the pending batch, the retry and the baseline, so
 // its first snapshot offers every variable again; the service drops its queued messages. Only a
 // snapshot refused before the first device start (reportChanges() in setup()) is kept for it.
+//
+// Sleep (protocol v1.2 section 8.5, Nivalo.sleepFor()): what was reported before the sketch asked to sleep goes
+// before the sleep poll. Each call posts the pending batch at once (it would otherwise wait FlushAfterMs for
+// company); the first call of a request also marks the outbox as it is then. The poll waits for that mark and for
+// the snapshot that follows the connection's first welcome, both delivered (sleepHeld()); what the sketch reports on
+// later passes goes out before the end if it is in the outbox by then, and never holds the board.
 
 #include <stddef.h>
 #include <stdint.h>
+
+#include <atomic>
 
 #include "NivaloMailbox.h"
 #include "NivaloSdkRegistry.h"
@@ -127,6 +135,9 @@ public:
     // Each Nivalo.loop(): posts a pending batch that is due, and retries a refused snapshot once its
     // backoff has passed.
     void service(const NivaloSdkRegistry &variables, const NivaloReporterSession &session);
+    // Nivalo.sleepFor() with a value: the pending batch is posted now. first: the call that started this request,
+    // whose outbox the sleep poll waits for (a batch the full outbox refused is posted, and marked, by service()).
+    void sleepCalled(bool first, const NivaloReporterSession &session);
 
     // --- The service's task --------------------------------------------------------------------
     // Publishes queued messages in order while connected, at most OutboxCapacity per call; drops
@@ -135,6 +146,23 @@ public:
     void deliver(uint32_t generation, bool connected, Publish publish, void *context);
     // The service's task: a message waits in the outbox.
     bool waiting() const { return _outbox.front() != NULL; }
+    // What holds the sleep poll (section 8.5): the outbox as the request's first call left it isn't delivered yet,
+    // or the snapshot after the connection's first welcome (firstWelcome: its count of welcomes, 0 before it)
+    // isn't taken or delivered yet.
+    bool sleepHeld(uint32_t firstWelcome) const;
+    // The service's task, before a sleep that leaves the outbox undelivered (section 19.2 step 1): each reading of
+    // generation's telemetry still in it, in order, with its own time, goes to keep (the store); every message
+    // leaves the outbox. A message the socket took whole was handed over, and is gone from it already.
+    typedef bool (*KeepReading)(void *context, const char *name, const double *value, const char *raw,
+                                const char *unit, int64_t atUtcMs);
+    struct Undelivered
+    {
+        // Readings the store took, and those it didn't; events and states, which have no store.
+        uint32_t kept = 0U;
+        uint32_t lost = 0U;
+        uint32_t messages = 0U;
+    };
+    Undelivered keepUndelivered(uint32_t generation, KeepReading keep, void *context);
 
 private:
     enum Snapshot
@@ -160,6 +188,8 @@ private:
     // Commits a payload built in the reserved slot, if the whole message is within the limits.
     bool commit(NivaloUplinkRecord *record, NivaloUplinkKind kind, size_t length);
     void scheduleRetry(uint32_t nowMs);
+    // A snapshot ended (posted, unchanged or too large): the one a welcome asked for is taken.
+    void snapshotTaken();
 
     Outbox _outbox;
     // telemetry()'s pending readings, or the snapshot being built (after those were posted).
@@ -175,6 +205,14 @@ private:
     bool _retry = false;
     uint32_t _retryAtMs = 0U;
     uint32_t _retryDelayMs = RetryFirstMs;
+    // Sleep: the outbox as the request's first call left it (posted count), and whether that call's batch still
+    // waits for room; the welcome count whose snapshot was taken last, and the outbox after it. Written on the
+    // sketch's task, read on the service's.
+    bool _snapshotOwed = false;
+    std::atomic<bool> _sleepBatchWaiting{false};
+    std::atomic<uint32_t> _sleepMark{0U};
+    std::atomic<uint32_t> _snapshotWelcomes{0U};
+    std::atomic<uint32_t> _snapshotMark{0U};
 };
 
 #endif

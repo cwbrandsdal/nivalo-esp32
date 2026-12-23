@@ -1,5 +1,6 @@
 #include "NivaloReporter.h"
 
+#include <ArduinoJson.h>
 #include <string.h>
 
 #include "NivaloSha256.h"
@@ -104,6 +105,7 @@ void NivaloReporter::follow(const NivaloReporterSession &session)
     {
         // A welcome: every variable's present value goes, from the next service() (section 12.6).
         _welcomes = session.welcomes;
+        _snapshotOwed = true;
         memset(_hasBaseline, 0, sizeof(_hasBaseline));
         _retry = true;
         _retryAtMs = session.nowMs;
@@ -251,6 +253,17 @@ NivaloReporter::Snapshot NivaloReporter::snapshot(const NivaloSdkRegistry &varia
     return SNAPSHOT_POSTED;
 }
 
+void NivaloReporter::snapshotTaken()
+{
+    if (!_snapshotOwed)
+    {
+        return;
+    }
+    _snapshotOwed = false;
+    _snapshotMark.store(_outbox.postedCount(), std::memory_order_release);
+    _snapshotWelcomes.store(_welcomes, std::memory_order_release);
+}
+
 void NivaloReporter::scheduleRetry(uint32_t nowMs)
 {
     _retry = true;
@@ -313,6 +326,7 @@ bool NivaloReporter::reportChanges(const NivaloSdkRegistry &variables, const Niv
     }
     _retry = false;
     _retryDelayMs = RetryFirstMs;
+    snapshotTaken();
     return result != SNAPSHOT_TOO_LARGE;
 }
 
@@ -429,6 +443,12 @@ bool NivaloReporter::state(const char *name, const char *valueJson, const Nivalo
 void NivaloReporter::service(const NivaloSdkRegistry &variables, const NivaloReporterSession &session)
 {
     follow(session);
+    if (_sleepBatchWaiting.load(std::memory_order_relaxed) && (_batch.readings() == 0U || postBatch()))
+    {
+        // The request's batch is out: the sleep poll waits for the outbox as it is now.
+        _sleepMark.store(_outbox.postedCount(), std::memory_order_release);
+        _sleepBatchWaiting.store(false, std::memory_order_release);
+    }
     const bool atLimit = _batch.samples() >= NivaloV11::MaxSamples || _batch.readings() >= NivaloV11::MaxReadings;
     if (_batch.readings() > 0U &&
         (atLimit || static_cast<uint32_t>(session.nowMs - _batchSinceMs) >= FlushAfterMs))
@@ -458,8 +478,102 @@ void NivaloReporter::service(const NivaloSdkRegistry &variables, const NivaloRep
         {
             _retry = false;
             _retryDelayMs = RetryFirstMs;
+            snapshotTaken();
         }
     }
+}
+
+void NivaloReporter::sleepCalled(bool first, const NivaloReporterSession &session)
+{
+    follow(session);
+    const bool posted = _batch.readings() == 0U || postBatch();
+    if (!first)
+    {
+        return;
+    }
+    if (posted)
+    {
+        _sleepMark.store(_outbox.postedCount(), std::memory_order_release);
+    }
+    _sleepBatchWaiting.store(!posted, std::memory_order_release);
+}
+
+NivaloReporter::Undelivered NivaloReporter::keepUndelivered(uint32_t generation, KeepReading keep, void *context)
+{
+    Undelivered result;
+    DynamicJsonDocument document(6144);
+    // What was posted when this began, and no more: a sketch that posts on the other core as fast as the store frees
+    // the slots can't keep the board awake.
+    const uint32_t end = _outbox.postedCount();
+    for (const NivaloUplinkRecord *record = _outbox.front(); record != NULL && _outbox.takenCount() != end;
+         record = _outbox.front())
+    {
+        if (record->generation == generation)
+        {
+            if (record->kind != NIVALO_UPLINK_TELEMETRY)
+            {
+                result.messages++;
+            }
+            else if (deserializeJson(document, record->payload, record->length) != DeserializationError::Ok)
+            {
+                // No memory for it: each of its readings is counted (one per metric's "name" key the builder wrote).
+                const char *at = record->payload;
+                while ((at = strstr(at, "\"name\":")) != NULL)
+                {
+                    result.lost++;
+                    at += 7;
+                }
+            }
+            else
+            {
+                // The batch as the builder wrote it: samples in time order, each with its time and its readings.
+                for (JsonObjectConst sample : document["samples"].as<JsonArrayConst>())
+                {
+                    int64_t atMs = 0;
+                    const bool dated = nivaloParseUtc(sample["at"].as<const char *>(), &atMs);
+                    for (JsonObjectConst metric : sample["metrics"].as<JsonArrayConst>())
+                    {
+                        const double value = metric["value"].as<double>();
+                        const bool numeric = metric.containsKey("value");
+                        const bool kept = dated && keep != NULL &&
+                                          keep(context, metric["name"].as<const char *>(), numeric ? &value : NULL,
+                                               numeric ? NULL : metric["raw"].as<const char *>(),
+                                               metric["unit"].as<const char *>(), atMs);
+                        if (kept)
+                        {
+                            result.kept++;
+                        }
+                        else
+                        {
+                            result.lost++;
+                        }
+                    }
+                }
+            }
+        }
+        _outbox.pop();
+    }
+    return result;
+}
+
+bool NivaloReporter::sleepHeld(uint32_t firstWelcome) const
+{
+    const uint32_t taken = _outbox.takenCount();
+    if (_sleepBatchWaiting.load(std::memory_order_acquire) ||
+        static_cast<int32_t>(taken - _sleepMark.load(std::memory_order_acquire)) < 0)
+    {
+        return true;
+    }
+    // Before the connection's first welcome there is no sleep poll to hold.
+    if (firstWelcome == 0U)
+    {
+        return false;
+    }
+    if (static_cast<int32_t>(_snapshotWelcomes.load(std::memory_order_acquire) - firstWelcome) < 0)
+    {
+        return true;
+    }
+    return static_cast<int32_t>(taken - _snapshotMark.load(std::memory_order_acquire)) < 0;
 }
 
 void NivaloReporter::deliver(uint32_t generation, bool connected, Publish publish, void *context)

@@ -109,6 +109,14 @@ public:
 
     // The service task, every pass: queued readings into the log, the clock, the open gap.
     void service(bool clockValid, int64_t utcMs, int64_t monotonicMs);
+    // The service task, before a planned restart or a sleep (NivaloDevice::shutdown(), sleepNow()): every queued
+    // reading into the log and the open gap's count into flash, so neither is lost with the RAM.
+    void settle(bool clockValid, int64_t utcMs, int64_t monotonicMs);
+    // The service task, before a sleep: a reading the sketch handed to the live connection that never went out (the
+    // starter API's outbox), into the log with its own time (UTC ms), in the order given. Not thinned: it was taken
+    // already. True when the log took it, stored or counted.
+    bool store(const char *name, const double *value, const char *raw, const char *unit, int64_t atUtcMs,
+               int64_t monotonicMs);
     // Something waits to be sent (known in RAM).
     bool pending() const;
     // The batch on the way, into the spool's body buffer (made when something waits, freed when the log is empty):

@@ -113,6 +113,9 @@ public:
     virtual bool taken() = 0;
     // This start's catalog revision is known and the sketch has this start's values: polls report settings.
     virtual bool reportable() const = 0;
+    // A set is on its way to the sketch: checked and not written yet, or written and not taken yet (taken()). A sleep
+    // poll waits for it, and the poll after taken() reports it (section 8.5 with 20.4).
+    virtual bool settling() const = 0;
     // For the console: the latest refusal ("revision 5: interval range, extra unknown"), or the present set.
     virtual void describe(char *line, size_t capacity) const = 0;
 };
@@ -174,6 +177,7 @@ public:
     NivaloSettingsOutcome write() override;
     bool taken() override;
     bool reportable() const override;
+    bool settling() const override { return _pending || _generation.load(std::memory_order_acquire) != _reported; }
     void describe(char *line, size_t capacity) const override;
     bool writePollSettings(NivaloJsonWriter &writer) const override;
 

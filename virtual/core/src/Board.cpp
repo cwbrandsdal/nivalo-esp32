@@ -630,12 +630,23 @@ void makeWakePipe()
 std::atomic<int> nivaloVirtualBrokerSocket{-1};
 extern std::atomic<bool> nivaloVirtualBrokerBuffered;
 
+namespace
+{
+std::atomic<uint64_t> clockAdvanceUs{0U};
+}
+
 uint64_t nivaloVirtualMicros()
 {
     if (nivaloCheckMode()) return nivaloCheckNow();
     return (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() -
                                                                            startTime())
-        .count();
+               .count() +
+           clockAdvanceUs.load();
+}
+
+void nivaloVirtualAdvanceClockForTest(uint64_t us)
+{
+    clockAdvanceUs.fetch_add(us);
 }
 
 void nivaloVirtualSerialWrite(const uint8_t *data, size_t length)

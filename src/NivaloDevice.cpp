@@ -67,6 +67,18 @@ void NivaloDevice::loop()
     }
     serviceSettings();
     processWelcome();
+    // Before the poll, so a sleep poll it asks for goes in this pass (section 8.5).
+    serviceSleep();
+    if (sleepDue())
+    {
+        // From the decision on, the pass sends no poll, heartbeat or batch and offers no operation (section 8.5): the
+        // device used directly sleeps now, the starter API's service once it has delivered the sketch's messages.
+        if (!_sleepExternal)
+        {
+            sleepNow();
+        }
+        return;
+    }
     servicePoll();
     serviceTrial();
     serviceCompletion();
@@ -113,7 +125,7 @@ const char *NivaloDevice::buildWill(void *context)
         return NULL;
     }
     device.feedWatchdog();
-    char payload[128];
+    char payload[NivaloEndPayloadCapacity];
     char messageId[37];
     const size_t length = nivaloEndPayload(device._epoch, false, payload, sizeof(payload));
     device.nextMessageId(messageId);
@@ -128,12 +140,10 @@ void NivaloDevice::serviceConnection()
     {
         return;
     }
-    // The connection's poll and what its welcome agreed end with it (section 18.2), and so does what it showed a
-    // trial (section 11.5 step 5): at every disconnect seen, also one no reconnect follows yet.
+    // At every disconnect seen, also one no reconnect follows yet (connectionEnded()).
     if (!_connection.connected())
     {
-        _poller.stop();
-        _trialGuard.disconnected();
+        connectionEnded();
     }
     // Without a valid clock the device opens no TLS/MQTT connection (section 9).
     if (!_connection.connected() && !clockValid())
@@ -144,8 +154,7 @@ void NivaloDevice::serviceConnection()
     _connection.service(millis());
     if (!_connection.connected())
     {
-        _poller.stop();
-        _trialGuard.disconnected();
+        connectionEnded();
     }
     notePowerOutcome();
     if (_connection.takeJustConnected())
@@ -321,10 +330,18 @@ void NivaloDevice::servicePoll()
                 _poll.spoolTotal = spool.total;
             }
         }
+        // The sleep it asks for, if NivaloSleep asked for this poll (section 8.5).
+        _poll.backByMs = _sleep.pollBackByMs();
         nextMessageId(_pollMessageId);
         _pollSentAtMs = now.utcMs;
-        (void)publishPoll();
+        const bool sent = publishPoll();
         _poller.opened(nowMs);
+        if (_poll.backByMs != 0)
+        {
+            // The sleep poll's 15 s count from the first send the socket took (section 8.5 item 4), read after it.
+            _sleep.polled(_poll.q, monotonicUs() / 1000LL, sent);
+            _sleepPolledMs = nowMs;
+        }
         break;
     }
     case NivaloPoller::REPEAT_WITH_BIRTH:
@@ -332,11 +349,11 @@ void NivaloDevice::servicePoll()
         // the x/down subscription, in case the broker refused it (subscribing again is harmless).
         (void)_connection.subscribeXDown();
         (void)publishBirth();
-        (void)publishPoll();
+        if (publishPoll()) _sleep.sent(monotonicUs() / 1000LL);
         _poller.repeated(nowMs);
         break;
     case NivaloPoller::REPEAT:
-        (void)publishPoll();
+        if (publishPoll()) _sleep.sent(monotonicUs() / 1000LL);
         _poller.repeated(nowMs);
         break;
     case NivaloPoller::RECONNECT:
@@ -361,7 +378,30 @@ void NivaloDevice::processWelcome()
     {
         return;
     }
+    const int64_t nowMs = monotonicUs() / 1000LL;
+    _sleep.welcomed(_welcomeInbox, nowMs);
+    if (_sleep.granted())
+    {
+        // The board goes (section 8.5): no snapshot of the variables after this welcome, no catalog; the server has
+        // stored the kept crash all the same.
+        _sleepGrantedMs = nowMs;
+        if (_hasCrash && strcmp(_welcomeInbox.crash, _crash.id) == 0 && _store.clearCrash())
+        {
+            _hasCrash = false;
+        }
+        return;
+    }
     _welcomes++;
+    if (_connectionFirstWelcome == 0U)
+    {
+        _connectionFirstWelcome = _welcomes;
+        _connectionWelcomedAtMs = nowMs;
+        _firstWelcomePass = true;
+        if (_sleepWelcomedMs < 0)
+        {
+            _sleepWelcomedMs = nowMs;
+        }
+    }
     _trialGuard.welcomed();
     if (_welcomes == 1U || _poller.q() == 1U)
     {
@@ -593,6 +633,10 @@ void NivaloDevice::onConnected()
     _mqttOnline = true;
     _mqttReportedFailure = 0;
     _mqttReportedAtMaximum = false;
+    if (_sleepOnlineMs < 0)
+    {
+        _sleepOnlineMs = monotonicUs() / 1000LL;
+    }
     // The birth is out: a new connection for the trial, whose check is asked again (section 11.5 step 5).
     if (_trialGuard.active())
     {
@@ -658,8 +702,11 @@ void NivaloDevice::serviceHeartbeat()
     _executor.republishResult();
 }
 
-void NivaloDevice::shutdown()
+void NivaloDevice::shutdown(int64_t backByMs)
 {
+    // A planned restart (an update, going back, new credentials) or a sleep: the readings queued for flash and the
+    // open gap's count go there first (section 19.2), or they would go with the RAM.
+    settleReadings();
     // No SNTP sample reaches this device's executor from here on, so its deadline checks refuse,
     // and no command is taken: the session stays off until a full start registers it again.
     nivaloForgetClockSampleObserver(this);
@@ -669,8 +716,8 @@ void NivaloDevice::shutdown()
     bool ended = false;
     if (_connection.connected() && clockValid())
     {
-        char payload[128];
-        const size_t length = nivaloEndPayload(_epoch, true, payload, sizeof(payload));
+        char payload[NivaloEndPayloadCapacity];
+        const size_t length = nivaloEndPayload(_epoch, true, payload, sizeof(payload), backByMs);
         ended = length > 0U && publishEnvelope(_topics.availability(), payload, length, NULL, NULL, true);
     }
     if (ended)

@@ -202,6 +202,12 @@ public:
     /// milliseconds. Without one, the version is kept once Nivalo has welcomed it and loop() has run for 10 s of
     /// that connection. False after begin, which changes nothing.
     bool onTrial(NivaloTrialCheck check);
+    /// Sleep between measurements (README, "Sleep"): returns at once, and the board goes into deep sleep once
+    /// Nivalo has nothing for it, waking `seconds` after this call (5 s to 7 days). After the wake the program
+    /// starts over from setup(): measure and report once there, then call this; loop() only calls Nivalo.loop().
+    /// The latest value counts, the same value again keeps the time, and 0 takes it back. What you report before
+    /// it is sent first.
+    void sleepFor(uint32_t seconds);
 
     /// Nonzero only inside this sketch's active function call.
     uint32_t functionToken() const;

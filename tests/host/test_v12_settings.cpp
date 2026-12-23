@@ -1039,6 +1039,40 @@ int handoverCases()
 
 // --- Taken once the sketch has it (S2, section 20.4 step 3) -----------------------------------------------------
 
+// Sleep (section 8.5 with 20.4): a set is on its way to the sketch from its check until taken(), and the sleep poll
+// waits for it (settling()), so that the board goes only with the set reported, or gets it again at the next wake.
+int settlingCases()
+{
+    int checked = 0;
+    context() = "a set is settling from its check until the sketch has copied it and the device has taken it";
+    nvs().reset();
+    NivaloDeviceStore store;
+    V11_CHECK(store.initializeIdentity(DeviceId), "claim");
+    double interval = 30;
+    NivaloSettings settings;
+    (void)settings.declare("interval", NIVALO_SETTING_IS_DOUBLE, &interval, 5, 600, NULL, NULL);
+    (void)settings.prepare();
+    settings.start(store, DeviceId);
+    settings.catalog(3U);
+    (void)settings.apply();
+    V11_CHECK(!settings.settling(), "settling with no set");
+    static std::vector<uint8_t> buffer;
+    static NivaloSettingsSet set;
+    V11_CHECK(parseSet("{\"kind\":\"settings\",\"cat\":3,\"rev\":1,\"values\":{\"interval\":60}}", buffer, &set) &&
+                  settings.check(set) == NIVALO_SETTINGS_WRITE,
+              "revision 1");
+    V11_CHECK(settings.settling(), "not settling once checked");
+    V11_CHECK(settings.write() == NIVALO_SETTINGS_WRITTEN && settings.settling(), "not settling once written");
+    V11_CHECK(settings.apply() && interval == 60 && settings.settling(), "not settling once copied, before taken()");
+    V11_CHECK(settings.taken() && !settings.settling(), "still settling once taken");
+    // A set refused whole changes nothing: nothing settles.
+    V11_CHECK(parseSet("{\"kind\":\"settings\",\"cat\":3,\"rev\":2,\"values\":{\"interval\":1000}}", buffer, &set) &&
+                  settings.check(set) == NIVALO_SETTINGS_REFUSED && !settings.settling(),
+              "a refused set settles");
+    checked++;
+    return checked;
+}
+
 int takenCases()
 {
     int checked = 0;
@@ -1226,6 +1260,7 @@ int main()
     checked += trialCases();
     checked += handoverCases();
     checked += takenCases();
+    checked += settlingCases();
     checked += namesCases();
     writeSamples();
     return finish("v1.2 settings", checked);
