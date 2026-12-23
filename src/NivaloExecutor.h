@@ -88,6 +88,19 @@ enum NivaloRefreshOutcome
     NIVALO_REFRESH_PARTIAL = 2
 };
 
+// The running image as the boot loader holds it at this start (v1.2, section 11.5).
+enum NivaloImageState
+{
+    // Neither on trial nor confirmed by one: marked valid by an SDK without trial, never selected by an update,
+    // or on a boot loader that doesn't go back.
+    NIVALO_IMAGE_SETTLED = 0,
+    // Selected by an update and not marked valid yet: the boot loader goes back to the previous program if
+    // it restarts so.
+    NIVALO_IMAGE_UNCONFIRMED,
+    // Marked valid after its trial.
+    NIVALO_IMAGE_CONFIRMED
+};
+
 class NivaloExecutor;
 
 class NivaloExecutorPlatform
@@ -162,6 +175,35 @@ public:
         return true;
     }
 
+    // --- Updates on trial (v1.2, section 11.5) ---------------------------------------------------------
+    virtual NivaloImageState runningImageState() { return NIVALO_IMAGE_SETTLED; }
+    // Marks the running image valid, so the boot loader keeps it; true once it is.
+    virtual bool markRunningValid() { return false; }
+    // Marks the running image invalid and restarts into the previous program. Doesn't return on hardware.
+    virtual void goBack() {}
+    // The other application slot holds pending's image (its first sizeBytes bytes hash to its SHA-256) and the
+    // boot loader marked that slot rejected.
+    virtual bool otherSlotRejected(const NivaloPendingRecord &pending)
+    {
+        (void)pending;
+        return false;
+    }
+    // The reason a new version writes beside the pending record before it goes back (NivaloWentBackReason).
+    virtual NivaloStoreRead readTrialReason(uint8_t *reason)
+    {
+        *reason = 0U;
+        return NIVALO_STORE_MISSING;
+    }
+    virtual bool writeTrialReason(uint8_t reason)
+    {
+        (void)reason;
+        return false;
+    }
+    virtual bool clearTrialReason() { return true; }
+    // What this start's reset says of a version that went back without a written reason: NIVALO_REASON_WATCHDOG,
+    // NIVALO_REASON_RESET (a crash, a brownout or a power cut) or NIVALO_REASON_UNKNOWN.
+    virtual uint8_t lastResetReason() { return NIVALO_REASON_UNKNOWN; }
+
     // Handoff only (NivaloExecutor::handOffInvocations()): the outcome the handler returned (and
     // the message invokePrepared() kept with it) becomes the invocation's, on the executor's task,
     // before the result is journaled.
@@ -189,6 +231,23 @@ public:
     // Reads again what boot reconciliation could not read, and finishes it when it can.
     void retryReconciliation();
     bool reconciling() const { return _reconcile != RECONCILE_NONE; }
+
+    // --- Updates on trial (v1.2, section 11.5) -----------------------------------------------------------
+    // The running image is the claimed update's and still unconfirmed: the claim and its pending record stay,
+    // the device is busy (a redelivery is answered running, others wait), and births carry trialSeq().
+    bool onTrial() const { return _trial; }
+    uint32_t trialSeq() const { return _trial ? _journal.seq : 0U; }
+    // Confirms the trial, in order: the journal and the pending record can be read and written; the running
+    // image is marked valid; the floor is committed; the journal holds succeeded with confirmed; the pending
+    // record is cleared; the result is ACKed. False when a step failed before the image was marked valid
+    // (nothing changed; try again), or after it (the next boot finishes it, 11.4 step 4).
+    bool confirmTrial();
+    // An unconfirmed image that isn't a Nivalo update's (installed some other way): once the journal can be
+    // read and written, it is marked valid.
+    bool confirmWithoutJob();
+    // The trial failed: the reason is written beside the pending record if it can be, then the boot loader is
+    // asked to go back. Doesn't return on hardware.
+    void goBack(uint8_t reason);
 
     // One identified downlink.
     void deliver(const NivaloOperation &operation);
@@ -304,6 +363,7 @@ private:
     Reconcile _reconcile = RECONCILE_NONE;
     ImageVerdict _imageVerdict = IMAGE_UNCHECKED;
     NivaloImageIdentity _runningImage;
+    bool _trial = false;
     bool _blocked = true;
     bool _busy = false;
     void (*_offeredCallback)(void *context) = NULL;

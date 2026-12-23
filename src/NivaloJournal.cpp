@@ -103,9 +103,9 @@ private:
 };
 
 // Common framing: three header bytes, the body, then a CRC-32 of everything before it.
-bool framed(const uint8_t *data, size_t length, char kind)
+bool framed(const uint8_t *data, size_t length, char kind, uint8_t version = 1U)
 {
-    if (data == NULL || length < 7U || data[0] != 'N' || data[1] != (uint8_t)kind || data[2] != 1U)
+    if (data == NULL || length < 7U || data[0] != 'N' || data[1] != (uint8_t)kind || data[2] != version)
     {
         return false;
     }
@@ -139,6 +139,33 @@ NivaloResult nivaloResult(NivaloAckStatus status, NivaloAckCode code)
     return result;
 }
 
+NivaloResult nivaloWentBack(uint8_t reason)
+{
+    NivaloResult result = nivaloResult(NIVALO_ACK_FAILED, NIVALO_CODE_WENT_BACK);
+    result.reason = reason;
+    return result;
+}
+
+NivaloResult nivaloConfirmed()
+{
+    NivaloResult result = nivaloResult(NIVALO_ACK_SUCCEEDED);
+    result.confirmed = true;
+    return result;
+}
+
+const char *nivaloReasonName(uint8_t reason)
+{
+    switch (reason)
+    {
+    case NIVALO_REASON_SELF_CHECK: return "self_check";
+    case NIVALO_REASON_NO_SERVER: return "no_server";
+    case NIVALO_REASON_RESET: return "reset";
+    case NIVALO_REASON_WATCHDOG: return "watchdog";
+    case NIVALO_REASON_UNKNOWN: return "unknown";
+    default: return NULL;
+    }
+}
+
 const char *nivaloAckStatusName(uint8_t status)
 {
     switch (status)
@@ -166,6 +193,7 @@ const char *nivaloAckCodeName(uint8_t code)
     case NIVALO_CODE_HANDLER_FAILED: return "handler_failed";
     case NIVALO_CODE_EXECUTION_UNKNOWN: return "execution_unknown";
     case NIVALO_CODE_REPLAY_SUPPRESSED: return "replay_suppressed";
+    case NIVALO_CODE_WENT_BACK: return "went_back";
     default: return NULL;
     }
 }
@@ -182,10 +210,12 @@ NivaloJournal nivaloFreshJournal(const char *deviceId)
 
 size_t nivaloEncodeJournal(const NivaloJournal &journal, uint8_t *output, size_t capacity)
 {
+    // Format 2 only for what format 1 can't say, so a result an earlier SDK knows stays readable to it.
+    const bool extended = journal.hasLast && (journal.result.code == NIVALO_CODE_WENT_BACK || journal.result.confirmed);
     Writer writer(output, capacity);
     writer.byte('N');
     writer.byte('J');
-    writer.byte(1U);
+    writer.byte(extended ? 2U : 1U);
     writer.text(journal.deviceId, 36U);
     writer.u32(journal.highWater);
     writer.byte(journal.hasLast ? 1U : 0U);
@@ -204,12 +234,18 @@ size_t nivaloEncodeJournal(const NivaloJournal &journal, uint8_t *output, size_t
     writer.byte(journal.hasLast ? journal.phase : 0U);
     writer.byte(journal.hasLast ? journal.result.status : 0U);
     writer.byte(journal.hasLast ? journal.result.code : 0U);
+    if (extended)
+    {
+        writer.byte(journal.result.reason);
+        writer.byte(journal.result.confirmed ? 1U : 0U);
+    }
     return writer.finish();
 }
 
 bool nivaloDecodeJournal(const uint8_t *data, size_t length, NivaloJournal *journal)
 {
-    if (journal == NULL || length != 124U || !framed(data, length, 'J'))
+    const bool extended = length == 126U && framed(data, length, 'J', 2U);
+    if (journal == NULL || (!extended && (length != 124U || !framed(data, length, 'J'))))
     {
         return false;
     }
@@ -225,7 +261,23 @@ bool nivaloDecodeJournal(const uint8_t *data, size_t length, NivaloJournal *jour
     decoded.phase = reader.byte();
     decoded.result.status = reader.byte();
     decoded.result.code = reader.byte();
+    uint8_t flags = 0U;
+    if (extended)
+    {
+        decoded.result.reason = reader.byte();
+        flags = reader.byte();
+        decoded.result.confirmed = flags == 1U;
+    }
     if (reader.failed() || !nivaloIsUuid(decoded.deviceId) || hasLast > 1U)
+    {
+        return false;
+    }
+    // Format 2 holds a went_back with its reason, or a confirmed succeeded, and nothing else.
+    if (extended && !(hasLast == 1U && decoded.phase == NIVALO_PHASE_DONE &&
+                      ((decoded.result.code == NIVALO_CODE_WENT_BACK && decoded.result.status == NIVALO_ACK_FAILED &&
+                        nivaloReasonName(decoded.result.reason) != NULL && flags == 0U) ||
+                       (decoded.result.status == NIVALO_ACK_SUCCEEDED && decoded.result.reason == NIVALO_REASON_NONE &&
+                        flags == 1U))))
     {
         return false;
     }
@@ -239,7 +291,8 @@ bool nivaloDecodeJournal(const uint8_t *data, size_t length, NivaloJournal *jour
             return false;
         }
         if (decoded.phase == NIVALO_PHASE_DONE &&
-            (!validStatus(decoded.result.status) || decoded.result.code > NIVALO_CODE_REPLAY_SUPPRESSED))
+            (!validStatus(decoded.result.status) ||
+             decoded.result.code > (extended ? NIVALO_CODE_WENT_BACK : NIVALO_CODE_REPLAY_SUPPRESSED)))
         {
             return false;
         }

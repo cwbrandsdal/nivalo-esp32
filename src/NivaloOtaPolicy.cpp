@@ -386,6 +386,8 @@ void NivaloImageDescriptorScanner::reset()
     _awaitingExtension = false;
     _extension = NIVALO_EXTENSION_INVALID;
     memset(_boardProfile, 0, sizeof(_boardProfile));
+    _awaitingTrailer = false;
+    _trial = false;
 }
 
 void NivaloImageDescriptorScanner::update(const uint8_t *data, size_t length)
@@ -414,16 +416,25 @@ void NivaloImageDescriptorScanner::update(const uint8_t *data, size_t length)
         if (_collected > 0U)
         {
             _buffer[_collected++] = byte;
-            // The descriptor at 64 bytes, then its extension 1 at 112 (a second magic meanwhile is
-            // still counted above, and makes identity() fail).
+            // The descriptor at 64 bytes, its extension 1 at 112 and the trailer at 128 (a second magic
+            // meanwhile is still counted above, and makes identity() fail).
             if (_collected == NivaloImageDescriptorBytes)
                 candidate();
-            else if (_collected == sizeof(_buffer))
+            else if (_collected == NivaloImageDescriptorBytes + 48U)
             {
                 if (_awaitingExtension)
                 {
-                    _extension = judgeExtension(sizeof(_buffer) - NivaloImageDescriptorBytes, _boardProfile);
+                    _extension = judgeExtension(48U, _boardProfile);
                     _awaitingExtension = false;
+                    _awaitingTrailer = _extension == NIVALO_EXTENSION_VALID;
+                }
+            }
+            else if (_collected == sizeof(_buffer))
+            {
+                if (_awaitingTrailer)
+                {
+                    _trial = judgeTrailer(16U);
+                    _awaitingTrailer = false;
                 }
                 _collected = 0U;
             }
@@ -440,6 +451,8 @@ void NivaloImageDescriptorScanner::update(const uint8_t *data, size_t length)
 void NivaloImageDescriptorScanner::candidate()
 {
     _awaitingExtension = false;
+    _awaitingTrailer = false;
+    _trial = false;
     if (readLe32(_buffer + 60) != fnv1a(_buffer, 60U))
     {
         return;
@@ -499,7 +512,7 @@ NivaloDescriptorExtension NivaloImageDescriptorScanner::judgeExtension(size_t co
     const size_t magicBytes = collected < sizeof(ExtensionMagic) ? collected : sizeof(ExtensionMagic);
     if (memcmp(extension, ExtensionMagic, magicBytes) != 0) return NIVALO_EXTENSION_ABSENT;
     // Its magic (or as much of it as the image has) but not all of it.
-    if (collected < sizeof(_buffer) - NivaloImageDescriptorBytes) return NIVALO_EXTENSION_INVALID;
+    if (collected < 48U) return NIVALO_EXTENSION_INVALID;
     if (extension[8] != 1U || readLe32(_buffer + 108) != fnv1a(_buffer, 108U)) return NIVALO_EXTENSION_INVALID;
     if (extension[9] > 2U || extension[10] > 1U || extension[11] != 0U) return NIVALO_EXTENSION_INVALID;
     const char *field = reinterpret_cast<const char *>(extension + 12);
@@ -518,6 +531,23 @@ NivaloDescriptorExtension NivaloImageDescriptorScanner::judgeExtension(size_t co
         return NIVALO_EXTENSION_INVALID;
     }
     return NIVALO_EXTENSION_VALID;
+}
+
+// The trailer after a valid extension 1 (src/NivaloBuildIdentity.h): its magic, version 1, bit 0 of its features,
+// and the FNV-1a-32 of the 124 bytes before its check. Anything else, or fewer than 16 bytes, is no trailer.
+bool NivaloImageDescriptorScanner::judgeTrailer(size_t collected) const
+{
+    static const uint8_t TrailerMagic[8] = {0x4E, 0x56, 0x4C, 0x46, 0xA1, 0x5C, 0x0E, 0x93};
+    const uint8_t *trailer = _buffer + NivaloImageDescriptorBytes + 48U;
+    return collected == 16U && memcmp(trailer, TrailerMagic, sizeof(TrailerMagic)) == 0 && trailer[8] == 1U &&
+           (trailer[9] & 1U) != 0U && readLe32(_buffer + 124) == fnv1a(_buffer, 124U);
+}
+
+bool NivaloImageDescriptorScanner::handlesTrial() const
+{
+    char profile[33];
+    // An image that ended inside its trailer has none.
+    return extension(profile) == NIVALO_EXTENSION_VALID && !_awaitingTrailer && _trial;
 }
 
 NivaloDescriptorExtension NivaloImageDescriptorScanner::extension(char (&profile)[33]) const

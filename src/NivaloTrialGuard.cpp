@@ -1,0 +1,89 @@
+#include "NivaloTrialGuard.h"
+
+#include "NivaloJournal.h"
+
+void NivaloTrialGuard::begin(bool hasCheck)
+{
+    *this = NivaloTrialGuard();
+    _active = true;
+    _hasCheck = hasCheck;
+}
+
+void NivaloTrialGuard::connected()
+{
+    _connected = true;
+    _connection++;
+    _welcomedNow = false;
+    _answer = NIVALO_TRIAL_NOT_YET;
+    _loopSeen = false;
+}
+
+void NivaloTrialGuard::welcomed()
+{
+    if (!_connected)
+    {
+        return;
+    }
+    _welcomedNow = true;
+    _welcomedEver = true;
+}
+
+void NivaloTrialGuard::loopSeen(int64_t atMs)
+{
+    if (!_connected)
+    {
+        return;
+    }
+    if (!_loopSeen)
+    {
+        _loopSeen = true;
+        _firstLoopMs = atMs;
+        _lastLoopMs = atMs;
+    }
+    else if (atMs > _lastLoopMs)
+    {
+        _lastLoopMs = atMs;
+    }
+}
+
+uint32_t NivaloTrialGuard::question() const
+{
+    return _active && _hasCheck && _connected && _answer != NIVALO_TRIAL_GOOD ? _connection : 0U;
+}
+
+void NivaloTrialGuard::answer(uint32_t question, NivaloTrialAnswer answer)
+{
+    if (!_active || !_connected || question == 0U || question != _connection)
+    {
+        return;
+    }
+    if (answer == NIVALO_TRIAL_GO_BACK)
+    {
+        _saidNo = true;
+    }
+    else if (answer == NIVALO_TRIAL_GOOD)
+    {
+        _answer = NIVALO_TRIAL_GOOD;
+    }
+}
+
+NivaloTrialGuard::Decision NivaloTrialGuard::decide(int64_t nowMs) const
+{
+    if (!_active)
+    {
+        return WAIT;
+    }
+    // Before the deadline only.
+    if (_saidNo || nowMs >= DeadlineMs)
+    {
+        return GO_BACK;
+    }
+    const bool sketchSaysYes =
+        _hasCheck ? _answer == NIVALO_TRIAL_GOOD : _loopSeen && _lastLoopMs - _firstLoopMs >= LoopSpanMs;
+    return _connected && _welcomedNow && sketchSaysYes ? CONFIRM : WAIT;
+}
+
+uint8_t NivaloTrialGuard::reason() const
+{
+    return _saidNo || _welcomedEver ? NIVALO_REASON_SELF_CHECK : NIVALO_REASON_NO_SERVER;
+}

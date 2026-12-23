@@ -56,6 +56,7 @@ void NivaloExecutor::begin(const char *deviceId, const NivaloJournal *journal, N
 {
     _ota = ota;
     _runningImage = runningImage;
+    _trial = false;
     _busy = false;
     _offered = false;
     _token = 0U;
@@ -179,13 +180,36 @@ void NivaloExecutor::reconcile()
             }
             if (_pendingRead == NIVALO_STORE_OK && _pending.commandSeq == _journal.seq && runningImageIsPending())
             {
+                const NivaloImageState state = _platform.runningImageState();
+                if (state == NIVALO_IMAGE_UNCONFIRMED)
+                {
+                    // On trial (section 11.5 step 3): the floor and the journal wait for the confirmation.
+                    _trial = true;
+                    _busy = true;
+                    return;
+                }
                 // Floor, then result, then clear: each write is idempotent, so a reset in between
-                // repeats this step at the next boot.
+                // repeats this step at the next boot. An image marked valid after its trial was confirmed,
+                // also when a reset came between the mark and the journal (section 11.5 step 5).
                 if (!commitFloor())
                 {
                     return;
                 }
-                result = nivaloResult(NIVALO_ACK_SUCCEEDED);
+                result = state == NIVALO_IMAGE_CONFIRMED ? nivaloConfirmed() : nivaloResult(NIVALO_ACK_SUCCEEDED);
+            }
+            else if (_pendingRead == NIVALO_STORE_OK && _pending.commandSeq == _journal.seq &&
+                     _platform.otherSlotRejected(_pending))
+            {
+                // The previous program reports (section 11.5 step 7): the update's image is in the other slot and
+                // the boot loader rejected it. Why, as the new version wrote it, else as this start's reset says.
+                uint8_t reason = NIVALO_REASON_NONE;
+                if (_platform.readTrialReason(&reason) != NIVALO_STORE_OK ||
+                    (reason != NIVALO_REASON_SELF_CHECK && reason != NIVALO_REASON_NO_SERVER))
+                {
+                    reason = _platform.lastResetReason();
+                }
+                // The floor stays.
+                result = nivaloWentBack(reason);
             }
         }
         NivaloJournal done = _journal;
@@ -204,13 +228,77 @@ void NivaloExecutor::reconcile()
 void NivaloExecutor::clearStalePending()
 {
     // No claim is open (or its terminal result is durable), so no pending record is evidence of
-    // anything: a stale, damaged or unreadable one is cleared. A failed clear is retried at the
-    // next boot.
+    // anything: a stale, damaged or unreadable one is cleared, and the trial's reason with it. A failed
+    // clear is retried at the next boot.
     if (_hasPending && _platform.clearPending())
     {
         _hasPending = false;
         _pendingRead = NIVALO_STORE_MISSING;
     }
+    if (!_hasPending)
+    {
+        (void)_platform.clearTrialReason();
+    }
+}
+
+bool NivaloExecutor::confirmTrial()
+{
+    if (!_trial || _blocked)
+    {
+        return false;
+    }
+    // (c) of section 11.5 step 5: both records read back and take a write (each as it is) before the image is
+    // kept, so the confirmation can be recorded.
+    NivaloPendingRecord stored;
+    if (_platform.readPending(&stored) != NIVALO_STORE_OK || stored.commandSeq != _pending.commandSeq ||
+        strcmp(stored.sha256, _pending.sha256) != 0 || !_platform.writePending(_pending) ||
+        !_platform.writeJournal(_journal))
+    {
+        return false;
+    }
+    if (!_platform.markRunningValid())
+    {
+        return false;
+    }
+    // From here a reset finishes the rest at the next boot (reconcile(), the image now confirmed).
+    _trial = false;
+    if (!commitFloor())
+    {
+        return false;
+    }
+    NivaloJournal done = _journal;
+    done.phase = NIVALO_PHASE_DONE;
+    done.result = nivaloConfirmed();
+    if (!persist(done))
+    {
+        return false;
+    }
+    _busy = false;
+    _token = 0U;
+    _hasPending = !_platform.clearPending();
+    (void)_platform.clearTrialReason();
+    ack((NivaloOperationClass)done.operationClass, done.commandId, done.seq, done.result);
+    return true;
+}
+
+bool NivaloExecutor::confirmWithoutJob()
+{
+    if (_trial || _blocked || _busy || !_platform.writeJournal(_journal))
+    {
+        return false;
+    }
+    return _platform.markRunningValid();
+}
+
+void NivaloExecutor::goBack(uint8_t reason)
+{
+    // Only the trial of a known update writes a reason: the previous program reads it beside that update's
+    // pending record. Going back doesn't wait for the write.
+    if (_trial && reason != NIVALO_REASON_NONE)
+    {
+        (void)_platform.writeTrialReason(reason);
+    }
+    _platform.goBack();
 }
 
 void NivaloExecutor::ack(NivaloOperationClass operationClass, const char *id, uint32_t seq,
