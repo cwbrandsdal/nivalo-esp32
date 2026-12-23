@@ -161,6 +161,7 @@
     {"name": "a tolerance on a boolean", "text": "checks 1\nwithin 2s fan is true +- 1\n", "error": {"line": 2, "column": 23, "error": "\"+-\" is left over"}},
     {"name": "a negative tolerance", "text": "checks 1\nwithin 2s t is 20 +- -1\n", "error": {"line": 2, "column": 22, "error": "expected a tolerance"}},
     {"name": "a control character", "text": "checks 1\nset pin 4 high\u0001\n", "error": {"line": 2, "column": 1, "error": "the file isn't UTF-8 text"}},
+    {"name": "a C1 control character", "text": "checks 1\nset pin 4 high\u0085\n", "error": {"line": 2, "column": 1, "error": "the file isn't UTF-8 text"}},
     {"name": "more than 6 hours", "text": "checks 1\nadvance 6h\nwithin 1s x is 1\n", "error": {"line": 1, "column": 1, "error": "the checks add up to more than 6 hours"}},
     {"name": "129 lines", "text": "checks 1\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n#\n", "error": {"line": 129, "column": 1, "error": "the file has more than 128 lines"}},
     {"name": "arguments 33 levels deep", "text": "checks 1\ncall setFan {\"a\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}\n", "error": {"line": 2, "column": 13, "error": "the arguments must be a JSON object of at most 1,024 bytes"}},
