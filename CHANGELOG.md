@@ -50,5 +50,5 @@ A sketch written for 1.x builds and runs unchanged: nothing in `Nivalo.h` or `Ni
 - With a product identity the SDK defines Arduino's `verifyRollbackLater()`, so a sketch that defines its own no
   longer links; a USB-only build may keep it.
 - After an update, `loop()` has to call `Nivalo.loop()` regularly: without a check of your own, the new version is
-  kept once `loop()` has run for 10 s of a connection Nivalo welcomed.
+  kept once the board has reached Nivalo and `loop()` has run for 10 s.
 - While an update downloads, the board is offline to Nivalo, and the console shows it so.

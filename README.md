@@ -1003,19 +1003,19 @@ waits for it, at most three seconds, once per start (not at all after
 `Nivalo.sleepFor(seconds)` returns at once. The board sleeps once Nivalo has
 nothing for it: no function or update running, no settings on their way to the
 sketch, not on trial, and Nivalo's answer is that it may go. Settings Nivalo
-sends just then are written, copied into your variables and reported first;
-if that doesn't happen within the minute, they come again at the next wake. It wakes `seconds` after the
-call: 5 s to 7 days, and a value outside that is limited to it, with one
-console line. You may call it again: the latest value counts, the same value
-again keeps the time, and `sleepFor(0)` takes it back; a change that comes
-while the board is saying goodbye counts from the next start. Once the board
-has decided to go, `telemetry()`, `publish()`, `state()` and `reportChanges()`
-return false: nothing reported then would be sent. What you report before
-`sleepFor()` is sent first, so report first, then call it. A sketch that
-reports on every pass anyway still sleeps: the sleep waits only for what was
-reported before the first call, and the queue of four messages refuses the
-rest, as it does for any sketch, but every reading taken meanwhile counts
-toward the plan.
+sends just then are written, copied into your variables and reported first; if
+that doesn't happen within the minute, they come again at the next wake. It
+wakes `seconds` after the call: 5 s to 7 days, and a value outside that is
+limited to it, with one console line. You may call it again: the latest value
+counts, the same value again keeps the time, and `sleepFor(0)` takes it back;
+a change that comes while the board is saying goodbye counts from the next
+start. Once the board has decided to go, `telemetry()`, `publish()`, `state()`
+and `reportChanges()` return false: nothing reported then would be sent. What
+you report before `sleepFor()` is sent first, so report first, then call it. A
+sketch that reports on every pass anyway still sleeps: the sleep waits only
+for what was reported before the first call, and the queue of four messages
+refuses the rest, as it does for any sketch, but every reading taken meanwhile
+counts toward the plan.
 
 While the board sleeps, Nivalo shows it as asleep until it is due back, and
 keeps what a person asks for "when it wakes" until then. Readings kept in
