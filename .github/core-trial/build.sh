@@ -69,6 +69,7 @@ case $job in
     # shellcheck disable=SC2086
     run "$RUNNER_TEMP/libs" $envs ;;
   host)
+    python -m pip install --disable-pip-version-check -q cryptography==46.0.7 jsonschema==4.25.1 rfc3339-validator==0.1.4
     cmake -S tests/host -B "$RUNNER_TEMP/host" -DCMAKE_BUILD_TYPE=Release -DNIVALO_PROTOCOL_DIR="$root/.ci/nivalo-protocol" > "$out/host.log" 2>&1 &&
       cmake --build "$RUNNER_TEMP/host" --parallel >> "$out/host.log" 2>&1 &&
       ctest --test-dir "$RUNNER_TEMP/host" --output-on-failure >> "$out/host.log" 2>&1

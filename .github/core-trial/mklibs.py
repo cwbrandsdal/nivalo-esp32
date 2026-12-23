@@ -58,7 +58,7 @@ def main():
     (out / "src").mkdir(parents=True, exist_ok=True)
     ini = ["[env]", f"platform = {platform}", "framework = arduino", "board_build.flash_mode = dio",
            "board_build.f_flash = 80000000L", "board_build.arduino.memory_type = dio_qspi",
-           "board_build.partitions = min_spiffs.csv", "board_upload.flash_size = 4MB", "lib_ldf_mode = chain+", ""]
+           "board_build.partitions = min_spiffs.csv", "board_upload.flash_size = 4MB", ""]
     for key, deps, includes, code in LIBS:
         src = "".join(f"#include <{h}>\n" for h in ["Arduino.h"] + includes)
         src += f"\nvoid setup()\n{{\n    Serial.begin(115200);\n    {code}\n}}\n\nvoid loop() {{}}\n"
