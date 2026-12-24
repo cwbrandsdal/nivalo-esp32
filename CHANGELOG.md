@@ -19,9 +19,9 @@
   password. A mistyped password left the old network saved before too, except when the saved network came back in
   that moment: then the board saved the new details it had never joined with, and tried only those after a restart.
 - **Short wakes while the router is off:** a board that sleeps with `Nivalo.sleepFor()` and got no Wi-Fi at its last
-  wake goes back to sleep 10 s after a wake without a join, no longer a minute; a wake that joins still has its
-  minute for network time and Nivalo, and the sketch measures at every wake as before. At 15-minute wakes and about
-  100 mA while the radio searches, a day without the router costs about 30 mAh instead of 160 (estimated, not measured
+  wake goes back to sleep 10 s after a wake without a join, no longer a minute; every eighth such wake, and a wake
+  that joins, still has its minute, and the sketch measures at every wake as before. At 15-minute wakes and about
+  100 mA while the radio searches, a day without the router costs about 45 mAh instead of 160 (estimated, not measured
   on a bench).
 - **Readings through a sleep:** a board that sleeps with `Nivalo.sleepFor()` keeps its time through the sleep on the
   chip's slow clock. A start that ends in that sleep without network time (the router off, say) dates its stored

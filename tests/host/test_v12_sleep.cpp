@@ -493,7 +493,8 @@ int offlineCases()
 }
 
 // A wake without Wi-Fi (#189): the first such wake has its minute; from the second in a row, a wake without a join
-// sleeps again after 10 s; a join gives the minute back; what RTC memory keeps of the count, and what a start takes.
+// sleeps again after 10 s, but every eighth (the 9th, 17th...) has its minute too; a join gives the minute back; what
+// RTC memory keeps of the count, and what a start takes.
 int noWifiCases()
 {
     int checked = 0;
@@ -518,7 +519,7 @@ int noWifiCases()
     }
     context() = "#189: from the second wake in a row without Wi-Fi, 10 s";
     {
-        for (uint32_t before : {1U, 3U})
+        for (uint32_t before : {1U, 3U, 7U, 9U})
         {
             NivaloSleep sleep;
             sleep.begin(0, before);
@@ -527,6 +528,20 @@ int noWifiCases()
             V11_CHECK(sleep.decide(unjoined(10000)) == NivaloSleep::SLEEP_SILENT && sleep.gaveUpWithoutWifi() &&
                           sleep.timerMs() == 900000 - 10000,
                       "didn't go silently 10 s after the start, or lost the rhythm: " << sleep.timerMs());
+        }
+        checked++;
+    }
+    context() = "#189: every eighth wake in a row without Wi-Fi, the 9th and the 17th, has its minute";
+    {
+        for (uint32_t before : {8U, 16U})
+        {
+            NivaloSleep sleep;
+            sleep.begin(0, before);
+            (void)sleep.request(900U, 0);
+            V11_CHECK(sleep.decide(unjoined(10000)) == NivaloSleep::STAY && sleep.decide(unjoined(59999)) == NivaloSleep::STAY,
+                      "the wake after " << before << " without Wi-Fi went within its minute");
+            V11_CHECK(sleep.decide(unjoined(60000)) == NivaloSleep::SLEEP_SILENT && !sleep.gaveUpWithoutWifi(),
+                      "the wake after " << before << " without Wi-Fi didn't go after its minute, or said 10 s");
         }
         checked++;
     }

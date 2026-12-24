@@ -132,6 +132,9 @@ public:
     // sleep: a join to a known network takes 1 to 3 s, a full scan about 3 s. The first such wake has its minute, and
     // so has every wake that joined.
     static const int64_t NoWifiGiveUpMs = 10000;
+    // And every eighth wake in a row without Wi-Fi (the 1st, 9th, 17th...): a network that takes longer than 10 s to
+    // join (a weak signal, a slow DHCP, a lower transmit power) is joined again within at most eight wakes.
+    static const uint32_t NoWifiFullWakeEvery = 8U;
     // backBy, as the poll asks for it: the planned wake, plus what the next start needs from its wake to its birth at
     // the server (Wi-Fi, network time, TLS and MQTT: a few seconds in ordinary use; the bench measures it), plus the
     // slow clock's error over the sleep. The error stays at 5 % until the bench has measured the RC clock's real one

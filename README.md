@@ -1051,7 +1051,9 @@ a function or an update, so a router that is off doesn't empty a battery. From
 the second wake in a row that got no Wi-Fi, a wake that hasn't joined 10 s after
 the same moment goes back to sleep (a join to a known network takes 1 to 3 s, a
 full scan about 3 s), with the console line `sleep: no Wi-Fi after 10 s, the
-4th time in a row; sleeping`. The count lives in RTC memory beside the kept
+4th time in a row; sleeping`. Every eighth such wake (the 9th, the 17th...)
+keeps its minute, so a network that takes longer than 10 s to join is joined
+again within at most eight wakes. The count lives in RTC memory beside the kept
 clock: a join sets it back to 0, and a power cut, a reset, a damaged value or a
 sleep the sketch starts itself counts as none, so the minute applies again. What
 it measured is written to flash before it

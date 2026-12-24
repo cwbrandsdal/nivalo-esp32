@@ -199,9 +199,10 @@ NivaloSleep::Action NivaloSleep::decide(const NivaloSleepFacts &facts)
     // Nothing lets the board go yet. Every wait for Nivalo ends a minute after the latest of the request, the start
     // and the last message from the server (no Wi-Fi, no network time, a server away, a poll the socket never took, a
     // receipt or a set that doesn't get done); only the board's own work holds it longer. A set not reported by then
-    // comes again at the next wake. From the second wake in a row without Wi-Fi, 10 s while there is no join.
+    // comes again at the next wake. From the second wake in a row without Wi-Fi, 10 s while there is no join, but for
+    // every eighth.
     const int64_t from = later(later(later(_requestedAtMs, _begunAtMs), _lastDownlinkMs), _lastWorkMs);
-    const bool noWifiAgain = _wakesWithoutWifi > 0U && !facts.wifiJoined;
+    const bool noWifiAgain = _wakesWithoutWifi % NoWifiFullWakeEvery != 0U && !facts.wifiJoined;
     if (now - from < (noWifiAgain ? NoWifiGiveUpMs : GiveUpAfterMs) || ownWork)
     {
         return STAY;
