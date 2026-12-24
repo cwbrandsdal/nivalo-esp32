@@ -2,6 +2,7 @@
 
 #include <WiFi.h>
 #include <math.h>
+#include <new>
 #include <stdlib.h>
 
 #include "NivaloJsonStrict.h"
@@ -163,10 +164,37 @@ void NivaloDevice::flushTelemetryBuffer()
     }
 }
 
+bool NivaloDevice::makeBatch()
+{
+    if (_batch == NULL)
+    {
+        _batch = new (std::nothrow) NivaloTelemetryBatch();
+        if (_batch == NULL)
+        {
+            if (!_batchRefusedLogged)
+            {
+                const NivaloMemory memory = nivaloMemory();
+                _log.line(NIVALO_LOG_ERROR,
+                          "Telemetry: not enough free memory for a batch (%u bytes; %lu free, largest block %lu)",
+                          (unsigned)sizeof(NivaloTelemetryBatch), (unsigned long)memory.freeBytes,
+                          (unsigned long)memory.largestBlockBytes);
+                _batchRefusedLogged = true;
+            }
+            return false;
+        }
+    }
+    return true;
+}
+
 bool NivaloDevice::publishBatch()
 {
+    if (_batch == NULL)
+    {
+        _newSample = true;
+        return false;
+    }
     size_t length = 0U;
-    const char *payload = _batch.payload(&length);
+    const char *payload = _batch->payload(&length);
     bool published = false;
     if (payload != NULL)
     {
@@ -196,7 +224,7 @@ bool NivaloDevice::publishBatch()
             }
         }
     }
-    _batch.reset();
+    _batch->reset();
     _newSample = true;
     return published;
 }
@@ -205,20 +233,20 @@ bool NivaloDevice::openSample()
 {
     // One reading checks the clock and stamps the sample.
     const NivaloClockReading reading = nivaloReadSystemClock();
-    if (!reading.valid)
+    if (!reading.valid || !makeBatch())
     {
         return false;
     }
-    if (!_newSample && !_batch.empty())
+    if (!_newSample && !_batch->empty())
     {
         return true;
     }
     const int64_t now = reading.utcMs;
-    if (!_batch.beginSample(now))
+    if (!_batch->beginSample(now))
     {
         // Eight samples already, or a second sample in the same millisecond: start a new batch.
         publishBatch();
-        if (!_batch.beginSample(now))
+        if (!_batch->beginSample(now))
         {
             return false;
         }
@@ -234,7 +262,7 @@ bool NivaloDevice::addTelemetry(const char *name, double value, const char *unit
         return false;
     }
     bool full = false;
-    if (_batch.addValue(name, value, unit, &full))
+    if (_batch->addValue(name, value, unit, &full))
     {
         return true;
     }
@@ -245,7 +273,7 @@ bool NivaloDevice::addTelemetry(const char *name, double value, const char *unit
     }
     // The batch is full (readings or bytes): publish it and continue in a fresh one.
     publishBatch();
-    return openSample() && _batch.addValue(name, value, unit);
+    return openSample() && _batch->addValue(name, value, unit);
 }
 
 bool NivaloDevice::addTelemetryRaw(const char *name, const char *raw, const char *unit)
@@ -255,7 +283,7 @@ bool NivaloDevice::addTelemetryRaw(const char *name, const char *raw, const char
         return false;
     }
     bool full = false;
-    if (_batch.addRaw(name, raw, unit, &full))
+    if (_batch->addRaw(name, raw, unit, &full))
     {
         return true;
     }
@@ -264,7 +292,7 @@ bool NivaloDevice::addTelemetryRaw(const char *name, const char *raw, const char
         return false;
     }
     publishBatch();
-    return openSample() && _batch.addRaw(name, raw, unit);
+    return openSample() && _batch->addRaw(name, raw, unit);
 }
 
 void NivaloDevice::nextTelemetrySample()
@@ -274,7 +302,7 @@ void NivaloDevice::nextTelemetrySample()
 
 size_t NivaloDevice::flushTelemetry()
 {
-    return _batch.empty() ? 0U : (publishBatch() ? 1U : 0U);
+    return _batch == NULL || _batch->empty() ? 0U : (publishBatch() ? 1U : 0U);
 }
 
 size_t NivaloDevice::publishTelemetry(const char *name, const char *value, const char *unit)
@@ -285,7 +313,10 @@ size_t NivaloDevice::publishTelemetry(const char *name, const char *value, const
                                                                     : addTelemetryRaw(name, value == NULL ? "" : value, unit);
     if (!added)
     {
-        _batch.reset();
+        if (_batch != NULL)
+        {
+            _batch->reset();
+        }
         _newSample = true;
         return 0U;
     }

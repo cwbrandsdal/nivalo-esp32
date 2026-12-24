@@ -6,8 +6,10 @@
 // host tests run it.
 //
 // What a helper admits is copied and built on the sketch's task with the uplink builders
-// (NivaloUplink.h), straight into a fixed outbox of four messages that the service alone publishes,
-// in order, on the identity it was admitted for. A message leaves the outbox only once it has been
+// (NivaloUplink.h), straight into a fixed outbox that the service alone publishes, in order, on the
+// identity it was admitted for. The outbox keeps each message at its real length in one ring of
+// OutboxBytes (NivaloRecordRing.h), up to OutboxRecords of them, about 5 KB where four slots of the
+// largest message took 11.5 (nivalo-esp32#190). A message leaves the outbox only once it has been
 // published, or when its identity has ended. A helper reports local admission:
 // - true: queued (or, for reportChanges(), nothing changed);
 // - false at once: an invalid value, a message over the protocol's limits (envelope included), no
@@ -41,6 +43,7 @@
 #include <atomic>
 
 #include "NivaloMailbox.h"
+#include "NivaloRecordRing.h"
 #include "NivaloSdkRegistry.h"
 #include "NivaloUplink.h"
 
@@ -51,14 +54,22 @@ enum NivaloUplinkKind : uint8_t
     NIVALO_UPLINK_STATE = 3
 };
 
+// A message in the outbox, as a record of the ring: its kind (one byte), the device start (identity) the sketch saw
+// when it admitted it (four bytes), then the payload object the uplink builders wrote, which the service wraps in an
+// envelope, with its NUL.
 struct NivaloUplinkRecord
 {
-    uint8_t kind;
-    // The device start (identity) the sketch saw when it admitted this.
-    uint32_t generation;
-    uint16_t length;
-    // The payload object, built by the uplink builders; the service wraps it in an envelope.
-    char payload[NivaloTelemetryBatch::PayloadCapacity + 1U];
+    static const size_t HeaderBytes = 5U;
+    // The longest record: the largest payload the builders write, its header and its NUL.
+    static const size_t MaxBytes = HeaderBytes + NivaloTelemetryBatch::PayloadCapacity + 1U;
+    uint8_t kind = 0U;
+    uint32_t generation = 0U;
+    const char *payload = nullptr;
+    size_t length = 0U;
+    // The record ring holds at record (length bytes): false for one shorter than a header and a NUL.
+    static bool read(const uint8_t *record, size_t length, NivaloUplinkRecord *out);
+    // Writes the header in front of a payload built at record + HeaderBytes.
+    static void writeHeader(uint8_t *record, NivaloUplinkKind kind, uint32_t generation);
 };
 
 struct NivaloLogLine
@@ -111,9 +122,14 @@ public:
     static const uint32_t FlushAfterMs = 5000U;
     static const uint32_t RetryFirstMs = 1000U;
     static const uint32_t RetryMaxMs = 30000U;
-    static const uint32_t OutboxCapacity = 4U;
+    // The outbox: OutboxBytes shared by up to OutboxRecords messages. The largest message fits into an empty one.
+    static const uint32_t OutboxBytes = 5120U;
+    static const uint32_t OutboxRecords = 32U;
+    // deliver() publishes at most this many messages per call.
+    static const uint32_t DeliverPerCall = 4U;
     static const size_t DigestBytes = 16U;
-    typedef NivaloMailbox<NivaloUplinkRecord, OutboxCapacity> Outbox;
+    typedef NivaloRecordRing<OutboxBytes, OutboxRecords> Outbox;
+    static_assert(NivaloUplinkRecord::MaxBytes <= Outbox::MaxRecord, "NivaloReporter: the largest message must fit the outbox");
     // The service's publisher: true only once the message has been published. Anything else keeps
     // it first in line.
     typedef bool (*Publish)(void *context, NivaloUplinkKind kind, const char *payload, size_t length);
@@ -140,12 +156,12 @@ public:
     void sleepCalled(bool first, const NivaloReporterSession &session);
 
     // --- The service's task --------------------------------------------------------------------
-    // Publishes queued messages in order while connected, at most OutboxCapacity per call; drops
+    // Publishes queued messages in order while connected, at most DeliverPerCall per call; drops
     // one admitted for another generation (identity) than the current one. A message the publisher
     // refuses stays first, for the next call.
     void deliver(uint32_t generation, bool connected, Publish publish, void *context);
     // The service's task: a message waits in the outbox.
-    bool waiting() const { return _outbox.front() != NULL; }
+    bool waiting() const { return _outbox.front(nullptr) != nullptr; }
     // What holds the sleep poll (section 8.5): the outbox as the request's first call left it isn't delivered yet,
     // or the snapshot after the connection's first welcome (firstWelcome: its count of welcomes, 0 before it)
     // isn't taken or delivered yet.
@@ -185,8 +201,8 @@ private:
                     const NivaloReporterSession &session);
     bool postEvent(const char *name, const char *severity, const char *dataJson, const char *raw,
                    const NivaloReporterSession &session);
-    // Commits a payload built in the reserved slot, if the whole message is within the limits.
-    bool commit(NivaloUplinkRecord *record, NivaloUplinkKind kind, size_t length);
+    // Commits a payload built in the reserved record, if the whole message is within the limits.
+    bool commit(uint8_t *record, NivaloUplinkKind kind, size_t length);
     void scheduleRetry(uint32_t nowMs);
     // A snapshot ended (posted, unchanged or too large): the one a welcome asked for is taken.
     void snapshotTaken();

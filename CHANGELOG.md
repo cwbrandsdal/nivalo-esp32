@@ -8,6 +8,15 @@
   time; before, they were all counted as lost. A reading so dated that lies ahead of the board's clock waits until the
   clock is there. Nothing else uses that clock: messages, TLS and the sleep's timing still wait for network time. At
   the first network time after it, the console says how far off it was.
+- **Readings kept while the board looks for the network:** the queue in front of the flash holds about 30 readings
+  instead of four, so the readings of a minute wait while a name lookup or a handshake that gets no answer holds the
+  library's task. Before, the fifth was refused (`Nivalo.telemetry()` answered `false`).
+- **Less memory:** the library's queue of messages keeps each one at its real length, about 5 KB instead of 11.5. A
+  sketch with `Nivalo.h` no longer carries the device's own telemetry batch (4.5 KB), and a board without the STM32
+  no longer carries its link (2.1 KB).
+- **Out of memory, said plainly:** a connection or a claim that fails for want of memory says so on the console, with
+  the numbers: "not enough free memory to connect: 47 KB free, about 60 KB needed. Your sketch and its libraries must
+  use less".
 
 ## 2.0.0
 

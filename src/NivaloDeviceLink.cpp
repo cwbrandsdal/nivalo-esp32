@@ -196,22 +196,27 @@ void NivaloDevice::handleNivaloLinkFrame(const NivaloLinkReceivedFrame &frame)
 
 void NivaloDevice::drainNivaloLink()
 {
-    if (_link.transport().isPaused())
+    if (_link == NULL)
+    {
+        return;
+    }
+    NivaloLinkManager &link = *_link;
+    if (link.transport().isPaused())
     {
         return;
     }
 
     unsigned long now = millis();
-    bool helloDue = _link.helloPending || (now - _link.lastHello) >= HelloMs;
-    bool heartbeatDue = (now - _link.lastHeartbeat) >= HeartbeatMs;
+    bool helloDue = link.helloPending || (now - link.lastHello) >= HelloMs;
+    bool heartbeatDue = (now - link.lastHeartbeat) >= HeartbeatMs;
     bool pollDue =
-        (now - _link.lastPoll) >= NivaloLinkCommandPollPolicy::FallbackPollMs;
-    bool dataReady = _link.transport().dataReady();
-    if (_link.shouldDeferCommandPoll(now, dataReady))
+        (now - link.lastPoll) >= NivaloLinkCommandPollPolicy::FallbackPollMs;
+    bool dataReady = link.transport().dataReady();
+    if (link.shouldDeferCommandPoll(now, dataReady))
     {
         return;
     }
-    if (!heartbeatDue && now < _link.backoffUntil)
+    if (!heartbeatDue && now < link.backoffUntil)
     {
         return;
     }
@@ -227,7 +232,7 @@ void NivaloDevice::drainNivaloLink()
     {
         NivaloLinkReceivedFrame frame;
         bool sent;
-        _link.notePollStarted();
+        link.notePollStarted();
         if (helloDue)
         {
             StaticJsonDocument<160> hello;
@@ -237,11 +242,11 @@ void NivaloDevice::drainNivaloLink()
             hello["transport"] = "spi-master";
             String payload;
             serializeJson(hello, payload);
-            sent = _link.transport().exchange(NIVALO_LINK_FRAME_HELLO, payload.c_str(), &frame);
+            sent = link.transport().exchange(NIVALO_LINK_FRAME_HELLO, payload.c_str(), &frame);
             if (sent)
             {
-                _link.helloPending = false;
-                _link.lastHello = now;
+                link.helloPending = false;
+                link.lastHello = now;
                 helloDue = false;
             }
         }
@@ -251,58 +256,58 @@ void NivaloDevice::drainNivaloLink()
             heartbeat["uptimeMs"] = millis();
             String payload;
             serializeJson(heartbeat, payload);
-            sent = _link.transport().exchange(NIVALO_LINK_FRAME_HEARTBEAT, payload.c_str(), &frame);
-            _link.lastHeartbeat = now;
+            sent = link.transport().exchange(NIVALO_LINK_FRAME_HEARTBEAT, payload.c_str(), &frame);
+            link.lastHeartbeat = now;
             heartbeatDue = false;
         }
         else
         {
-            sent = _link.transport().poll(&frame);
+            sent = link.transport().poll(&frame);
         }
 
-        _link.lastPoll = now;
+        link.lastPoll = now;
         if (!sent)
         {
-            _log.line(NIVALO_LOG_WARNING, "NivaloLink: poll failed: %s", _link.transport().lastError());
+            _log.line(NIVALO_LOG_WARNING, "NivaloLink: poll failed: %s", link.transport().lastError());
             return;
         }
 
         if (frame.valid)
         {
             handleNivaloLinkFrame(frame);
-            if (frame.type == NIVALO_LINK_FRAME_IDLE && !_link.transport().dataReady())
+            if (frame.type == NIVALO_LINK_FRAME_IDLE && !link.transport().dataReady())
             {
                 break;
             }
         }
         else
         {
-            _link.invalidFrameCount++;
-            _link.backoffUntil = millis() + InvalidFrameBackoffMs;
+            link.invalidFrameCount++;
+            link.backoffUntil = millis() + InvalidFrameBackoffMs;
 
             unsigned long reportNow = millis();
-            bool firstInvalidFrameReport = _link.lastInvalidFrameReport == 0U;
-            if (firstInvalidFrameReport || (reportNow - _link.lastInvalidFrameReport) >= InvalidFrameReportMs)
+            bool firstInvalidFrameReport = link.lastInvalidFrameReport == 0U;
+            if (firstInvalidFrameReport || (reportNow - link.lastInvalidFrameReport) >= InvalidFrameReportMs)
             {
                 char rxPrefix[25];
                 char diagnosticJson[256];
-                _link.transport().formatLastRxPrefix(rxPrefix, sizeof(rxPrefix), 12U);
+                link.transport().formatLastRxPrefix(rxPrefix, sizeof(rxPrefix), 12U);
                 StaticJsonDocument<256> diagnostic;
-                diagnostic["error"] = _link.transport().lastError();
-                diagnostic["count"] = _link.invalidFrameCount;
-                diagnostic["dataReady"] = _link.transport().dataReady();
+                diagnostic["error"] = link.transport().lastError();
+                diagnostic["count"] = link.invalidFrameCount;
+                diagnostic["dataReady"] = link.transport().dataReady();
                 diagnostic["rxPrefix"] = rxPrefix;
                 serializeJson(diagnostic, diagnosticJson, sizeof(diagnosticJson));
 
                 if (publishEvent("esp32.nivalolink.frame_invalid", diagnosticJson, "warning") > 0U)
                 {
-                    _link.lastInvalidFrameReport = reportNow;
-                    _link.invalidFrameCount = 0;
+                    link.lastInvalidFrameReport = reportNow;
+                    link.invalidFrameCount = 0;
                 }
             }
             break;
         }
 
         drained++;
-    } while (_link.transport().dataReady() && drained < DrainLimit);
+    } while (link.transport().dataReady() && drained < DrainLimit);
 }

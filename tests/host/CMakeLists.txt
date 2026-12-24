@@ -303,6 +303,15 @@ target_link_libraries(nivalo_service_tests PRIVATE Threads::Threads)
 nivalo_warnings(nivalo_service_tests)
 add_test(NAME nivalo_service_tests COMMAND nivalo_service_tests)
 
+# The ring of records between two tasks (NivaloRecordRing.h), under the reporter's outbox and the queue in front of the
+# flash: records of every length whole and in order, full, wrapped, and on two real threads.
+add_executable(nivalo_record_ring_tests test_record_ring.cpp)
+target_include_directories(nivalo_record_ring_tests PRIVATE ../../src)
+target_compile_features(nivalo_record_ring_tests PRIVATE cxx_std_11)
+target_link_libraries(nivalo_record_ring_tests PRIVATE Threads::Threads)
+nivalo_warnings(nivalo_record_ring_tests)
+add_test(NAME nivalo_record_ring_tests COMMAND nivalo_record_ring_tests)
+
 # The starter API's function handlers and their handoff to the sketch's task (NivaloHandoff,
 # NivaloSketchFunctions) on the real executor, arguments and invocation: the final clock check
 # before the handler, no effect twice, atomic withdrawal (also on two real threads), argument typing.

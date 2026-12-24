@@ -194,6 +194,8 @@ NivaloDevice::~NivaloDevice()
     // Before any member goes: no SNTP sample reaches a freed executor.
     nivaloForgetClockSampleObserver(this);
     delete _catalogSettings;
+    delete _batch;
+    delete _link;
 }
 
 boolean NivaloDevice::begin(HardwareSerial &hardSerial, unsigned long baud)
@@ -213,7 +215,17 @@ boolean NivaloDevice::begin(unsigned long baud)
     _baud = baud;
 
 #if NIVALO_HAS_SECONDARY_MCU
-    return _link.begin(_pins.link);
+    if (_link == NULL)
+    {
+        _link = new (std::nothrow) NivaloLinkManager();
+        if (_link == NULL)
+        {
+            _log.line(NIVALO_LOG_ERROR, "NivaloLink: not enough free memory for the link (%u bytes)",
+                      (unsigned)sizeof(NivaloLinkManager));
+            return false;
+        }
+    }
+    return _link->begin(_pins.link);
 #else
     return true;
 #endif
