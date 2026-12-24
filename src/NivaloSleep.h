@@ -54,6 +54,8 @@ struct NivaloSleepFacts
     bool readingsUnsent = false;
     // On trial (11.5): it never sleeps.
     bool onTrial = false;
+    // The station has had an address at some point of this start (a Wi-Fi join).
+    bool wifiJoined = false;
     // The sketch's request as its own task has it now (the starter API's Nivalo.sleepFor()): a cancellation that
     // comes after this pass took the request is seen by the last look.
     bool stillAsked = true;
@@ -81,10 +83,37 @@ struct NivaloSleepContext
     int64_t timeValidMs = -1;
 };
 
+// The wakes in a row that had no Wi-Fi join, kept in RTC memory through the SDK's own sleep, beside the kept clock
+// (NivaloDeviceSleep.cpp). A power cut, a start that isn't the wake from a deep sleep or a value that doesn't check
+// counts as none.
+struct NivaloWifiMisses
+{
+    static const uint32_t Magic = 0x4E574D53UL;
+    uint32_t magic;
+    uint32_t count;
+    uint32_t check;
+
+    // What RTC memory keeps through the sleep after a start that came after `before` such wakes: none after a join,
+    // one more after a start without.
+    static NivaloWifiMisses after(uint32_t before, bool joined)
+    {
+        const uint32_t count = joined ? 0U : (before == 0xFFFFFFFFUL ? before : before + 1U);
+        const NivaloWifiMisses record = {Magic, count, ~count ^ Magic};
+        return record;
+    }
+    // What a start takes of it.
+    uint32_t taken(bool wokeFromDeepSleep) const
+    {
+        return wokeFromDeepSleep && magic == Magic && check == (~count ^ Magic) ? count : 0U;
+    }
+};
+
 // The start has a sleep request (Nivalo.sleepFor(), NivaloDevice::sleepFor()), or woke from the SDK's own sleep: only
 // then does provisioning join with the kept channel and access point and look up the broker's address early.
 bool nivaloSleepInUse();
 void nivaloNoteSleepRequest();
+// What this start took of NivaloWifiMisses: the wakes in a row before it without a Wi-Fi join (0 on the virtual board).
+uint32_t nivaloWakesWithoutWifi();
 
 class NivaloSleep
 {
@@ -99,6 +128,13 @@ public:
     // Every wait for Nivalo ends this long after the latest of the request, the start and the last message from the
     // server: a battery isn't emptied because a router is off or the server away.
     static const int64_t GiveUpAfterMs = 60000;
+    // From the second wake in a row without Wi-Fi, a wake with no join this long after the same latest goes back to
+    // sleep: a join to a known network takes 1 to 3 s, a full scan about 3 s. The first such wake has its minute, and
+    // so has every wake that joined.
+    static const int64_t NoWifiGiveUpMs = 10000;
+    // And every eighth wake in a row without Wi-Fi (the 1st, 9th, 17th...): a network that takes longer than 10 s to
+    // join (a weak signal, a slow DHCP, a lower transmit power) is joined again within at most eight wakes.
+    static const uint32_t NoWifiFullWakeEvery = 8U;
     // backBy, as the poll asks for it: the planned wake, plus what the next start needs from its wake to its birth at
     // the server (Wi-Fi, network time, TLS and MQTT: a few seconds in ordinary use; the bench measures it), plus the
     // slow clock's error over the sleep. The error stays at 5 % until the bench has measured the RC clock's real one
@@ -114,8 +150,12 @@ public:
 
     // The start (Nivalo.begin(), or NivaloDevice::begin() for the device used directly) at nowMs: a request made
     // before it waits for Nivalo from here.
-    void begin(int64_t nowMs);
+    // wakesWithoutWifi: the wakes in a row before this start that had no Wi-Fi join (nivaloWakesWithoutWifi()).
+    void begin(int64_t nowMs, uint32_t wakesWithoutWifi = 0U);
     bool begun() const { return _begunAtMs >= 0; }
+    uint32_t wakesWithoutWifi() const { return _wakesWithoutWifi; }
+    // The last decide() let the board go after NoWifiGiveUpMs without a join: the console says so.
+    bool gaveUpWithoutWifi() const { return _gaveUpWithoutWifi; }
 
     enum Limited
     {
@@ -226,6 +266,8 @@ private:
     int64_t _backByAtMs = 0;
     int64_t _endBackByUtcMs = 0;
     int64_t _timerMs = 0;
+    uint32_t _wakesWithoutWifi = 0U;
+    bool _gaveUpWithoutWifi = false;
 };
 
 #endif

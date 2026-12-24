@@ -545,6 +545,8 @@ private:
     void goBackUnstarted();
     // v1.2 (section 8.5): the sketch's sleep, and what the starter API tells of it.
     NivaloSleep _sleep;
+    // The station has had an address in this start (NivaloSleepFacts::wifiJoined).
+    bool _stationSeen = false;
     NivaloSleep::Action _sleepGo = NivaloSleep::STAY;
     bool _sleepExternal = false;
     NivaloSleepContext _sleepContext;

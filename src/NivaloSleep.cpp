@@ -17,9 +17,10 @@ bool NivaloSleep::idle(const NivaloSleepFacts &facts) const
     return !facts.busy && !facts.resultUnsent && !facts.writingSet && !facts.readingsUnsent && !storedFirst;
 }
 
-void NivaloSleep::begin(int64_t nowMs)
+void NivaloSleep::begin(int64_t nowMs, uint32_t wakesWithoutWifi)
 {
     _begunAtMs = nowMs;
+    _wakesWithoutWifi = wakesWithoutWifi;
 }
 
 NivaloSleep::Limited NivaloSleep::request(uint32_t seconds, int64_t nowMs)
@@ -96,6 +97,7 @@ NivaloSleep::Action NivaloSleep::goWithout(const NivaloSleepFacts &facts)
 NivaloSleep::Action NivaloSleep::decide(const NivaloSleepFacts &facts)
 {
     const int64_t now = facts.nowMs;
+    _gaveUpWithoutWifi = false;
     // Never asleep where a person needs it awake, on trial, or before the start.
     const bool never = !facts.claimed || facts.setupOpen || facts.outageAccessPointJoined || facts.onTrial ||
                        _begunAtMs < 0;
@@ -197,12 +199,15 @@ NivaloSleep::Action NivaloSleep::decide(const NivaloSleepFacts &facts)
     // Nothing lets the board go yet. Every wait for Nivalo ends a minute after the latest of the request, the start
     // and the last message from the server (no Wi-Fi, no network time, a server away, a poll the socket never took, a
     // receipt or a set that doesn't get done); only the board's own work holds it longer. A set not reported by then
-    // comes again at the next wake.
+    // comes again at the next wake. From the second wake in a row without Wi-Fi, 10 s while there is no join, but for
+    // every eighth.
     const int64_t from = later(later(later(_requestedAtMs, _begunAtMs), _lastDownlinkMs), _lastWorkMs);
-    if (now - from < GiveUpAfterMs || ownWork)
+    const bool noWifiAgain = _wakesWithoutWifi % NoWifiFullWakeEvery != 0U && !facts.wifiJoined;
+    if (now - from < (noWifiAgain ? NoWifiGiveUpMs : GiveUpAfterMs) || ownWork)
     {
         return STAY;
     }
+    _gaveUpWithoutWifi = noWifiAgain;
     return goWithout(facts);
 }
 
@@ -210,6 +215,12 @@ NivaloSleep::Action NivaloSleep::lastLook(const NivaloSleepFacts &facts, Action 
 {
     const bool never = !facts.claimed || facts.setupOpen || facts.outageAccessPointJoined || facts.onTrial;
     const bool clear = _seconds != 0U && facts.stillAsked && !never && !facts.busy;
+    // A join seen now takes the short give-up back: the wake has its minute (decide()).
+    if (decided == SLEEP_SILENT && _gaveUpWithoutWifi && facts.wifiJoined)
+    {
+        _gaveUpWithoutWifi = false;
+        return STAY;
+    }
     if (decided == END_AND_SLEEP && _endBackByUtcMs != 0)
     {
         // The end will name backBy: the connection was granted or polled, and can't be used once it can't be kept. A

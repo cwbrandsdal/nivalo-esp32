@@ -190,7 +190,7 @@ public:
     // retries an unfinished one (its stage is the recovery marker).
     bool storedCredentialsChanged() const { return _storedCredentialsChanged; }
     // Sleep (NivaloSleepContext): a claimed board, one whose stored identity this build uses (storedIdentity());
-    // setup a person opened (the setup portal, a claim, a USB session); a station joined to the access point a
+    // setup a person opened (the setup portal, a claim, a USB session, the setup button held); a station joined to the access point a
     // claimed board opens by itself while its saved network stays away.
     bool claimed() const { return storedIdentity() != NULL; }
     bool personSetupOpen() const;
