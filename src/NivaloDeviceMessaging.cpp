@@ -164,6 +164,21 @@ void NivaloDevice::flushTelemetryBuffer()
     }
 }
 
+void NivaloDevice::forgetTelemetry()
+{
+    if (_batch != NULL)
+    {
+        _batch->reset();
+    }
+    _newSample = true;
+    for (String &entry : _telemetryBuffer)
+    {
+        entry = "";
+    }
+    _telemetryBufferHead = 0U;
+    _telemetryBufferCount = 0U;
+}
+
 bool NivaloDevice::makeBatch()
 {
     if (_batch == NULL)

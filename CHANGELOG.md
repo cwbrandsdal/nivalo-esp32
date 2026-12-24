@@ -20,8 +20,16 @@
   sketch with `Nivalo.h` no longer carries the device's own telemetry batch (4.5 KB), and a board without the STM32
   no longer carries its link (2.1 KB).
 - **Out of memory, said plainly:** a connection or a claim that fails for want of memory says so on the console, with
-  the numbers: "not enough free memory to connect: 47 KB free, about 60 KB needed. Your sketch and its libraries must
-  use less".
+  the numbers, at its first failure and also at log level error: "not enough free memory to connect: 47 KB free,
+  about 60 KB needed. Your sketch and its libraries must use less". It knows from the heap's failed-allocation hook
+  (`heap_caps_register_failed_alloc_callback()`, registered at `begin()`; a sketch that registers its own after that
+  replaces it) and from the lowest free during the try, so a handshake that only timed out for want of memory is
+  told too. A broker name that isn't found is never taken for an earlier try's lack of memory.
+- **A reading the flash refuses is said:** a reading taken offline that the flash refused (a read that failed as the
+  store started) is counted on the console as lost; before, it went without a word.
+- **`NivaloDevice` under a new identity:** a sketch that uses `NivaloDevice` directly and starts it again as another
+  device (after `shutdown()` and a new claim) no longer sends the earlier identity's open telemetry batch, or the
+  telemetry kept for it while offline, as the new device.
 
 ## 2.0.0
 

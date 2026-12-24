@@ -436,6 +436,8 @@ private:
     void drainAcks();
     bool publishBatch();
     void bufferTelemetry(const char *envelope, size_t length);
+    // Another identity: the open batch and the telemetry kept for the previous one go, never sent as the new one.
+    void forgetTelemetry();
     void flushTelemetryBuffer();
     bool openSample();
     // Makes the batch at the first reading. False (said once) when there isn't the memory for it.

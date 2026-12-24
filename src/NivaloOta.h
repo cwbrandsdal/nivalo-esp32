@@ -39,6 +39,10 @@ class NivaloOtaSession
 public:
     // link is NULL on a board without the STM32: nothing to pause.
     NivaloOtaSession(NivaloLinkSpiTransport *link, NivaloOtaManager &ota, HTTPClient &http);
+    NivaloOtaSession(NivaloLinkSpiTransport &link, NivaloOtaManager &ota, HTTPClient &http)
+        : NivaloOtaSession(&link, ota, http)
+    {
+    }
     ~NivaloOtaSession();
     void closeDownload();
 private:

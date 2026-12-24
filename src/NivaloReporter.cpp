@@ -608,9 +608,11 @@ bool NivaloReporter::sleepHeld(uint32_t firstWelcome) const
     return static_cast<int32_t>(taken - _snapshotMark.load(std::memory_order_acquire)) < 0;
 }
 
-void NivaloReporter::deliver(uint32_t generation, bool connected, Publish publish, void *context)
+void NivaloReporter::deliver(uint32_t generation, bool connected, Publish publish, void *context, bool everything)
 {
-    for (uint32_t sent = 0U; sent < DeliverPerCall; ++sent)
+    // Everything is what was posted when this began: a sketch that posts as fast as this publishes can't hold it.
+    const uint32_t end = _outbox.postedCount();
+    for (uint32_t sent = 0U; everything ? _outbox.takenCount() != end : sent < DeliverPerCall; ++sent)
     {
         size_t stored = 0U;
         const uint8_t *bytes = _outbox.front(&stored);

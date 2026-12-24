@@ -7,6 +7,7 @@
 #include <WiFiClientSecure.h>
 
 #include "NivaloActivityClient.h"
+#include "NivaloMemory.h"
 #include "NivaloReconnectPolicy.h"
 #include "NivaloSessionEnvironment.h"
 
@@ -99,8 +100,12 @@ public:
     // a PubSubClient state, or one of the NivaloConnection* codes below.
     uint32_t failures() const { return _failures; }
     int lastFailure() const { return _lastFailure; }
-    // The last failed connect's TLS error: an mbedTLS code (below -1) when TLS itself failed, else -1 or 0.
+    // The last failed connect's TLS error: an mbedTLS code (below -1) when TLS itself failed, else -1 or 0 (0 also
+    // when the broker's name wasn't found: TLS wasn't tried).
     int lastTlsError() const { return _lastTlsError; }
+    // The last failed connect ran out of memory in TLS (nivaloTlsShortOfMemory()), and what was free before it.
+    bool lastFailedForMemory() const { return _lastFailedForMemory; }
+    uint32_t freeBeforeLastTry() const { return _memoryWatch.freeBytes(); }
     // Plain words for a PubSubClient state or a NivaloConnection* code, for the serial console.
     static const char *describeState(int state);
     enum LocalFailure
@@ -113,7 +118,8 @@ public:
     };
 
 private:
-    void fail(uint32_t now, int reason);
+    // tried: the connect itself was tried, so the TLS client's error is this try's.
+    void fail(uint32_t now, int reason, bool tried = false);
 
     WiFiClient _plainClient;
     WiFiClientSecure _secureClient;
@@ -136,6 +142,8 @@ private:
     uint32_t _failures = 0U;
     int _lastFailure = 0;
     int _lastTlsError = 0;
+    bool _lastFailedForMemory = false;
+    NivaloMemoryWatch _memoryWatch;
 };
 
 #endif

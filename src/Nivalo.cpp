@@ -142,7 +142,8 @@ private:
     void restartAfter(uint32_t ms);
     void applyCompletions();
     void publish();
-    void deliverReports();
+    // everything: the last pass before a sleep, which publishes all the sketch's messages, not a few.
+    void deliverReports(bool everything = false);
     void takeTrialSignals();
 
     NivaloProvisioning _provisioning;
@@ -412,8 +413,8 @@ void Service::run()
         // Readings offered while offline go to flash, whether the device runs or not.
         _device.keepReadings(NULL);
         publish();
-        deliverReports();
-        // A sleep decided in this pass: the sketch's messages went out just now, then the end, then the sleep.
+        // A sleep decided in this pass: the sketch's messages go out now, every one, then the end, then the sleep.
+        deliverReports(_device.sleepDue());
         if (_device.sleepDue())
         {
             // The last look sees the request, the setup and the access point as they are now.
@@ -599,7 +600,7 @@ void Service::publish()
 
 // The sketch's messages, in the order it admitted them, only on the identity they were admitted for
 // and only while connected; its console lines on this task's console.
-void Service::deliverReports()
+void Service::deliverReports(bool everything)
 {
     NivaloReporter *current = reporter.load(std::memory_order_acquire);
     if (current != NULL)
@@ -609,7 +610,7 @@ void Service::deliverReports()
             [](void *context, NivaloUplinkKind kind, const char *payload, size_t length) {
                 return static_cast<Service *>(context)->_device.publishUplink(kind, payload, length);
             },
-            this);
+            this, everything);
     }
     NivaloLogLine line;
     for (int printed = 0; printed < LogLinesPerPass && _logLines.take(&line); ++printed)

@@ -413,6 +413,8 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
     nivaloGuardRestartsAtBoot(nivaloGuardRestarts, guardReset());
     _config = config;
     _log.configure(_config.log);
+    // The heap's failed-allocation hook, before a claim connects (NivaloMemory.h).
+    (void)nivaloFailedAllocations();
     // Scheme and host lower-cased once here, so admission, attempts and the claim exchange agree.
     // A copy that cannot be allocated stops begin() before anything touches NVS: boot recovery on
     // an empty claim URL would take this service's own pending claim for another's and discard it.
@@ -2672,8 +2674,9 @@ bool NivaloProvisioning::exchangeClaim()
     HTTPClient http; http.setConnectTimeout(5000); http.setTimeout(5000); http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
     _attemptFailure = NivaloClaimFailureFailed;
     if (!http.begin(tls, _config.claimUrl)) { _lastError="Claim HTTPS setup failed"; return false; }
-    // What is free before the connection: a TLS failure with less than one takes is a shortage of memory.
-    const uint32_t freeBefore = nivaloMemory().freeBytes;
+    // What is free before the connection, and whether memory runs out while it is made.
+    NivaloMemoryWatch memoryWatch;
+    memoryWatch.start();
     http.addHeader("Content-Type", "application/json"); int status=http.POST((uint8_t*)body.c_str(), body.length()); body="";
     const size_t capacity = NivaloClaimResponse::MaxBytes;
     if (status != 200 && status != 201)
@@ -2697,10 +2700,13 @@ bool NivaloProvisioning::exchangeClaim()
                      : status < 0  ? String("Claim service unreachable: ") + HTTPClient::errorToString(status)
                                    : String("Claim refused (HTTP ") + status +
                                         "); check that the code is current and from this environment's console";
-        if (_attemptFailure == NivaloClaimFailureTls && nivaloTlsShortOfMemory(tlsError, freeBefore))
+        // No answer for want of memory (TLS said so, or a handshake waited for it until its time-out): the text
+        // says so, the failure stays what it was.
+        if (status < 0 && !tls.expired() && _attemptFailure != NivaloClaimFailureWifiLost &&
+            nivaloTlsShortOfMemory(tlsError, memoryWatch.ranOut()))
         {
             char shortage[160];
-            nivaloDescribeMemoryShortage(shortage, sizeof(shortage), "claim", freeBefore);
+            nivaloDescribeMemoryShortage(shortage, sizeof(shortage), "claim", memoryWatch.freeBytes());
             _lastError = shortage;
         }
         return false;
@@ -2777,7 +2783,8 @@ bool NivaloProvisioning::verifyExistingIdentity()
     PubSubClient mqtt(tls);
     mqtt.setServer(_pending.mqttHost.c_str(), _pending.mqttPort);
     mqtt.setSocketTimeout(3);
-    const uint32_t freeBefore = nivaloMemory().freeBytes;
+    NivaloMemoryWatch memoryWatch;
+    memoryWatch.start();
     bool connected = mqtt.connect(_pending.mqttClientId.c_str(), _pending.mqttUsername.c_str(), _pending.mqttPassword.c_str());
     if (connected) mqtt.disconnect();
     else
@@ -2790,10 +2797,11 @@ bool NivaloProvisioning::verifyExistingIdentity()
                           : WiFi.status() != WL_CONNECTED ? NivaloClaimFailureWifiLost
                           : tlsError < -1                 ? NivaloClaimFailureTls
                                                           : NivaloClaimFailureUnreachable;
-        if (_attemptFailure == NivaloClaimFailureTls && nivaloTlsShortOfMemory(tlsError, freeBefore))
+        if (mqtt.state() <= 0 && _attemptFailure != NivaloClaimFailureWifiLost &&
+            nivaloTlsShortOfMemory(tlsError, memoryWatch.ranOut()))
         {
             char shortage[160];
-            nivaloDescribeMemoryShortage(shortage, sizeof(shortage), "claim", freeBefore);
+            nivaloDescribeMemoryShortage(shortage, sizeof(shortage), "claim", memoryWatch.freeBytes());
             _lastError = shortage;
         }
         // No CONNACK and no TLS error: nothing answered.

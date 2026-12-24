@@ -119,7 +119,8 @@ add_test(NAME nivalo_session_environment_tests COMMAND nivalo_session_environmen
 # build and as a developer build, on fakes of PubSubClient and the Wi-Fi clients.
 foreach(variant production developer)
     set(target nivalo_connection_endpoint_${variant}_tests)
-    add_executable(${target} test_connection_endpoint.cpp ../../src/NivaloConnection.cpp ../../src/NivaloReconnectPolicy.cpp)
+    add_executable(${target} test_connection_endpoint.cpp ../../src/NivaloConnection.cpp ../../src/NivaloReconnectPolicy.cpp
+        fakes/connection/connection_fakes.cpp)
     target_include_directories(${target} PRIVATE ../../src "${CMAKE_CURRENT_SOURCE_DIR}/fakes/connection"
                                                 "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
     target_compile_features(${target} PRIVATE cxx_std_11)
@@ -132,12 +133,21 @@ endforeach()
 
 # No MQTT try while the station has no address, and the back-off as it was once the address is there, on the same fakes.
 add_executable(nivalo_connection_station_tests test_connection_station.cpp ../../src/NivaloConnection.cpp
-    ../../src/NivaloReconnectPolicy.cpp)
+    ../../src/NivaloReconnectPolicy.cpp fakes/connection/connection_fakes.cpp)
 target_include_directories(nivalo_connection_station_tests PRIVATE ../../src "${CMAKE_CURRENT_SOURCE_DIR}/fakes/connection"
                                                              "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
 target_compile_features(nivalo_connection_station_tests PRIVATE cxx_std_11)
 nivalo_warnings(nivalo_connection_station_tests)
 add_test(NAME nivalo_connection_station_tests COMMAND nivalo_connection_station_tests)
+
+# A lack of memory said at a broker connection's first failure, and never after a failed name lookup (#190).
+add_executable(nivalo_connection_memory_tests test_connection_memory.cpp ../../src/NivaloConnection.cpp
+    ../../src/NivaloReconnectPolicy.cpp fakes/connection/connection_fakes.cpp)
+target_include_directories(nivalo_connection_memory_tests PRIVATE ../../src "${CMAKE_CURRENT_SOURCE_DIR}/fakes/connection"
+                                                            "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
+target_compile_features(nivalo_connection_memory_tests PRIVATE cxx_std_11)
+nivalo_warnings(nivalo_connection_memory_tests)
+add_test(NAME nivalo_connection_memory_tests COMMAND nivalo_connection_memory_tests)
 
 # The SUBACKs that mark a session subscribed (NivaloActivityClient.h): only a connection's first two.
 add_executable(nivalo_activity_client_tests test_activity_client.cpp)

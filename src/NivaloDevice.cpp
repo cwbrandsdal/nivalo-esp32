@@ -182,10 +182,10 @@ void NivaloDevice::notePowerOutcome()
     NivaloWifiPower::Policy &power = nivaloWifiPower();
     const int reason = _connection.lastFailure();
     // Only failures with no answer at all, with the station connected, in a row: one with the station down, a
-    // broker's answer (a refusal), a TLS error (an mbedTLS code: the certificate, say) or a failure on the
-    // device's side ends the streak.
+    // broker's answer (a refusal), a TLS error (an mbedTLS code: the certificate, say), memory run out or a failure
+    // on the device's side ends the streak.
     if (WiFi.status() != WL_CONNECTED || (reason != MQTT_CONNECT_FAILED && reason != MQTT_CONNECTION_TIMEOUT) ||
-        _connection.lastTlsError() < -1)
+        _connection.lastTlsError() < -1 || _connection.lastFailedForMemory())
     {
         power.clearStreak();
         return;
@@ -207,7 +207,8 @@ void NivaloDevice::reportConnection()
     // Only reads: PubSubClient::connected() stops a transport it finds lost, so it is not called
     // here; the state it and service() left (state() is a plain read) is enough. The path through
     // serviceConnection() therefore does exactly what it does without the console.
-    if (!_log.enabled(NIVALO_LOG_WARNING) || _connection.client().state() == MQTT_CONNECTED)
+    // From ERROR on: the memory line is an error; state() leaves out every line below the level.
+    if (!_log.enabled(NIVALO_LOG_ERROR) || _connection.client().state() == MQTT_CONNECTED)
     {
         return;
     }
@@ -239,10 +240,7 @@ void NivaloDevice::reportConnection()
         return;
     }
     _mqttFailuresSeen = _connection.failures();
-    // What a failed TLS connection gave back is free again: about what was free before it.
-    const uint32_t freeBytes = nivaloMemory().freeBytes;
-    const bool memoryShort = !wifiDown && _connection.lastFailure() == MQTT_CONNECT_FAILED &&
-                             nivaloTlsShortOfMemory(_connection.lastTlsError(), freeBytes);
+    const bool memoryShort = !wifiDown && _connection.lastFailedForMemory();
     const int reason = wifiDown ? WifiDownReason : memoryShort ? MemoryShortReason : _connection.lastFailure();
     const char *reasonText = wifiDown      ? "Wi-Fi is down"
                              : memoryShort ? "not enough free memory"
@@ -256,7 +254,7 @@ void NivaloDevice::reportConnection()
         if (memoryShort)
         {
             char shortage[160];
-            nivaloDescribeMemoryShortage(shortage, sizeof(shortage), "connect", freeBytes);
+            nivaloDescribeMemoryShortage(shortage, sizeof(shortage), "connect", _connection.freeBeforeLastTry());
             _log.state(NIVALO_LOG_ERROR, "MQTT: %s; retrying in %lu s", shortage, waitS);
         }
         else

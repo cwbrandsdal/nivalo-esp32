@@ -255,6 +255,8 @@ boolean NivaloDevice::begin(const NivaloDeviceConfig &config)
 {
     _startResult = NIVALO_START_OK;
     _log.configure(config.log);
+    // The heap's failed-allocation hook, before anything connects (NivaloMemory.h).
+    (void)nivaloFailedAllocations();
     // Printed here only when no NivaloProvisioning printed it first.
     NivaloBannerInfo banner;
     banner.firmwareVersion = config.mqtt.firmwareVersion;
@@ -403,6 +405,11 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     if (!_connection.reserve(MqttPacketBufferSize))
     {
         return startFailed(NIVALO_START_RETRY, "device: MQTT packet buffer could not be allocated (out of memory)");
+    }
+    // Another device than the one before (after shutdown() and a new claim): nothing of the earlier one goes as it.
+    if (_deviceId.length() > 0U && (config.deviceId == NULL || strcmp(_deviceId.c_str(), config.deviceId) != 0))
+    {
+        forgetTelemetry();
     }
     if (!copied(_deviceId, config.deviceId) || !copied(_clientId, config.clientId) ||
         !copied(_username, config.username) || !copied(_password, config.password) ||

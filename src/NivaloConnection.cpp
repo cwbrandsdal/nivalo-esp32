@@ -1,5 +1,6 @@
 #include "NivaloConnection.h"
 
+#include <WiFi.h>
 #include <esp_system.h>
 #include <esp_task_wdt.h>
 
@@ -170,11 +171,28 @@ void NivaloConnection::service(unsigned long now, bool stationUp)
         fail(nowMs, will == NULL ? NoSessionMessage : ConnectTooLarge);
         return;
     }
+#if !defined(NIVALO_VIRTUAL_BOARD)
+    // The broker's name first. A TLS client whose own lookup fails returns before it sets its error, so it would
+    // still give the previous try's (Arduino-ESP32 4.0.0): a memory failure an hour ago isn't this one's cause. lwIP
+    // keeps the answer, and the client's own lookup right after is answered from it.
+    if (!_plaintext)
+    {
+        IPAddress address;
+        if (!WiFi.hostByName(_host.c_str(), address))
+        {
+            fail(nowMs, MQTT_CONNECT_FAILED);
+            return;
+        }
+        // The lookup took its share of the watchdog budget; the connect gets its own.
+        (void)esp_task_wdt_reset();
+    }
+#endif
+    _memoryWatch.start();
     const bool ok = _mqtt.connect(_clientId.c_str(), _username.c_str(), _password.c_str(),
                                   _availabilityTopic.c_str(), 1, true, will, true);
     if (!ok)
     {
-        fail(nowMs, _mqtt.state());
+        fail(nowMs, _mqtt.state(), true);
         return;
     }
     // CONNECT took its bounded share of the watchdog budget; the SUBSCRIBE writes get their own.
@@ -193,13 +211,15 @@ void NivaloConnection::service(unsigned long now, bool stationUp)
     _justConnected = true;
 }
 
-void NivaloConnection::fail(uint32_t now, int reason)
+void NivaloConnection::fail(uint32_t now, int reason, bool tried)
 {
     _retryPolicy.onFailure(now, esp_random());
     _lastFailure = reason;
-    // WiFiClientSecure keeps its last connect's result: start_ssl_client()'s, -1 for DNS, TCP or a handshake timeout.
+    // WiFiClientSecure keeps its last connect's result: start_ssl_client()'s, -1 for TCP or a handshake time-out.
     char tlsText[2];
-    _lastTlsError = _plaintext ? 0 : _secureClient.lastError(tlsText, sizeof(tlsText));
+    _lastTlsError = _plaintext || !tried ? 0 : _secureClient.lastError(tlsText, sizeof(tlsText));
+    _lastFailedForMemory = tried && !_plaintext && reason == MQTT_CONNECT_FAILED &&
+                           nivaloTlsShortOfMemory(_lastTlsError, _memoryWatch.ranOut());
     _failures++;
 }
 

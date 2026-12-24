@@ -1,6 +1,7 @@
 // Readings that survive an outage on the device (NivaloSpool.h).
 #include "NivaloSpool.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include <new>
@@ -11,7 +12,6 @@
 #include <esp_partition.h>
 #include <esp_random.h>
 #include <esp_timer.h>
-#include <stdio.h>
 #endif
 
 // --- the partition ----------------------------------------------------------------------------------------------
@@ -109,6 +109,8 @@ void NivaloSpool::begin(const char *deviceId, Say say, void *context)
 {
     if (deviceId == nullptr || !nivaloIsUuid(deviceId)) return;
     if (_begun && strcmp(deviceId, _deviceId) == 0) return;
+    _say = say;
+    _sayContext = context;
     // Another identity: nothing queued before is written for it (offer() tags each reading with the generation).
     _usable.store(false, std::memory_order_release);
     _generation.fetch_add(1U, std::memory_order_acq_rel);
@@ -265,6 +267,7 @@ void NivaloSpool::service(bool clockValid, int64_t utcMs, int64_t monotonicMs)
     // At most what the queue held when this began: a sketch that queues as fast as this frees can't hold the pass.
     const uint32_t end = _queue.postedCount();
     size_t length = 0U;
+    uint32_t refused = 0U;
     for (const uint8_t *record = _queue.front(&length); record != nullptr && _queue.takenCount() != end;
          record = _queue.front(&length))
     {
@@ -288,9 +291,18 @@ void NivaloSpool::service(bool clockValid, int64_t utcMs, int64_t monotonicMs)
             reading.text = reinterpret_cast<const char *>(record + sizeof(header) + header.nameLength + header.unitLength);
             reading.textLength = header.textLength;
             reading.raw = header.raw != 0U;
-            (void)_log->capture(reading, monotonicMs);
+            // Neither stored nor counted in the log (a read of the flash failed, say): lost, and said below. It
+            // isn't kept first, where a refusal that never ends would hold every reading behind it.
+            if (_log->capture(reading, monotonicMs) == NIVALO_LOG_REFUSED) refused++;
         }
         _queue.pop();
+    }
+    if (refused > 0U && _say != nullptr)
+    {
+        char line[112];
+        snprintf(line, sizeof(line), "readings: %lu reading%s taken offline couldn't be kept (the store refused %s)",
+                 (unsigned long)refused, refused == 1U ? "" : "s", refused == 1U ? "it" : "them");
+        _say(_sayContext, line);
     }
     _log->maintain(monotonicMs);
     const NivaloLogStatus status = _log->status();

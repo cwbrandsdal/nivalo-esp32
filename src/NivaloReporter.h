@@ -156,10 +156,11 @@ public:
     void sleepCalled(bool first, const NivaloReporterSession &session);
 
     // --- The service's task --------------------------------------------------------------------
-    // Publishes queued messages in order while connected, at most DeliverPerCall per call; drops
-    // one admitted for another generation (identity) than the current one. A message the publisher
-    // refuses stays first, for the next call.
-    void deliver(uint32_t generation, bool connected, Publish publish, void *context);
+    // Publishes queued messages in order while connected: at most DeliverPerCall per call, or, with
+    // everything (the last pass before a sleep), all that were posted when it began. Drops one
+    // admitted for another generation (identity) than the current one. A message the publisher
+    // refuses stays first, for the next call, and ends this one.
+    void deliver(uint32_t generation, bool connected, Publish publish, void *context, bool everything = false);
     // The service's task: a message waits in the outbox.
     bool waiting() const { return _outbox.front(nullptr) != nullptr; }
     // What holds the sleep poll (section 8.5): the outbox as the request's first call left it isn't delivered yet,

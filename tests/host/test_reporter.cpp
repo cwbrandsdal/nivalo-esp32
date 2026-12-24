@@ -15,7 +15,8 @@
 // - literal text stays literal; a refused publish keeps its place;
 // - the outbox and the log lines between two real threads;
 // - before a sleep (protocol v1.2 section 8.5), what was reported before the request goes first, and what comes
-//   on later passes never holds the board;
+//   on later passes never holds the board; the last pass before the sleep publishes every message accepted until
+//   then, not a pass's four;
 // - readings the outbox couldn't deliver before a sleep go to the store with their own times, and the next start
 //   sends them (section 19.2 step 1); events have no store and are only counted; the drain ends, also while the
 //   sketch posts as fast as it frees the slots.
@@ -701,7 +702,8 @@ int twoThreads()
             while (logLines.take(&line)) lines.push_back(line.text);
             if (finished) break;
         }
-        reporter->deliver(1U, true, publishTo, &sink);
+        // What the outbox still holds (up to OutboxRecords), however many passes that takes.
+        while (reporter->waiting()) reporter->deliver(1U, true, publishTo, &sink);
         for (const Published &message : sink.sent) sent.push_back(message.payload);
     });
     for (int index = 0; index < Events; ++index)
@@ -1202,6 +1204,45 @@ int undeliveredBeforeSleep()
     return checked;
 }
 
+int lastPassBeforeSleep()
+{
+    context() = "sleep: five events accepted while connected, the last pass before the sleep: all five go out";
+    int checked = 0;
+    Variables variables;
+    std::unique_ptr<NivaloReporter> reporter = makeReporter();
+    Sink sink;
+    reporter->service(variables.registry, welcomedOnline(0U, 1U));
+    drain(*reporter, sink);
+    sink.sent.clear();
+    reporter->sleepCalled(true, welcomedOnline(1000U, 1U));
+    for (int i = 0; i < 5; ++i)
+    {
+        const std::string data = std::to_string(i);
+        V11_CHECK(reporter->publish("door", data.c_str(), "info", welcomedOnline(1000U + (uint32_t)i, 1U)),
+                  "event " << i << " refused");
+    }
+    // A write that fails ends the pass, and keeps every message for the next.
+    sink.refuse = true;
+    reporter->deliver(1U, true, publishTo, &sink, true);
+    V11_CHECK(sink.sent.empty() && reporter->waiting(), "a refused write lost a message");
+    sink.refuse = false;
+    reporter->deliver(1U, true, publishTo, &sink, true);
+    bool inOrder = sink.sent.size() == 5U;
+    for (size_t i = 0U; inOrder && i < 5U; ++i)
+        inOrder = sink.sent[i].kind == NIVALO_UPLINK_EVENT &&
+                  sink.sent[i].payload.find("\"data\":" + std::to_string(i)) != std::string::npos;
+    V11_CHECK(inOrder && !reporter->waiting(), sink.sent.size() << " of 5 events out before the sleep");
+    checked++;
+
+    context() = "an ordinary pass: four at most";
+    sink.sent.clear();
+    for (int i = 0; i < 5; ++i) V11_CHECK(reporter->publish("door", "x", "info", welcomedOnline(2000U, 1U)), "refused");
+    reporter->deliver(1U, true, publishTo, &sink);
+    V11_CHECK(sink.sent.size() == NivaloReporter::DeliverPerCall, sink.sent.size() << " in one ordinary pass");
+    checked++;
+    return checked;
+}
+
 // A sketch on the other core that posts a reading every time the store frees a slot.
 struct Producer
 {
@@ -1273,6 +1314,7 @@ int main()
     checked += twoThreads();
     checked += sleepHold();
     checked += undeliveredBeforeSleep();
+    checked += lastPassBeforeSleep();
     checked += drainEnds();
     return finish("reporter", checked);
 }

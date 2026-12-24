@@ -160,6 +160,9 @@ private:
     void release();
 
     // Made at the first begin(): the partition and its log.
+    // begin()'s console, also for readings the log refused (service()).
+    Say _say = nullptr;
+    void *_sayContext = nullptr;
     NivaloLogFlash *_flash = nullptr;
     NivaloLogFlash *_testFlash = nullptr;
     NivaloReadingsLog *_log = nullptr;
