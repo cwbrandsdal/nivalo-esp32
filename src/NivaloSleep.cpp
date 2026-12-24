@@ -215,6 +215,12 @@ NivaloSleep::Action NivaloSleep::lastLook(const NivaloSleepFacts &facts, Action 
 {
     const bool never = !facts.claimed || facts.setupOpen || facts.outageAccessPointJoined || facts.onTrial;
     const bool clear = _seconds != 0U && facts.stillAsked && !never && !facts.busy;
+    // A join seen now takes the short give-up back: the wake has its minute (decide()).
+    if (decided == SLEEP_SILENT && _gaveUpWithoutWifi && facts.wifiJoined)
+    {
+        _gaveUpWithoutWifi = false;
+        return STAY;
+    }
     if (decided == END_AND_SLEEP && _endBackByUtcMs != 0)
     {
         // The end will name backBy: the connection was granted or polled, and can't be used once it can't be kept. A

@@ -561,6 +561,35 @@ int noWifiCases()
                   "a wake that joined didn't go after its minute, or said it gave up after 10 s");
         checked++;
     }
+    context() = "#189: a join seen at the last look takes the short give-up back";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0, 2U);
+        (void)sleep.request(900U, 0);
+        V11_CHECK(sleep.decide(unjoined(10000)) == NivaloSleep::SLEEP_SILENT && sleep.gaveUpWithoutWifi(),
+                  "the third wake without Wi-Fi didn't give up after 10 s");
+        NivaloSleepFacts joined = unjoined(10050);
+        joined.wifiJoined = true;
+        V11_CHECK(sleep.lastLook(joined, NivaloSleep::SLEEP_SILENT) == NivaloSleep::STAY && !sleep.gaveUpWithoutWifi(),
+                  "a join at the last look didn't take the short give-up back");
+        joined.nowMs = 59999;
+        V11_CHECK(sleep.decide(joined) == NivaloSleep::STAY, "after a join at the last look, the wake went within its minute");
+        // Without a join the short sleep goes; and a join doesn't hold a silent sleep after the minute.
+        NivaloSleep other;
+        other.begin(0, 2U);
+        (void)other.request(900U, 0);
+        V11_CHECK(other.decide(unjoined(10000)) == NivaloSleep::SLEEP_SILENT &&
+                      other.lastLook(unjoined(10050), NivaloSleep::SLEEP_SILENT) == NivaloSleep::SLEEP_SILENT,
+                  "the short sleep didn't go at the last look without a join");
+        NivaloSleep minute;
+        minute.begin(0, 0U);
+        (void)minute.request(900U, 0);
+        joined.nowMs = 60000;
+        V11_CHECK(minute.decide(joined) == NivaloSleep::SLEEP_SILENT &&
+                      minute.lastLook(joined, NivaloSleep::SLEEP_SILENT) == NivaloSleep::SLEEP_SILENT,
+                  "a wake that joined and had its minute didn't go at the last look");
+        checked++;
+    }
     context() = "#189: the count through the sleep, and what a start takes of it";
     {
         V11_CHECK(NivaloWifiMisses::after(0U, false).taken(true) == 1U && NivaloWifiMisses::after(3U, false).taken(true) == 4U,

@@ -1059,7 +1059,8 @@ sleep the sketch starts itself counts as none, so the minute applies again. What
 it measured is written to flash before it
 goes, and so are readings still waiting to be sent. Events and states still
 waiting are not kept (only readings have a store): one console line says how
-many. A board without a claim, or with setup open, doesn't sleep. The virtual
+many. A board without a claim, or with setup open or its setup button held,
+doesn't sleep. The virtual
 board doesn't sleep either, and says so once.
 
 The SDK adds only the timer: a pin your sketch set as a wake source still wakes
@@ -2224,7 +2225,10 @@ false for it.
   without network time dates its readings by it, while it may be off by at most
   5 minutes: Nivalo allows the slow clock 5 % of the time since the last network
   time, so about 95 minutes of sleep and wakes. Beyond that they are counted as
-  lost, as before. A reading so dated that lies ahead of the board's clock (at
+  lost, as before. So are the readings of an outage's short wakes when no wake
+  had network time (a power cut in the outage) and the network needs more than
+  10 s to join: up to seven, until the next wake that keeps its minute. A
+  reading so dated that lies ahead of the board's clock (at
   most those 5 minutes) waits until the clock is there; one further ahead, from
   a network clock that was wrong once, goes as before. The kept clock dates
   readings and nothing else: Nivalo's

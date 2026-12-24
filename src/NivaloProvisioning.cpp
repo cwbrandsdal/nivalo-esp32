@@ -2299,7 +2299,7 @@ bool NivaloProvisioning::fromSetupNetwork()
 bool NivaloProvisioning::personSetupOpen() const
 {
     return (_portalRunning && !_outagePortal) || _state == NIVALO_PROVISIONING_CLAIMING ||
-           _pendingClaimCode.length() > 0U || _cli.busy();
+           _pendingClaimCode.length() > 0U || _cli.busy() || _setupButton.holding();
 }
 
 bool NivaloProvisioning::outageAccessPointJoined() const

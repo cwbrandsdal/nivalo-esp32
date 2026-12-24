@@ -304,6 +304,8 @@ NivaloSleepFacts NivaloDevice::sleepFacts()
 
 void NivaloDevice::serviceSleep()
 {
+    // Every pass, asked to sleep or not: a join before the request counts for it (NivaloSleepFacts::wifiJoined).
+    _stationSeen = _stationSeen || nivaloStationUp();
     if (!boardSleeps() || !_sleep.begun() || _sleepGo != NivaloSleep::STAY || !_sleep.engaged())
     {
         _firstWelcomePass = false;
@@ -487,8 +489,8 @@ void NivaloDevice::sleepNow()
     // What the next start takes of the clock, from the last look: UTC and the RTC clock then, network time's or the
     // kept clock carried on.
     keptClockMemory = last.record;
-    // The wakes in a row without a Wi-Fi join, this one counted: none after a join.
-    wifiMissesMemory = NivaloWifiMisses::after(_sleep.wakesWithoutWifi(), look.wifiJoined);
+    // The wakes in a row without a Wi-Fi join, this one counted: none after a join, also one seen after the last look.
+    wifiMissesMemory = NivaloWifiMisses::after(_sleep.wakesWithoutWifi(), look.wifiJoined || _stationSeen);
     sleptBySdk = SleptMagic;
     esp_deep_sleep_start();
 #endif
