@@ -1,6 +1,7 @@
 // MQTT and the station's address (#185): NivaloConnection::service() looks nothing up and opens nothing while the
 // station has no address, and its back-off doesn't grow then. When the address comes back, the pause starts over:
-// the next try goes out within a second, whatever the back-off had grown to. A start with an address tries at once.
+// the next try goes out within a second, whatever the back-off had grown to. A start with an address tries at once;
+// one that followed an outage (afterOutage(), a common power cut) waits that random delay first, as after any outage.
 // "An address" is nivaloStationReachable(): joined and holding one that isn't 0.0.0.0, which a station still joined
 // after its lease ended doesn't. The fake PubSubClient records every CONNECT it is asked for, and fails it.
 
@@ -45,6 +46,19 @@ int main()
         configure(connection);
         connection.service(1000UL, true);
         check(connection.client().connects.size() == 1U, "a start with an address didn't try at once");
+    }
+
+    {
+        // A start after an outage: the first pass with an address is the address coming back. No try at once (boards
+        // a power cut restarted together would all connect in the same moment), one within a second.
+        NivaloConnection connection;
+        configure(connection);
+        connection.afterOutage();
+        connection.service(1000UL, true);
+        check(connection.client().connects.empty() && connection.nextAttemptAt() - 1000UL <= 1000UL,
+              "a start after an outage tried at once, or not within a second");
+        passes(connection, 1100UL, 2100UL, true);
+        check(connection.client().connects.size() == 1U, "a start after an outage didn't try within a second");
     }
 
     {

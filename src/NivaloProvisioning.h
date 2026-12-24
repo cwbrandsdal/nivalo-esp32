@@ -198,6 +198,8 @@ public:
     // When this start first joined Wi-Fi and first got network time (millis()), 0 before.
     unsigned long wifiJoinedAtMs() const { return _wifiJoinedAtMs; }
     unsigned long timeValidAtMs() const { return _timeValidAtMs; }
+    // This start has been without its saved Wi-Fi long enough to open the outage's setup Wi-Fi (or try without it).
+    bool outageSeen() const { return _outageSeen; }
     // Before the caller restarts the board: replies queued for the CLI leave within their deadline,
     // and the stock streams get a moment when this provisioning serves them. Never waits longer.
     void settleBeforeRestart() { settleCliStreams(); }
@@ -279,6 +281,7 @@ private:
     // A claim a USB request holds (answered on its stream), not the setup page's or one resumed at boot.
     bool usbClaimHeld() const { return cliClaimPending() && _cli.holder() != CliSession::NoStream; }
     void beginWifiAttempt();
+    bool joinedRequestedWifi() const;
     void serviceClaimWifi();
     // A USB claim past its deadline ends, in any phase before its answer (expireUsbClaim()).
     void expireUsbClaim();
@@ -358,6 +361,9 @@ private:
     // What the last outage line said: the wait while somebody was on the setup Wi-Fi, or nobody (0).
     unsigned long _reportedWifiRetryMs = 0U;
     bool _reportedSomeoneOnSetup = false;
+    bool _outageSeen = false;
+    // The radio refused a Wi-Fi change's details in its begin() (startWifi()).
+    bool _wifiChangeRefused = false;
     unsigned long _wifiJoinedAtMs = 0U;
     unsigned long _timeValidAtMs = 0U;
     NivaloProvisioningStore _store;

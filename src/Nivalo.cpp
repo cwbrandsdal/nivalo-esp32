@@ -447,6 +447,7 @@ void Service::startDevice()
         NivaloDeviceConfig config;
         nivaloApplyBuildProfile(config, _identity);
         config.watchdogTimeoutSeconds = ServiceWatchdogSeconds;
+        if (_provisioning.outageSeen()) _device.afterOutage();
         ok = _device.begin(config);
         permanent = !ok && _device.startResult() == NIVALO_START_PERMANENT;
     }
