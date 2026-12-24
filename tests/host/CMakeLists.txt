@@ -131,7 +131,7 @@ foreach(variant production developer)
     add_test(NAME ${target} COMMAND ${target})
 endforeach()
 
-# No MQTT try while the station has no address, and the back-off as it was once the address is there, on the same fakes.
+# No MQTT try while the station has no address, and the pause started over once it is back, on the same fakes.
 add_executable(nivalo_connection_station_tests test_connection_station.cpp ../../src/NivaloConnection.cpp
     ../../src/NivaloReconnectPolicy.cpp fakes/connection/connection_fakes.cpp)
 target_include_directories(nivalo_connection_station_tests PRIVATE ../../src "${CMAKE_CURRENT_SOURCE_DIR}/fakes/connection"
@@ -183,6 +183,13 @@ target_include_directories(nivalo_provisioning_time_policy_tests PRIVATE ../../s
 target_compile_features(nivalo_provisioning_time_policy_tests PRIVATE cxx_std_11)
 nivalo_warnings(nivalo_provisioning_time_policy_tests)
 add_test(NAME nivalo_provisioning_time_policy_tests COMMAND nivalo_provisioning_time_policy_tests)
+
+# The saved Wi-Fi's tries in an outage, with and without somebody on the setup Wi-Fi (NivaloOutageRetry.h).
+add_executable(nivalo_outage_retry_tests test_outage_retry.cpp)
+target_include_directories(nivalo_outage_retry_tests PRIVATE ../../src)
+target_compile_features(nivalo_outage_retry_tests PRIVATE cxx_std_11)
+nivalo_warnings(nivalo_outage_retry_tests)
+add_test(NAME nivalo_outage_retry_tests COMMAND nivalo_outage_retry_tests)
 
 add_executable(nivalo_nivalolink_receive_sequence_tests test_nivalolink_receive_sequence.cpp)
 target_include_directories(nivalo_nivalolink_receive_sequence_tests PRIVATE ../../src)

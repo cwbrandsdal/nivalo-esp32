@@ -468,7 +468,7 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     // A request made before this start waits for Nivalo from here; the starter API began it at its own start.
     if (!_sleep.begun())
     {
-        _sleep.begin(monotonicUs() / 1000LL);
+        _sleep.begin(monotonicUs() / 1000LL, nivaloWakesWithoutWifi());
     }
     uint32_t boot = 0U;
     const NivaloStoreRead bootRead = _store.loadBoot(&boot);

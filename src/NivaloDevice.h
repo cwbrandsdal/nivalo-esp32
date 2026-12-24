@@ -258,6 +258,8 @@ public:
     NivaloSpool &spool() { return _spool; }
     // Live messages wait (the starter API's outbox): stored batches go only when none does (19.2 step 5).
     void setLiveWaiting(bool waiting) { _liveWaiting = waiting; }
+    // Before begin(): this start was without its Wi-Fi first (NivaloConnection::afterOutage()).
+    void afterOutage() { _connection.afterOutage(); }
     // Every pass of the service, whether the device runs or not: readings offered while offline go to flash, and
     // the clock dates them (section 19.2). Begins the spool for identity when it hasn't begun (NULL: as it is).
     void keepReadings(const char *identity);
@@ -549,6 +551,8 @@ private:
     void goBackUnstarted();
     // v1.2 (section 8.5): the sketch's sleep, and what the starter API tells of it.
     NivaloSleep _sleep;
+    // The station has had an address in this start (NivaloSleepFacts::wifiJoined).
+    bool _stationSeen = false;
     NivaloSleep::Action _sleepGo = NivaloSleep::STAY;
     bool _sleepExternal = false;
     NivaloSleepContext _sleepContext;

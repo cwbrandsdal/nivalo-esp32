@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include "NivaloDevice.h"
 #include "NivaloSdkCommit.h"
+#include "NivaloStation.h"
 #include "NivaloWifiPower.h"
 #include "NivaloMemory.h"
 
@@ -157,7 +158,7 @@ void NivaloDevice::serviceConnection()
         return;
     }
     // Without an address on the station nothing is tried: the name lookup alone would block this task for about 14 s.
-    _connection.service(millis(), WiFi.isConnected());
+    _connection.service(millis(), nivaloStationUp());
     if (!_connection.connected())
     {
         connectionEnded();
@@ -212,7 +213,7 @@ void NivaloDevice::reportConnection()
     {
         return;
     }
-    const bool wifiDown = !WiFi.isConnected();
+    const bool wifiDown = !nivaloStationUp();
     // Ended for an update's download: neither lost nor reconnecting until the download is over.
     if (_connection.held())
     {
