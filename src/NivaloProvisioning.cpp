@@ -11,6 +11,7 @@
 #include "NivaloOtaPolicy.h"
 #include "NivaloProvisioningBoot.h"
 #include "NivaloProvisioningTimePolicy.h"
+#include "NivaloStation.h"
 #include "NivaloSerialPorts.h"
 #include "NivaloSleep.h"
 #include "NivaloSha256.h"
@@ -1057,18 +1058,22 @@ void NivaloProvisioning::reportClaimWifiFailure(const char *failure)
         _log.line(NIVALO_LOG_WARNING, "Wi-Fi: the attempts ended with: %s", _wifiAttemptEnds);
 }
 
-void NivaloProvisioning::reportOutage()
+void NivaloProvisioning::reportOutage(bool someoneOnSetup)
 {
-    _reportedWifiRetryMs = _wifiRetryDelayMs;
-    const unsigned long seconds = (_wifiRetryDelayMs + 999UL) / 1000UL;
-    if (_portalRunning)
+    _reportedSomeoneOnSetup = someoneOnSetup;
+    _reportedWifiRetryMs = someoneOnSetup ? _outageRetry.waitMs() : 0U;
+    const unsigned long everyS = (_config.wifiRetryBaseMs + 999UL) / 1000UL;
+    if (someoneOnSetup)
+        _log.state(NIVALO_LOG_WARNING, "Wi-Fi: somebody is on the setup Wi-Fi; trying \"%s\" again in %lu s",
+                   _credentials.wifiSsid.c_str(), (unsigned long)((_outageRetry.waitMs() + 999UL) / 1000UL));
+    else if (_portalRunning)
         _log.state(NIVALO_LOG_WARNING,
-                   "Wi-Fi: trying \"%s\" again in %lu s; to change the network meanwhile, join \"%s\" and open "
+                   "Wi-Fi: trying \"%s\" every %lu s; to change the network meanwhile, join \"%s\" and open "
                    "http://192.168.4.1",
-                   _credentials.wifiSsid.c_str(), seconds, accessPointName().c_str());
+                   _credentials.wifiSsid.c_str(), everyS, accessPointName().c_str());
     else
-        _log.state(NIVALO_LOG_WARNING, "Wi-Fi: trying \"%s\" again in %lu s (%s, so there is no setup Wi-Fi)",
-                   _credentials.wifiSsid.c_str(), seconds, _portalProblem);
+        _log.state(NIVALO_LOG_WARNING, "Wi-Fi: trying \"%s\" every %lu s (%s, so there is no setup Wi-Fi)",
+                   _credentials.wifiSsid.c_str(), everyS, _portalProblem);
 }
 
 void NivaloProvisioning::loop()
@@ -1181,7 +1186,7 @@ void NivaloProvisioning::loop()
         // The station lost the network since the last exchange (the core reconnects only for some reasons, once):
         // the claim joins its own network again, at full transmit power (NivaloWifiPower.h), before an exchange
         // that couldn't reach anything uses an attempt. It comes back here once connected, with the time synced.
-        if (WiFi.status() != WL_CONNECTED)
+        if (!nivaloStationUp())
         {
             _log.line(NIVALO_LOG_WARNING, "claim: not connected to \"%s\"; joining it again before the next exchange",
                       _pending.wifiSsid.c_str());
@@ -1281,7 +1286,8 @@ void NivaloProvisioning::loop()
             if (_wifiLostAt != 0U)
                 _log.state(NIVALO_LOG_INFO, "Wi-Fi: back on \"%s\"; ready as device %s", _credentials.wifiSsid.c_str(),
                            _credentials.deviceId.c_str());
-            _wifiLostAt = 0U; _wifiRetryDelayMs = 0U;
+            _wifiLostAt = 0U;
+            _outageRetry.back();
         }
         else if (_wifiLostAt == 0U)
         {
@@ -1305,17 +1311,12 @@ void NivaloProvisioning::startOutagePortal()
         return;
     }
     // A commissioned unit keeps its saved WLAN: the portal accepts a Wi-Fi change, and the saved
-    // network is retried in the background with bounded backoff (AP+STA).
+    // network is tried in the background (AP+STA; NivaloOutageRetry.h).
     _changingWifiOnly = true;
     _outagePortal = true;
-    _wifiAttempting = false;
-    _wifiRetryDelayMs = _wifiRetryDelayMs == 0U
-                            ? _config.wifiRetryBaseMs
-                            : (_wifiRetryDelayMs >= _config.wifiRetryMaximumMs / 2U ? _config.wifiRetryMaximumMs
-                                                                                     : _wifiRetryDelayMs * 2U);
-    _wifiRetryAt = millis() + _wifiRetryDelayMs;
+    _outageRetry.open(millis(), _config.wifiRetryBaseMs, _config.wifiRetryMaximumMs, _config.wifiConnectTimeoutMs);
     startPortal(true);
-    reportOutage();
+    reportOutage(outageAccessPointJoined());
 }
 
 void NivaloProvisioning::serviceOutagePortal()
@@ -1326,11 +1327,11 @@ void NivaloProvisioning::serviceOutagePortal()
     }
     const unsigned long now = millis();
     const bool connected = WiFi.status() == WL_CONNECTED;
-    if (connected && (_wifiAttempting || NivaloProvisioningTimePolicy::retryDue(now, _wifiRetryAt)))
+    const bool someoneOnSetup = outageAccessPointJoined();
+    if (connected && (_outageRetry.trying() || _outageRetry.due(now, someoneOnSetup)))
     {
         // Back on the saved network: close the portal and continue as at startup.
         _outagePortal = false;
-        _wifiAttempting = false;
         _changingWifiOnly = false;
         stopPortal();
         WiFi.mode(WIFI_STA);
@@ -1341,31 +1342,29 @@ void NivaloProvisioning::serviceOutagePortal()
         startTimeSync(true);
         return;
     }
-    if (!NivaloProvisioningTimePolicy::retryDue(now, _wifiRetryAt))
+    // Every 30 s while nobody is on the setup Wi-Fi; while somebody is, longer each time (NivaloOutageRetry.h).
+    switch (_outageRetry.next(now, someoneOnSetup))
     {
-        return;
-    }
-    if (_wifiAttempting)
-    {
-        // The attempt window passed without a connection: wait, longer each time. The next attempt's step is
-        // decided now; a running setup access point waits at full power.
-        _wifiAttempting = false;
+    case NivaloOutageRetry::TRY_FAILED:
+        // The attempt window passed without a connection. The next attempt's step is decided now; a running setup
+        // access point waits at full power.
         wifiJoinFailed();
         fastJoinForget();
         if (_portalRunning) nivaloWifiPowerFull();
-        _wifiRetryDelayMs = _wifiRetryDelayMs >= _config.wifiRetryMaximumMs / 2U ? _config.wifiRetryMaximumMs
-                                                                                  : _wifiRetryDelayMs * 2U;
-        _wifiRetryAt = now + _wifiRetryDelayMs;
-        // Once the wait stops growing, the attempts go on without more lines.
-        if (_wifiRetryDelayMs != _reportedWifiRetryMs) reportOutage();
-        return;
+        break;
+    case NivaloOutageRetry::TRY:
+        // The attempt's baseline (wifiJoinFailed()), then the station at the policy's step.
+        beginWifiAttempt();
+        WiFi.begin(_credentials.wifiSsid.c_str(), _credentials.wifiPassword.c_str());
+        nivaloWifiPowerApply();
+        break;
+    case NivaloOutageRetry::WAIT:
+        break;
     }
-    _wifiAttempting = true;
-    _wifiRetryAt = now + _config.wifiConnectTimeoutMs;
-    // The attempt's baseline (wifiJoinFailed()), then the station at the policy's step.
-    beginWifiAttempt();
-    WiFi.begin(_credentials.wifiSsid.c_str(), _credentials.wifiPassword.c_str());
-    nivaloWifiPowerApply();
+    // A line when somebody comes to the setup Wi-Fi or leaves it, and while they are on it each time the wait grows;
+    // once it stops growing, the attempts go on without more lines.
+    if (someoneOnSetup != _reportedSomeoneOnSetup || (someoneOnSetup && _outageRetry.waitMs() != _reportedWifiRetryMs))
+        reportOutage(someoneOnSetup);
 }
 
 void NivaloProvisioning::handleCliSerial()
@@ -1923,7 +1922,7 @@ bool NivaloProvisioning::handleCliSetupCode(JsonObject root)
         // (or the access point is off).
         stopPortal();
         startPortal(_outagePortal);
-        if (_outagePortal) reportOutage();
+        if (_outagePortal) reportOutage(outageAccessPointJoined());
     }
     return true;
 }
@@ -2754,7 +2753,7 @@ bool NivaloProvisioning::verifyExistingIdentity()
         return false;
     }
     // The exchange may have outlasted the station's address: the probe would only wait for its name lookup.
-    if (!WiFi.isConnected())
+    if (!nivaloStationUp())
     {
         _lastError = "Wi-Fi was lost before the MQTT broker could be asked";
         _attemptFailure = NivaloClaimFailureWifiLost;

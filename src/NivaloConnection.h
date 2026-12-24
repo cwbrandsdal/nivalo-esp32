@@ -60,9 +60,10 @@ public:
                    const char *username, const char *password,
                    const char *commandsFilter, const char *otaFilter, const char *availabilityTopic,
                    NivaloWillBuilder willBuilder, void *willContext, const char *xDownTopic = NULL);
-    // Keeps a connection up, or tries one when the retry policy says it is due. stationUp: the station has an
-    // address (WiFi.isConnected()). Without one nothing is tried, no name lookup either, and the policy waits as it
-    // is: its back-off doesn't grow, and a try that is due goes out in the first pass with an address.
+    // Keeps a connection up, or tries one when the retry policy says it is due. stationUp: the station can reach the
+    // network (nivaloStationUp()). Without that nothing is tried, no name lookup either, and the back-off doesn't
+    // grow. When the address comes back, the pause starts over (NivaloReconnectPolicy::restart()): the next try
+    // goes out within a second.
     void service(unsigned long now, bool stationUp = true);
     // The last configure() was refused because of its broker endpoint.
     bool endpointRefused() const { return _endpointRefused; }
@@ -133,6 +134,8 @@ private:
     bool _justConnected = false;
     bool _endpointRefused = false;
     bool _held = false;
+    // The station had an address at the last service(); a start counts as one, so its first try goes at once.
+    bool _stationUp = true;
     uint32_t _failures = 0U;
     int _lastFailure = 0;
     int _lastTlsError = 0;

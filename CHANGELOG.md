@@ -6,7 +6,12 @@
   lookup, which since Arduino-ESP32 4.0.0 blocked the board for about 14 s each time: readings still go to
   flash, the setup page answers and the console goes on meanwhile. The wait before the next try doesn't grow then, so the first try
   goes out once the address is there. An update's download try without an address fails at once, and the setup
-  flow doesn't ask the broker about a new identity without one.
+  flow doesn't ask the broker about a new identity without one. A station still joined after its lease ended counts
+  as having no address.
+- **Back soon after the router:** while the board is without its Wi-Fi it tries it every 30 s, no longer after waits
+  that grew to 5 minutes; they grow only while somebody is on the setup Wi-Fi, whose connection each try would
+  disturb. Once the board has an address again, MQTT's wait starts over: its next try goes within a second, at a
+  random moment, so that boards behind one router don't all arrive at once.
 - **Readings through a sleep:** a board that sleeps with `Nivalo.sleepFor()` keeps its time through the sleep on the
   chip's slow clock. A start that ends in that sleep without network time (the router off, say) dates its stored
   readings by that clock while it may be off by at most 5 minutes, which is about 95 minutes of sleep without network
