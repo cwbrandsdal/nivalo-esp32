@@ -484,8 +484,8 @@ clean, erase it first (`pio run -e <environment> -t erase`).
   with the build profile (`nivaloApplyBuildProfile()`), and the console reports
   what they do. `begin()` returns at once. `true` means the task runs, even
   while the board is unclaimed or offline. A second `begin()` returns `true`
-  and starts nothing. `false` means that the service (about 31 KB), its task's
-  stack or, when variables are registered, the reporting queue (about 16 KB)
+  and starts nothing. `false` means that the service (about 32 KB), its task's
+  stack or, when variables are registered, the reporting queue (about 10 KB)
   did not fit in the heap. Nothing was started then, and `begin()` can be
   called again. Until `begin()` the starter API takes no memory and starts no
   task.
