@@ -595,8 +595,8 @@ NivaloReply setLight(NivaloArgs args) {
 }
 
 void setup() {
-    digitalWrite(ledPin, LOW);
     pinMode(ledPin, OUTPUT);
+    digitalWrite(ledPin, LOW);
     Nivalo.function("setLight", setLight, {"Set light", NivaloDanger::Operational, R"({"on":true})"});
     Nivalo.begin();
 }
@@ -604,6 +604,12 @@ void setup() {
 void loop() { Nivalo.loop(); }
 ```
 
+- **Outputs and restarts.** The chip keeps its outputs through a restart, a
+  crash and a watchdog, so a lamp that was on is still on when `setup()`
+  begins. Set every output there, first its mode and then its level. The other
+  way round does nothing since Arduino-ESP32 3: `digitalWrite` is ignored for a
+  pin that has no mode yet, and the lamp stays on while the sketch takes it to
+  be off.
 - **Registering.** Call `Nivalo.function(name, handler, options)` before
   `begin()`. The rules are `NivaloDevice::function()`'s:
   - a function name, unique ignoring case, and at most 8 functions;
@@ -739,8 +745,8 @@ void onOta(NivaloOtaPhase phase) {
 }
 
 void setup() {
-    digitalWrite(ledPin, LOW);  // safe from the start, after every restart too
     pinMode(ledPin, OUTPUT);
+    digitalWrite(ledPin, LOW);  // safe from the start, after every restart too
     Nivalo.function("setLight", setLight, {"Set light", NivaloDanger::Operational});
     Nivalo.onOta(onOta);
     Nivalo.begin();
