@@ -562,6 +562,8 @@ private:
     NivaloSleepFacts sleepFacts();
     void connectionEnded();
     void settleReadings();
+    // The first trusted network time of a start that had a kept clock: how far off it was, on the console (#171).
+    void noteNetworkTime(const NivaloClockReading &now);
     // Before a planned restart: the sketch's reports close and what it was told is kept goes to flash (NivaloClosing).
     void closeForRestart();
     NivaloBirthExtension _birthX;

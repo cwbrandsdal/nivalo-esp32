@@ -122,8 +122,8 @@ public:
     // The batch buffer is given back while nothing can be sent (an update's download); batch() makes it again.
     void idle() { release(); }
     // The batch on the way, into the spool's body buffer (made when something waits, freed when the log is empty):
-    // false when none can go now.
-    bool batch(NivaloLogBatch *out);
+    // false when none can go now. latestMs: the board's valid clock now (NivaloReadingsLog::batch()).
+    bool batch(NivaloLogBatch *out, int64_t latestMs);
     const char *body() const { return _body; }
     NivaloLogReceipt receipt(const char *stream, uint32_t through);
     NivaloLogSpool spool() const { return _log != nullptr ? _log->spool() : NivaloLogSpool(); }
