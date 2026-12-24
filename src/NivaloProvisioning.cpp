@@ -691,6 +691,9 @@ void NivaloProvisioning::startWifi(const String &ssid, const String &password)
     // A claim's join retries by itself (serviceClaimWifi()): Arduino's auto-reconnect stays off until it
     // connected, so the two never restart one association; a claimed unit's join keeps it on.
     stopPortal(); WiFi.mode(WIFI_STA);
+    // A Wi-Fi change from the setup page ends the saved network's running try first: the driver may refuse new details
+    // while the station is still joining, and that join must never pass for the change's (joinedRequestedWifi()).
+    if (_changingWifiOnly) WiFi.disconnect(false, false);
     if (_pendingClaimCode.length() == 0U || _changingWifiOnly)
     {
         WiFi.setAutoReconnect(true);
@@ -712,10 +715,13 @@ void NivaloProvisioning::startWifi(const String &ssid, const String &password)
     // sleeps (a request in this start, or a wake from the SDK's own sleep); a full scan for any other.
     uint8_t channel = 0U;
     uint8_t bssid[6];
-    if (!joiningForClaim() && nivaloSleepInUse() && fastJoinRecall(ssid.c_str(), &channel, bssid))
-        WiFi.begin(ssid.c_str(), password.c_str(), channel, bssid);
-    else
-        WiFi.begin(ssid.c_str(), password.c_str());
+    const wl_status_t begun = !joiningForClaim() && nivaloSleepInUse() && fastJoinRecall(ssid.c_str(), &channel, bssid)
+                                  ? WiFi.begin(ssid.c_str(), password.c_str(), channel, bssid)
+                                  : WiFi.begin(ssid.c_str(), password.c_str());
+    // A change whose details the radio refused fails on the next pass (loop(): this may run in the setup page's
+    // request). begin() ends with the station's status, which may be an earlier attempt's failure: a refusal is that
+    // answer with the station not configured for the new network.
+    _wifiChangeRefused = _changingWifiOnly && begun == WL_CONNECT_FAILED && !nivaloStationConfiguredFor(ssid, password);
     nivaloWifiPowerApply();
     _state = NIVALO_PROVISIONING_CONNECTING_WIFI; _stateStartedAt = millis();
     _wifiLostAt = 0U; _timeSyncFailures = 0U; _timeSyncRetryAt = 0U;
@@ -751,6 +757,18 @@ void NivaloProvisioning::beginWifiAttempt()
     _wifiSeenAssociations = events.associations;
 }
 
+// A join that isn't a claim's has its network: an address on the station; for a Wi-Fi change from the setup page, on
+// the requested network and password only, associated since its join began (as a claim's join, serviceClaimWifi()).
+// The network the change replaces, back meanwhile, never passes for it: continueAfterTimeSync() saves the change.
+bool NivaloProvisioning::joinedRequestedWifi() const
+{
+    // The address first, then the events: an association is posted before the address.
+    if (!nivaloStationUp()) return false;
+    if (!_changingWifiOnly) return true;
+    return nivaloStaSnapshot().associations != _wifiSeenAssociations && WiFi.SSID() == _pending.wifiSsid &&
+           nivaloStationConfiguredFor(_pending.wifiSsid, _pending.wifiPassword);
+}
+
 // A claim's join (NivaloClaimWifi.h): an attempt that ended is followed by the next, until one connects,
 // the reasons agree that it can't, or the window passes. A claimed unit's own join keeps its outage
 // portal (loop()).
@@ -759,7 +777,7 @@ void NivaloProvisioning::serviceClaimWifi()
     const uint32_t now = millis();
     // The status first, then the events: an association is posted before the address that makes the station
     // connected, so a connected station's association is always in the snapshot.
-    const bool connected = WiFi.status() == WL_CONNECTED;
+    const bool connected = nivaloStationUp();
     // The station's events since the last pass, in the order that matters: when both counts moved, the one
     // that came last is the station's state now.
     const NivaloStaEvents events = nivaloStaSnapshot();
@@ -1103,7 +1121,15 @@ void NivaloProvisioning::loop()
         {
             serviceClaimWifi();
         }
-        else if (WiFi.status() == WL_CONNECTED)
+        else if (_wifiChangeRefused)
+        {
+            // The saved network stays, and is tried again with the setup Wi-Fi open.
+            _log.line(NIVALO_LOG_WARNING, "Wi-Fi: the radio refused the details for \"%s\"; keeping \"%s\"",
+                      _joiningSsid.c_str(), _credentials.wifiSsid.c_str());
+            failClaim(NivaloClaimFailureWifiFailed);
+            startOutagePortal();
+        }
+        else if (joinedRequestedWifi())
         {
             startTimeSync(true);
         }
@@ -1120,7 +1146,7 @@ void NivaloProvisioning::loop()
     else if (_state == NIVALO_PROVISIONING_SYNCING_TIME)
     {
         const unsigned long now = millis();
-        if (WiFi.status() != WL_CONNECTED)
+        if (!nivaloStationUp())
         {
             if (_wifiLostAt == 0U) _wifiLostAt = now;
             else if (NivaloProvisioningTimePolicy::elapsed(now, _wifiLostAt, _config.wifiConnectTimeoutMs))
@@ -1276,12 +1302,12 @@ void NivaloProvisioning::loop()
                       _lastError.c_str(), min(60000UL, 5000UL * (1UL << (_claimFailures - 1U))) / 1000UL);
             // The station is already down: the claim joins its network again during the wait (_claimRetryAt still
             // holds the next exchange back). A later drop is caught before the exchange, above.
-            if (WiFi.status() != WL_CONNECTED) startWifi(_pending.wifiSsid, _pending.wifiPassword);
+            if (!nivaloStationUp()) startWifi(_pending.wifiSsid, _pending.wifiPassword);
         }
     }
     else if (_state == NIVALO_PROVISIONING_READY)
     {
-        if (WiFi.status() == WL_CONNECTED)
+        if (nivaloStationUp())
         {
             if (_wifiLostAt != 0U)
                 _log.state(NIVALO_LOG_INFO, "Wi-Fi: back on \"%s\"; ready as device %s", _credentials.wifiSsid.c_str(),
@@ -1314,6 +1340,7 @@ void NivaloProvisioning::startOutagePortal()
     // network is tried in the background (AP+STA; NivaloOutageRetry.h).
     _changingWifiOnly = true;
     _outagePortal = true;
+    _outageSeen = true;
     _outageRetry.open(millis(), _config.wifiRetryBaseMs, _config.wifiRetryMaximumMs, _config.wifiConnectTimeoutMs);
     startPortal(true);
     reportOutage(outageAccessPointJoined());
@@ -1326,8 +1353,13 @@ void NivaloProvisioning::serviceOutagePortal()
         return;
     }
     const unsigned long now = millis();
-    const bool connected = WiFi.status() == WL_CONNECTED;
+    // Back: an address on the saved network (never on a change's network that failed and joined later).
+    const bool connected =
+        nivaloStationUp() && nivaloStationConfiguredFor(_credentials.wifiSsid, _credentials.wifiPassword);
     const bool someoneOnSetup = outageAccessPointJoined();
+    // Associated and still without an address: the station's last event was an association (NivaloOutageRetry.h).
+    const NivaloStaEvents events = nivaloStaSnapshot();
+    const bool associated = events.associations != 0U && !events.lastDisconnected;
     if (connected && (_outageRetry.trying() || _outageRetry.due(now, someoneOnSetup)))
     {
         // Back on the saved network: close the portal and continue as at startup.
@@ -1343,7 +1375,7 @@ void NivaloProvisioning::serviceOutagePortal()
         return;
     }
     // Every 30 s while nobody is on the setup Wi-Fi; while somebody is, longer each time (NivaloOutageRetry.h).
-    switch (_outageRetry.next(now, someoneOnSetup))
+    switch (_outageRetry.next(now, someoneOnSetup, associated))
     {
     case NivaloOutageRetry::TRY_FAILED:
         // The attempt window passed without a connection. The next attempt's step is decided now; a running setup
@@ -1720,7 +1752,7 @@ bool NivaloProvisioning::handleCliClaim(size_t stream, JsonObject root, const ch
                 readyState,
                 ordinaryStartup,
                 recoveryRequired,
-                WiFi.status() == WL_CONNECTED,
+                nivaloStationUp(),
                 clockPermitsTls());
         const bool mustClearCommittedPending =
             recoveryAction != NIVALO_CLI_CLAIM_PRESERVE_STATE;

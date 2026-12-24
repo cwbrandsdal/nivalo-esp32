@@ -65,6 +65,10 @@ public:
     // grow. When the address comes back, the pause starts over (NivaloReconnectPolicy::restart()): the next try
     // goes out within a second.
     void service(unsigned long now, bool stationUp = true);
+    // The station was without its network before the first service() (an outage at the start): that service counts as
+    // the address coming back, so the first try waits restart()'s random delay, as after any outage. Boards a power cut
+    // restarted together then don't all connect at once; a start without an outage still tries at once.
+    void afterOutage() { _stationUp = false; }
     // The last configure() was refused because of its broker endpoint.
     bool endpointRefused() const { return _endpointRefused; }
     bool connected();
