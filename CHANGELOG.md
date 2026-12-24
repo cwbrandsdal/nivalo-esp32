@@ -12,6 +12,11 @@
   that grew to 5 minutes; they grow only while somebody is on the setup Wi-Fi, whose connection each try would
   disturb. Once the board has an address again, MQTT's wait starts over: its next try goes within a second, at a
   random moment, so that boards behind one router don't all arrive at once.
+- **Short wakes while the router is off:** a board that sleeps with `Nivalo.sleepFor()` and got no Wi-Fi at its last
+  wake goes back to sleep 10 s after a wake without a join, no longer a minute; a wake that joins still has its
+  minute for network time and Nivalo, and the sketch measures at every wake as before. At 15-minute wakes and about
+  100 mA while the radio searches, a day without the router costs about 30 mAh instead of 160 (estimated, not measured
+  on a bench).
 - **Readings through a sleep:** a board that sleeps with `Nivalo.sleepFor()` keeps its time through the sleep on the
   chip's slow clock. A start that ends in that sleep without network time (the router off, say) dates its stored
   readings by that clock while it may be off by at most 5 minutes, which is about 95 minutes of sleep without network

@@ -492,6 +492,81 @@ int offlineCases()
     return checked;
 }
 
+// A wake without Wi-Fi (#189): the first such wake has its minute; from the second in a row, a wake without a join
+// sleeps again after 10 s; a join gives the minute back; what RTC memory keeps of the count, and what a start takes.
+int noWifiCases()
+{
+    int checked = 0;
+    // A wake that didn't join: no address yet, no clock, no connection.
+    const auto unjoined = [](int64_t nowMs) {
+        NivaloSleepFacts facts = ready(nowMs);
+        facts.clockValid = false;
+        facts.connected = false;
+        facts.welcomed = false;
+        facts.sleepAgreed = false;
+        return facts;
+    };
+    context() = "#189: the first wake without Wi-Fi has its minute";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0, 0U);
+        (void)sleep.request(900U, 0);
+        V11_CHECK(sleep.decide(unjoined(59999)) == NivaloSleep::STAY, "the first wake without Wi-Fi went within the minute");
+        V11_CHECK(sleep.decide(unjoined(60000)) == NivaloSleep::SLEEP_SILENT && !sleep.gaveUpWithoutWifi(),
+                  "the first wake without Wi-Fi didn't go after its minute, or said it gave up after 10 s");
+        checked++;
+    }
+    context() = "#189: from the second wake in a row without Wi-Fi, 10 s";
+    {
+        for (uint32_t before : {1U, 3U})
+        {
+            NivaloSleep sleep;
+            sleep.begin(0, before);
+            (void)sleep.request(900U, 0);
+            V11_CHECK(sleep.decide(unjoined(9999)) == NivaloSleep::STAY, "went within 10 s");
+            V11_CHECK(sleep.decide(unjoined(10000)) == NivaloSleep::SLEEP_SILENT && sleep.gaveUpWithoutWifi() &&
+                          sleep.timerMs() == 900000 - 10000,
+                      "didn't go silently 10 s after the start, or lost the rhythm: " << sleep.timerMs());
+        }
+        checked++;
+    }
+    context() = "#189: a join gives the minute back, also one that comes after a few seconds";
+    {
+        NivaloSleep sleep;
+        sleep.begin(0, 4U);
+        (void)sleep.request(900U, 0);
+        V11_CHECK(sleep.decide(unjoined(5000)) == NivaloSleep::STAY, "went within 10 s");
+        NivaloSleepFacts joined = unjoined(10000);
+        joined.wifiJoined = true;
+        V11_CHECK(sleep.decide(joined) == NivaloSleep::STAY, "a wake that joined went after 10 s");
+        joined.nowMs = 59999;
+        V11_CHECK(sleep.decide(joined) == NivaloSleep::STAY, "a wake that joined went within the minute");
+        joined.nowMs = 60000;
+        V11_CHECK(sleep.decide(joined) == NivaloSleep::SLEEP_SILENT && !sleep.gaveUpWithoutWifi(),
+                  "a wake that joined didn't go after its minute, or said it gave up after 10 s");
+        checked++;
+    }
+    context() = "#189: the count through the sleep, and what a start takes of it";
+    {
+        V11_CHECK(NivaloWifiMisses::after(0U, false).taken(true) == 1U && NivaloWifiMisses::after(3U, false).taken(true) == 4U,
+                  "a wake without a join wasn't counted");
+        V11_CHECK(NivaloWifiMisses::after(3U, true).taken(true) == 0U, "a join didn't set the count back to 0");
+        V11_CHECK(NivaloWifiMisses::after(0xFFFFFFFFUL, false).taken(true) == 0xFFFFFFFFUL, "the count wrapped");
+        // A start that isn't the wake from a deep sleep (a power cut, a reset), a broken value, or nothing kept: none.
+        V11_CHECK(NivaloWifiMisses::after(3U, false).taken(false) == 0U, "a start that isn't a wake took the count");
+        NivaloWifiMisses broken = NivaloWifiMisses::after(3U, false);
+        broken.count = 5U;
+        V11_CHECK(broken.taken(true) == 0U, "a broken count was taken");
+        broken = NivaloWifiMisses::after(3U, false);
+        broken.magic ^= 1U;
+        V11_CHECK(broken.taken(true) == 0U, "a record without its mark was taken");
+        const NivaloWifiMisses none = NivaloWifiMisses();
+        V11_CHECK(none.taken(true) == 0U, "an empty record was taken as a count");
+        checked++;
+    }
+    return checked;
+}
+
 int backByCases()
 {
     int checked = 0;
@@ -1054,6 +1129,7 @@ int main()
     checked += requestCases();
     checked += onlyWhenNothingIsLeftCases();
     checked += offlineCases();
+    checked += noWifiCases();
     checked += backByCases();
     checked += answerToFirstStepCases();
     checked += firstRoundCases();
