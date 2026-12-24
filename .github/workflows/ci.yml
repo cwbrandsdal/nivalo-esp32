@@ -111,6 +111,9 @@ jobs:
           mkdir -p "$objects"
           find "$objects" -type f -exec touch -a -d @0 {} +
           echo "PLATFORMIO_BUILD_CACHE_DIR=$objects" >> "$GITHUB_ENV"
+          # Only the objects: each build keeps SCons' signature file in its own build folder (#193). Added to every
+          # project's own scripts, here and in the board pack checks below.
+          echo "PLATFORMIO_EXTRA_SCRIPTS=pre:$GITHUB_WORKSPACE/.github/ci/sconsign_per_build.py" >> "$GITHUB_ENV"
       # The host behavior tests run beside the steps below (.github/ci/host-tests.sh), at a lower priority than the board
       # builds, which have most to do. They start once the restores are done (unpacking PlatformIO's folder beside a
       # build takes three times as long); "Host behavior tests" at the end waits for them and shows what they printed.
