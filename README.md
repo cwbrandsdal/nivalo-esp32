@@ -2103,7 +2103,10 @@ that runs out of memory changes nothing and can be retried (the example retries
 every 30 s).
 
 Connection management is non-blocking between attempts: failed attempts use
-exponential backoff from 1 to 60 seconds plus up to 25% random jitter. One
+exponential backoff from 1 to 60 seconds plus up to 25% random jitter. While
+the station has no address nothing is tried, no name lookup either, and the
+back-off stays as it is, so the attempt that is due goes out as soon as the
+address is there; an update's download try without one fails at once. One
 attempt blocks the loop, bounded by a 5 s TCP connect, a TLS handshake bound
 and a 5 s MQTT socket timeout, plus up to 15 s of DNS that the Arduino core does
 not let us shorten; an OTA request adds an 8 s response timeout. These are
@@ -3006,6 +3009,9 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   sleep while an update downloads, a minute from its end, a sleep poll that ends
   with the download's connection; and before the restart after an update, every
   reading the sketch was told is kept (`NivaloClosing.h`, on the flash model);
+- `nivalo_connection_station_tests`: no MQTT connect while the station has no
+  address, at a start without one or after it went, the back-off as it was
+  meanwhile, and the try that is due in the first pass with an address;
 - `nivalo_v11_catalog_tests`: a port of the reference merge proven against
   `vectors/capability-merge.json`, then fed the firmware's own refresh packets
   across releases (unchanged, changed, removed, renamed);

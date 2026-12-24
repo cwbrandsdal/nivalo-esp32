@@ -2753,6 +2753,13 @@ bool NivaloProvisioning::verifyExistingIdentity()
         _attemptFailure = NivaloClaimFailureTime;
         return false;
     }
+    // The exchange may have outlasted the station's address: the probe would only wait for its name lookup.
+    if (!WiFi.isConnected())
+    {
+        _lastError = "Wi-Fi was lost before the MQTT broker could be asked";
+        _attemptFailure = NivaloClaimFailureWifiLost;
+        return false;
+    }
     WiFiClientSecure tls;
     tls.setCACert(_pending.mqttCaCertificate.length() > 0U ? _pending.mqttCaCertificate.c_str() : NivaloConnection::defaultCaCertificate());
     tls.setConnectionTimeout(NivaloTcpConnectTimeoutMs);

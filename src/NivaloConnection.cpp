@@ -149,11 +149,11 @@ bool NivaloConnection::configure(const char *host, uint16_t port, const char *cl
     return true;
 }
 
-void NivaloConnection::service(unsigned long now)
+void NivaloConnection::service(unsigned long now, bool stationUp)
 {
     if (_mqtt.connected()) { _mqtt.loop(); return; }
     const uint32_t nowMs = static_cast<uint32_t>(now);
-    if (_held || _willBuilder == NULL || !_retryPolicy.isAttemptDue(nowMs)) { return; }
+    if (_held || _willBuilder == NULL || !stationUp || !_retryPolicy.isAttemptDue(nowMs)) { return; }
     // The packet buffer a hold gave back, first: a connection never starts with less.
     if (_mqtt.getBufferSize() < _bufferBytes && !_mqtt.setBufferSize(_bufferBytes))
     {
