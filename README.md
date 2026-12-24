@@ -1017,7 +1017,10 @@ before the connection, is kept with its own time (stored readings) and goes
 after the first welcome of a start that got network time. What a start without
 network measured gets its time from the clock the board keeps through its
 sleep, for about 95 minutes of sleep without network time (Readings kept while
-offline); after that it is counted as lost at the next start. The store opens just after `Nivalo.begin()` returns: a reading taken before then
+offline); after that it is counted as lost at the next start. A reading that
+arrives within two minutes, as one taken in the same wake does, is the board's
+present value: the device page shows it, and alerts and rules see it. An older
+one goes to the history only. The store opens just after `Nivalo.begin()` returns: a reading taken before then
 waits for it, at most three seconds, once per start (not at all after
 `keepReadings(0)`).
 
@@ -2177,6 +2180,10 @@ at most one reading per name is kept every 60 s; a thinned one returns false.
 none. Raw text over 64 bytes isn't kept while offline: `telemetry()` returns
 false for it.
 
+- **What Nivalo does with it:** a reading that arrives at most two minutes after
+  it was taken, and isn't older than the newest live one of its name, counts as
+  live: it is the board's present value, and alerts and rules see it. An older
+  one goes to the history only, at its own time.
 - **Where:** the partition named `spiffs`, which every layout has. 128 KiB holds
   about 3,800 readings: 2.6 days at one value a minute, 6 hours at ten. When it
   is full the oldest readings stay and the new ones are counted, so the chart
