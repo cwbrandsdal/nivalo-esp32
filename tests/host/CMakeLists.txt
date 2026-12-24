@@ -130,6 +130,15 @@ foreach(variant production developer)
     add_test(NAME ${target} COMMAND ${target})
 endforeach()
 
+# No MQTT try while the station has no address, and the back-off as it was once the address is there, on the same fakes.
+add_executable(nivalo_connection_station_tests test_connection_station.cpp ../../src/NivaloConnection.cpp
+    ../../src/NivaloReconnectPolicy.cpp)
+target_include_directories(nivalo_connection_station_tests PRIVATE ../../src "${CMAKE_CURRENT_SOURCE_DIR}/fakes/connection"
+                                                             "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
+target_compile_features(nivalo_connection_station_tests PRIVATE cxx_std_11)
+nivalo_warnings(nivalo_connection_station_tests)
+add_test(NAME nivalo_connection_station_tests COMMAND nivalo_connection_station_tests)
+
 # The SUBACKs that mark a session subscribed (NivaloActivityClient.h): only a connection's first two.
 add_executable(nivalo_activity_client_tests test_activity_client.cpp)
 target_include_directories(nivalo_activity_client_tests PRIVATE ../../src "${CMAKE_CURRENT_SOURCE_DIR}/fakes/connection"

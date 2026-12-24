@@ -156,7 +156,8 @@ void NivaloDevice::serviceConnection()
         reportConnection();
         return;
     }
-    _connection.service(millis());
+    // Without an address on the station nothing is tried: the name lookup alone would block this task for about 14 s.
+    _connection.service(millis(), WiFi.isConnected());
     if (!_connection.connected())
     {
         connectionEnded();
@@ -210,7 +211,7 @@ void NivaloDevice::reportConnection()
     {
         return;
     }
-    const bool wifiDown = WiFi.status() != WL_CONNECTED;
+    const bool wifiDown = !WiFi.isConnected();
     // Ended for an update's download: neither lost nor reconnecting until the download is over.
     if (_connection.held())
     {

@@ -60,7 +60,10 @@ public:
                    const char *username, const char *password,
                    const char *commandsFilter, const char *otaFilter, const char *availabilityTopic,
                    NivaloWillBuilder willBuilder, void *willContext, const char *xDownTopic = NULL);
-    void service(unsigned long now);
+    // Keeps a connection up, or tries one when the retry policy says it is due. stationUp: the station has an
+    // address (WiFi.isConnected()). Without one nothing is tried, no name lookup either, and the policy waits as it
+    // is: its back-off doesn't grow, and a try that is due goes out in the first pass with an address.
+    void service(unsigned long now, bool stationUp = true);
     // The last configure() was refused because of its broker endpoint.
     bool endpointRefused() const { return _endpointRefused; }
     bool connected();

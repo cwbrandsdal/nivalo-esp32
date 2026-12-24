@@ -1,7 +1,12 @@
 # Changelog
 
-## Unreleased
+## 2.0.1
 
+- **No hang while the Wi-Fi is down:** a board whose station has no address tries no MQTT connection and no name
+  lookup, which since Arduino-ESP32 4.0.0 blocked the board for about 14 s each time: readings still go to
+  flash, the setup page answers and the console goes on meanwhile. The wait before the next try doesn't grow then, so the first try
+  goes out once the address is there. An update's download try without an address fails at once, and the setup
+  flow doesn't ask the broker about a new identity without one.
 - **Readings through a sleep:** a board that sleeps with `Nivalo.sleepFor()` keeps its time through the sleep on the
   chip's slow clock. A start that ends in that sleep without network time (the router off, say) dates its stored
   readings by that clock while it may be off by at most 5 minutes, which is about 95 minutes of sleep without network
