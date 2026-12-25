@@ -1,0 +1,5 @@
+checks 1
+# A device run's wiring for verify_inputs.py: only its sensor and start lines count.
+sensor room bme280 at 0x76
+start room.temperature 24 C
+within 2s pin 4 is low

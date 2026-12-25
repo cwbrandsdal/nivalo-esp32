@@ -4,12 +4,14 @@
 #include <Arduino.h>
 #include <NivaloVirtualBoard.h>
 
+#include "../../check/CheckInputs.h"
 #include "../../check/CheckMode.h"
 #include "../../check/CheckPins.h"
 
 #include <driver/gpio.h>
 #include <esp_sntp.h>
 #include <esp_task_wdt.h>
+#include <soc/soc_caps.h>
 
 #include <math.h>
 #include <signal.h>
@@ -97,25 +99,8 @@ Interrupt interrupts[SOC_GPIO_PIN_COUNT];
 void callPlain(void *handler) { reinterpret_cast<voidFuncPtr>(handler)(); }
 
 
-// The pins with an ADC channel on this chip (esp32-hal-gpio.c's tables).
-bool hasAdc(uint8_t pin)
-{
-#if defined(CONFIG_IDF_TARGET_ESP32)
-    static const uint8_t pins[] = {36, 37, 38, 39, 32, 33, 34, 35, 4, 0, 2, 15, 13, 12, 14, 27, 25, 26};
-    for (uint8_t each : pins)
-    {
-        if (each == pin) return true;
-    }
-    return false;
-#elif defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3)
-    return pin >= 1U && pin <= 20U;
-#elif defined(CONFIG_IDF_TARGET_ESP32C6)
-    // ADC1 channels 0 to 6 (ESP-IDF 6.1.1's adc_channel.h).
-    return pin <= 6U;
-#else
-    return pin <= 5U;
-#endif
-}
+// The pins with an ADC channel on this chip (soc_caps.h, NIVALO_VIRTUAL_ADC_GPIO_MASK).
+bool hasAdc(uint8_t pin) { return pin < 64U && (NIVALO_VIRTUAL_ADC_GPIO_MASK & (1ULL << pin)) != 0ULL; }
 
 // ESP-IDF's LEDC divider for a clock: 10.8 fixed point, rounded; valid from 1.0 (256) to LedcDividerMax.
 uint32_t divider(uint64_t clockHz, uint32_t freq, uint32_t precision)
@@ -398,10 +383,10 @@ uint16_t analogRead(uint8_t pin)
         return 0U;
     }
     if (nivaloCheckMode()) nivaloCheckPinsAnalog(pin);
-    // In check mode the file's voltage, ideally converted (round(mV x (2^bits - 1) / 3300)); otherwise a fixed reading,
-    // mid-scale at the returned resolution (2048 at 12 bits), until the editor sets one.
+    // The voltage from outside (a checks file, an input), ideally converted (round(mV x (2^bits - 1) / 3300));
+    // otherwise a fixed reading, mid-scale at the returned resolution (2048 at 12 bits).
     uint16_t millivolts = 0U;
-    if (nivaloCheckMode() && nivaloCheckMillivolts(pin, &millivolts))
+    if (nivaloVirtualPinMillivolts(pin, &millivolts))
         return (uint16_t)lround((double)millivolts * (double)((1UL << analogReadBits) - 1UL) / 3300.0);
     return (uint16_t)(1U << (analogReadBits - 1U));
 }
@@ -716,6 +701,8 @@ int main()
     // Check mode (virtual/check/CheckMode.h) runs setup() and loop() on its own clock, and ends the program itself.
     if (nivaloCheckMode()) nivaloCheckMain();
     (void)xTaskGetCurrentTaskHandle();
+    // A device run's wiring and its inputs, before setup() (virtual/check/CheckInputs.h).
+    nivaloInputsStart();
     setup();
     // Arduino calls loop() back to back. A loop() that returns at once is limited to 100 calls a second
     // here (it sleeps up to 10 ms after two quick returns in a row): every wake-up costs a host system

@@ -1,6 +1,7 @@
 // I2C on the virtual board: Arduino-ESP32 4.0.0's TwoWire, on the virtual board's bus (virtual/check/CheckWire.h). In
-// check mode the file's sensors answer at their addresses; otherwise nothing is on the bus, every address goes
-// unanswered, and one serial line says so per address.
+// check mode the file's sensors answer at their addresses, and so do a device run's wired ones
+// (virtual/check/CheckInputs.h); every other address goes unanswered, and one serial line says so per address. A
+// transaction holds the bus as the board's does (Wire.cpp).
 #ifndef TwoWire_h
 #define TwoWire_h
 
@@ -61,9 +62,10 @@ public:
     size_t write(uint8_t value) override;
     size_t write(const uint8_t *data, size_t size) override;
     using Print::write;
-    int available() override { return (int)(_rxLength - _rxIndex); }
-    int read() override { return _rxIndex < _rxLength ? _rx[_rxIndex++] : -1; }
-    int peek() override { return _rxIndex < _rxLength ? _rx[_rxIndex] : -1; }
+    // What the calling task's last requestFrom() received (Wire.cpp).
+    int available() override;
+    int read() override;
+    int peek() override;
     void flush() override {}
 
 private:
@@ -77,9 +79,6 @@ private:
     uint8_t _tx[I2C_BUFFER_LENGTH];
     size_t _txLength = 0U;
     bool _txOverflow = false;
-    uint8_t _rx[I2C_BUFFER_LENGTH];
-    size_t _rxLength = 0U;
-    size_t _rxIndex = 0U;
 };
 
 extern TwoWire Wire;
