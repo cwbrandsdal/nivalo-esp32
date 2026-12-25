@@ -34,7 +34,9 @@
   library's task. Before, the fifth was refused (`Nivalo.telemetry()` answered `false`).
 - **Less memory:** the library's queue of messages keeps each one at its real length, about 5 KB instead of 11.5. A
   sketch with `Nivalo.h` no longer carries the device's own telemetry batch (4.5 KB), and a board without the STM32
-  no longer carries its link (2.1 KB).
+  no longer carries its link (2.1 KB). The library's task has 16 KB of stack instead of 24: its deepest use, an
+  update's download, measured 5,980 bytes. README "Memory" says how much a sketch can keep and still connect, and how
+  to see it on the console.
 - **Out of memory, said plainly:** a connection or a claim that fails for want of memory says so on the console, with
   the numbers, at its first failure and also at log level error: "not enough free memory to connect: 47 KB free,
   about 60 KB needed. Your sketch and its libraries must use less". TLS's own error decides when it has one (an

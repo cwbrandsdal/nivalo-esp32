@@ -479,7 +479,7 @@ clean, erase it first (`pio run -e <environment> -t erase`).
 - **`begin()`** starts `Serial` at 115200 (the CLI's rate) and, in a build with
   USB CDC on boot, `Serial0` (UART0) as well; with `NIVALO_SDK_USB_CDC` (the
   ESP32-S2) it starts the S2's own USB too (Setup over USB). It also starts one FreeRTOS
-  task, `nivalo`, with 24 KB of stack, at priority 1 like the Arduino loop
+  task, `nivalo`, with 16 KB of stack, at priority 1 like the Arduino loop
   task, on either core. The task runs `NivaloProvisioning` and `NivaloDevice`
   with the build profile (`nivaloApplyBuildProfile()`), and the console reports
   what they do. `begin()` returns at once. `true` means the task runs, even
@@ -569,13 +569,42 @@ heap low-water marks. By then the claim's and the broker's TLS handshakes have
 both run:
 
 ```text
-Nivalo service: <n> of 24576 stack bytes never used; lowest free heap since boot <n> bytes, largest block now <n>
+Nivalo service: <n> of 16384 stack bytes never used; lowest free heap since boot <n> bytes, largest block now <n>
 ```
 
 A request from the CLI silences the console on that port until the board
 restarts, and a USB claim does not restart it. After a claim over USB, reset
 the board to see the line on the next boot's first connection. That figure
 doesn't include the claim's own HTTPS exchange.
+
+### Memory
+
+TLS takes the most: a connection to the broker, the claim's HTTPS exchange or
+an update's download needs about 60 KB of the heap while it connects, and
+gives most of it back once it is up. Whatever your sketch and its libraries
+keep for themselves must leave that much free when the board connects. With
+Hello on an original ESP32, free heap in bytes, for a sketch that keeps the
+amount in the first column:
+
+| Kept by the sketch | On Wi-Fi, before the broker | Lowest while connecting | Online | 15 s later |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 KB | 92,896 | 30,268 | 47,644 | 49,920 |
+| 20 KB | 71,180 | 9,432 | 25,748 | 28,352 |
+| 30 KB | 61,056 | 964 | 12,956 | 18,156 |
+| 40 KB | 50,304 | 204 | not online | |
+
+So on that chip a sketch can keep about 30 KB and still connect, with almost
+nothing to spare at the tightest moment. With 40 KB the handshake runs out of
+memory, and the console says so at the first such failure, also at log level
+error: `not enough free memory to connect: 49 KB free, about 60 KB needed.
+Your sketch and its libraries must use less`. On any chip, the line above
+shows how close the board came: `lowest free heap since boot` includes every
+handshake since the start. A value of a few KB means the next one may not
+fit.
+
+The service's own task has 16 KB of stack, from the heap. Its deepest use is an
+update's download, measured at 5,980 bytes on the original ESP32; the longest
+chains of its code, with TLS at that measure, come to about 7.6 KB.
 
 ### Functions
 
