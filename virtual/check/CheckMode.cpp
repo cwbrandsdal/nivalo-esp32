@@ -3,6 +3,7 @@
 #include "CheckMode.h"
 
 #include "CheckFile.h"
+#include "CheckInputs.h"
 #include "CheckNivalo.h"
 #include "CheckPins.h"
 #include "CheckRun.h"
@@ -45,8 +46,6 @@ const char *nivaloVirtualTaskName(const NivaloVirtualTask *task);
 uint64_t nivaloVirtualTimersNextDue();
 bool nivaloVirtualTimersRunNext(uint64_t now);
 void nivaloVirtualWatchdogCheck(uint64_t now);
-bool nivaloVirtualPinHasAdc(int pin);
-void nivaloVirtualPinRefresh(int pin);
 void nivaloVirtualCheckResult(const std::string &json);
 bool nivaloVirtualChannelFlush(uint64_t waitMs);
 // How deep the calling thread is in critical sections (FreeRTOS.cpp).
@@ -94,8 +93,6 @@ ucontext_t schedulerContext;
 NivaloVirtualTask *loopTaskRecord = nullptr;
 std::recursive_mutex runLock;
 nivalo_check::Run *run = nullptr;
-std::map<int, bool> driven;
-std::map<int, uint16_t> millivolts;
 uint64_t rounds = 0U;
 uint64_t callbacks = 0U;
 std::chrono::steady_clock::time_point realStart;
@@ -119,21 +116,6 @@ std::string format(const char *pattern, ...)
     vsnprintf(text, sizeof(text), pattern, arguments);
     va_end(arguments);
     return text;
-}
-
-const char *chipName()
-{
-#if defined(NIVALO_VIRTUAL_CHIP_ESP32S2)
-    return "ESP32-S2";
-#elif defined(NIVALO_VIRTUAL_CHIP_ESP32S3)
-    return "ESP32-S3";
-#elif defined(NIVALO_VIRTUAL_CHIP_ESP32C3)
-    return "ESP32-C3";
-#elif defined(NIVALO_VIRTUAL_CHIP_ESP32C6)
-    return "ESP32-C6";
-#else
-    return "ESP32";
-#endif
 }
 
 // The program ends once every result has left, within what is left of the run's real-time limit (at least 2 s, for
@@ -361,55 +343,11 @@ void refuseFile(int line, int column, const std::string &error)
 // What only the chip can tell: its pins, which of them can be outputs, which have an ADC.
 bool chipAllows(const nivalo_check::File &file)
 {
-    for (const nivalo_check::Statement &statement : file.statements)
-    {
-        int pin = -1;
-        bool output = false;
-        bool analog = false;
-        if ((statement.kind == nivalo_check::Statement::Start || statement.kind == nivalo_check::Statement::Set))
-        {
-            if (statement.input.type == nivalo_check::Input::Pin) pin = statement.input.pin;
-            if (statement.input.type == nivalo_check::Input::Analog)
-            {
-                pin = statement.input.pin;
-                analog = true;
-            }
-        }
-        else if (statement.kind == nivalo_check::Statement::Release)
-        {
-            pin = statement.pin;
-        }
-        else if (statement.kind == nivalo_check::Statement::Sensor && statement.address < 0)
-        {
-            // A sensor on a pin: the board drives its line (a start signal, a 1-Wire slot).
-            pin = statement.pin;
-            output = true;
-        }
-        else if ((statement.kind == nivalo_check::Statement::Within || statement.kind == nivalo_check::Statement::For) &&
-                 (statement.expect.type == nivalo_check::Expect::PinIs ||
-                  statement.expect.type == nivalo_check::Expect::PinStays))
-        {
-            pin = statement.expect.pin;
-            output = true;
-        }
-        if (pin < 0) continue;
-        if (!nivaloVirtualPinExists(pin))
-        {
-            refuseFile(statement.line, 1, format("GPIO %d doesn't exist on the %s", pin, chipName()));
-            return false;
-        }
-        if (output && !nivaloVirtualPinCanOutput(pin))
-        {
-            refuseFile(statement.line, 1, format("GPIO %d is input only", pin));
-            return false;
-        }
-        if (analog && !nivaloVirtualPinHasAdc(pin))
-        {
-            refuseFile(statement.line, 1, format("GPIO %d has no ADC on the %s", pin, chipName()));
-            return false;
-        }
-    }
-    return true;
+    int line = 0;
+    std::string why;
+    if (nivaloCheckChipAllows(file, &line, &why)) return true;
+    refuseFile(line, 1, why);
+    return false;
 }
 // The file, read and checked once: a file that can't be run is answered with its error, and the program ends.
 const nivalo_check::File &checksFile()
@@ -441,21 +379,20 @@ nivalo_check::Run &checker()
         switch (input.type)
         {
         case nivalo_check::Input::Pin:
-            driven[input.pin] = input.high;
-            nivaloVirtualPinRefresh(input.pin);
+            (void)nivaloVirtualPinOutside(input.pin, input.high ? NIVALO_VIRTUAL_OUTSIDE_HIGH : NIVALO_VIRTUAL_OUTSIDE_LOW,
+                                          0U, false);
             break;
-        case nivalo_check::Input::Analog: millivolts[input.pin] = (uint16_t)input.millivolts; break;
+        case nivalo_check::Input::Analog:
+            (void)nivaloVirtualPinOutside(input.pin, NIVALO_VIRTUAL_OUTSIDE_MILLIVOLTS, (uint16_t)input.millivolts,
+                                          false);
+            break;
         case nivalo_check::Input::Field:
             nivaloCheckWireSet(input.sensor, input.field, input.value, clockUs.load());
             nivaloCheckPinsSet(input.sensor, input.field, input.value, clockUs.load());
             break;
         }
     };
-    hooks.release = [](int pin) {
-        driven.erase(pin);
-        millivolts.erase(pin);
-        nivaloVirtualPinRefresh(pin);
-    };
+    hooks.release = [](int pin) { (void)nivaloVirtualPinOutside(pin, NIVALO_VIRTUAL_OUTSIDE_RELEASE, 0U, false); };
     hooks.call = [](const nivalo_check::Statement &statement) {
         nivaloCheckNivaloCall(statement.line, statement.function, statement.arguments);
     };
@@ -594,22 +531,6 @@ void nivaloCheckCallAnswered(int callLine, bool succeeded, const std::string &wh
 {
     std::lock_guard<std::recursive_mutex> guard(runLock);
     if (run != nullptr) run->callAnswered(callLine, succeeded, why, clockUs.load());
-}
-
-bool nivaloCheckDriven(int pin, bool *high)
-{
-    const auto found = driven.find(pin);
-    if (found == driven.end()) return false;
-    *high = found->second;
-    return true;
-}
-
-bool nivaloCheckMillivolts(int pin, uint16_t *value)
-{
-    const auto found = millivolts.find(pin);
-    if (found == millivolts.end()) return false;
-    *value = found->second;
-    return true;
 }
 
 [[noreturn]] void nivaloCheckMain()

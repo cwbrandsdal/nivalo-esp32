@@ -25,7 +25,10 @@ Inputs::Inputs(const std::string &part)
 void Inputs::set(const std::string &field, double value, uint64_t at)
 {
     const auto found = _history.find(field);
-    if (found != _history.end()) found->second.push_back({at, value});
+    if (found == _history.end()) return;
+    found->second.push_back({at, value});
+    // A device run's inputs go on as long as it runs; a file has at most 128 lines, so a check never gets here.
+    if (found->second.size() > HistoryMax) found->second.erase(found->second.begin());
 }
 
 double Inputs::at(const std::string &field, uint64_t t) const

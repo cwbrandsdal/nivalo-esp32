@@ -5,6 +5,8 @@
 // 4 GPIO4 is the sketch's output, high from 10 ms, while the file drives it (checks_driven.txt, checks_released.txt).
 // 5 A fade with a callback, which is an interrupt on the board (checks_fade.txt).
 // 6 Reports clock = 1767225601 once connected (checks_exact.txt): no tolerance means exactly equal.
+// 7 GPIO5 is an open-drain output with its pull-up, released (HIGH), and GPIO4 copies what it reads every 10 ms
+//   (checks_open_drain.txt): the file's level on the released pad wins over the pull until it is released.
 #include <Nivalo.h>
 #include <Wire.h>
 
@@ -55,6 +57,13 @@ void setup()
     if (faded) digitalWrite(5, HIGH);
 #elif TIMING == 6
     Nivalo.begin();
+#elif TIMING == 7
+    // Each latch is written first, so each pin starts as it should (the latch applies when the pin becomes an output).
+    digitalWrite(5, HIGH);
+    pinMode(5, OUTPUT_OPEN_DRAIN | PULLUP);
+    digitalWrite(4, HIGH);
+    pinMode(4, OUTPUT);
+    delay(10);
 #endif
 }
 
@@ -64,6 +73,9 @@ void loop()
     static bool sent = false;
     Nivalo.loop();
     if (!sent && Nivalo.connected()) sent = Nivalo.telemetry("clock", 1767225601.0);
+#elif TIMING == 7
+    digitalWrite(4, digitalRead(5));
+    delay(10);
 #else
     delay(1000);
 #endif

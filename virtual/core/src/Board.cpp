@@ -2,6 +2,7 @@
 // serial output, pin states and restarts out of the sandbox, restarts, and the service task's idle wait.
 #include <NivaloVirtualBoard.h>
 
+#include "../../check/CheckInputs.h"
 #include "../../check/CheckMode.h"
 #include "../../check/CheckPins.h"
 
@@ -29,6 +30,7 @@
 #include <chrono>
 #include <deque>
 #include <mutex>
+#include <new>
 #include <string>
 #include <thread>
 #include <vector>
@@ -45,6 +47,9 @@ const uint64_t SerialLimitBytes = 8ULL * 1024ULL * 1024ULL;
 const auto PinInterval = std::chrono::milliseconds(20);
 const size_t RecordPayloadMax = 1024U;
 const size_t SnapshotPinsMax = 48U;
+// Answers to inputs waiting to go, beyond which the reader's records wait in the socket: the reader sends one input at
+// a time, so only a reader that doesn't take what the board writes gets here.
+const size_t AnswersMax = 16U;
 const char SerialLimitNotice[] = "\r\n[serial output limit reached (8 MiB); the rest isn't shown]\r\n";
 
 const std::chrono::steady_clock::time_point &startTime()
@@ -53,9 +58,15 @@ const std::chrono::steady_clock::time_point &startTime()
     return start;
 }
 
-// The run's serial budget, shared with every other start of the program through nivalo-virtual-init's memory
-// (NIVALO_VIRTUAL_RUN_FD); a program started without init counts on its own. The notice is pending, for the run,
-// from the first output the limit holds back until a reader has taken it, whichever start that is.
+// The run's memory: one page that nivalo-virtual-init shares with every start of the program (NIVALO_VIRTUAL_RUN_FD),
+// all zero when the run begins; a program started without init has a page of its own. The serial budget is at its
+// start, the inputs' memory (nivaloVirtualRunMemory()) from RunInputsOffset on.
+const size_t RunPageBytes = 4096U;
+const size_t RunInputsOffset = 64U;
+
+// The run's serial budget, shared with every other start of the program; a program started without init counts on
+// its own. The notice is pending, for the run, from the first output the limit holds back until a reader has taken
+// it, whichever start that is.
 struct RunBudget
 {
     std::atomic<uint64_t> serialBytes;
@@ -63,24 +74,29 @@ struct RunBudget
     std::atomic<uint32_t> noticeDelivered;
 };
 static_assert(ATOMIC_LLONG_LOCK_FREE == 2 && ATOMIC_INT_LOCK_FREE == 2, "the run budget is shared between processes");
+static_assert(sizeof(RunBudget) <= RunInputsOffset, "the run budget stays before the inputs' memory");
 
-// False when init passed a budget that couldn't be mapped: the channel says so once.
+// False when init passed a page that couldn't be mapped: the channel says so once.
 bool runBudgetShared = true;
 
-RunBudget &runBudget()
+uint8_t *runPage()
 {
-    static RunBudget *budget = []() -> RunBudget * {
+    static uint8_t *page = []() -> uint8_t * {
         const char *descriptor = getenv("NIVALO_VIRTUAL_RUN_FD");
         if (descriptor != NULL && descriptor[0] != '\0')
         {
-            void *shared = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, atoi(descriptor), 0);
-            if (shared != MAP_FAILED) return static_cast<RunBudget *>(shared);
+            void *shared = mmap(NULL, RunPageBytes, PROT_READ | PROT_WRITE, MAP_SHARED, atoi(descriptor), 0);
+            if (shared != MAP_FAILED) return static_cast<uint8_t *>(shared);
             runBudgetShared = false;
         }
-        return new RunBudget();
+        uint8_t *own = new uint8_t[RunPageBytes]();
+        new (own) RunBudget();
+        return own;
     }();
-    return *budget;
+    return page;
 }
+
+RunBudget &runBudget() { return *reinterpret_cast<RunBudget *>(runPage()); }
 
 // A pin as the chip holds it: its input and output enables, open drain, pulls, the output latch a digital write
 // sets, and what drives it through the GPIO matrix (the GPIO's own latch, an LEDC channel, or the kit's RGB LED
@@ -90,7 +106,8 @@ struct Pin
 {
     Pin()
         : input(false), output(false), openDrain(false), analog(false), pull(0U), latch(0U), channel(-1), duty(0U),
-          dutyBits(0U), led(false), ledOn(false), mode(NIVALO_VIRTUAL_PIN_UNSET), value(0U), pwmBits(0U), dirty(false)
+          dutyBits(0U), led(false), ledOn(false), outsideLevel(-1), outsideMillivolts(-1),
+          mode(NIVALO_VIRTUAL_PIN_UNSET), value(0U), pwmBits(0U), dirty(false)
     {
     }
 
@@ -105,6 +122,9 @@ struct Pin
     uint8_t dutyBits;
     bool led;
     bool ledOn;
+    // What drives it from outside (nivaloVirtualPinOutside()): a level (0, 1) and a voltage in millivolts, -1 for none.
+    int8_t outsideLevel;
+    int32_t outsideMillivolts;
     // What it shows.
     NivaloVirtualPinMode mode;
     uint32_t value;
@@ -112,7 +132,7 @@ struct Pin
     bool dirty;
 };
 
-void show(int number, Pin &pin)
+void show(Pin &pin)
 {
     pin.pwmBits = 0U;
     if (pin.output && pin.channel >= 0)
@@ -129,9 +149,11 @@ void show(int number, Pin &pin)
     else if (pin.output)
     {
         pin.mode = pin.openDrain ? NIVALO_VIRTUAL_PIN_OUTPUT_OPEN_DRAIN : NIVALO_VIRTUAL_PIN_OUTPUT;
-        // An open-drain output with its latch HIGH releases the pad: its pull decides the level (nothing outside
-        // drives it), and the latch stays for a later mode change.
-        pin.value = pin.openDrain && pin.latch != 0U ? (pin.pull == 1U ? 1U : 0U) : pin.latch;
+        // An open-drain output with its latch HIGH releases the pad: what drives it from outside decides the level,
+        // else its pull, and the latch stays for a later mode change.
+        if (pin.openDrain && pin.latch != 0U)
+            pin.value = pin.outsideLevel >= 0 ? (uint32_t)pin.outsideLevel : (pin.pull == 1U ? 1U : 0U);
+        else pin.value = pin.latch;
     }
     else if (pin.analog)
     {
@@ -140,11 +162,10 @@ void show(int number, Pin &pin)
     }
     else if (pin.input)
     {
-        // An input reads its pull, unless the checks file drives it (check mode).
+        // An input reads its pull, unless something outside drives it (a checks file, an input).
         pin.mode = pin.pull == 1U ? NIVALO_VIRTUAL_PIN_INPUT_PULLUP
                                   : (pin.pull == 2U ? NIVALO_VIRTUAL_PIN_INPUT_PULLDOWN : NIVALO_VIRTUAL_PIN_INPUT);
-        bool high = false;
-        if (nivaloCheckMode() && nivaloCheckDriven(number, &high)) pin.value = high ? 1U : 0U;
+        if (pin.outsideLevel >= 0) pin.value = (uint32_t)pin.outsideLevel;
         else pin.value = pin.pull == 1U ? 1U : 0U;
     }
     else
@@ -213,7 +234,7 @@ public:
                 const uint32_t value = pin.value;
                 const uint8_t bits = pin.pwmBits;
                 apply(number, pin);
-                show(number, pin);
+                show(pin);
                 if (pin.mode == mode && pin.value == value && pin.pwmBits == bits) continue;
                 pin.dirty = true;
                 any = true;
@@ -226,14 +247,15 @@ public:
             // A pin slot already scheduled sends this change too; the writer sleeps until then.
             if (any && _socketMode && !_pinSlotScheduled) wakeWriter();
         }
-        // Every change, before the channel's 20 ms coalescing: the checker sees each one at its time.
-        if (nivaloCheckMode())
+        // Every change, before the channel's 20 ms coalescing: the checker sees each one at its time, and so do the
+        // sensors on a pin (a DHT22's start signal), in a device run on the board's clock.
+        for (int number : changed)
         {
-            for (int number : changed)
-            {
-                const Pin state = read(number);
-                nivaloCheckPinShown(number, state.mode, state.value);
-            }
+            const Pin state = read(number);
+            if (nivaloCheckMode()) nivaloCheckPinShown(number, state.mode, state.value);
+            else
+                nivaloCheckPinsShown(number, state.mode == NIVALO_VIRTUAL_PIN_OUTPUT && state.value == 0U,
+                                     nivaloVirtualMicros());
         }
     }
 
@@ -377,6 +399,9 @@ private:
     {
         close(_fd);
         _fd = -1;
+        // A new connection's records start afresh; answers still waiting go on it.
+        _inHeader = 0U;
+        _inPayload.clear();
         std::lock_guard<std::mutex> guard(_lock);
         _snapshotNeeded = true;
     }
@@ -421,16 +446,58 @@ private:
             _pinSlotScheduled = false;
         }
         if (count < 2U || fds[1].revents == 0) return;
-        if ((fds[1].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0)
+        // What the reader sends is read at the next round's start (readInputs()), where the end of its stream is a
+        // disconnect too.
+        if ((fds[1].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) disconnect();
+    }
+
+    // What the reader sent (NivaloVirtualBoard.h, "Inputs"), read without waiting: each 'I' record is answered by an
+    // 'O' queued for the batch, every other kind is skipped. A record may come in pieces. Nothing is read while
+    // AnswersMax answers wait. False when the reader went away.
+    bool readInputs()
+    {
+        for (int round = 0; round < 16; ++round)
         {
-            disconnect();
+            {
+                std::lock_guard<std::mutex> guard(_lock);
+                if (_answers.size() >= AnswersMax) return true;
+            }
+            uint8_t bytes[512];
+            const ssize_t n = recv(_fd, bytes, sizeof(bytes), MSG_DONTWAIT);
+            if (n == 0) return false;
+            if (n < 0) return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+            for (ssize_t i = 0; i < n; ++i) take(bytes[i]);
+        }
+        return true;
+    }
+
+    void take(uint8_t byte)
+    {
+        if (_inHeader < 3U)
+        {
+            _header[_inHeader++] = byte;
+            if (_inHeader < 3U) return;
+            _inLength = (size_t)_header[1] | ((size_t)_header[2] << 8);
+            _inRead = 0U;
+            _inPayload.clear();
+            if (_inLength == 0U) received();
             return;
         }
-        // The reader sends nothing the board uses yet; what it sends is read and discarded, and the end of its
-        // stream is a disconnect.
-        char discard[256];
-        const ssize_t n = recv(_fd, discard, sizeof(discard), MSG_DONTWAIT);
-        if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) disconnect();
+        if (_header[0] == 'I') _inPayload.push_back((char)byte);
+        if (++_inRead == _inLength) received();
+    }
+
+    // A whole record: an input gets its answer (or none, NivaloVirtualBoard.h); the next record's header follows.
+    void received()
+    {
+        _inHeader = 0U;
+        if (_header[0] != 'I') return;
+        std::string answer =
+            nivaloInputsReceive(reinterpret_cast<const uint8_t *>(_inPayload.data()), _inPayload.size());
+        _inPayload.clear();
+        if (answer.empty()) return;
+        std::lock_guard<std::mutex> guard(_lock);
+        _answers.push_back(std::move(answer));
     }
 
     // The one thread that writes to the socket; the sketch only queues, so it never waits for the reader.
@@ -451,6 +518,11 @@ private:
                 std::lock_guard<std::mutex> guard(_lock);
                 _snapshotNeeded = true;
             }
+            if (!readInputs())
+            {
+                disconnect();
+                continue;
+            }
             std::string batch;
             bool restartIncluded = false;
             bool noticeIncluded = false;
@@ -459,6 +531,13 @@ private:
             RunBudget &budget = runBudget();
             {
                 std::lock_guard<std::mutex> guard(_lock);
+                // Answers to inputs first: never dropped, and ahead of everything else.
+                _answersInFlight = 0U;
+                for (const std::string &each : _answers)
+                {
+                    appendRecord(batch, 'O', each.data(), each.size());
+                    ++_answersInFlight;
+                }
                 const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
                 const bool pinsDue = now - lastPins >= PinInterval;
                 const size_t dirty = dirtyCount();
@@ -562,6 +641,8 @@ private:
                 std::lock_guard<std::mutex> guard(_lock);
                 for (size_t sent = 0U; sent < _resultsInFlight && !_results.empty(); ++sent) _results.pop_front();
                 _resultsInFlight = 0U;
+                for (size_t sent = 0U; sent < _answersInFlight && !_answers.empty(); ++sent) _answers.pop_front();
+                _answersInFlight = 0U;
             }
             if (noticeIncluded) budget.noticeDelivered.store(1U);
             if (budgetNoteIncluded) _budgetReported = true;
@@ -600,6 +681,14 @@ private:
     bool _budgetReported = false;
     std::deque<std::string> _results;
     size_t _resultsInFlight = 0U;
+    // Answers to inputs ('O' payloads), and the record coming in: only the writer's thread reads and parses.
+    std::deque<std::string> _answers;
+    size_t _answersInFlight = 0U;
+    uint8_t _header[3] = {0U, 0U, 0U};
+    size_t _inHeader = 0U;
+    size_t _inLength = 0U;
+    size_t _inRead = 0U;
+    std::string _inPayload;
 };
 
 BoardChannel &channel()
@@ -782,26 +871,72 @@ int nivaloVirtualPinRead(int pin)
     const Pin state = channel().read(pin);
     // With its input disabled a pin reads 0, as ESP-IDF documents.
     if (!state.input) return 0;
-    // In check mode a sensor of the file answers on its pin, wherever the board doesn't drive the line itself.
+    // A sensor of the file (a check's, a device run's wiring) answers on its pin, wherever the board doesn't drive the
+    // line itself.
     int level = 0;
     const bool released = !state.output || (state.openDrain && state.latch != 0U);
-    if (nivaloCheckMode() && released && nivaloCheckPinsLevel(pin, &level, nivaloCheckTime())) return level;
+    if (released && nivaloCheckPinsLevel(pin, &level, nivaloCheckMode() ? nivaloCheckTime() : nivaloVirtualMicros()))
+        return level;
     return state.value != 0U ? 1 : 0;
 }
 
 uint16_t nivaloVirtualAnalogMillivolts(int pin)
 {
     if (!nivaloVirtualPinExists(pin)) return 0U;
-    // The checks file's voltage in check mode; otherwise a fixed, documented mid-scale reading (README, "Virtual board").
+    // The voltage from outside (a checks file, an input); otherwise a fixed, documented mid-scale reading (README,
+    // "Virtual board").
     uint16_t millivolts = 1650U;
-    if (nivaloCheckMode()) (void)nivaloCheckMillivolts(pin, &millivolts);
+    (void)nivaloVirtualPinMillivolts(pin, &millivolts);
     return millivolts;
 }
 
-// The pin's shown state again, after an input the checks file gives it changed.
-void nivaloVirtualPinRefresh(int pin)
+bool nivaloVirtualPinOutside(int pin, NivaloVirtualOutside what, uint16_t millivolts, bool refuseOutput)
 {
-    if (nivaloVirtualPinExists(pin)) channel().change(pin, pin, [](int, Pin &) {});
+    if (!nivaloVirtualPinExists(pin)) return false;
+    bool refused = false;
+    // In one step with what the sketch does to the pin: an output it makes later is shown as it drives it.
+    channel().change(pin, pin, [what, millivolts, refuseOutput, &refused](int, Pin &state) {
+        if (refuseOutput && state.output)
+        {
+            refused = true;
+            return;
+        }
+        switch (what)
+        {
+        case NIVALO_VIRTUAL_OUTSIDE_LOW: state.outsideLevel = 0; break;
+        case NIVALO_VIRTUAL_OUTSIDE_HIGH: state.outsideLevel = 1; break;
+        case NIVALO_VIRTUAL_OUTSIDE_MILLIVOLTS: state.outsideMillivolts = millivolts; break;
+        case NIVALO_VIRTUAL_OUTSIDE_RELEASE:
+            state.outsideLevel = -1;
+            state.outsideMillivolts = -1;
+            break;
+        }
+    });
+    return !refused;
+}
+
+bool nivaloVirtualPinDriven(int pin, bool *high)
+{
+    if (!nivaloVirtualPinExists(pin)) return false;
+    const Pin state = channel().read(pin);
+    if (state.outsideLevel < 0) return false;
+    *high = state.outsideLevel == 1;
+    return true;
+}
+
+bool nivaloVirtualPinMillivolts(int pin, uint16_t *millivolts)
+{
+    if (!nivaloVirtualPinExists(pin)) return false;
+    const Pin state = channel().read(pin);
+    if (state.outsideMillivolts < 0) return false;
+    *millivolts = (uint16_t)state.outsideMillivolts;
+    return true;
+}
+
+uint8_t *nivaloVirtualRunMemory(size_t *length)
+{
+    *length = RunPageBytes - RunInputsOffset;
+    return runPage() + RunInputsOffset;
 }
 
 void nivaloVirtualCheckResult(const std::string &json) { channel().result(json); }

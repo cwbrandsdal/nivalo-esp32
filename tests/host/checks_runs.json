@@ -184,6 +184,15 @@
       {"done": true, "atMs": 1000}
     ]
   },
+  "open_drain": {
+    "program": "nivalo_checks_timing_7",
+    "checks": "checks_open_drain.txt",
+    "results": [
+      {"line": 3, "state": "passed", "atMs": 10},
+      {"line": 5, "state": "passed", "atMs": 20},
+      {"done": true, "atMs": 20}
+    ]
+  },
   "fade": {
     "program": "nivalo_checks_timing_5",
     "checks": "checks_fade.txt",
