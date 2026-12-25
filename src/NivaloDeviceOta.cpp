@@ -72,6 +72,29 @@ bool writeOtaSlot(void *context, uint32_t offset, const uint8_t *data, size_t si
 {
     return esp_ota_write_with_offset(*static_cast<esp_ota_handle_t *>(context), data, size, offset) == ESP_OK;
 }
+
+// An open update (esp_ota_begin()), given back on every return unless it was ended: esp_ota_end() gives it back
+// whatever it returns. esp_ota_abort() only forgets the handle, so it may come after a slot was cleared.
+class OpenUpdate
+{
+public:
+    explicit OpenUpdate(esp_ota_handle_t opened) : handle(opened) {}
+    OpenUpdate(const OpenUpdate &) = delete;
+    OpenUpdate &operator=(const OpenUpdate &) = delete;
+    ~OpenUpdate()
+    {
+        if (!_ended) (void)esp_ota_abort(handle);
+    }
+    esp_err_t end()
+    {
+        _ended = true;
+        return esp_ota_end(handle);
+    }
+    esp_ota_handle_t handle;
+
+private:
+    bool _ended = false;
+};
 } // namespace
 
 // Serial console lines only: nothing below changes what the device decides or does, and with
@@ -224,21 +247,68 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOtaManifest &ma
         return NIVALO_DOWNLOAD_REJECTED;
     }
 
-    // The claim and its ACK may have taken a while: TLS starts only under the shared clock's
-    // validity and while the image could still be activated.
-    if (!_executor.deadlinePermits())
+    // TLS starts only under the shared clock's validity, while the image could still be activated, and with an
+    // address on the station: without one the name lookup alone would block this task for about 14 s, so the try
+    // fails at once, as one without a connection, and the next comes after its wait. Asked before the slot is
+    // erased (the claim and its ACK may have taken a while) and again after it.
+    auto mayConnect = [&](NivaloDownloadOutcome *refused) -> bool {
+        if (!_executor.deadlinePermits())
+        {
+            _log.line(NIVALO_LOG_WARNING, "OTA: download not started (the update expired or the clock is not valid)");
+            *refused = NIVALO_DOWNLOAD_ABORTED;
+            return false;
+        }
+        if (!nivaloStationUp())
+        {
+            _log.line(NIVALO_LOG_WARNING, "OTA: Wi-Fi is down");
+            *why = NIVALO_DOWNLOAD_FAILURE_CONNECTION;
+            *refused = NIVALO_DOWNLOAD_REJECTED;
+            return false;
+        }
+        return true;
+    };
+    NivaloDownloadOutcome refused = NIVALO_DOWNLOAD_REJECTED;
+    if (!mayConnect(&refused)) return refused;
+
+    // The slot is erased (esp_ota_begin(), about six seconds) before the connection opens: with it open meanwhile,
+    // what the server sent and whatever else arrived would wait in the heap. What a GET refused after it costs is
+    // the slot's old image, which nothing starts any more: no update begins on trial (NivaloExecutor.h).
+    esp_ota_handle_t opened = 0;
+    // A begin that fails after handing out its handle (a failed erase) is aborted, so the next update can begin.
+    const size_t size = manifest.sizeBytes;
+    esp_err_t began = ESP_FAIL;
+    feedWatchdog();
+    if (!nivaloOtaBegin(
+            &opened,
+            [target, size, &began](esp_ota_handle_t *handle) {
+                began = esp_ota_begin(target, size, handle);
+                return began == ESP_OK;
+            },
+            [](esp_ota_handle_t handle) { return esp_ota_abort(handle); }))
     {
-        _log.line(NIVALO_LOG_WARNING, "OTA: download not started (the update expired or the clock is not valid)");
-        return NIVALO_DOWNLOAD_ABORTED;
-    }
-    // Without an address on the station the name lookup alone would block this task for about 14 s: the try fails
-    // at once, as one without a connection, and the next comes after its wait.
-    if (!nivaloStationUp())
-    {
-        _log.line(NIVALO_LOG_WARNING, "OTA: Wi-Fi is down");
-        *why = NIVALO_DOWNLOAD_FAILURE_CONNECTION;
+        // No memory for its entry comes before anything is erased: worth another try. Any other error is the slot's.
+        if (began == ESP_ERR_NO_MEM)
+        {
+            _log.line(NIVALO_LOG_WARNING, "OTA: no memory to prepare the update slot");
+            *why = NIVALO_DOWNLOAD_FAILURE_MEMORY;
+            return NIVALO_DOWNLOAD_REJECTED;
+        }
+        _log.line(NIVALO_LOG_WARNING, "OTA: the update slot could not be prepared");
         return NIVALO_DOWNLOAD_REJECTED;
     }
+    feedWatchdog();
+    OpenUpdate update(opened);
+    // The image's first 32 bytes are written last, once every check below accepted it (NivaloStagedImage.h):
+    // until then the slot holds nothing the bootloader could start. That rests on esp_ota_begin()'s erase,
+    // so it is read back first: a flash driver can report an erase it didn't do, and an old image's header
+    // left there would make the slot startable again once the body is written.
+    if (!slotHeaderErased(target))
+    {
+        _log.line(NIVALO_LOG_WARNING, "OTA: the update slot could not be prepared (its first bytes aren't erased)");
+        return NIVALO_DOWNLOAD_REJECTED;
+    }
+    if (!mayConnect(&refused)) return refused;
+
     WiFiClientSecure tls;
     tls.setCACert(_apiCaCertificate != NULL ? _apiCaCertificate : NivaloConnection::defaultCaCertificate());
     tls.setHandshakeTimeout(_tlsHandshakeTimeoutS);
@@ -302,41 +372,7 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOtaManifest &ma
         *why = NIVALO_DOWNLOAD_FAILURE_MEMORY;
         return NIVALO_DOWNLOAD_REJECTED;
     }
-    esp_ota_handle_t handle = 0;
-    // A begin that fails after handing out its handle (a failed erase) is aborted, so the next update can begin.
-    const size_t size = manifest.sizeBytes;
-    esp_err_t began = ESP_FAIL;
-    if (!nivaloOtaBegin(
-            &handle,
-            [target, size, &began](esp_ota_handle_t *opened) {
-                began = esp_ota_begin(target, size, opened);
-                return began == ESP_OK;
-            },
-            [](esp_ota_handle_t opened) { return esp_ota_abort(opened); }))
-    {
-        delete[] chunk;
-        // No memory for its entry comes before anything is erased: worth another try. Any other error is the slot's.
-        if (began == ESP_ERR_NO_MEM)
-        {
-            _log.line(NIVALO_LOG_WARNING, "OTA: no memory to prepare the update slot");
-            *why = NIVALO_DOWNLOAD_FAILURE_MEMORY;
-            return NIVALO_DOWNLOAD_REJECTED;
-        }
-        _log.line(NIVALO_LOG_WARNING, "OTA: the update slot could not be prepared");
-        return NIVALO_DOWNLOAD_REJECTED;
-    }
-    // The image's first 32 bytes are written last, once every check below accepted it (NivaloStagedImage.h):
-    // until then the slot holds nothing the bootloader could start. That rests on esp_ota_begin()'s erase,
-    // so it is read back first: a flash driver can report an erase it didn't do, and an old image's header
-    // left there would make the slot startable again once the body is written.
-    if (!slotHeaderErased(target))
-    {
-        esp_ota_abort(handle);
-        delete[] chunk;
-        _log.line(NIVALO_LOG_WARNING, "OTA: the update slot could not be prepared (its first bytes aren't erased)");
-        return NIVALO_DOWNLOAD_REJECTED;
-    }
-    NivaloStagedImageWriter staged(writeOtaSlot, &handle);
+    NivaloStagedImageWriter staged(writeOtaSlot, &update.handle);
 
     NivaloSha256 sha;
     NivaloImageDescriptorScanner scanner;
@@ -429,7 +465,6 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOtaManifest &ma
     }
     if (!ok)
     {
-        esp_ota_abort(handle);
         if (transfer.aborted)
         {
             _log.line(NIVALO_LOG_WARNING, "OTA: download stopped (the update expired or the clock became invalid)");
@@ -458,11 +493,7 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOtaManifest &ma
     const NivaloUpdateCheck decision = nivaloCheckUpdate(scanner, chip, nivaloRunningOnOctalFlash(), _layout,
                                                          nivaloAppPartition(esp_ota_get_running_partition()),
                                                          nivaloAppPartition(target), profile, portable, _offersTrial);
-    if (decision != NIVALO_UPDATE_ALLOWED)
-    {
-        esp_ota_abort(handle);
-        *why = NIVALO_DOWNLOAD_FAILURE_IMAGE;
-    }
+    if (decision != NIVALO_UPDATE_ALLOWED) *why = NIVALO_DOWNLOAD_FAILURE_IMAGE;
     switch (decision)
     {
     case NIVALO_UPDATE_ALLOWED:
@@ -505,12 +536,8 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOtaManifest &ma
         _log.line(NIVALO_LOG_WARNING, "OTA: the update slot could not be cleared; it may hold the image");
         return NIVALO_DOWNLOAD_UNCERTAIN;
     };
-    if (!staged.release())
-    {
-        esp_ota_abort(handle);
-        return clearReleased("the image's first bytes could not be written");
-    }
-    if (esp_ota_end(handle) != ESP_OK)
+    if (!staged.release()) return clearReleased("the image's first bytes could not be written");
+    if (update.end() != ESP_OK)
     {
         *why = NIVALO_DOWNLOAD_FAILURE_IMAGE;
         return clearReleased("image validation failed");

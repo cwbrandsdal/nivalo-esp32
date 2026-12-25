@@ -395,8 +395,6 @@ private:
     // A connect's outcome for the station's transmit power (NivaloWifiPower.h).
     void notePowerOutcome();
     void onConnected();
-    // After the first connection of a start: a warning when an update would have too little memory.
-    void warnUpdateMemory();
     void serviceHeartbeat();
     void serviceWhileBusy();
     // An update's download, alone (NivaloOtaDownload.h): after its acceptance has reached the broker the connection
@@ -690,8 +688,6 @@ private:
     bool _consoleUnread = false;
     uint32_t _consoleHoldSinceMs = 0U;
     uint32_t _consoleWrittenMark = 0U;
-    // warnUpdateMemory() has looked, at this start's first connection.
-    bool _updateMemoryChecked = false;
     int _mqttReportedFailure = 0;
     bool _mqttReportedAtMaximum = false;
     uint32_t _otaAcceptedSeq = 0U;

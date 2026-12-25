@@ -28,16 +28,6 @@ static const uint32_t NivaloTlsConnectBytes = 60U * 1024U;
 // connection on an original ESP32 went down to 4,176 bytes and took twice as long (#190).
 static const uint32_t NivaloMemoryStarvedBytes = 4U * 1024U;
 
-// An update's download needs about this much more than the broker connection: it starts with 6 to 7 KB less free
-// than the connection did, and its TLS takes as much. On an original ESP32 the lowest free was 18,776 bytes while
-// connecting and 12,240 during the update with 20 KB kept by the sketch, 8,868 and 2,880 with 30 KB (#190).
-static const uint32_t NivaloUpdateExtraBytes = 6U * 1024U;
-// A first connection whose lowest free stays under this leaves an update too little: the console warns.
-static const uint32_t NivaloUpdateWarnBytes = 8U * 1024U;
-
-// Whether the board has PSRAM running: TLS takes its large buffers there, so the figures above don't apply.
-bool nivaloMemoryHasPsram();
-
 // Whether memory ran out while something was done (start(), then ranOut()): the lowest free since the board's start
 // fell to under NivaloMemoryStarvedBytes in between, or is under it already and less than NivaloTlsConnectBytes was
 // free at start() (the lowest only falls: a second try that starves as the first did can't take it lower; with 40 KB
