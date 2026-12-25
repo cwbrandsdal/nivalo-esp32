@@ -1,6 +1,7 @@
 // TwoWire on the virtual board's I2C bus (Wire.h).
 #include <Wire.h>
 
+#include "../../check/CheckMode.h"
 #include "../../check/CheckWire.h"
 
 #include <NivaloVirtualBoard.h>
@@ -8,6 +9,68 @@
 
 #include <stdio.h>
 #include <string.h>
+
+#include <condition_variable>
+#include <map>
+#include <mutex>
+#include <thread>
+
+namespace
+{
+// A bus as Arduino-ESP32 4.0.0's TwoWire locks it in a device run, whose tasks are threads: from beginTransmission(),
+// or from requestFrom(), through the endTransmission() that stops, or through the requestFrom() after one that
+// doesn't (a repeated start). So two tasks' transactions never interleave. A task that begins again while it holds the
+// bus keeps it, where the board's would wait for itself. Check mode runs every task on one thread, and doesn't take it.
+struct Bus
+{
+    std::mutex guard;
+    std::condition_variable freed;
+    bool held = false;
+    std::thread::id holder;
+};
+Bus buses[2];
+
+// What a requestFrom() received, kept for the task that asked. The board's TwoWire keeps one buffer per bus, which a
+// task reads after the request has let the bus go: another task's transaction takes the bus's time (100 us and more
+// for a byte at 100 kHz) before it could touch that buffer, so on the board each task reads its own bytes. Here a
+// transaction takes no time, so each task has its own. Check mode's tasks share its one thread, and so one buffer per
+// TwoWire, as before.
+struct Received
+{
+    uint8_t bytes[I2C_BUFFER_LENGTH];
+    size_t length = 0U;
+    size_t index = 0U;
+};
+
+Received &received(const TwoWire *wire)
+{
+    thread_local std::map<const TwoWire *, Received> each;
+    return each[wire];
+}
+
+void take(uint8_t bus)
+{
+    if (nivaloCheckMode()) return;
+    Bus &each = buses[bus & 1U];
+    std::unique_lock<std::mutex> lock(each.guard);
+    if (each.held && each.holder == std::this_thread::get_id()) return;
+    each.freed.wait(lock, [&each]() { return !each.held; });
+    each.held = true;
+    each.holder = std::this_thread::get_id();
+}
+
+void give(uint8_t bus)
+{
+    if (nivaloCheckMode()) return;
+    Bus &each = buses[bus & 1U];
+    {
+        std::lock_guard<std::mutex> lock(each.guard);
+        if (!each.held || each.holder != std::this_thread::get_id()) return;
+        each.held = false;
+    }
+    each.freed.notify_one();
+}
+} // namespace
 
 TwoWire Wire(0);
 #if SOC_I2C_NUM > 1
@@ -53,6 +116,7 @@ bool TwoWire::end() { return true; }
 
 void TwoWire::beginTransmission(uint8_t address)
 {
+    take(_bus);
     _transmitting = true;
     _txAddress = address;
     _txLength = 0U;
@@ -70,19 +134,42 @@ size_t TwoWire::write(const uint8_t *data, size_t size)
     return taken;
 }
 
-uint8_t TwoWire::endTransmission(bool)
+uint8_t TwoWire::endTransmission(bool sendStop)
 {
     if (!_transmitting) return 4U;
     _transmitting = false;
-    if (_txOverflow) return 1U;
-    return nivaloVirtualI2cWrite(_bus, _txAddress, _tx, _txLength) ? 0U : 2U;
+    const uint8_t result = _txOverflow ? 1U : (nivaloVirtualI2cWrite(_bus, _txAddress, _tx, _txLength) ? 0U : 2U);
+    // Without a stop the bus stays this task's for the read that follows.
+    if (sendStop) give(_bus);
+    return result;
 }
 
 size_t TwoWire::requestFrom(uint16_t address, size_t size, bool)
 {
-    _rxIndex = 0U;
-    _rxLength = 0U;
-    if (size > sizeof(_rx)) size = sizeof(_rx);
-    _rxLength = nivaloVirtualI2cRead(_bus, (uint8_t)address, _rx, size);
-    return _rxLength;
+    take(_bus);
+    Received &into = received(this);
+    into.index = 0U;
+    into.length = 0U;
+    if (size > sizeof(into.bytes)) size = sizeof(into.bytes);
+    into.length = nivaloVirtualI2cRead(_bus, (uint8_t)address, into.bytes, size);
+    give(_bus);
+    return into.length;
+}
+
+int TwoWire::available()
+{
+    const Received &from = received(this);
+    return (int)(from.length - from.index);
+}
+
+int TwoWire::read()
+{
+    Received &from = received(this);
+    return from.index < from.length ? from.bytes[from.index++] : -1;
+}
+
+int TwoWire::peek()
+{
+    const Received &from = received(this);
+    return from.index < from.length ? from.bytes[from.index] : -1;
 }

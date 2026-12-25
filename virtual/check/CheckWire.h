@@ -1,6 +1,6 @@
 // The I2C bus of the virtual board (Wire.h) and the chips on it in check mode, as their real libraries see them:
 // register by register, or command by command (checks/grammar.md, "Parts, fields and units"). Outside check mode
-// nothing is on the bus: every address is unanswered.
+// only a device run's wiring is (CheckInputs.h), on the board's clock: every other address is unanswered.
 #ifndef NIVALO_CHECK_WIRE_H
 #define NIVALO_CHECK_WIRE_H
 

@@ -1,0 +1,10 @@
+checks 1
+# The wiring of virtual_inputs_tasks.cpp: four sensors, and where each starts.
+sensor room bme280 at 0x76
+sensor hall bme280 at 0x77
+sensor probe ds18b20 on pin 4
+sensor air dht22 on pin 5
+start room.temperature 24 C
+start hall.temperature 10 C
+start probe.temperature 40 C
+start air.humidity 40 %RH

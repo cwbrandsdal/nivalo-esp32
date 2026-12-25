@@ -1080,6 +1080,24 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
     nivalo_virtual_program(nivalo_checks_bh1750_typical LIBRARY nivalo_virtual_esp32c3_production
                            SOURCES checks_bh1750_sketch.cpp DEFINES BH1750_ONETIME=1 BH1750_TYPICAL=1
                            LINK nivalo_virtual_sensor_libraries)
+    # Inputs while a virtual board runs (README, "Inputs"): the sensor models under several tasks while inputs change
+    # them, and over the board channel under init (verify_inputs.py) the numbering, the pin rules and a restart that
+    # keeps them.
+    nivalo_virtual_program(nivalo_virtual_inputs_tasks LIBRARY nivalo_virtual_esp32c3_production
+                           SOURCES virtual_inputs_tasks.cpp LINK nivalo_virtual_sensor_libraries)
+    add_test(NAME nivalo_virtual_inputs_tasks COMMAND nivalo_virtual_inputs_tasks)
+    set_tests_properties(nivalo_virtual_inputs_tasks PROPERTIES
+        ENVIRONMENT "NIVALO_VIRTUAL_BOARD_SOCKET=;NIVALO_VIRTUAL_WIRING=${CMAKE_CURRENT_SOURCE_DIR}/inputs_tasks.txt"
+        PASS_REGULAR_EXPRESSION "inputs tasks: ok" FAIL_REGULAR_EXPRESSION "FAILED" TIMEOUT 60)
+    nivalo_virtual_program(nivalo_virtual_inputs LIBRARY nivalo_virtual_esp32c3_production
+                           SOURCES virtual_inputs_sketch.cpp LINK nivalo_virtual_sensor_libraries)
+    if(Python3_FOUND)
+        add_test(NAME nivalo_virtual_inputs
+            COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/verify_inputs.py" $<TARGET_FILE:nivalo-virtual-init>
+                $<TARGET_FILE:nivalo_virtual_inputs> "${CMAKE_CURRENT_SOURCE_DIR}/inputs_wiring.txt")
+        set_tests_properties(nivalo_virtual_inputs PROPERTIES
+            PASS_REGULAR_EXPRESSION "inputs: ok" FAIL_REGULAR_EXPRESSION "FAILED" TIMEOUT 90)
+    endif()
     if(Python3_FOUND)
         add_test(NAME nivalo_checks_examples
             COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/verify_checks_examples.py"

@@ -59,8 +59,4 @@ void nivaloCheckPinShown(int pin, uint8_t mode, uint32_t value);
 void nivaloCheckSensorRead(const char *sensor);
 void nivaloCheckReport(const std::string &name, const nivalo_check::Reported &value, int64_t utcUs);
 void nivaloCheckCallAnswered(int callLine, bool succeeded, const std::string &why);
-
-// The inputs the file gives the board.
-bool nivaloCheckDriven(int pin, bool *high);
-bool nivaloCheckMillivolts(int pin, uint16_t *millivolts);
 #endif

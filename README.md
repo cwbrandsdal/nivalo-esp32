@@ -2910,21 +2910,22 @@ for a recipe that is only compiled.
 | --- | --- |
 | Start-up and time | `setup()`, then `loop()`. A `loop()` that returns at once is limited to 100 calls a second, which only a sketch busy-polling `millis()` notices. `millis()`/`micros()` count from the program's start and aren't cut to 32 bits: a run lasts at most an hour, so neither wraps, and a sketch's `unsigned long` (64-bit on the host) subtracts as on the board. `esp_timer_get_time()` is 64-bit microseconds. The host's clock is the time source: `configTime()` reports a synchronised clock at once and again every 15 minutes. |
 | FreeRTOS, `esp_timer`, the task watchdog | Tasks, delays (`delay()` is a FreeRTOS delay, as on the board), queues, mutexes, semaphores and notifications on threads, with 1 kHz tick semantics. A task that deletes itself ends its thread. One deleted by another task never takes an item, a semaphore or a notification again: it ends at once in a delay or notification wait, within a second on a queue or semaphore, otherwise at its next such call. A deleted task's record is freed (a thread that isn't a FreeRTOS task gives its record back when it ends), and as on FreeRTOS a deleted task's handle must not be used again: calls on one are refused until a new task reuses its memory. Timers run in deadline order on one thread, and a periodic one at most every 50 us, as ESP-IDF's. A watchdog that panics restarts the board. |
-| Pins and ADC | `pinMode`, `digitalWrite/Read`, `analogWrite` and `ledc*` keep a pin table of the GPIOs the chip has. Each pin keeps what the chip keeps: input and output enables, open drain, pulls, its output latch, and what drives it. As on the board, a digital write sets the latch, which drives the pin only while it is an output (and is applied when it becomes one); an input reads its pull until the editor can drive it, and a pin whose input is disabled reads 0. `gpio_set_direction` changes the enables and keeps the pulls, `gpio_reset_pin` disables both with the pull-up on, and every change is one step, so two tasks configuring and writing a pin at once end as on the board. The kits' RGB LED (`LED_BUILTIN` on the S2, S3, C3 and C6 variants) shows as an output on its data GPIO, on while lit. LEDC follows the pinned HAL and driver: a pin is attached to one channel, and a new channel takes the timer of an attached pin with the same frequency and resolution, or a free one; the clock is the chip's (the 40 MHz XTAL on the S2, S3, C3 and C6; on the ESP32, as its automatic choice, the 1 MHz REF_TICK, then 80 MHz APB, then RTC8M for low-speed channels) with the driver's divider range, so a frequency the board can't make is refused and the frequency returned is the board's; a channel drives only the pins routed to it now; `analogWrite`'s frequency and resolution apply to its outputs at once. ESP-IDF's `gpio_*` take physical GPIOs only and return ESP-IDF's errors. A call the board's HAL refuses has no effect, and one serial line says so, once per pin. `analogRead` gives mid-scale at the returned resolution (2048 at 12 bits; `analogReadResolution` takes 1 to 16; the ESP32's `analogSetWidth` sets sampling, not that) and `analogReadMilliVolts` 1650 mV, on the chip's ADC pins; others read 0. On the C6, GPIO24 to GPIO30 (its module's flash) are refused as GPIOs it doesn't have. Interrupts are recorded. In a check, the file's DHT22 answers on its pin (below). |
-| I²C | `Wire`, and `Wire1` on a chip with two buses, as the core's `TwoWire`. On the C6, `Wire1` is its LP I²C and starts only on GPIO6 and GPIO7, as on the chip. Nothing answers on them: every address is unanswered, and one serial line says so per address. In a check, the file's sensors answer on `Wire` (below). |
-| 1-Wire | `OneWire.h` is the virtual board's own: OneWire 2.3.8's class, which DallasTemperature uses unchanged, on a virtual bus instead of the GPIO registers, each call as long as the library's time slots. Nothing answers: a reset finds no device, and one serial line says so per pin. In a check, the file's DS18B20 answers on its pin (below). A board build uses the real OneWire. |
+| Pins and ADC | `pinMode`, `digitalWrite/Read`, `analogWrite` and `ledc*` keep a pin table of the GPIOs the chip has. Each pin keeps what the chip keeps: input and output enables, open drain, pulls, its output latch, and what drives it. As on the board, a digital write sets the latch, which drives the pin only while it is an output (and is applied when it becomes one); an input reads its pull until an input from outside sets its level (Inputs, below), and a pin whose input is disabled reads 0. `gpio_set_direction` changes the enables and keeps the pulls, `gpio_reset_pin` disables both with the pull-up on, and every change is one step, so two tasks configuring and writing a pin at once end as on the board. The kits' RGB LED (`LED_BUILTIN` on the S2, S3, C3 and C6 variants) shows as an output on its data GPIO, on while lit. LEDC follows the pinned HAL and driver: a pin is attached to one channel, and a new channel takes the timer of an attached pin with the same frequency and resolution, or a free one; the clock is the chip's (the 40 MHz XTAL on the S2, S3, C3 and C6; on the ESP32, as its automatic choice, the 1 MHz REF_TICK, then 80 MHz APB, then RTC8M for low-speed channels) with the driver's divider range, so a frequency the board can't make is refused and the frequency returned is the board's; a channel drives only the pins routed to it now; `analogWrite`'s frequency and resolution apply to its outputs at once. ESP-IDF's `gpio_*` take physical GPIOs only and return ESP-IDF's errors. A call the board's HAL refuses has no effect, and one serial line says so, once per pin. `analogRead` gives mid-scale at the returned resolution (2048 at 12 bits; `analogReadResolution` takes 1 to 16; the ESP32's `analogSetWidth` sets sampling, not that) and `analogReadMilliVolts` 1650 mV, or the voltage an input gives the pin, on the chip's ADC pins (ADC1's and ADC2's, ESP-IDF 6.1.1's, `NIVALO_VIRTUAL_ADC_GPIO_MASK` in `soc/soc_caps.h`); others read 0. On the C6, GPIO24 to GPIO30 (its module's flash) are refused as GPIOs it doesn't have. Interrupts are recorded. In a check, and in a wired device run, the file's DHT22 answers on its pin (below). |
+| I²C | `Wire`, and `Wire1` on a chip with two buses, as the core's `TwoWire`. On the C6, `Wire1` is its LP I²C and starts only on GPIO6 and GPIO7, as on the chip. Nothing answers on them: every address is unanswered, and one serial line says so per address. In a check, and in a wired device run, the file's sensors answer on `Wire` (below). As the core's lock does, a transaction holds its bus, from `beginTransmission()` or `requestFrom()` through the `endTransmission()` that stops (or the `requestFrom()` after one that doesn't), so two tasks' transactions never interleave. Each task reads the bytes its own `requestFrom()` received: on the board the bus has one buffer, but another task's transaction takes the bus's time before it could touch it, and here a transaction takes none. |
+| 1-Wire | `OneWire.h` is the virtual board's own: OneWire 2.3.8's class, which DallasTemperature uses unchanged, on a virtual bus instead of the GPIO registers, each call as long as the library's time slots. Nothing answers: a reset finds no device, and one serial line says so per pin. In a check, and in a wired device run, the file's DS18B20 answers on its pin (below). A board build uses the real OneWire. |
 | Serial | Every `Serial` object writes to the board channel. Nothing arrives on them. |
 | Wi-Fi and network | A connected station with a synthetic signal (−55 dBm). The SDK's broker connection is the only way out: a plain MQTT stream over the run's relay (`NIVALO_VIRTUAL_MQTT_SOCKET`), which holds the TLS session. It accepts only the identity's broker host and port, and a connect or a write waits at most the client's timeout, so a relay that stops reading closes the connection instead of stalling the device. `WiFiClient` and `HTTPClient` refuse at run time with one serial line. |
 | Storage | `nvs_*` and `Preferences` in one file (`NIVALO_VIRTUAL_STATE_FILE`), or in memory. As on the board, where every set and erase is written to flash before it returns, every change is written to the file (whole, to a temporary file, then renamed) before it returns, and `nvs_commit()` has nothing left to do. A change whose write fails changes nothing, for any handle. There is one partition, `nvs`: a named one is refused. A read-only open of a namespace that was never created fails, `nvs_flash_erase()` erases the file too, and a file that can't be read fails every read instead of passing for an empty store. |
 | Identity | `/in/identity.json` (`NIVALO_VIRTUAL_IDENTITY`): the device ID, broker host and port, and the client ID and username, both `device-<the ID's 32 hex digits>`. The password is a placeholder unless the file gives one (which must meet the claim's rules); the relay supplies the real one. The Wi-Fi network is a placeholder. The build's environment holds the broker to the platform's endpoint, as on a board. The virtual provisioning is ready at once and never opens a setup access point, a CLI or USB. Only the sandbox's first start, on a store that held nothing when the program started (a sketch may save its own settings before `Nivalo.begin()`), gives the device a fresh identity, and only at the program's first `begin()`; any other must find this device's complete history and keeps it, and anything else ends the run as state lost. The fresh store starts from the file's `seed`, the floors the platform allocated for the attempt (below). |
 | The store seed | `"seed": {"bootBase": B, "catalogBase": C, "floor": {"sequence": F, "operationId": "…", "class": "command"}}` in the identity (`virtual/sdk/NivaloVirtualSeed.h`). B is at most 4294966271 and C at most 2147482623, so each attempt's range of 1024 fits. F is at least 1, the operation ID's last 8 hex digits are F, and the class is `command` or `ota`. `floor` may be null, and a missing or null `seed` means all zeros, a store as fresh as a new board's. Any other member or value refuses the identity. On the sandbox's first start the store begins with the boot counter at B, so the attempt's boot epochs are B + 1, B + 2, … (the SDK advances it once per start). Its journal is at F, with operation F recorded as done, `indeterminate`/`execution_unknown`, under a zero fingerprint. So an operation below F is `replay_suppressed`, F itself `id_conflict` (whatever it carries), and the first one above F runs. With C above 0 the catalog record is at revision C, so the sketch's first catalog is C + 1. Without one, as on a new board, the first is 1. The boot counter is written last, so a first start that dies midway leaves a store the next start won't admit. A restart keeps the store as it is, claims included, and never seeds again. The kept store must still fit the attempt: a boot counter from B to B + 1023, a journal of at least F, and a catalog record from C to C + 1023 (or none, only when C is 0). Otherwise the run ends as state lost, because the device would publish outside its ranges. The identity file is read strictly: a repeated member or a NUL inside a string refuses it. |
 | Firmware updates | None. The build has no product ID, so the SDK refuses every update before any download, and there is no flash, partition or layout. The birth names no chip target or layout. Its hardware is "Nivalo virtual ESP32" (or S2, S3, C3), and its version label is `virtual`. |
-| Restarts | `ESP.restart()`, `esp_restart()`, a watchdog or a crash ends the program. `nivalo-virtual-init` starts it again with the store as it was and tells the program it isn't the first start. The program reports a restart it asked for itself; init reports a crash or another exit on the board channel, before the next start. After 5 restarts within 60 s init gives up and says so there. A stop (SIGTERM or SIGINT to init) ends the program, and a start is released only after init's last look for one, so nothing starts after a stop. |
+| Restarts | `ESP.restart()`, `esp_restart()`, a watchdog or a crash ends the program. `nivalo-virtual-init` starts it again with the store as it was, and the inputs as they were (below), and tells the program it isn't the first start. The program reports a restart it asked for itself; init reports a crash or another exit on the board channel, before the next start. After 5 restarts within 60 s init gives up and says so there. A stop (SIGTERM or SIGINT to init) ends the program, and a start is released only after init's last look for one, so nothing starts after a stop. |
 
 **Not available**, as a compile error at the `#include`: `WiFiUdp.h`, `WebServer.h`, `DNSServer.h`, `esp_now.h`, `BLEDevice.h`, `Update.h` and `Adafruit_NeoPixel.h`, wherever the include stands (also after the SDK's own headers, which use some of them internally). Each says the board build still uses it. `SPI.h` is refused the same way in the sketch's own files, and `SPI` isn't declared through the SDK's headers. A library's header may include it (Adafruit BusIO's does, for sensors it also drives over I²C): then `SPI` exists, nothing is on its bus, every read gives 0, and one serial line says so. The GPIO register macros (`portOutputRegister` and the rest) give a register that drives no pin, said once on serial. Anything else the virtual board doesn't define fails to compile where it's used. The core's log macros are empty, as at the board's `CORE_DEBUG_LEVEL` 0.
 
 **The board channel** (`NIVALO_VIRTUAL_BOARD_SOCKET`, or stdout and stderr as text when unset) carries framed
-records: serial bytes, pin states, pin snapshots, restarts, dropped-serial counts and check results. `virtual/core/include/NivaloVirtualBoard.h`
+records: serial bytes, pin states, pin snapshots, restarts, dropped-serial counts, check results and the answers to
+inputs, which the reader sends on the same connection (Inputs, below). `virtual/core/include/NivaloVirtualBoard.h`
 defines them. Writes never block the sketch:
 - **Serial** can be dropped when the reader falls behind, and is cut at 8 MiB per run, across restarts, with one
   notice, which stays pending until a reader has taken it.
@@ -3022,6 +3023,57 @@ and line 10 is `notChecked`, "line 7 failed".
   know, the BH1750's measurement time, the INA219's ADC below 12 bits, a DS18B20 alarm search), the GPIO registers
   and a restart end the check as `notChecked`; 120 real seconds, a million rounds of
   `loop()` or a million timer callbacks end it as `notFinished`. Wiring, power and timing need a real board.
+
+### Inputs
+
+While a device runs, the reader of its board channel (the editor, through Nivalo Build) can change what its sensors
+and pins read, with the checks' own `set` and `release` lines:
+
+```text
+set room.temperature 27 C
+set pin 5 low
+set analog 3 1650 mV
+release pin 5
+```
+
+- **Wiring.** `NIVALO_VIRTUAL_WIRING` names a checks file (Nivalo Build: `/in/checks.txt`). Its sensor and start
+  lines wire the run before `setup()`; its other lines don't run. The sensors answer as in a check, from their start
+  values, on the board's own clock: the I²C ones on `Wire`, a DS18B20 or a DHT22 on its pin. A file that can't be
+  read, that the language's reader refuses, or whose sensor or start lines the chip refuses (as a check's: a GPIO it
+  doesn't have, an input-only one for a sensor, one without an ADC for a voltage) wires nothing: one serial line names
+  the line and says why, and the board starts as without it. Without a file, pins and analog pins still take inputs.
+  `NIVALO_VIRTUAL_CHECKS` wins over it.
+- **On the board channel.** The reader sends `I` records, a number and one line each, and the board answers each with
+  an `O`, applied or refused with why, ahead of everything else it has waiting (`NivaloVirtualBoard.h` has the records
+  and every refusal's words). A number above the last input's is read as a check reads its line, after the wiring's
+  sensor lines, and then on the chip: a line that isn't set or release, a GPIO the chip doesn't have, a voltage on one
+  without an ADC, or a level or a voltage on the sketch's own output is refused. Applied or refused, it is the last
+  input from then on. The last number again gets the same answer and changes nothing, so an answer that was lost can
+  be asked for again; a lower number is refused as out of order. A record shorter than 5 bytes, or numbered 0, gets
+  no answer.
+- **What an input does.** It holds until another input changes it, and the sketch sees it at its next read. A pin's
+  level wins over its pull until `release`, which any pin takes. An analog pin reads the voltage. A sensor's field
+  changes from that moment, so a conversion that had started keeps what it sampled. What the board shows of a pin
+  stays what the sketch does with it.
+- **Restarts.** The last input's number and answer, and the latest value of every input, stay in the run's memory,
+  which `nivalo-virtual-init` keeps across starts, and are applied again before the next `setup()`. A new run starts
+  from the wiring.
+- **Tasks.** Sensors may be read from several tasks while inputs change them: every entry into the sensor models takes
+  one lock, and each I²C transaction holds its bus (above).
+- **Not in a check.** In check mode every input is refused, "a check takes no inputs", and a check's results stay as
+  without them.
+
+`tests/host/virtual_inputs_sketch.cpp` runs a fan on GPIO 4 above 26 C, wired by `tests/host/inputs_wiring.txt` with
+the room at 24 C. Input 1, `set room.temperature 30 C`, gives this on the board channel:
+
+```text
++0 ms    O 1 applied
++151 ms  P GPIO 4, output, high
++151 ms  serial: room 30.00 C
+```
+
+The BME280's conversion that was running when the input came still had 24 C, and the next one takes 113 ms at the
+library's oversampling.
 
 ## Host tests
 
@@ -3196,6 +3248,10 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   string, a repeated member) is refused and writes nothing, a sandbox's first start enrols from the identity's seed,
   a restart keeps the store (the boot counter the device advanced and a claim made before it included), and a
   restart that finds its catalog record or its whole store lost ends as state lost.
+  `nivalo_virtual_inputs` drives a wired program's board channel under `nivalo-virtual-init` (`verify_inputs.py`):
+  the numbering, every refusal's words, the pin rules, a record that arrives in pieces, and a restart that applies the
+  kept inputs again and never the last one twice; `nivalo_virtual_inputs_tasks` reads two BME280s, a DS18B20 and a
+  DHT22 from four tasks while inputs change them, and every reading must be one of the values set.
   `nivalo_checks_examples` reads every file of `checks/examples.json` as it says, and each `nivalo_checks_<run>`
   (`tests/host/checks_runs.json`) runs a sketch against a checks file twice and expects exactly its results both
   times: the fan example and the Temperature lesson, each also broken on purpose (threshold, pin, never read), the

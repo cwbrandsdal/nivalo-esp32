@@ -16,6 +16,7 @@
 #include "CheckWire.h"
 
 #include "CheckChips.h"
+#include "CheckInputs.h"
 #include "CheckMode.h"
 
 #include <NivaloVirtualBoard.h>
@@ -391,6 +392,7 @@ nivalo_check::Chip *chipAt(int bus, uint8_t address)
 
 void nivaloCheckWireAttach(const std::string &sensor, const std::string &part, int address)
 {
+    NivaloSensorsGuard guard;
     nivalo_check::Chip *chip = nullptr;
     if (part == "bme280" || part == "bmp280") chip = new Bosch(sensor, part);
     else if (part == "ina219") chip = nivalo_check::makeIna219(sensor);
@@ -404,6 +406,7 @@ void nivaloCheckWireAttach(const std::string &sensor, const std::string &part, i
 
 void nivaloCheckWireSet(const std::string &sensor, const std::string &field, double value, uint64_t now)
 {
+    NivaloSensorsGuard guard;
     const auto found = addresses().find(sensor);
     if (found == addresses().end()) return;
     chips()[found->second]->inputs.set(field, value, now);
@@ -411,17 +414,20 @@ void nivaloCheckWireSet(const std::string &sensor, const std::string &field, dou
 
 bool nivaloVirtualI2cWrite(int bus, uint8_t address, const uint8_t *data, size_t length)
 {
+    NivaloSensorsGuard guard;
     nivalo_check::Chip *chip = chipAt(bus, address);
     if (chip == nullptr)
     {
         unanswered(bus, address);
         return false;
     }
-    return chip->write(data, length, nivaloCheckMode() ? nivaloCheckNow() : 0U);
+    // The board's clock is the check's in check mode (NivaloVirtualBoard.h).
+    return chip->write(data, length, nivaloVirtualMicros());
 }
 
 size_t nivaloVirtualI2cRead(int bus, uint8_t address, uint8_t *data, size_t length)
 {
+    NivaloSensorsGuard guard;
     nivalo_check::Chip *chip = chipAt(bus, address);
     if (chip == nullptr)
     {
@@ -430,5 +436,5 @@ size_t nivaloVirtualI2cRead(int bus, uint8_t address, uint8_t *data, size_t leng
     }
     // A request for no bytes reaches no model: nothing is read.
     if (length == 0U) return 0U;
-    return chip->read(data, length, nivaloCheckMode() ? nivaloCheckNow() : 0U);
+    return chip->read(data, length, nivaloVirtualMicros());
 }
