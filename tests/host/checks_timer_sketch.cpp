@@ -6,6 +6,7 @@
 // 3 A callback that waits 500 ms between two writes, and then starts a timer that restarts the board
 //   (checks_timer_wait.txt).
 #include <Nivalo.h>
+#include <driver/gpio.h>
 #include <esp_timer.h>
 
 #if !defined(TIMER)
@@ -56,7 +57,9 @@ void slow(void *)
 
 void setup()
 {
-    digitalWrite(4, HIGH); // the latch first: the pin is never low
+    // The latch first, with ESP-IDF's call, which needs no mode (digitalWrite does nothing before pinMode): the pin
+    // is never low.
+    gpio_set_level((gpio_num_t)4, 1);
     pinMode(4, OUTPUT);
 #if TIMER == 1
     pinMode(5, OUTPUT);

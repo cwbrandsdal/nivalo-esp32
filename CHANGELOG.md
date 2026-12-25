@@ -56,6 +56,11 @@
   the oldest of more go in a record beside it, so a board that goes back to a sketch built with 2.0.0 reads its record
   as before (that sketch still meets 2.0.0's own limit of 16). A version on trial whose catalog the board refuses,
   which only a name renamed twice by case only can cause now, goes back at once, with `self_check`.
+- **The virtual board's `digitalWrite` before `pinMode`:** as on the board since Arduino-ESP32 3, it changes nothing
+  on a pin `pinMode` hasn't made a GPIO (or one LEDC has taken since), and one serial line gives the core's words
+  (`IO 4 is not set as GPIO. Execute pinMode(4, OUTPUT) first`). Before, it set the level as 2.0.17 did, so a check on
+  a virtual board passed a sketch whose output stays on through a restart on the board. `gpio_set_level()` still works
+  without a mode.
 
 ## 2.0.0
 

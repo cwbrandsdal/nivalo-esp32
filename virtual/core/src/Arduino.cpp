@@ -70,6 +70,10 @@ struct LedcPin
 LedcTimer timers[LedcGroups][SOC_LEDC_TIMER_NUM];
 LedcChannel ledc[LedcChannels];
 LedcPin ledcPins[SOC_GPIO_PIN_COUNT];
+// The core's peripheral manager, for digitalWrite: a pin is the GPIO's once pinMode has configured it, and no longer
+// once LEDC takes it (ledcAttach and analogWrite clear its bus first, ledcDetach leaves it with none). ESP-IDF's
+// gpio_* don't ask.
+std::atomic<bool> gpioPins[SOC_GPIO_PIN_COUNT];
 // ledcLock is taken before the board's, never after.
 std::mutex ledcLock;
 // analogWrite's frequency and resolution for a pin it attaches.
@@ -188,6 +192,7 @@ bool attachChannelLocked(uint8_t pin, uint32_t freq, uint8_t bits, uint8_t chann
 {
     if (channel >= LedcChannels || freq == 0U || bits == 0U || bits > LedcMaxBits) return false;
     if (pin >= SOC_GPIO_PIN_COUNT || ledcPins[pin].channel >= 0) return false;
+    gpioPins[pin].store(false);
     LedcChannel &state = ledc[channel];
     if (!state.used)
     {
@@ -234,7 +239,8 @@ bool attachLocked(uint8_t pin, uint32_t freq, uint8_t bits)
     return false;
 }
 
-// ledcDetach: the pin is the GPIO's output again; its channel is free once no other pin uses it.
+// ledcDetach: the pin is the GPIO's output again (digitalWrite needs a pinMode first); its channel is free once no
+// other pin uses it.
 bool detachLocked(uint8_t pin)
 {
     if (pin >= SOC_GPIO_PIN_COUNT || ledcPins[pin].channel < 0) return false;
@@ -333,6 +339,7 @@ void pinMode(uint8_t pin, uint8_t mode)
         return;
     }
     nivaloVirtualPinConfigure(pin, flags);
+    gpioPins[pin].store(true);
 }
 
 void digitalWrite(uint8_t pin, uint8_t val)
@@ -347,6 +354,16 @@ void digitalWrite(uint8_t pin, uint8_t val)
     if (!nivaloVirtualPinCanOutput(pin))
     {
         nivaloVirtualPinRefused(pin, "digitalWrite", "this GPIO can't be driven");
+        return;
+    }
+    if (!gpioPins[pin].load())
+    {
+        // As the core since Arduino-ESP32 3: the level of a pin pinMode hasn't made a GPIO stays as it is. The
+        // core's line, which the board recipe's log level leaves out, is the serial line here.
+        char why[96];
+        snprintf(why, sizeof(why), "IO %u is not set as GPIO. Execute pinMode(%u, OUTPUT) first", (unsigned)pin,
+                 (unsigned)pin);
+        nivaloVirtualPinRefused(pin, "digitalWrite", why);
         return;
     }
     nivaloVirtualPinWrite(pin, val ? 1U : 0U);
@@ -429,7 +446,11 @@ void analogWrite(uint8_t pin, int value)
         return;
     }
     std::lock_guard<std::mutex> guard(ledcLock);
-    if (channelOf(pin) < 0 && !attachLocked(pin, analogWriteHz, analogWriteBits)) return;
+    if (channelOf(pin) < 0)
+    {
+        gpioPins[pin].store(false);
+        if (!attachLocked(pin, analogWriteHz, analogWriteBits)) return;
+    }
     const uint32_t maximum = (1U << ledcPins[pin].bits) - 1U;
     writeLocked(channelOf(pin), (uint32_t)value >= maximum ? maximum + 1U : (uint32_t)value, ledcPins[pin].bits);
 }
