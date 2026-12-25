@@ -183,10 +183,10 @@ void NivaloDevice::notePowerOutcome()
     NivaloWifiPower::Policy &power = nivaloWifiPower();
     const int reason = _connection.lastFailure();
     // Only failures with no answer at all, with the station connected, in a row: one with the station down, a
-    // broker's answer (a refusal), a TLS error (an mbedTLS code: the certificate, say), memory run out or a failure
-    // on the device's side ends the streak.
+    // broker's answer (a refusal), a TLS error (an mbedTLS code: the certificate, say) or a failure on the
+    // device's side ends the streak.
     if (WiFi.status() != WL_CONNECTED || (reason != MQTT_CONNECT_FAILED && reason != MQTT_CONNECTION_TIMEOUT) ||
-        _connection.lastTlsError() < -1 || _connection.lastFailedForMemory())
+        _connection.lastTlsError() < -1)
     {
         power.clearStreak();
         return;

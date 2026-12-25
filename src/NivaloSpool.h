@@ -95,7 +95,9 @@ public:
 
     // The service task, as soon as the board knows its identity (before Wi-Fi and the clock: readings are kept from
     // the start), and again at the device's start: the log of the present identity (a log of another one starts
-    // over). The same identity again changes nothing. say: one line for the console at the first begin().
+    // over). The same identity again changes nothing. say: one line for the console at the first begin(); it is kept
+    // and called again later from service(), for readings the store refused, so it and context must outlive the
+    // spool.
     typedef void (*Say)(void *context, const char *line);
     void begin(const char *deviceId, Say say, void *context);
     // `store` can be offered: the log can be used and storing is on.
@@ -160,9 +162,10 @@ private:
     void release();
 
     // Made at the first begin(): the partition and its log.
-    // begin()'s console, also for readings the log refused (service()).
+    // begin()'s console, also for readings the log refused (service()), and how many it refused since the start.
     Say _say = nullptr;
     void *_sayContext = nullptr;
+    uint32_t _refusedTotal = 0U;
     NivaloLogFlash *_flash = nullptr;
     NivaloLogFlash *_testFlash = nullptr;
     NivaloReadingsLog *_log = nullptr;

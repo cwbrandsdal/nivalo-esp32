@@ -181,7 +181,8 @@ void NivaloConnection::service(unsigned long now, bool stationUp)
     if (!_plaintext)
     {
         IPAddress address;
-        if (!WiFi.hostByName(_host.c_str(), address))
+        // 1 is found; anything else (an lwIP error, -54 say, in the 4.0 core) isn't.
+        if (WiFi.hostByName(_host.c_str(), address) != 1)
         {
             fail(nowMs, MQTT_CONNECT_FAILED);
             return;

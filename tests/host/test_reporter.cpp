@@ -1234,6 +1234,17 @@ int lastPassBeforeSleep()
     V11_CHECK(inOrder && !reporter->waiting(), sink.sent.size() << " of 5 events out before the sleep");
     checked++;
 
+    context() = "a reading while a sleep is asked for: in the outbox at once, not after five seconds";
+    drain(*reporter, sink);
+    sink.sent.clear();
+    NivaloReporterSession asked = welcomedOnline(1500U, 1U);
+    asked.sleepAsked = true;
+    V11_CHECK(reporter->telemetry("t", 21.5, "C", asked), "the reading");
+    V11_CHECK(reporter->waiting(), "the reading waits in the open batch");
+    reporter->deliver(1U, true, publishTo, &sink, true);
+    V11_CHECK(readingsOf(sink.sent).size() == 1U, readingsOf(sink.sent).size() << " readings out before the sleep");
+    checked++;
+
     context() = "an ordinary pass: four at most";
     sink.sent.clear();
     for (int i = 0; i < 5; ++i) V11_CHECK(reporter->publish("door", "x", "info", welcomedOnline(2000U, 1U)), "refused");

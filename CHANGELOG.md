@@ -37,12 +37,16 @@
   no longer carries its link (2.1 KB).
 - **Out of memory, said plainly:** a connection or a claim that fails for want of memory says so on the console, with
   the numbers, at its first failure and also at log level error: "not enough free memory to connect: 47 KB free,
-  about 60 KB needed. Your sketch and its libraries must use less". It knows from the heap's failed-allocation hook
-  (`heap_caps_register_failed_alloc_callback()`, registered at `begin()`; a sketch that registers its own after that
-  replaces it) and from the lowest free during the try, so a handshake that only timed out for want of memory is
-  told too. A broker name that isn't found is never taken for an earlier try's lack of memory.
+  about 60 KB needed. Your sketch and its libraries must use less". TLS's own error decides when it has one (an
+  allocation code is memory, a refused certificate stays a refused certificate); a handshake that only timed out is
+  memory when the lowest free fell under 4 KB during the try, or was under 4 KB already with less than 60 KB free
+  before it. A broker name that isn't found is never taken for an earlier try's lack of memory.
 - **A reading the flash refuses is said:** a reading taken offline that the flash refused (a read that failed as the
-  store started) is counted on the console as lost; before, it went without a word.
+  store started) is counted on the console as lost, with the total since the start ("readings: 3 taken offline
+  couldn't be kept so far"); before, it went without a word.
+- **Before a sleep:** while a sleep is asked for, `Nivalo.telemetry()` puts each reading into the queue at once
+  instead of gathering it for up to 5 s, and `Nivalo.logToConsole()` refuses once the sleep has its go, like the
+  other five. The last pass before the sleep sends every message the queue holds, starting none after 10 s.
 - **`NivaloDevice` under a new identity:** a sketch that uses `NivaloDevice` directly and starts it again as another
   device (after `shutdown()` and a new claim) no longer sends the earlier identity's open telemetry batch, or the
   telemetry kept for it while offline, as the new device.

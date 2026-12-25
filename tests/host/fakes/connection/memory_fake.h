@@ -8,8 +8,6 @@ namespace memoryfake
 {
 // What nivaloMemory() gives.
 extern NivaloMemory memory;
-// While set, each nivaloFailedAllocations() finds one more failure than the last: an allocation fails during a try.
-extern bool failing;
 } // namespace memoryfake
 
 #endif

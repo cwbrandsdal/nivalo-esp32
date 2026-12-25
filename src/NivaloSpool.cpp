@@ -297,12 +297,17 @@ void NivaloSpool::service(bool clockValid, int64_t utcMs, int64_t monotonicMs)
         }
         _queue.pop();
     }
-    if (refused > 0U && _say != nullptr)
+    if (refused > 0U)
     {
-        char line[112];
-        snprintf(line, sizeof(line), "readings: %lu reading%s taken offline couldn't be kept (the store refused %s)",
-                 (unsigned long)refused, refused == 1U ? "" : "s", refused == 1U ? "it" : "them");
-        _say(_sayContext, line);
+        // The total since the start: the console drops a line equal to the one before.
+        _refusedTotal += refused;
+        if (_say != nullptr)
+        {
+            char line[80];
+            snprintf(line, sizeof(line), "readings: %lu taken offline couldn't be kept so far",
+                     (unsigned long)_refusedTotal);
+            _say(_sayContext, line);
+        }
     }
     _log->maintain(monotonicMs);
     const NivaloLogStatus status = _log->status();

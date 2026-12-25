@@ -1065,8 +1065,21 @@ int main()
             spool.service(true, Base + 2000, 2000);
             flash.failRead = nullptr;
             STORED_CHECK(failed, "no read failed");
-            STORED_CHECK(said.size() == 1U && said[0].find("1 reading taken offline couldn't be kept") != std::string::npos,
+            STORED_CHECK(said.size() == 1U && said[0] == "readings: 1 taken offline couldn't be kept so far",
                          said.size() << " lines: " << (said.empty() ? std::string() : said[0]));
+            // A second loss in the next pass: another line (the console drops one equal to the line before).
+            const double lost = 1.5;
+            STORED_CHECK(spool.offer("pressure", &lost, nullptr, "hPa", true, Base + 2500, 2500), "the lost offer");
+            failed = false;
+            flash.failRead = [&](uint32_t, size_t) {
+                if (failed) return false;
+                failed = true;
+                return true;
+            };
+            spool.service(true, Base + 2600, 2600);
+            flash.failRead = nullptr;
+            STORED_CHECK(said.size() == 2U && said[1] == "readings: 2 taken offline couldn't be kept so far",
+                         said.size() << " lines: " << (said.size() < 2U ? std::string() : said[1]));
             const double second = 2.0;
             // Another name: the same one is thinned for a while.
             STORED_CHECK(spool.offer("humidity", &second, nullptr, "%", true, Base + 3000, 3000), "the second offer");

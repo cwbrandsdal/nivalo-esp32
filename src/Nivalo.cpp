@@ -142,8 +142,10 @@ private:
     void restartAfter(uint32_t ms);
     void applyCompletions();
     void publish();
-    // everything: the last pass before a sleep, which publishes all the sketch's messages, not a few.
+    // everything: the last pass before a sleep, which publishes all the sketch's messages, not a few (none started
+    // after LastPassMs).
     void deliverReports(bool everything = false);
+    static const uint32_t LastPassMs = 10000U;
     void takeTrialSignals();
 
     NivaloProvisioning _provisioning;
@@ -606,12 +608,22 @@ void Service::deliverReports(bool everything)
     NivaloReporter *current = reporter.load(std::memory_order_acquire);
     if (current != NULL)
     {
+        // The last pass starts no message after LastPassMs: what is left then goes the way of what a dead
+        // connection leaves (keepUndelivered()).
+        struct Pass
+        {
+            Service *service;
+            bool everything;
+            uint32_t startedMs;
+        } pass{this, everything, (uint32_t)millis()};
         current->deliver(
             _generation.load(std::memory_order_relaxed), connected(),
             [](void *context, NivaloUplinkKind kind, const char *payload, size_t length) {
-                return static_cast<Service *>(context)->_device.publishUplink(kind, payload, length);
+                const Pass *pass = static_cast<const Pass *>(context);
+                if (pass->everything && (uint32_t)millis() - pass->startedMs >= LastPassMs) return false;
+                return pass->service->_device.publishUplink(kind, payload, length);
             },
-            this, everything);
+            &pass, everything);
     }
     NivaloLogLine line;
     for (int printed = 0; printed < LogLinesPerPass && _logLines.take(&line); ++printed)
@@ -645,6 +657,7 @@ NivaloReporterSession sketchSession()
     session.clockValid = now.valid;
     session.utcMs = now.utcMs;
     session.nowMs = millis();
+    session.sleepAsked = sleepAsked != 0U;
     if (service != NULL)
     {
         // Offline, a reading goes to flash instead (section 19).
@@ -959,6 +972,7 @@ void NivaloClass::log(const char *text)
 
 bool NivaloClass::logToConsole(const char *text, const char *severity)
 {
+    if (sleepClosing.load(std::memory_order_acquire)) return false;
     NivaloReporter *current = reporterInUse();
     return current != NULL && current->logToConsole(text, severity, sketchSession());
 }

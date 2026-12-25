@@ -1,4 +1,4 @@
-// Definitions for the connection fakes: the Wi-Fi object and NivaloMemory.h's functions.
+// Definitions for the connection fakes: the Wi-Fi object and NivaloMemory.h's numbers.
 #include "WiFi.h"
 #include "memory_fake.h"
 
@@ -14,18 +14,6 @@ NivaloMemory memory = [] {
     value.largestBlockBytes = 60000U;
     return value;
 }();
-bool failing = false;
 } // namespace memoryfake
 
-namespace
-{
-uint32_t failedAllocations = 0U;
-} // namespace
-
 NivaloMemory nivaloMemory() { return memoryfake::memory; }
-
-uint32_t nivaloFailedAllocations()
-{
-    if (memoryfake::failing) ++failedAllocations;
-    return failedAllocations;
-}

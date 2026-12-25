@@ -414,8 +414,6 @@ bool NivaloProvisioning::begin(const NivaloProvisioningConfig &config)
     nivaloGuardRestartsAtBoot(nivaloGuardRestarts, guardReset());
     _config = config;
     _log.configure(_config.log);
-    // The heap's failed-allocation hook, before a claim connects (NivaloMemory.h).
-    (void)nivaloFailedAllocations();
     // Scheme and host lower-cased once here, so admission, attempts and the claim exchange agree.
     // A copy that cannot be allocated stops begin() before anything touches NVS: boot recovery on
     // an empty claim URL would take this service's own pending claim for another's and discard it.
@@ -2731,8 +2729,8 @@ bool NivaloProvisioning::exchangeClaim()
                      : status < 0  ? String("Claim service unreachable: ") + HTTPClient::errorToString(status)
                                    : String("Claim refused (HTTP ") + status +
                                         "); check that the code is current and from this environment's console";
-        // No answer for want of memory (TLS said so, or a handshake waited for it until its time-out): the text
-        // says so, the failure stays what it was.
+        // No answer for want of memory (TLS said so, or a handshake that waited until its time-out while the heap
+        // ran out): the text says so, the failure stays what it was.
         if (status < 0 && !tls.expired() && _attemptFailure != NivaloClaimFailureWifiLost &&
             nivaloTlsShortOfMemory(tlsError, memoryWatch.ranOut()))
         {

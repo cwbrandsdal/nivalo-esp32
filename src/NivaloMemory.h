@@ -24,19 +24,16 @@ NivaloMemory nivaloMemory();
 // original ESP32 went from 76,488 bytes free to 16,036 at its lowest (#190).
 static const uint32_t NivaloTlsConnectBytes = 60U * 1024U;
 
-// Allocations that failed, on any task, since the first call (two readings that differ: one failed in between).
-// The first call registers the heap's failed-allocation hook, heap_caps_register_failed_alloc_callback(): a sketch
-// that registers its own after Nivalo's begin() replaces it, and NivaloMemoryWatch then has only the lowest free to
-// go by. Always 0 on the virtual board.
-uint32_t nivaloFailedAllocations();
-
 // The lowest free under this, reached during a connection, is memory run out: with 20 KB kept by the sketch, a broker
 // connection on an original ESP32 went down to 4,176 bytes and took twice as long (#190).
 static const uint32_t NivaloMemoryStarvedBytes = 4U * 1024U;
 
-// Whether memory ran out while something was done (start(), then ranOut()): an allocation failed in between, or the
-// lowest free since the start fell under NivaloMemoryStarvedBytes. A TLS handshake that can't get buffers for what
-// arrives doesn't say so: it waits until its time-out, -1.
+// Whether memory ran out while something was done (start(), then ranOut()): the lowest free since the board's start
+// fell to under NivaloMemoryStarvedBytes in between, or is under it already and less than NivaloTlsConnectBytes was
+// free at start() (the lowest only falls: a second try that starves as the first did can't take it lower; with 40 KB
+// kept, a board's tries went to 508 bytes, then 204, then 204). A TLS handshake that can't get buffers for what
+// arrives doesn't say so: it waits until its time-out, -1. (What fails for want of one large piece says so in its own
+// error.) The heap's failed-allocation hook isn't used: it has one slot, which may be the sketch's.
 class NivaloMemoryWatch
 {
 public:
@@ -45,13 +42,11 @@ public:
         const NivaloMemory memory = nivaloMemory();
         _freeBytes = memory.freeBytes;
         _lowestBytes = memory.lowestBytes;
-        _failedAllocations = nivaloFailedAllocations();
     }
     bool ranOut() const
     {
         const uint32_t lowest = nivaloMemory().lowestBytes;
-        return nivaloFailedAllocations() != _failedAllocations ||
-               (lowest < _lowestBytes && lowest < NivaloMemoryStarvedBytes);
+        return lowest < NivaloMemoryStarvedBytes && (lowest < _lowestBytes || _freeBytes < NivaloTlsConnectBytes);
     }
     // What was free at start().
     uint32_t freeBytes() const { return _freeBytes; }
@@ -59,15 +54,13 @@ public:
 private:
     uint32_t _freeBytes = 0U;
     uint32_t _lowestBytes = 0U;
-    uint32_t _failedAllocations = 0U;
 };
 
-// True when a TLS connection (WiFiClientSecure::lastError()) failed for want of memory: memory ran out while it was
-// made (NivaloMemoryWatch::ranOut()), or mbedTLS or PSA said so. Nothing else is: not a certificate the client
-// refused, nor -1 (TCP, a time-out) or 0 alone.
+// True when a TLS connection (WiFiClientSecure::lastError()) failed for want of memory. An exact error decides: an
+// allocation code of mbedTLS or PSA is memory, any other code below -1 is what it says (a refused certificate stays
+// one). Only a bare -1 (TCP, or a handshake's time-out) asks ranOut (NivaloMemoryWatch::ranOut()).
 inline bool nivaloTlsShortOfMemory(int tlsError, bool ranOut)
 {
-    if (ranOut) return true;
     switch (tlsError)
     {
     case -141:    // PSA_ERROR_INSUFFICIENT_MEMORY
@@ -81,6 +74,8 @@ inline bool nivaloTlsShortOfMemory(int tlsError, bool ranOut)
     case -0x006A: // MBEDTLS_ERR_ASN1_ALLOC_FAILED
     case -0x0010: // MBEDTLS_ERR_MPI_ALLOC_FAILED
         return true;
+    case -1:
+        return ranOut;
     default:
         return false;
     }

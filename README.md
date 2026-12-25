@@ -1034,9 +1034,12 @@ wakes `seconds` after the call: 5 s to 7 days, and a value outside that is
 limited to it, with one console line. You may call it again: the latest value
 counts, the same value again keeps the time, and `sleepFor(0)` takes it back;
 a change that comes while the board is saying goodbye counts from the next
-start. Once the board has decided to go, `telemetry()`, `publish()`, `state()`
-and `reportChanges()` return false: nothing reported then would be sent. What
-you report before `sleepFor()` is sent first, so report first, then call it. A
+start. Once the board has decided to go, `telemetry()`, `telemetryRaw()`,
+`publish()`, `state()`, `logToConsole()` and `reportChanges()` return false:
+nothing reported then would be sent. While a sleep is asked for, a reading goes
+into the queue at once, not 5 s later, and the last pass before the sleep sends
+what the queue holds, starting no message after 10 s. What you report before
+`sleepFor()` is sent first, so report first, then call it. A
 sketch that reports on every pass anyway still sleeps: the sleep waits only
 for what was reported before the first call, and the full queue of messages
 refuses the rest, as it does for any sketch, but every reading taken meanwhile

@@ -255,8 +255,6 @@ boolean NivaloDevice::begin(const NivaloDeviceConfig &config)
 {
     _startResult = NIVALO_START_OK;
     _log.configure(config.log);
-    // The heap's failed-allocation hook, before anything connects (NivaloMemory.h).
-    (void)nivaloFailedAllocations();
     // Printed here only when no NivaloProvisioning printed it first.
     NivaloBannerInfo banner;
     banner.firmwareVersion = config.mqtt.firmwareVersion;

@@ -379,8 +379,10 @@ bool NivaloReporter::addReading(const char *name, const double *value, const cha
                     _batchSinceMs = session.nowMs;
                 }
                 _sampleAtMs = session.utcMs;
-                // At the batch limits it goes now, or from service() once the outbox has room.
-                if (_batch.samples() >= NivaloV11::MaxSamples || _batch.readings() >= NivaloV11::MaxReadings)
+                // At the batch limits, or with a sleep asked for, it goes now, or from service() once the outbox has
+                // room.
+                if (session.sleepAsked || _batch.samples() >= NivaloV11::MaxSamples ||
+                    _batch.readings() >= NivaloV11::MaxReadings)
                 {
                     (void)postBatch();
                 }
