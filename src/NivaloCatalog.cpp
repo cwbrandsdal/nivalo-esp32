@@ -700,25 +700,27 @@ bool nivaloAddOlderRetired(const uint8_t *data, size_t length, uint32_t recordCr
     {
         return false;
     }
-    NivaloCatalogName older[NivaloCatalogMaxRetired - NivaloCatalogRecordRetired];
+    // Every name is checked before *state changes, then they go in front, into the state itself: one name at a time on
+    // the stack of the task that reads the catalog.
     const size_t end = length - 4U;
     size_t position = fixed;
+    char name[65];
     for (size_t i = 0U; i < count; i++)
     {
         if (end - position < 2U)
         {
             return false;
         }
-        older[i].kind = data[position++];
+        const uint8_t kind = data[position++];
         const size_t nameLength = data[position++];
-        if (older[i].kind > NIVALO_KIND_FUNCTION || nameLength == 0U || nameLength > 64U || end - position < nameLength)
+        if (kind > NIVALO_KIND_FUNCTION || nameLength == 0U || nameLength > 64U || end - position < nameLength)
         {
             return false;
         }
-        memcpy(older[i].name, data + position, nameLength);
-        older[i].name[nameLength] = '\0';
+        memcpy(name, data + position, nameLength);
+        name[nameLength] = '\0';
         position += nameLength;
-        if (!nivaloIsName(older[i].name))
+        if (!nivaloIsName(name))
         {
             return false;
         }
@@ -728,7 +730,16 @@ bool nivaloAddOlderRetired(const uint8_t *data, size_t length, uint32_t recordCr
         return false;
     }
     memmove(static_cast<void *>(state->retired + count), state->retired, state->retiredCount * sizeof(state->retired[0]));
-    memcpy(static_cast<void *>(state->retired), older, count * sizeof(older[0]));
+    position = fixed;
+    for (size_t i = 0U; i < count; i++)
+    {
+        NivaloCatalogName &entry = state->retired[i];
+        memset(static_cast<void *>(&entry), 0, sizeof(entry));
+        entry.kind = data[position++];
+        const size_t nameLength = data[position++];
+        memcpy(entry.name, data + position, nameLength);
+        position += nameLength;
+    }
     state->retiredCount = (uint8_t)(state->retiredCount + count);
     return true;
 }

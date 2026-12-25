@@ -1092,6 +1092,9 @@ int wayBackCases()
                   "a, b, c");
         const std::string Odd = "nivalo-dev/catalogOld1";
         const FakeNvs::Entry beside = nvs().entries[Odd];
+        V11_CHECK(beside.isBlob && beside.bytes.size() > 10U && nvs().entries.count("nivalo-dev/catalogOld0") == 1U,
+                  "no names beside the record");
+        if (beside.bytes.size() <= 10U) return checked;
         NivaloCatalogState stored;
         nvs().unreadable.insert(Odd);
         V11_CHECK(store.loadCatalog(DeviceId, &stored) == NIVALO_STORE_UNREADABLE, "names that can't be read taken as none");
