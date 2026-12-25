@@ -36,8 +36,8 @@
   sketch with `Nivalo.h` no longer carries the device's own telemetry batch (4.5 KB), and a board without the STM32
   no longer carries its link (2.1 KB). On the original ESP32 the library's task has 16 KB of stack instead of 24: its
   deepest use measured, over a connection and an update, is 6,008 bytes, and the longest chain its code allows is
-  12,056 bytes; the other chips keep 24 KB. README "Memory" says how much a sketch can keep and still connect and take
-  updates, and how to see it on the console.
+  12,200 bytes; the other chips, and a build with the STM32 bridge, keep 24 KB. README "Memory" says how much a sketch
+  can keep and still connect and take updates, and how to see it on the console.
 - **Out of memory, said plainly:** a connection or a claim that fails for want of memory says so on the console, with
   the numbers, at its first failure and also at log level error: "not enough free memory to connect: 47 KB free,
   about 60 KB needed. Your sketch and its libraries must use less". TLS's own error decides when it has one (an

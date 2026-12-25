@@ -66,6 +66,7 @@ int main()
                   connection.lastFailedForMemory(),
               "a refused certificate while the heap ran out wasn't called a lack of memory");
         fakeTlsLastError() = -0x7780; // MBEDTLS_ERR_SSL_HANDSHAKE_FAILURE
+        memoryfake::memory.lowestBytes = 31000U;
         tryAgain(connection);
         check(connection.client().connects.size() == 4U && !connection.lastFailedForMemory(),
               "a refused handshake was called a lack of memory while the heap was out");

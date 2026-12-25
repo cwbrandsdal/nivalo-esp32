@@ -480,7 +480,7 @@ clean, erase it first (`pio run -e <environment> -t erase`).
   USB CDC on boot, `Serial0` (UART0) as well; with `NIVALO_SDK_USB_CDC` (the
   ESP32-S2) it starts the S2's own USB too (Setup over USB). It also starts one FreeRTOS
   task, `nivalo`, with 16 KB of stack on the original ESP32 and 24 KB on the
-  other chips, at priority 1 like the Arduino loop
+  other chips and with the STM32 bridge, at priority 1 like the Arduino loop
   task, on either core. The task runs `NivaloProvisioning` and `NivaloDevice`
   with the build profile (`nivaloApplyBuildProfile()`), and the console reports
   what they do. `begin()` returns at once. `true` means the task runs, even
@@ -621,9 +621,9 @@ value of a few KB means the next one may not fit.
 
 On the original ESP32 the service's own task has 16 KB of stack, from the
 heap. Its deepest use measured there is 6,008 bytes, over a whole connection
-and an update; the longest chain its code allows comes to 12,056 bytes with an
+and an update; the longest chain its code allows comes to 12,200 bytes with an
 interrupt's frame. The other chips keep 24 KB: their chains weren't bounded,
-and none of them is as short of memory.
+and none of them is as short of memory. So does a build with the STM32 bridge.
 
 ### Functions
 

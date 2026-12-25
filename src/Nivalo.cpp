@@ -48,19 +48,21 @@ NivaloClass Nivalo{NivaloFacadeKey{}};
 
 namespace
 {
-// The service's task. On the original ESP32 16 KB: its deepest use measured on the board, over a whole connection and
-// an update, is 6,008 bytes. The longest chain its code allows, read from the disassembly of a sketch with settings,
-// functions with arguments, kept readings and a sleep, is 11,544 bytes, 12,056 with an interrupt's frame, which leaves
-// 4.2 KB. That reading follows every call of the SDK and the core's libraries, its interfaces and function pointers
-// (resolved by hand), recursion as deep as it can go (ArduinoJson's nesting limit, 10) and TLS below the core's
-// ssl_client at the larger of its measure and its own frames. Calls through function pointers inside ESP-IDF and its
-// libraries (Wi-Fi, lwIP, mbedTLS's I/O, log hooks) no such reading can follow; the board's figure stands beside it.
-// The console reports what was never used once the session is online.
-#if CONFIG_IDF_TARGET_ESP32
+// The service's task. On the original ESP32 without the STM32 bridge 16 KB: its deepest use measured on the board, over
+// a whole connection and an update, is 6,008 bytes. The longest chain its code allows, read from the disassembly of a
+// sketch with settings, functions with arguments, kept readings and a sleep (no bridge), is 11,688 bytes, 12,200 with
+// an interrupt's frame, which leaves 4.1 KB. That reading follows every call of the SDK and the core's libraries, its
+// interfaces and function pointers (resolved by hand), recursion as deep as it can go (ArduinoJson's nesting limit, 10)
+// and TLS below the core's ssl_client at the larger of its measure and its own frames; the frames sized at run time (a
+// stored string, at most 4,000 bytes; the setup page's upload boundary) stay under it on their chains. Calls through
+// function pointers inside ESP-IDF and its libraries (Wi-Fi, lwIP, mbedTLS's I/O, log hooks) no such reading can
+// follow; the board's figure stands beside it. The console reports what was never used once the session is online.
+#if CONFIG_IDF_TARGET_ESP32 && !NIVALO_HAS_SECONDARY_MCU
 const uint32_t ServiceStackBytes = 16U * 1024U;
 #else
 // The other chips keep 24 KB: none was bounded (the C3's and C6's frames are of another instruction set, and USB in
-// the chip adds paths of its own on all four), and none is as short of memory.
+// the chip adds paths of its own on all four), and none is as short of memory. So does a build with the bridge, whose
+// link wasn't in the build the bound was read from.
 const uint32_t ServiceStackBytes = 24U * 1024U;
 #endif
 // The Arduino loop task's priority. On the single-core C3 and C6 the two take turns of one tick (1 ms) while
