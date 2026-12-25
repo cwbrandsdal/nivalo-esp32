@@ -60,6 +60,9 @@ public:
     uint32_t question() const;
     // An answer to question: one to another question (an earlier connection's) is dropped, yes or no.
     void answer(uint32_t question, NivaloTrialAnswer answer);
+    // The device refused this version's catalog (section 12.1): it isn't good, and goes back at once, as when the check
+    // says no.
+    void catalogRefused();
 
     Decision decide(int64_t nowMs) const;
     // Immediately before the image is marked valid, read again (NivaloExecutorPlatform::trialStillOpen()): before
@@ -82,8 +85,8 @@ public:
     Outcome service(NivaloExecutor &executor, int64_t nowMs);
     // Whether the trial confirmed a known update (CONFIRMED): its poll follows.
     bool confirmedUpdate() const { return _confirmedUpdate; }
-    // For GO_BACK: NIVALO_REASON_SELF_CHECK when the check said no or the time ran out after a welcome in the
-    // trial, NIVALO_REASON_NO_SERVER when it ran out without one (NivaloJournal.h).
+    // For GO_BACK: NIVALO_REASON_SELF_CHECK when the check said no, the catalog was refused or the time ran out after
+    // a welcome in the trial, NIVALO_REASON_NO_SERVER when it ran out without one (NivaloJournal.h).
     uint8_t reason() const;
 
 private:
@@ -96,6 +99,7 @@ private:
     bool _welcomedEver = false;
     NivaloTrialAnswer _answer = NIVALO_TRIAL_NOT_YET;
     bool _saidNo = false;
+    bool _catalogRefused = false;
     bool _loopSeen = false;
     int64_t _firstLoopMs = 0;
     int64_t _lastLoopMs = 0;

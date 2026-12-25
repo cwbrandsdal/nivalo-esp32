@@ -562,7 +562,7 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     // Results journaled before now (republished after every birth) were reported already.
     _otaReportedSeq = _executor.journal().hasLast ? _executor.journal().seq : 0U;
     _otaAcceptedSeq = _otaReportedSeq;
-    // Straight into the device's own copy (2.4 KB: never on the caller's stack); it is used only when it read OK.
+    // Straight into the device's own copy (2.7 KB: never on the caller's stack); it is used only when it read OK.
     _catalogReady = false;
     _catalogRead = _store.loadCatalog(_deviceId.c_str(), &_catalog);
     // v1.2: the sketch's settings, as this identity's newest generation holds them, for the sketch before anything
