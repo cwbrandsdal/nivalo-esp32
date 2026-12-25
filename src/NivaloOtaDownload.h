@@ -18,8 +18,8 @@
 enum NivaloDownloadFailure : uint8_t
 {
     NIVALO_DOWNLOAD_FAILURE_NONE = 0,
-    // Worth another try: no connection (DNS, TCP, TLS; a TLS client short of memory too), a transfer that broke
-    // off or stalled, a server error (HTTP 5xx), no memory for the transfer.
+    // Worth another try: no connection (DNS, TCP, TLS), a transfer that broke off or stalled, a server error
+    // (HTTP 5xx), no memory for the connection (nivaloTlsShortOfMemory()) or the transfer.
     NIVALO_DOWNLOAD_FAILURE_CONNECTION,
     NIVALO_DOWNLOAD_FAILURE_TRANSFER,
     NIVALO_DOWNLOAD_FAILURE_SERVER,
@@ -212,7 +212,7 @@ public:
         case NIVALO_DOWNLOAD_FAILURE_CONNECTION: return "no connection to the server";
         case NIVALO_DOWNLOAD_FAILURE_TRANSFER: return "the connection broke off";
         case NIVALO_DOWNLOAD_FAILURE_SERVER: return "the server failed";
-        case NIVALO_DOWNLOAD_FAILURE_MEMORY: return "no memory for the download";
+        case NIVALO_DOWNLOAD_FAILURE_MEMORY: return "not enough free memory: the sketch and its libraries must use less";
         case NIVALO_DOWNLOAD_FAILURE_REFUSED: return "the server refused it";
         case NIVALO_DOWNLOAD_FAILURE_IMAGE: return "the image doesn't match the signed update";
         case NIVALO_DOWNLOAD_FAILURE_SLOT: return "the update slot couldn't be written";

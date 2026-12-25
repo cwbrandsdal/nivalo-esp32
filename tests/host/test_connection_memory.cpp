@@ -1,8 +1,9 @@
 // A broker connection that fails for want of memory says so at its first failure, and only then (#190). The TLS
 // client's error is this try's or none (a failed name lookup leaves the core's old one in place). An exact TLS error
 // decides: an allocation code is memory, any other is what it says. A bare -1 (a starved handshake waits until its
-// time-out) is memory when the heap's lowest free fell under 4 KB during the try, or is under 4 KB already and less
-// than a connection takes was free before it (the lowest free only falls). The fakes: a PubSubClient that fails every
+// time-out) and a refused certificate (mbedTLS's words for a signature check it had no memory for) are memory when the
+// heap's lowest free fell under 4 KB during the try, or is under 4 KB already and less than a connection takes was
+// free before it (the lowest free only falls). The fakes: a PubSubClient that fails every
 // CONNECT, a TLS client whose error stays until a test changes it, the name lookup (1 or an error number, as in the
 // 4.0 core), and the memory.
 
@@ -43,7 +44,9 @@ void starve()
 
 int main()
 {
-    // A fresh connection, memory to spare: a time-out, and a refused certificate, are what they say.
+    // A fresh connection, memory to spare: a time-out, and a refused certificate, are what they say. A refused
+    // certificate while the heap runs out is memory (with 40 KB kept by the sketch, an original ESP32's handshakes
+    // ended so, at 296 bytes free). A refused key exchange is what it says, even then.
     {
         NivaloConnection connection;
         check(configure(connection), "the connection could not be configured");
@@ -52,12 +55,20 @@ int main()
         check(connection.client().connects.size() == 1U && !connection.lastFailedForMemory(),
               "a time-out with memory to spare was memory");
         fakeTlsLastError() = -0x2700;
-        fakeDuringConnect() = &starve;
-        memoryfake::memory.lowestBytes = 31000U;
         tryAgain(connection);
         check(connection.client().connects.size() == 2U && connection.lastTlsError() == -0x2700 &&
                   !connection.lastFailedForMemory(),
-              "a refused certificate was called a lack of memory while the heap ran low");
+              "a refused certificate with memory to spare was called a lack of memory");
+        fakeDuringConnect() = &starve;
+        memoryfake::memory.lowestBytes = 31000U;
+        tryAgain(connection);
+        check(connection.client().connects.size() == 3U && connection.lastTlsError() == -0x2700 &&
+                  connection.lastFailedForMemory(),
+              "a refused certificate while the heap ran out wasn't called a lack of memory");
+        fakeTlsLastError() = -0x7780; // MBEDTLS_ERR_SSL_HANDSHAKE_FAILURE
+        tryAgain(connection);
+        check(connection.client().connects.size() == 4U && !connection.lastFailedForMemory(),
+              "a refused handshake was called a lack of memory while the heap was out");
         fakeDuringConnect() = nullptr;
     }
 

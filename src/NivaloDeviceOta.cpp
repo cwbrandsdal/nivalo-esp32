@@ -255,7 +255,10 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOtaManifest &ma
         *why = NIVALO_DOWNLOAD_FAILURE_REFUSED;
         return NIVALO_DOWNLOAD_REJECTED;
     }
-    // GET blocks for DNS, connect, handshake and the response headers, each bounded.
+    // GET blocks for DNS, connect, handshake and the response headers, each bounded. What is free before it, and
+    // whether memory runs out while it connects (NivaloMemory.h).
+    NivaloMemoryWatch memoryWatch;
+    memoryWatch.start();
     feedWatchdog();
     const int status = http.GET();
     feedWatchdog();
@@ -263,14 +266,26 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOtaManifest &ma
     // An exact Content-Length is required: a chunked body would be read with its framing.
     if (status != HTTP_CODE_OK || contentLength < 0 || (uint32_t)contentLength != manifest.sizeBytes)
     {
-        // No connection (DNS, TCP, TLS) and a server error are worth another try; any other answer isn't.
-        *why = status < 0 ? NIVALO_DOWNLOAD_FAILURE_CONNECTION
+        // No connection (DNS, TCP, TLS) and a server error are worth another try; any other answer isn't. A
+        // connection whose TLS failed for want of memory is that, and is tried again too. This try's own client:
+        // its error is this connection's, or none before TLS began.
+        char tlsText[2];
+        const bool shortOfMemory =
+            status < 0 && nivaloTlsShortOfMemory(tls.lastError(tlsText, sizeof(tlsText)), memoryWatch.ranOut());
+        *why = shortOfMemory                    ? NIVALO_DOWNLOAD_FAILURE_MEMORY
+               : status < 0                     ? NIVALO_DOWNLOAD_FAILURE_CONNECTION
                : status >= 500 && status <= 599 ? NIVALO_DOWNLOAD_FAILURE_SERVER
                : status != HTTP_CODE_OK         ? NIVALO_DOWNLOAD_FAILURE_REFUSED
                                                 : NIVALO_DOWNLOAD_FAILURE_IMAGE;
         *httpStatus = status > 0 ? status : 0;
+        if (shortOfMemory)
+        {
+            char shortage[160];
+            nivaloDescribeMemoryShortage(shortage, sizeof(shortage), "download the update", memoryWatch.freeBytes());
+            _log.line(NIVALO_LOG_WARNING, "OTA: %s", shortage);
+        }
         // Only when the line is wanted: errorToString() builds a String.
-        if (status < 0 && _log.enabled(NIVALO_LOG_WARNING))
+        else if (status < 0 && _log.enabled(NIVALO_LOG_WARNING))
             _log.line(NIVALO_LOG_WARNING, "OTA: download failed: %s", HTTPClient::errorToString(status).c_str());
         else if (status != HTTP_CODE_OK)
             _log.line(NIVALO_LOG_WARNING, "OTA: download refused (HTTP %d)", status);

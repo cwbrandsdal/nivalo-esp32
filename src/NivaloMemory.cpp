@@ -25,3 +25,12 @@ NivaloMemory nivaloMemory()
     if (memory.freeBytes > memory.totalBytes) memory.freeBytes = memory.totalBytes;
     return memory;
 }
+
+bool nivaloMemoryHasPsram()
+{
+#if defined(NIVALO_VIRTUAL_BOARD)
+    return false;
+#else
+    return heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0U;
+#endif
+}

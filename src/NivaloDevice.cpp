@@ -713,6 +713,7 @@ void NivaloDevice::onConnected()
     const unsigned variables = (unsigned)_sdkRegistry.variableCount();
     _log.state(NIVALO_LOG_INFO, "MQTT: online as device %s (%u function%s, %u variable%s)", _deviceId.c_str(),
                functions, functions == 1U ? "" : "s", variables, variables == 1U ? "" : "s");
+    warnUpdateMemory();
     _pollAfterCatalog = false;
     (void)publishCatalog();
     if (SpeaksV12)
@@ -726,6 +727,35 @@ void NivaloDevice::onConnected()
     drainAcks();
     flushTelemetryBuffer();
     _nextHeartbeatUs = monotonicUs() + (int64_t)NivaloV11::HeartbeatIntervalMs * 1000LL;
+}
+
+// An update's download needs about NivaloUpdateExtraBytes more than the connection (NivaloMemory.h): a sketch that
+// left less than NivaloUpdateWarnBytes free at the lowest connects, and may then fail every update for want of memory,
+// which only USB mends. Said once, after the first connection of a start (the lowest since the start is that
+// connection's, or lower), and only on a board that takes updates (a product identity and an update slot). Not with
+// PSRAM, where TLS takes its large buffers.
+void NivaloDevice::warnUpdateMemory()
+{
+    if (_updateMemoryChecked)
+    {
+        return;
+    }
+    _updateMemoryChecked = true;
+    if (_firmware.firmwareProductId == NULL || _ota.maxImageBytes == 0U || nivaloMemoryHasPsram())
+    {
+        return;
+    }
+    const uint32_t lowest = nivaloMemory().lowestBytes;
+    if (lowest >= NivaloUpdateWarnBytes)
+    {
+        return;
+    }
+    const uint32_t tenths = (lowest * 10U + 512U) / 1024U;
+    _log.line(NIVALO_LOG_WARNING,
+              "memory: only %lu.%lu KB stayed free while connecting; an update over the air needs about %lu KB more, so "
+              "this sketch may have to be updated over USB. Your sketch and its libraries must use less",
+              (unsigned long)(tenths / 10U), (unsigned long)(tenths % 10U),
+              (unsigned long)(NivaloUpdateExtraBytes / 1024U));
 }
 
 void NivaloDevice::serviceHeartbeat()
