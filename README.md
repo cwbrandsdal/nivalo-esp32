@@ -479,7 +479,8 @@ clean, erase it first (`pio run -e <environment> -t erase`).
 - **`begin()`** starts `Serial` at 115200 (the CLI's rate) and, in a build with
   USB CDC on boot, `Serial0` (UART0) as well; with `NIVALO_SDK_USB_CDC` (the
   ESP32-S2) it starts the S2's own USB too (Setup over USB). It also starts one FreeRTOS
-  task, `nivalo`, with 16 KB of stack, at priority 1 like the Arduino loop
+  task, `nivalo`, with 16 KB of stack on the original ESP32 and 24 KB on the
+  other chips, at priority 1 like the Arduino loop
   task, on either core. The task runs `NivaloProvisioning` and `NivaloDevice`
   with the build profile (`nivaloApplyBuildProfile()`), and the console reports
   what they do. `begin()` returns at once. `true` means the task runs, even
@@ -572,6 +573,8 @@ both run:
 Nivalo service: <n> of 16384 stack bytes never used; lowest free heap since boot <n> bytes, largest block now <n>
 ```
 
+The stack is of 24576 bytes on the S2, S3, C3 and C6.
+
 A request from the CLI silences the console on that port until the board
 restarts, and a USB claim does not restart it. After a claim over USB, reset
 the board to see the line on the next boot's first connection. That figure
@@ -580,31 +583,47 @@ doesn't include the claim's own HTTPS exchange.
 ### Memory
 
 TLS takes the most: a connection to the broker, the claim's HTTPS exchange or
-an update's download needs about 60 KB of the heap while it connects, and
-gives most of it back once it is up. Whatever your sketch and its libraries
-keep for themselves must leave that much free when the board connects. With
-Hello on an original ESP32, free heap in bytes, for a sketch that keeps the
-amount in the first column:
+an update's download takes about 62 KB of the heap at its tightest moment,
+and a connection to the broker keeps about 43 KB for as long as it is up.
+Whatever your sketch and its libraries keep for themselves must leave that
+much free when the board connects. An update's download needs about 6 KB more
+than the connection: it starts with that much less free. On an original
+ESP32, with a sketch of six variables and an update of 1,427 KB, free heap in
+bytes, for a sketch that keeps the amount in the first column:
 
-| Kept by the sketch | On Wi-Fi, before the broker | Lowest while connecting | Online | 15 s later |
+| Kept by the sketch | On Wi-Fi, before the broker | Lowest while connecting | Online | Lowest during an update |
 | ---: | ---: | ---: | ---: | ---: |
-| 0 KB | 92,896 | 30,268 | 47,644 | 49,920 |
-| 20 KB | 71,180 | 9,432 | 25,748 | 28,352 |
-| 30 KB | 61,056 | 964 | 12,956 | 18,156 |
-| 40 KB | 50,304 | 204 | not online | |
+| 0 KB | 101,104 | 38,872 | 55,896 | not measured |
+| 20 KB | 79,528 | 18,776 | 29,644 | 12,240 |
+| 30 KB | 69,224 | 8,868 | 23,920 | 2,880 |
+| 40 KB | 57,856 | 296 | doesn't come online | |
 
-So on that chip a sketch can keep about 30 KB and still connect, with almost
-nothing to spare at the tightest moment. With 40 KB the handshake runs out of
-memory, and the console says so at the first such failure, also at log level
-error: `not enough free memory to connect: 49 KB free, about 60 KB needed.
-Your sketch and its libraries must use less`. On any chip, the line above
-shows how close the board came: `lowest free heap since boot` includes every
-handshake since the start. A value of a few KB means the next one may not
-fit.
+So on that chip a sketch can keep about 25 KB and still take updates over the
+air with room to spare. With 30 KB an update has under 3 KB to spare, and a
+sketch that keeps 35 KB connects but can take no update, which only a cable
+mends. With 40 KB the handshake runs out of memory, and the console says so at
+the first such failure, also at log level error: `not enough free memory to
+connect: 57 KB free, about 60 KB needed. Your sketch and its libraries must
+use less`.
 
-The service's own task has 16 KB of stack, from the heap. Its deepest use
-measured is an update's download, 5,980 bytes on the original ESP32; the
-longest chains its code allows come to at most 10.1 KB.
+The console warns before an update fails for it. After the first connection
+of a start, a board that takes updates (a product identity, an update slot, no
+PSRAM) whose lowest free heap stayed under 8 KB says so once: `memory: only
+5.3 KB stayed free while connecting; an update over the air needs about 6 KB
+more, so this sketch may have to be updated over USB. Your sketch and its
+libraries must use less`. An update whose download fails for want of memory
+says so with the numbers on the console, and its result on the website says
+so, such as `The download failed 4 times: not enough free memory: the sketch
+and its libraries must use less`; it is tried again like one that found no
+connection. On any chip, the line above shows how close the board came:
+`lowest free heap since boot` includes every handshake since the start. A
+value of a few KB means the next one may not fit.
+
+On the original ESP32 the service's own task has 16 KB of stack, from the
+heap. Its deepest use measured there is 6,008 bytes, over a whole connection
+and an update; the longest chain its code allows comes to 12,056 bytes with an
+interrupt's frame. The other chips keep 24 KB: their chains weren't bounded,
+and none of them is as short of memory.
 
 ### Functions
 
@@ -2022,9 +2041,11 @@ environments). Messages are shown only for what actually happened.
   SDK's own ports (`Serial`, and UART0 beside the chip's USB) are written like
   `Serial`, also when named as the `output`. One thing waits for the lines: an
   MQTT connection try, which can hold the board for seconds, waits up to a
-  second for the lines still queued, so the last try's lines come out before
-  the next try. A port that took no line through such a second (nobody reads
-  it) isn't waited for again until it takes one.
+  second for the lines still queued for `Serial`, so the last try's lines come
+  out before the next try. A port that took no line through such a second
+  (nobody reads it) isn't waited for again until it takes one, UART0 beside the
+  chip's USB is never waited for, and nothing waits while a new version is on
+  trial.
 - **The CLI has its port to itself.** Once a provisioning CLI request starts
   on a port (its first `{` is read), nothing more of the console's is written
   to that port until the board restarts. Restart the board to see its status

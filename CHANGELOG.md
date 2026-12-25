@@ -34,17 +34,23 @@
   library's task. Before, the fifth was refused (`Nivalo.telemetry()` answered `false`).
 - **Less memory:** the library's queue of messages keeps each one at its real length, about 5 KB instead of 11.5. A
   sketch with `Nivalo.h` no longer carries the device's own telemetry batch (4.5 KB), and a board without the STM32
-  no longer carries its link (2.1 KB). The library's task has 16 KB of stack instead of 24: its deepest use, an
-  update's download, measured 5,980 bytes. README "Memory" says how much a sketch can keep and still connect, and how
-  to see it on the console.
+  no longer carries its link (2.1 KB). On the original ESP32 the library's task has 16 KB of stack instead of 24: its
+  deepest use measured, over a connection and an update, is 6,008 bytes, and the longest chain its code allows is
+  12,056 bytes; the other chips keep 24 KB. README "Memory" says how much a sketch can keep and still connect and take
+  updates, and how to see it on the console.
 - **Out of memory, said plainly:** a connection or a claim that fails for want of memory says so on the console, with
   the numbers, at its first failure and also at log level error: "not enough free memory to connect: 47 KB free,
   about 60 KB needed. Your sketch and its libraries must use less". TLS's own error decides when it has one (an
-  allocation code is memory, a refused certificate stays a refused certificate); a handshake that only timed out is
-  memory when the lowest free fell under 4 KB during the try, or was under 4 KB already with less than 60 KB free
-  before it. A broker name that isn't found is never taken for an earlier try's lack of memory. The next try waits up
-  to a second for the console's lines, so the line comes out before it, not after; not again while the port takes no
-  line (nobody reads it).
+  allocation code is memory, any other is what it says); a handshake that only timed out, or ended with a refused
+  certificate (Mbed TLS's words for a signature check it had no memory for), is memory when the lowest free fell under
+  4 KB during the try, or was under 4 KB already with less than 60 KB free before it, and otherwise what it says. A
+  broker name that isn't found is never taken for an earlier try's lack of memory. An update's download that fails
+  for want of memory says so the same way, and its result says "not enough free memory: the sketch and its libraries
+  must use less" instead of "no connection to the server"; it is tried again. After the first connection of a start,
+  a board that takes updates warns once when less than 8 KB stayed free at the lowest: an update needs about 6 KB more
+  and may then only go over USB. The next try waits up to a second for the console's lines on `Serial`, so the line
+  comes out before it, not after; not again while the port takes no line (nobody reads it), not for UART0 beside the
+  chip's USB, and not while a new version is on trial.
 - **A reading the flash refuses is said:** a reading taken offline that the flash refused (a read that failed as the
   store started) is counted on the console as lost, with the total since the start ("readings: 3 taken offline
   couldn't be kept so far"); before, it went without a word.
