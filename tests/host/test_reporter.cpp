@@ -1245,6 +1245,26 @@ int lastPassBeforeSleep()
     V11_CHECK(readingsOf(sink.sent).size() == 1U, readingsOf(sink.sent).size() << " readings out before the sleep");
     checked++;
 
+    context() = "readings while a sleep is asked for, one place left in the outbox: the second is refused, then taken";
+    drain(*reporter, sink);
+    sink.sent.clear();
+    for (uint32_t i = 0U; i + 1U < NivaloReporter::OutboxRecords; ++i)
+        V11_CHECK(reporter->publish("tick", NULL, "info", welcomedOnline(1600U, 1U)), "event " << i << " refused");
+    asked = welcomedOnline(1700U, 1U);
+    asked.sleepAsked = true;
+    V11_CHECK(reporter->telemetry("t", 21.5, "C", asked), "the first reading, in the last place");
+    V11_CHECK(!reporter->telemetry("h", 40.0, "%", asked), "the second reading taken with no place for it");
+    drain(*reporter, sink);
+    asked = welcomedOnline(1800U, 1U);
+    asked.sleepAsked = true;
+    V11_CHECK(reporter->telemetry("h", 40.0, "%", asked), "the second reading offered again");
+    drain(*reporter, sink);
+    std::vector<Reading> readings = readingsOf(sink.sent);
+    V11_CHECK(readings.size() == 2U && readings[0].name == "t" && readings[1].name == "h" &&
+                  readings[1].atMs == BaseUtcMs + 1800,
+              readings.size() << " readings out");
+    checked++;
+
     context() = "an ordinary pass: four at most";
     sink.sent.clear();
     for (int i = 0; i < 5; ++i) V11_CHECK(reporter->publish("door", "x", "info", welcomedOnline(2000U, 1U)), "refused");

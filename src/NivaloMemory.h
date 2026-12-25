@@ -57,8 +57,10 @@ private:
 };
 
 // True when a TLS connection (WiFiClientSecure::lastError()) failed for want of memory. An exact error decides: an
-// allocation code of mbedTLS or PSA is memory, any other code below -1 is what it says (a refused certificate stays
-// one). Only a bare -1 (TCP, or a handshake's time-out) asks ranOut (NivaloMemoryWatch::ranOut()).
+// allocation code of mbedTLS or PSA is memory, any other code below -1 is what it says. Two ask ranOut
+// (NivaloMemoryWatch::ranOut()): a bare -1 (TCP, or a handshake's time-out), and a refused certificate, which is what
+// mbedTLS reports for a signature check it had no memory for (with 40 KB kept by the sketch, an original ESP32's
+// handshakes ended so, five times in a row, at 296 bytes free).
 inline bool nivaloTlsShortOfMemory(int tlsError, bool ranOut)
 {
     switch (tlsError)
@@ -75,6 +77,7 @@ inline bool nivaloTlsShortOfMemory(int tlsError, bool ranOut)
     case -0x0010: // MBEDTLS_ERR_MPI_ALLOC_FAILED
         return true;
     case -1:
+    case -0x2700: // MBEDTLS_ERR_X509_CERT_VERIFY_FAILED
         return ranOut;
     default:
         return false;

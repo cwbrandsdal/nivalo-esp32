@@ -233,6 +233,10 @@ void NivaloConsole::service()
 
 void NivaloConsole::pump() { drain(false); }
 
+bool nivaloConsoleWaiting() { return !queue.empty(); }
+
+uint32_t nivaloConsoleWritten() { return queue.written(); }
+
 void NivaloConsole::replay()
 {
     if (_ownsBanner && enabled(NIVALO_LOG_INFO))

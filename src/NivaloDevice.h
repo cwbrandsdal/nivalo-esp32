@@ -390,6 +390,8 @@ private:
     void serviceCatalogRetry();
     void mqttCallback(char *topic, byte *message, unsigned int length);
     void serviceConnection();
+    // A due try waits while the console has lines to write (ConsoleHoldMs at most): true while it does.
+    bool consoleHoldsTry(uint32_t nowMs, bool stationUp);
     // A connect's outcome for the station's transmit power (NivaloWifiPower.h).
     void notePowerOutcome();
     void onConnected();
@@ -679,6 +681,13 @@ private:
     uint32_t _mqttFailuresSeen = 0U;
     // The connect failures notePowerOutcome() has seen.
     uint32_t _powerFailuresSeen = 0U;
+    // consoleHoldsTry(): a hold running since _consoleHoldSinceMs, the lines written when it started, and a port
+    // that took none through a whole hold (not waited for again until it takes one).
+    static const uint32_t ConsoleHoldMs = 1000U;
+    bool _consoleHolding = false;
+    bool _consoleUnread = false;
+    uint32_t _consoleHoldSinceMs = 0U;
+    uint32_t _consoleWrittenMark = 0U;
     int _mqttReportedFailure = 0;
     bool _mqttReportedAtMaximum = false;
     uint32_t _otaAcceptedSeq = 0U;

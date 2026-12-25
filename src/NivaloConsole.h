@@ -107,5 +107,10 @@ void nivaloConsoleCliStarted(Print *port);
 // holds also when setup isn't served on the USB (no receive queue, no USB task): the default output, and
 // Serial named as the output, stay the USB, written through the SDK's writer (nivaloConsolePrimary()).
 void nivaloConsoleSetupOnUart0(bool served);
+// Whether a console line waits to be written on the main port (Serial), and how many were written there so far: a
+// connection try that is due waits for them, a second at most (NivaloDevice::serviceConnection()). The mirror on UART0
+// has no reader to wait for: it neither starts nor renews a wait.
+bool nivaloConsoleWaiting();
+uint32_t nivaloConsoleWritten();
 
 #endif
