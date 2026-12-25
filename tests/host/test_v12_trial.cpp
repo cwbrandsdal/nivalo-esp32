@@ -557,6 +557,11 @@ struct Model
         {
             guard.loopSeen(atMs);
         }
+        else if (action == "catalogRefused")
+        {
+            // The device refused the version's catalog (NivaloDevice::sealCatalog(), at the birth).
+            guard.catalogRefused();
+        }
         else
         {
             V11_CHECK(action == "tick", "unknown action " << action);
@@ -838,6 +843,21 @@ const char ReviewCases[] = R"json([
    "steps": [
      {"action": "download", "image": "descriptor-only", "board": {"offersTrial": false},
       "expect": {"candidate": "written", "pending": true, "acks": []}}
+   ]},
+  {"id": "#186 a version whose catalog the board refuses goes back at once, at its birth, before a welcome: self_check",
+   "check": true,
+   "steps": [
+     {"action": "download", "image": "with-trial", "expect": {"candidate": "written", "pending": true}},
+     {"action": "activate", "expect": {"candidate": "pending", "running": "new"}},
+     {"action": "boot", "expect": {"onTrial": true, "birthTrial": 43, "floor": 6, "acks": []}},
+     {"action": "connect", "at": 20, "expect": {"onTrial": true}},
+     {"action": "catalogRefused", "at": 20,
+      "expect": {"onTrial": false, "candidate": "invalid", "running": "old", "reason": "self_check", "floor": 6, "acks": []}},
+     {"action": "boot",
+      "expect": {"running": "old", "floor": 6, "pending": false, "reason": null,
+                 "journal": {"highWater": 43, "phase": "done",
+                             "result": {"status": "failed", "code": "went_back", "reason": "self_check"}},
+                 "acks": [{"commandSeq": 43, "status": "failed", "code": "went_back", "reason": "self_check"}]}}
    ]}
 ])json";
 } // namespace

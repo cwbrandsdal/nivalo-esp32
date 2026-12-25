@@ -254,7 +254,7 @@ void NivaloDevice::noteNetworkTime(const NivaloClockReading &now)
     const int64_t offMs = offByMs < 0 ? -offByMs : offByMs;
     _log.line(NIVALO_LOG_INFO, "clock: kept through %s of sleep, off by %ld.%03ld s%s (at most %ld s)", through,
               (long)(offMs / 1000LL), (long)(offMs % 1000LL),
-              offByMs > 0 ? " ahead" : offByMs < 0 ? " behind" : "", (long)(boundMs / 1000LL));
+              offByMs > 0 ? " ahead" : offByMs < 0 ? " behind" : "", (long)((boundMs + 999LL) / 1000LL));
 #else
     (void)now;
 #endif

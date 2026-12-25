@@ -256,7 +256,7 @@ bool NivaloDevice::sealCatalog()
         settingsStored = read == NIVALO_STORE_OK;
     }
     // A new revision is durable before any packet carries it; the record names this identity (section 15). The
-    // planned state is 2.4 KB: on the heap, never on the stack of the task that runs this (the sketch's, for
+    // planned state is 2.7 KB: on the heap, never on the stack of the task that runs this (the sketch's, for
     // NivaloDevice used directly).
     NivaloCatalogState *next = new (std::nothrow) NivaloCatalogState;
     if (next == NULL)
@@ -310,9 +310,16 @@ bool NivaloDevice::sealCatalog()
     }
     if (decision == NIVALO_CATALOG_REFUSED)
     {
-        _log.line(NIVALO_LOG_ERROR, "device: capability catalog change refused: it removes more than 16 variables and functions "
-                       "at once, or a name has two retired case twins; the reported catalog stays as it is");
+        _log.line(NIVALO_LOG_ERROR, "device: capability catalog change refused: a name would have two retired case twins "
+                                    "(renamed twice by case only); the reported catalog stays as it is");
         _catalogUnreportable = true;
+        // A version on trial whose catalog is refused isn't good: it goes back (section 11.5 step 6).
+        if (_trialGuard.active())
+        {
+            _trialGuard.catalogRefused();
+            _log.line(NIVALO_LOG_WARNING, "update: this version's catalog is refused, so it isn't kept; the board goes "
+                                          "back to the previous version");
+        }
         return false;
     }
     _catalogRead = NIVALO_STORE_OK;

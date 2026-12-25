@@ -5,7 +5,8 @@
 // revision advances whenever a definition changes, a name is renamed or removed, and stays when
 // the same entries are reported again. Removed names are kept as tombstones and re-sent as
 // removes with every refresh. The revision, a digest of the live definitions and the names are
-// persisted (one blob), so the decision survives reboots and firmware updates. The record belongs to
+// persisted (one blob, and one beside it for the oldest of more than 16 retired names), so the decision survives
+// reboots and firmware updates. The record belongs to
 // the device identity it names (section 15); one from before v1.2 names none and counts as the present
 // identity's, until the first start names it.
 //
@@ -41,10 +42,26 @@ public:
     virtual void writeDefinition(size_t index, NivaloJsonWriter &writer) const = 0;
 };
 
-// Variables and functions; settings have their own budget below.
+// Variables and functions; settings have their own budget below. Room for as many retired names as a sketch can have
+// live (section 12.4), so a change to a wholly different sketch always fits.
+//
+// The record holds the newest 16 retired names, as many as a version before 2.0.1 had room for and reads: a board
+// that goes back to one, by an ordinary update or over USB, reads its record and reports its own catalog. More than
+// 16 retired names, the oldest of them go into a record beside it (nivaloEncodeCatalogOlder()). That record belongs
+// only to the record it was written with: it names the record's identity, revision and CRC, and has one key for odd
+// revisions and one for even ones, so the record a new revision replaces keeps its own until the new record is
+// stored. One that doesn't belong, or can't be decoded, counts as none: the oldest retired names go, as section 12.4
+// lets them. A record with 16 or fewer retired names has none beside it, and an earlier version's reads as it is.
 static const size_t NivaloCatalogMaxLive = 20U;
-static const size_t NivaloCatalogMaxRetired = 16U;
+static const size_t NivaloCatalogMaxRetired = NivaloCatalogMaxLive;
+static const size_t NivaloCatalogRecordRetired = 16U;
 static const size_t NivaloCatalogBlobBytes = 2560U;
+// Header, owner, revision, the record's CRC, the count, the names at their longest (kind, length, 64 characters), CRC.
+static const size_t NivaloCatalogOlderBlobBytes =
+    3U + 36U + 4U + 4U + 1U + (NivaloCatalogMaxRetired - NivaloCatalogRecordRetired) * (2U + 64U) + 4U;
+static_assert(3U + 36U + 4U + 32U + 2U + (NivaloCatalogMaxLive + NivaloCatalogRecordRetired) * (2U + 64U) + 4U <=
+                  NivaloCatalogBlobBytes,
+              "the largest record fits the size an earlier version reads");
 static const uint32_t NivaloCatalogMaxRevision = 2147483647UL;
 static const size_t NivaloCatalogMaxSettings = 16U;
 static const size_t NivaloCatalogMaxRetiredSettings = 16U;
@@ -95,10 +112,10 @@ enum NivaloCatalogDecision
     NIVALO_CATALOG_CHANGED = 1,
     // Too many entries, or the revision cannot advance.
     NIVALO_CATALOG_INVALID = 2,
-    // The transition cannot be represented: the change by itself retires more than 16 variables and
-    // functions (the oldest retired names go to make room, never one the change retires; section 12.4),
-    // or a live name would have more than one retired case twin of its kind (an ambiguous case-rename
-    // chain, section 12.1). Nothing is stored; the stored history stays as it is.
+    // The transition cannot be represented: a live name would have more than one retired case twin of its
+    // kind (an ambiguous case-rename chain, section 12.1). Nothing is stored; the stored history stays as it
+    // is. A version on trial that gets it goes back (section 11.5). There is room for every name a change
+    // retires (the oldest retired names go to make room, never one the change retires; section 12.4).
     NIVALO_CATALOG_REFUSED = 3,
     // No memory for the planner's buffer: nothing was decided or stored; try again.
     NIVALO_CATALOG_NO_MEMORY = 4,
@@ -110,7 +127,7 @@ enum NivaloCatalogDecision
 // Decides the revision for the current registrations. stored is NULL when nothing was persisted
 // (first enrollment); a catalog that could not be read must not be passed as NULL. next is built in
 // place and must not be stored, so stored and next must be two objects; next holds a catalog only for
-// UNCHANGED and CHANGED. A state is 2.4 KB: keep it off a task's stack (a member, or the heap).
+// UNCHANGED and CHANGED. A state is 2.7 KB: keep it off a task's stack (a member, or the heap).
 // v1.2: storedSettings are the settings' names stored beside stored (NULL: none, and always none without stored);
 // nextSettings, which must be given when the source has a setting or storedSettings names one, gets the names
 // beside next. Settings have budgets of their own: 16 live and 16 retired.
@@ -118,9 +135,21 @@ NivaloCatalogDecision nivaloPlanCatalog(const NivaloCatalogSource &source, const
                                         NivaloCatalogState *next, const NivaloCatalogSettings *storedSettings = NULL,
                                         NivaloCatalogSettings *nextSettings = NULL);
 
+// The record: the live names and the newest NivaloCatalogRecordRetired retired ones.
 size_t nivaloEncodeCatalog(const NivaloCatalogState &state, uint8_t *output, size_t capacity);
 // Decodes in place: on false, *state holds no catalog.
 bool nivaloDecodeCatalog(const uint8_t *data, size_t length, NivaloCatalogState *state);
+// The CRC a record ends with (the last four bytes of what nivaloEncodeCatalog() wrote); 0 for fewer than four.
+uint32_t nivaloCatalogRecordCrc(const uint8_t *record, size_t length);
+// The record beside it, for a state with more than NivaloCatalogRecordRetired retired names and an owner: the oldest of
+// them, the ones the record leaves out, with recordCrc, the CRC of state's record. 0 when there are none, or on failure.
+// Its key: nivaloCatalogOlderSlot(state.revision).
+size_t nivaloEncodeCatalogOlder(const NivaloCatalogState &state, uint32_t recordCrc, uint8_t *output, size_t capacity);
+inline uint8_t nivaloCatalogOlderSlot(uint32_t revision) { return (uint8_t)(revision & 1U); }
+// Puts the names of the record beside in front of *state's retired ones, a state just decoded from the record whose CRC
+// is recordCrc. False, with *state as it was, when it doesn't decode or doesn't belong to that record: another
+// identity, revision or CRC, or a record with room left.
+bool nivaloAddOlderRetired(const uint8_t *data, size_t length, uint32_t recordCrc, NivaloCatalogState *state);
 // The settings' names beside it. A record without an owner doesn't decode: there is none from before v1.2.
 size_t nivaloEncodeCatalogSettings(const NivaloCatalogSettings &settings, uint8_t *output, size_t capacity);
 bool nivaloDecodeCatalogSettings(const uint8_t *data, size_t length, NivaloCatalogSettings *settings);
