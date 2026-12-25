@@ -168,6 +168,7 @@ jobs:
           pio ci --lib . --board featheresp32 \
             --project-option "platform=https://github.com/pioarduino/platform-espressif32/releases/download/61.04.00/platform-espressif32.zip" \
             --project-option "framework=arduino" \
+            --project-option "board_build.partitions=min_spiffs.csv" \
             examples/NivaloRuntimeProvisioning/NivaloRuntimeProvisioning.ino
       - id: archive
         name: Pack and inspect dry-run archive
