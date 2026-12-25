@@ -6,9 +6,12 @@
 // task and sent from the service task.
 //
 // - One way per reading (19.2 step 1): a reading the reporter can't hand to the live connection is offered here; one
-//   handed to it never is. offer() never waits for the flash: it puts the reading into a queue of four that the
-//   service task writes, and says false when the reading isn't kept (thinned by keepReadings(), the queue full, no
-//   log), so the sketch is told. A reading taken while the clock isn't valid keeps its time since boot.
+//   handed to it never is. offer() never waits for the flash: it puts the reading into a queue that the service task
+//   writes, and says false when the reading isn't kept (thinned by keepReadings(), the queue full, no log), so the
+//   sketch is told. A reading taken while the clock isn't valid keeps its time since boot. The queue keeps each
+//   reading at its real length in one ring of QueueBytes (NivaloRecordRing.h), up to QueueRecords of them: about 30
+//   readings of a short name, a number and a unit, so the readings a minute brings wait while the service task is
+//   held in a name lookup or a handshake that gets no answer (nivalo-esp32#184).
 // - Thinning: at most one reading per name every keepReadings() seconds (60 by default; 0 switches storing off).
 // - Sending (19.2 steps 5 and 6, NivaloStoredSchedule): only after a welcome of the present connection agreed
 //   `store`, one batch on the way, the oldest first, at most one new batch a second, and only while no live message
@@ -21,8 +24,8 @@
 
 #include <atomic>
 
-#include "NivaloMailbox.h"
 #include "NivaloReadingsLog.h"
+#include "NivaloRecordRing.h"
 
 // When the batch on the way goes out (19.2 step 5). Arduino-free; the host tests run it on session.json's schedule.
 class NivaloStoredSchedule
@@ -80,6 +83,11 @@ class NivaloSpool
 public:
     static const uint32_t DefaultKeepSeconds = 60U;
     static const size_t BodyCapacity = 2900U;
+    // The queue in front of the flash: QueueBytes shared by up to QueueRecords readings.
+    static const uint32_t QueueBytes = 1024U;
+    static const uint32_t QueueRecords = 32U;
+    // The longest raw text a queued reading takes; a longer one isn't kept while offline, and the sketch is told.
+    static const size_t QueueTextBytes = 64U;
 
     // Any task: at most one reading per name every seconds while offline; 0 switches storing off.
     void keep(uint32_t seconds) { _keepSeconds.store(seconds, std::memory_order_release); }
@@ -87,7 +95,9 @@ public:
 
     // The service task, as soon as the board knows its identity (before Wi-Fi and the clock: readings are kept from
     // the start), and again at the device's start: the log of the present identity (a log of another one starts
-    // over). The same identity again changes nothing. say: one line for the console at the first begin().
+    // over). The same identity again changes nothing. say: one line for the console at the first begin(); it is kept
+    // and called again later from service(), for readings the store refused, so it and context must outlive the
+    // spool.
     typedef void (*Say)(void *context, const char *line);
     void begin(const char *deviceId, Say say, void *context);
     // `store` can be offered: the log can be used and storing is on.
@@ -122,8 +132,8 @@ public:
     // The batch buffer is given back while nothing can be sent (an update's download); batch() makes it again.
     void idle() { release(); }
     // The batch on the way, into the spool's body buffer (made when something waits, freed when the log is empty):
-    // false when none can go now.
-    bool batch(NivaloLogBatch *out);
+    // false when none can go now. latestMs: the board's valid clock now (NivaloReadingsLog::batch()).
+    bool batch(NivaloLogBatch *out, int64_t latestMs);
     const char *body() const { return _body; }
     NivaloLogReceipt receipt(const char *stream, uint32_t through);
     NivaloLogSpool spool() const { return _log != nullptr ? _log->spool() : NivaloLogSpool(); }
@@ -133,7 +143,9 @@ public:
 
     ~NivaloSpool();
 
-    struct Slot
+    // A queued reading, as a record of the ring: this header, then its name, its unit and its text (none of them with
+    // a NUL), each as long as the header says.
+    struct QueuedHeader
     {
         // The identity's generation when offer() began.
         uint32_t generation;
@@ -143,9 +155,6 @@ public:
         uint8_t nameLength;
         uint8_t unitLength;
         uint16_t textLength;
-        char name[65];
-        char unit[33];
-        char text[64];
     };
 
 private:
@@ -153,10 +162,14 @@ private:
     void release();
 
     // Made at the first begin(): the partition and its log.
+    // begin()'s console, also for readings the log refused (service()), and how many it refused since the start.
+    Say _say = nullptr;
+    void *_sayContext = nullptr;
+    uint32_t _refusedTotal = 0U;
     NivaloLogFlash *_flash = nullptr;
     NivaloLogFlash *_testFlash = nullptr;
     NivaloReadingsLog *_log = nullptr;
-    NivaloMailbox<Slot, 4> _queue;
+    NivaloRecordRing<QueueBytes, QueueRecords> _queue;
     std::atomic<uint32_t> _keepSeconds{DefaultKeepSeconds};
     std::atomic<bool> _usable{false};
     // One higher at every change of identity (after _usable is false, before the log changes).

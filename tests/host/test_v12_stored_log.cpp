@@ -11,6 +11,9 @@
 // - a version on trial that goes back leaves the previous program (format 1) where it left off: the same stream,
 //   erased number and total, the same batch on its way byte for byte, every reading once;
 // - an offer that began before the spool's first open is refused, not taken and dropped;
+// - the queue in front of the flash keeps what a minute brings while the service task is held (five names, twice),
+//   and nothing queued for an earlier identity is written for the next (nivalo-esp32#184); a reading the log refuses
+//   is said as lost, and holds nothing behind it;
 // - the batch on the way goes again on session.json's schedule (schedules.stored), waits while a live message does,
 //   and a new batch goes no sooner than a second after the last.
 #include "flash_model.h"
@@ -970,6 +973,124 @@ int main()
         STORED_CHECK(spool.offer("temp", &value, nullptr, "C", true, Base + 3000, 3000), "the next offer is taken");
         spool.service(true, Base + 4000, 4000);
         STORED_CHECK(spool.pending(), "and stored");
+        ++checked;
+    }
+
+    // --- the queue in front of the flash (nivalo-esp32#184) -----------------------------------------------------------
+    {
+        storedtest::context() = "the service held for a minute, five names once a minute: every reading kept";
+        static const char *const Names[] = {"temperature", "humidity", "pressure", "battery", "signal"};
+        static const char *const Units[] = {"C", "%", "hPa", "V", "dBm"};
+        FlashModel flash(8U);
+        {
+            NivaloSpool spool;
+            spool.useFlash(&flash);
+            spool.begin(OldDevice, nullptr, nullptr);
+            STORED_CHECK(spool.offered(), "store offered");
+            spool.service(true, Base, 0);
+            // A name lookup or a handshake that gets no answer holds the service task: nothing takes from the queue
+            // while the sketch reads its five values at the start of a minute and again a minute later.
+            for (long minute = 0; minute < 2; ++minute)
+                for (long i = 0; i < 5; ++i)
+                {
+                    const double value = (double)(minute * 10 + i);
+                    const int64_t at = 1000 + minute * 60000 + i;
+                    STORED_CHECK(spool.offer(Names[i], &value, nullptr, Units[i], true, Base + at, at),
+                                 Names[i] << " refused in minute " << minute);
+                }
+            spool.service(true, Base + 62000, 62000);
+            spool.settle(true, Base + 62000, 62000);
+        }
+        // The next start reads them all from the flash, each once, with its own time.
+        NivaloReadingsLog log(flash, randomBytes);
+        STORED_CHECK(log.open(OldDevice) == NIVALO_LOG_READY, "the log opens");
+        const Drained drained = drain(log);
+        bool all = drained.gaps.empty() && drained.values.size() == 10U && drained.times.size() == 10U;
+        for (size_t k = 0U; all && k < 10U; ++k)
+            all = drained.values[k] == (long)((k / 5U) * 10U + k % 5U) &&
+                  drained.times[k] == Base + 1000 + (int64_t)(k / 5U) * 60000 + (int64_t)(k % 5U);
+        STORED_CHECK(all, drained.values.size() << " readings, " << drained.gaps.size() << " gaps");
+        ++checked;
+    }
+    {
+        storedtest::context() = "readings queued for an earlier identity aren't written for the next";
+        FlashModel flash(8U);
+        {
+            NivaloSpool spool;
+            spool.useFlash(&flash);
+            spool.begin(OldDevice, nullptr, nullptr);
+            spool.service(true, Base, 0);
+            for (long i = 0; i < 3; ++i)
+            {
+                const double value = (double)i;
+                STORED_CHECK(spool.offer("old", &value, nullptr, "C", true, Base + 1000 + i * 60000, 1000 + i * 60000),
+                             "offered for the old identity");
+            }
+            // A claim: the board is another device before the service took them.
+            spool.begin(NewDevice, nullptr, nullptr);
+            STORED_CHECK(spool.offered(), "store offered for the new identity");
+            const double value = 7.0;
+            STORED_CHECK(spool.offer("new", &value, nullptr, "C", true, Base + 200000, 200000), "offered");
+            spool.service(true, Base + 201000, 201000);
+            spool.settle(true, Base + 201000, 201000);
+        }
+        NivaloReadingsLog log(flash, randomBytes);
+        STORED_CHECK(log.open(NewDevice) == NIVALO_LOG_READY && !log.otherIdentity(), "the new identity's log");
+        const Drained drained = drain(log);
+        STORED_CHECK(drained.gaps.empty() && drained.values.size() == 1U && drained.values[0] == 7L,
+                     drained.values.size() << " readings for the new identity");
+        ++checked;
+    }
+    {
+        storedtest::context() = "a reading the log refuses (a read fails as the log starts): said as lost, not held";
+        FlashModel flash(8U);
+        std::vector<std::string> said;
+        {
+            NivaloSpool spool;
+            spool.useFlash(&flash);
+            spool.begin(OldDevice, [](void *context, const char *line) {
+                static_cast<std::vector<std::string> *>(context)->push_back(line);
+            }, &said);
+            STORED_CHECK(spool.offered(), "store offered");
+            spool.service(true, Base, 0);
+            said.clear();
+            const double first = 1.0;
+            STORED_CHECK(spool.offer("temp", &first, nullptr, "C", true, Base + 1000, 1000), "the first offer");
+            bool failed = false;
+            flash.failRead = [&](uint32_t, size_t) {
+                if (failed) return false;
+                failed = true;
+                return true;
+            };
+            spool.service(true, Base + 2000, 2000);
+            flash.failRead = nullptr;
+            STORED_CHECK(failed, "no read failed");
+            STORED_CHECK(said.size() == 1U && said[0] == "readings: 1 taken offline couldn't be kept so far",
+                         said.size() << " lines: " << (said.empty() ? std::string() : said[0]));
+            // A second loss in the next pass: another line (the console drops one equal to the line before).
+            const double lost = 1.5;
+            STORED_CHECK(spool.offer("pressure", &lost, nullptr, "hPa", true, Base + 2500, 2500), "the lost offer");
+            failed = false;
+            flash.failRead = [&](uint32_t, size_t) {
+                if (failed) return false;
+                failed = true;
+                return true;
+            };
+            spool.service(true, Base + 2600, 2600);
+            flash.failRead = nullptr;
+            STORED_CHECK(said.size() == 2U && said[1] == "readings: 2 taken offline couldn't be kept so far",
+                         said.size() << " lines: " << (said.size() < 2U ? std::string() : said[1]));
+            const double second = 2.0;
+            // Another name: the same one is thinned for a while.
+            STORED_CHECK(spool.offer("humidity", &second, nullptr, "%", true, Base + 3000, 3000), "the second offer");
+            spool.service(true, Base + 4000, 4000);
+            spool.settle(true, Base + 4000, 4000);
+        }
+        NivaloReadingsLog log(flash, randomBytes);
+        STORED_CHECK(log.open(OldDevice) == NIVALO_LOG_READY, "the log opens");
+        const Drained drained = drain(log);
+        STORED_CHECK(drained.values.size() == 1U && drained.values[0] == 2L,
+                     drained.values.size() << " readings, " << drained.gaps.size() << " gaps");
         ++checked;
     }
     {

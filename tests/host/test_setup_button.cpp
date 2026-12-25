@@ -193,10 +193,38 @@ void onButton()
 }
 } // namespace
 
+// Whether an armed press is held now (holding()): a sleep waits for it (#189). Not while held through startup, nor
+// once the hold opened setup or the button was let go.
+void holdingCases()
+{
+    FakePin fake;
+    Button button;
+    button.configure(9, true, HoldMs);
+    button.begin(fake, 0U);
+    fake.down = true;
+    uint32_t now = 0U;
+    run(button, fake, now, 5000U);
+    require(!button.holding(), "a button held through startup counted as an armed hold");
+    fake.down = false;
+    run(button, fake, now, now + Button::ArmMs + 100U);
+    require(!button.holding(), "an armed button not pressed counted as held");
+    fake.down = true;
+    run(button, fake, now, now + Button::DebounceMs + 20U);
+    require(button.holding(), "an armed press didn't count as held");
+    fake.down = false;
+    run(button, fake, now, now + Button::DebounceMs + 20U);
+    require(!button.holding(), "a press let go still counted as held");
+    fake.down = true;
+    unsigned triggers = 0U;
+    run(button, fake, now, now + HoldMs + Button::DebounceMs + 20U, &triggers);
+    require(triggers == 1U && !button.holding(), "a completed hold still counted as held");
+}
+
 int main()
 {
     offButtonTouchesNoPin();
     onButton();
+    holdingCases();
     std::cout << "setup button: off touches no pin; on opens setup once per full, debounced hold after a stable release\n";
     return 0;
 }

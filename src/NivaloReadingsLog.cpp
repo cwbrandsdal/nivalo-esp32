@@ -6,6 +6,7 @@
 #include <new>
 
 #include "NivaloJournal.h"
+#include "NivaloKeptClock.h"
 #include "NivaloUplink.h"
 #include "NivaloWire.h"
 
@@ -187,6 +188,20 @@ bool formatTime(int64_t ms, char *output, size_t capacity)
         output[length - 4U] = '\0';
     }
     return true;
+}
+
+bool formattable(int64_t ms)
+{
+    char text[NivaloV11::UtcCapacity];
+    return formatTime(ms, text, sizeof(text));
+}
+
+// A time a kept clock may have put ahead of the board's valid clock (at most NivaloKeptClock::MostOffMs, 19.2 step 2):
+// a new batch waits for the clock to get there. A time further ahead can't come from a kept clock and goes as before
+// (the server counts it), so nothing waits longer than that.
+bool waitsForClock(int64_t ms, int64_t latestMs)
+{
+    return ms > latestMs && (uint64_t)ms - (uint64_t)latestMs <= (uint64_t)NivaloKeptClock::MostOffMs;
 }
 } // namespace
 
@@ -1892,6 +1907,13 @@ bool NivaloReadingsLog::buildBody(uint32_t n, uint64_t total, Position from, Pos
         const Position last = entry->next;
         const uint64_t batchTotal = seal ? _erasedTotal + entry->count : total;
         if (!seal && entry->synthetic) *unreadable = true;
+        // A gap whose times (those the body writes) a kept clock put ahead of the valid clock waits, as a reading does.
+        if (seal && ((entry->hasFrom && formattable(entry->fromMs) && waitsForClock(entry->fromMs, _sealLatestMs)) ||
+                     (entry->hasTo && formattable(entry->toMs) && waitsForClock(entry->toMs, _sealLatestMs))))
+        {
+            delete entry;
+            return false;
+        }
         *length = gapBody(n, batchTotal, entry->count, entry->why, entry->hasFrom, entry->fromMs, entry->hasTo,
                           entry->toMs, body, capacity);
         _builtGaps = 1U;
@@ -2029,6 +2051,17 @@ bool NivaloReadingsLog::buildBody(uint32_t n, uint64_t total, Position from, Pos
             delete entry;
             return *length > 0U;
         }
+        // A new batch ends before a time a kept clock put ahead of the valid clock; when it is the first, the batch
+        // waits.
+        if (seal && waitsForClock(ms, _sealLatestMs))
+        {
+            if (rows == 0U)
+            {
+                delete entry;
+                return false;
+            }
+            break;
+        }
         // The row, behind those before it.
         char *at = body + headRoom + rowsLength;
         const size_t room = capacity - headRoom - rowsLength;
@@ -2102,9 +2135,10 @@ bool NivaloReadingsLog::buildBody(uint32_t n, uint64_t total, Position from, Pos
     return true;
 }
 
-bool NivaloReadingsLog::batch(char *body, size_t capacity, NivaloLogBatch *out)
+bool NivaloReadingsLog::batch(char *body, size_t capacity, NivaloLogBatch *out, int64_t latestMs)
 {
     if (!pending() || body == nullptr || out == nullptr) return false;
+    _sealLatestMs = latestMs;
     size_t length = 0U;
     uint32_t count = 0U;
     bool unreadable = false;

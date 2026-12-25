@@ -34,6 +34,8 @@ public:
         _state = BUTTON_OFF;
     }
     bool enabled() const { return _pin >= 0; }
+    // An armed press is held now: its release or the end of the hold decides.
+    bool holding() const { return _state == BUTTON_HELD; }
 
     // Configures the pin of an enabled button and starts waiting for a stable release.
     void begin(Io &io, uint32_t now)

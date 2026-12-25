@@ -5,12 +5,17 @@
 // the sketch set stay as they are, and the program starts over at the wake.
 
 #include <atomic>
+#include <string.h>
 
+#include "NivaloKeptClock.h"
 #include "NivaloSerialPorts.h"
+#include "NivaloStation.h"
 
 #if defined(ESP_PLATFORM) && !defined(NIVALO_VIRTUAL_BOARD)
 #include <WiFi.h>
+#include <esp_app_desc.h>
 #include <esp_attr.h>
+#include <esp_private/esp_clk.h>
 #include <esp_sleep.h>
 #include <esp_system.h>
 #endif
@@ -27,7 +32,72 @@ std::atomic<bool> sleepAsked{false};
 // Written right before the SDK's own deep sleep; RTC memory keeps it through the sleep, not through a power cut.
 const uint32_t SleptMagic = 0x4E534C50UL;
 RTC_DATA_ATTR uint32_t sleptBySdk = 0U;
+
+// The clock kept through the SDK's own sleep (NivaloKeptClock.h). RTC memory's record is taken before setup(), so a
+// sleep of the sketch's own, even one before Nivalo.begin(), finds none at its wake.
+RTC_DATA_ATTR NivaloKeptClockRecord keptClockMemory = {};
+NivaloKeptClockRecord keptClockAtStart = {};
+struct KeptClockTake
+{
+    KeptClockTake() { keptClockAtStart = NivaloKeptClock::takeFrom(keptClockMemory); }
+} keptClockTake;
+
+// The wakes in a row without a Wi-Fi join (NivaloSleep.h), beside the kept clock and taken the same way: once, before
+// setup(), so a sleep of the sketch's own finds none.
+RTC_DATA_ATTR NivaloWifiMisses wifiMissesMemory = {};
+NivaloWifiMisses wifiMissesAtStart = {};
+struct WifiMissesTake
+{
+    WifiMissesTake()
+    {
+        wifiMissesAtStart = wifiMissesMemory;
+        wifiMissesMemory = NivaloWifiMisses();
+    }
+} wifiMissesTake;
+
+void firmwareId(uint8_t firmware[8])
+{
+    memcpy(firmware, esp_app_get_description()->app_elf_sha256, 8U);
+}
+
+// Taken once, at the first use in this start.
+NivaloKeptClock &keptClock()
+{
+    static NivaloKeptClock clock = [] {
+        NivaloKeptClock taken;
+        uint8_t firmware[8];
+        firmwareId(firmware);
+        taken.take(keptClockAtStart, esp_reset_reason() == ESP_RST_DEEPSLEEP, firmware);
+        return taken;
+    }();
+    return clock;
+}
+
+// "7 h 45 min", "12 min 5 s", "40 s".
+void formatDuration(int64_t ms, char *output, size_t capacity)
+{
+    const long seconds = (long)(ms / 1000LL);
+    if (seconds >= 3600L)
+    {
+        snprintf(output, capacity, "%ld h %ld min", seconds / 3600L, (seconds % 3600L) / 60L);
+    }
+    else if (seconds >= 60L)
+    {
+        snprintf(output, capacity, "%ld min %ld s", seconds / 60L, seconds % 60L);
+    }
+    else
+    {
+        snprintf(output, capacity, "%ld s", seconds);
+    }
+}
 #endif
+
+// "1st", "2nd", "3rd", "4th", "11th", "21st".
+const char *ordinalSuffix(unsigned long n)
+{
+    if (n % 100UL >= 11UL && n % 100UL <= 13UL) return "th";
+    return n % 10UL == 1UL ? "st" : n % 10UL == 2UL ? "nd" : n % 10UL == 3UL ? "rd" : "th";
+}
 
 // The virtual board has no deep sleep, so it doesn't sleep; a host test runs its path all the same.
 bool boardSleeps()
@@ -70,6 +140,15 @@ void disarmWakeTimer()
 #endif
 }
 } // namespace
+
+uint32_t nivaloWakesWithoutWifi()
+{
+#if defined(ESP_PLATFORM) && !defined(NIVALO_VIRTUAL_BOARD)
+    return wifiMissesAtStart.taken(esp_reset_reason() == ESP_RST_DEEPSLEEP);
+#else
+    return 0U;
+#endif
+}
 
 void nivaloNoteSleepRequest()
 {
@@ -125,7 +204,7 @@ void NivaloDevice::sleepStart()
     _sleepExternal = true;
     if (!_sleep.begun())
     {
-        _sleep.begin(monotonicUs() / 1000LL);
+        _sleep.begin(monotonicUs() / 1000LL, nivaloWakesWithoutWifi());
     }
 }
 
@@ -151,6 +230,34 @@ void NivaloDevice::settleReadings()
 {
     const NivaloClockReading now = nivaloReadSystemClock();
     _spool.settle(now.valid, now.utcMs, monotonicUs() / 1000LL);
+}
+
+void NivaloDevice::noteNetworkTime(const NivaloClockReading &now)
+{
+#if defined(ESP_PLATFORM) && !defined(NIVALO_VIRTUAL_BOARD)
+    // Once a start: the RTC clock is read only then.
+    if (!now.valid || keptClock().networkSeen())
+    {
+        return;
+    }
+    int64_t offByMs = 0;
+    int64_t keptMs = 0;
+    int64_t boundMs = 0;
+    // From here on the kept clock is gone for this start: network time dates its readings.
+    if (!keptClock().networkTime(now.utcMs, esp_clk_rtc_time(), &offByMs, &keptMs, &boundMs))
+    {
+        return;
+    }
+    // The measurement of the slow clock: how long it ran without network time, and how far off it was then.
+    char through[32];
+    formatDuration(keptMs, through, sizeof(through));
+    const int64_t offMs = offByMs < 0 ? -offByMs : offByMs;
+    _log.line(NIVALO_LOG_INFO, "clock: kept through %s of sleep, off by %ld.%03ld s%s (at most %ld s)", through,
+              (long)(offMs / 1000LL), (long)(offMs % 1000LL),
+              offByMs > 0 ? " ahead" : offByMs < 0 ? " behind" : "", (long)(boundMs / 1000LL));
+#else
+    (void)now;
+#endif
 }
 
 NivaloSleepFacts NivaloDevice::sleepFacts()
@@ -187,6 +294,9 @@ NivaloSleepFacts NivaloDevice::sleepFacts()
                            (_sleepExternal && _sleepContext.readingsHeld != NULL &&
                             _sleepContext.readingsHeld(_sleepContext.hookContext, _connectionFirstWelcome));
     facts.onTrial = _trialGuard.active();
+    // A Wi-Fi join in this start: provisioning's, or the station seen with an address (the device used directly).
+    _stationSeen = _stationSeen || nivaloStationUp();
+    facts.wifiJoined = _stationSeen || (_sleepExternal && _sleepContext.wifiJoinedMs >= 0);
     facts.stillAsked = !_sleepExternal || _sleepContext.stillAsked == NULL ||
                        _sleepContext.stillAsked(_sleepContext.hookContext);
     return facts;
@@ -194,6 +304,8 @@ NivaloSleepFacts NivaloDevice::sleepFacts()
 
 void NivaloDevice::serviceSleep()
 {
+    // Every pass, asked to sleep or not: a join before the request counts for it (NivaloSleepFacts::wifiJoined).
+    _stationSeen = _stationSeen || nivaloStationUp();
     if (!boardSleeps() || !_sleep.begun() || _sleepGo != NivaloSleep::STAY || !_sleep.engaged())
     {
         _firstWelcomePass = false;
@@ -289,6 +401,12 @@ void NivaloDevice::sleepNow()
     {
         (void)nivaloFormatUtc(now.utcMs, atText, sizeof(atText));
     }
+    if (action == NivaloSleep::SLEEP_SILENT && _sleep.gaveUpWithoutWifi())
+    {
+        const unsigned long inRow = (unsigned long)_sleep.wakesWithoutWifi() + 1UL;
+        _log.line(NIVALO_LOG_INFO, "sleep: no Wi-Fi after %ld s, the %lu%s time in a row; sleeping",
+                  (long)(NivaloSleep::NoWifiGiveUpMs / 1000LL), inRow, ordinalSuffix(inRow));
+    }
     // The bench's marks, in ms since this start: what the path from wake to sleep took; and when the sleep began,
     // which with the next start's time measures the slow clock.
     _log.line(NIVALO_LOG_INFO,
@@ -341,7 +459,22 @@ void NivaloDevice::sleepNow()
 #endif
         return;
     }
-    // 6. Sleep. The timer counts from where it was armed: what is left of it, at least a second (the board then
+#if defined(ESP_PLATFORM) && !defined(NIVALO_VIRTUAL_BOARD)
+    // 6. The last look at the clock, after the last question and the drain: one reading decides both what dates this
+    // start's stored readings and what RTC memory keeps (NivaloKeptClock::lastLook()). Network time that came in the
+    // meantime dates them; without it, the clock kept through the SDK's own sleep, while it may be off by at most five
+    // minutes (19.2 step 2); otherwise the next start counts them as lost (`clock`), as before. The kept clock dates
+    // nothing else.
+    NivaloKeptClock::Look last;
+    {
+        uint8_t firmware[8];
+        firmwareId(firmware);
+        const NivaloClockReading clock = nivaloReadSystemClock();
+        last = keptClock().lastLook(clock.valid, clock.utcMs, esp_clk_rtc_time(), firmware);
+        _spool.settle(last.dates, last.utcMs, clock.monotonicUs / 1000LL);
+    }
+#endif
+    // 7. Sleep. The timer counts from where it was armed: what is left of it, at least a second (the board then
     // wakes at once and connects). No way back from here.
     const int64_t elapsedMs = monotonicUs() / 1000LL - look.nowMs;
     const int64_t leftMs = timerMs - elapsedMs > 1000 ? timerMs - elapsedMs : 1000;
@@ -353,6 +486,11 @@ void NivaloDevice::sleepNow()
 #elif defined(ESP_PLATFORM)
     (void)esp_sleep_enable_timer_wakeup((uint64_t)leftMs * 1000ULL);
     (void)WiFi.disconnect(true, false);
+    // What the next start takes of the clock, from the last look: UTC and the RTC clock then, network time's or the
+    // kept clock carried on.
+    keptClockMemory = last.record;
+    // The wakes in a row without a Wi-Fi join, this one counted: none after a join, also one seen after the last look.
+    wifiMissesMemory = NivaloWifiMisses::after(_sleep.wakesWithoutWifi(), look.wifiJoined || _stationSeen);
     sleptBySdk = SleptMagic;
     esp_deep_sleep_start();
 #endif

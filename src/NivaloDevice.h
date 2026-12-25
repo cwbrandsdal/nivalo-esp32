@@ -258,6 +258,8 @@ public:
     NivaloSpool &spool() { return _spool; }
     // Live messages wait (the starter API's outbox): stored batches go only when none does (19.2 step 5).
     void setLiveWaiting(bool waiting) { _liveWaiting = waiting; }
+    // Before begin(): this start was without its Wi-Fi first (NivaloConnection::afterOutage()).
+    void afterOutage() { _connection.afterOutage(); }
     // Every pass of the service, whether the device runs or not: readings offered while offline go to flash, and
     // the clock dates them (section 19.2). Begins the spool for identity when it hasn't begun (NULL: as it is).
     void keepReadings(const char *identity);
@@ -436,8 +438,12 @@ private:
     void drainAcks();
     bool publishBatch();
     void bufferTelemetry(const char *envelope, size_t length);
+    // Another identity: the open batch and the telemetry kept for the previous one go, never sent as the new one.
+    void forgetTelemetry();
     void flushTelemetryBuffer();
     bool openSample();
+    // Makes the batch at the first reading. False (said once) when there isn't the memory for it.
+    bool makeBatch();
     bool sealCatalog();
     NivaloRefreshOutcome publishCatalog();
     // One try: the image at url into the update slot, checked against manifest; why and the HTTP status when not
@@ -512,7 +518,9 @@ private:
     volatile bool _completionQueued = false;
     volatile NivaloFunctionOutcome _completionOutcome = NIVALO_FUNCTION_UNKNOWN;
     NivaloConnection _connection;
-    NivaloLinkManager _link;
+    // Made by begin() when a board has the STM32 (NIVALO_HAS_SECONDARY_MCU); NULL without one, so a board
+    // without it doesn't carry its 2 KB (#190).
+    NivaloLinkManager *_link = NULL;
     NivaloOtaManager _otaPins;
     NivaloStatusPixel _statusPixel;
     NivaloPinMap _pins;
@@ -543,6 +551,8 @@ private:
     void goBackUnstarted();
     // v1.2 (section 8.5): the sketch's sleep, and what the starter API tells of it.
     NivaloSleep _sleep;
+    // The station has had an address in this start (NivaloSleepFacts::wifiJoined).
+    bool _stationSeen = false;
     NivaloSleep::Action _sleepGo = NivaloSleep::STAY;
     bool _sleepExternal = false;
     NivaloSleepContext _sleepContext;
@@ -562,6 +572,8 @@ private:
     NivaloSleepFacts sleepFacts();
     void connectionEnded();
     void settleReadings();
+    // The first trusted network time of a start that had a kept clock: how far off it was, on the console (#171).
+    void noteNetworkTime(const NivaloClockReading &now);
     // Before a planned restart: the sketch's reports close and what it was told is kept goes to flash (NivaloClosing).
     void closeForRestart();
     NivaloBirthExtension _birthX;
@@ -635,7 +647,10 @@ private:
     static constexpr size_t AckEnvelopeCapacity = NivaloAckEnvelopeCapacity;
     NivaloAckQueue _acks;
 
-    NivaloTelemetryBatch _batch;
+    // The batch of addTelemetry() and publishTelemetry(), made at the first reading: a sketch with
+    // Nivalo.h never uses it and doesn't carry its 4.5 KB (#190).
+    NivaloTelemetryBatch *_batch = NULL;
+    bool _batchRefusedLogged = false;
     bool _newSample = true;
     uint32_t _droppedBatches = 0U;
     uint8_t _telemetryBufferCapacity = 0U;

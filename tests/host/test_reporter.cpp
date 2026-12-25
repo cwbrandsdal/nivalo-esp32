@@ -15,7 +15,8 @@
 // - literal text stays literal; a refused publish keeps its place;
 // - the outbox and the log lines between two real threads;
 // - before a sleep (protocol v1.2 section 8.5), what was reported before the request goes first, and what comes
-//   on later passes never holds the board;
+//   on later passes never holds the board; the last pass before the sleep publishes every message accepted until
+//   then, not a pass's four;
 // - readings the outbox couldn't deliver before a sleep go to the store with their own times, and the next start
 //   sends them (section 19.2 step 1); events have no store and are only counted; the drain ends, also while the
 //   sketch posts as fast as it frees the slots.
@@ -107,6 +108,14 @@ bool publishTo(void *context, NivaloUplinkKind kind, const char *payload, size_t
 void drain(NivaloReporter &reporter, Sink &sink, uint32_t generation = 1U)
 {
     for (int pass = 0; pass < 8; ++pass) reporter.deliver(generation, true, publishTo, &sink);
+}
+
+// Events until the outbox refuses one: how many it took.
+size_t fillOutbox(NivaloReporter &reporter, const char *name, const char *data, const NivaloReporterSession &session)
+{
+    size_t admitted = 0U;
+    while (admitted <= NivaloReporter::OutboxRecords && reporter.publish(name, data, "info", session)) admitted++;
+    return admitted;
 }
 
 struct Reading
@@ -313,17 +322,16 @@ int refusedSnapshot()
     drain(*reporter, sink);
     sink.sent.clear();
 
-    // Four events fill the outbox; the service does not publish them yet.
-    for (int index = 0; index < 4; ++index)
-        V11_CHECK(reporter->publish("tick", NULL, "info", online(10U)), "event " << index);
-    V11_CHECK(!reporter->publish("tick", NULL, "info", online(10U)), "a fifth event was admitted");
+    // Events fill the outbox; the service does not publish them yet.
+    const size_t filled = fillOutbox(*reporter, "tick", NULL, online(10U));
+    V11_CHECK(filled == NivaloReporter::OutboxRecords, filled << " events filled the outbox");
     variables.count = 1;
     V11_CHECK(!reporter->reportChanges(variables.registry, online(20U)), "a snapshot was admitted to a full outbox");
     variables.count = 2;
     // Before the backoff: nothing.
     reporter->service(variables.registry, online(500U));
     drain(*reporter, sink);
-    V11_CHECK(sink.sent.size() == 4U && readingsOf(sink.sent).empty(), sink.sent.size() << " published");
+    V11_CHECK(sink.sent.size() == filled && readingsOf(sink.sent).empty(), sink.sent.size() << " published");
     sink.sent.clear();
     // After it: the latest value, once, stamped when it was read.
     for (uint32_t ms = 1020U; ms < 70000U; ms += 100U)
@@ -466,7 +474,8 @@ int batchLimits()
 
     // A full outbox keeps the batch: no reading lost or repeated, the next one refused.
     sink.sent.clear();
-    for (int index = 0; index < 4; ++index) V11_CHECK(reporter->publish("tick", NULL, "info", online(30000U)), "event");
+    const size_t filled = fillOutbox(*reporter, "tick", NULL, online(30000U));
+    V11_CHECK(filled > 0U, "no event admitted");
     for (int index = 0; index < 8; ++index)
         V11_CHECK(reporter->telemetry("level", index, NULL, online(30010U + (uint32_t)index)), "reading " << index);
     V11_CHECK(!reporter->telemetry("level", 8.0, NULL, online(30100U)), "a reading past the limit was admitted");
@@ -475,7 +484,7 @@ int batchLimits()
     reporter->service(variables.registry, online(40001U));
     drain(*reporter, sink);
     readings = readingsOf(sink.sent);
-    V11_CHECK(sink.sent.size() == 5U && readings.size() == 8U, sink.sent.size() << " messages, " << readings.size());
+    V11_CHECK(sink.sent.size() == filled + 1U && readings.size() == 8U, sink.sent.size() << " messages, " << readings.size());
     for (size_t index = 0U; index < readings.size(); ++index)
         V11_CHECK(readings[index].number == (double)index, "reading " << index);
     checked++;
@@ -693,7 +702,8 @@ int twoThreads()
             while (logLines.take(&line)) lines.push_back(line.text);
             if (finished) break;
         }
-        reporter->deliver(1U, true, publishTo, &sink);
+        // What the outbox still holds (up to OutboxRecords), however many passes that takes.
+        while (reporter->waiting()) reporter->deliver(1U, true, publishTo, &sink);
         for (const Published &message : sink.sent) sent.push_back(message.payload);
     });
     for (int index = 0; index < Events; ++index)
@@ -847,6 +857,53 @@ int envelopeLimits()
     return checked;
 }
 
+// --- Messages of every length (nivalo-esp32#190) -----------------------------------------------------
+
+// The outbox keeps each message at its real length: states and events of every length up to the largest
+// message, admitted while the service publishes a few now and then, each come out once, whole and in order; one
+// the full outbox refuses is admitted once the service has made room.
+int everyLength()
+{
+    context() = "messages of every length";
+    Variables variables;
+    std::unique_ptr<NivaloReporter> reporter = makeReporter();
+    Sink sink;
+    V11_CHECK(reporter->reportChanges(variables.registry, online(0U)), "first snapshot");
+    drain(*reporter, sink);
+    sink.sent.clear();
+    std::vector<std::string> expected;
+    size_t refusals = 0U;
+    static char payload[NivaloTelemetryBatch::PayloadCapacity + 1U];
+    for (size_t length = 1U; length <= NivaloTelemetryBatch::PayloadCapacity; length += length < 1100U ? 1U : 7U)
+    {
+        // A state of a string value, or an event of raw text, of length bytes either way.
+        const bool asState = length % 3U != 0U || length > NivaloV11::MaxEventRawBytes;
+        const std::string text(length, static_cast<char>('a' + length % 26U));
+        const std::string value = '"' + text + '"';
+        const size_t built = asState ? nivaloStatePayload("s", value.c_str(), payload, sizeof(payload))
+                                     : nivaloEventPayload("log", "info", NULL, text.c_str(), payload, sizeof(payload));
+        // Over the protocol's limits: refused, as before, and not this test's.
+        if (built == 0U || !nivaloUplinkFits(payload, built)) continue;
+        const auto admit = [&]() {
+            return asState ? reporter->state("s", value.c_str(), online(10U))
+                           : reporter->logToConsole(text.c_str(), "info", online(10U));
+        };
+        if (!admit())
+        {
+            refusals++;
+            drain(*reporter, sink);
+            V11_CHECK(admit(), "a message of " << built << " bytes refused by an emptied outbox");
+        }
+        expected.push_back(std::string(payload, built));
+        if (length % 5U == 0U) reporter->deliver(1U, true, publishTo, &sink);
+    }
+    drain(*reporter, sink);
+    bool same = refusals > 0U && expected.size() > 1000U && sink.sent.size() == expected.size();
+    for (size_t i = 0U; same && i < expected.size(); ++i) same = sink.sent[i].payload == expected[i];
+    V11_CHECK(same, sink.sent.size() << " published of " << expected.size() << ", " << refusals << " refusals");
+    return 1;
+}
+
 // --- A refused reading leaves nothing behind -------------------------------------------------------
 
 int refusedReading()
@@ -856,7 +913,7 @@ int refusedReading()
     std::unique_ptr<NivaloReporter> reporter = makeReporter();
     Sink sink;
     // A full outbox: the batch cannot be posted meanwhile.
-    for (int index = 0; index < 4; ++index) V11_CHECK(reporter->publish("tick", NULL, "info", online(0U)), "event");
+    V11_CHECK(fillOutbox(*reporter, "tick", NULL, online(0U)) > 0U, "no event admitted");
     const std::string text(390U, 'x');
     for (uint32_t ms = 950U; ms <= 1000U; ms += 10U)
         V11_CHECK(reporter->telemetryRaw("note", text.c_str(), NULL, online(ms)), "note at " << ms);
@@ -886,7 +943,7 @@ int refusedReadingKeepsLastTime()
     Variables variables;
     std::unique_ptr<NivaloReporter> reporter = makeReporter();
     Sink sink;
-    for (int index = 0; index < 4; ++index) V11_CHECK(reporter->publish("tick", NULL, "info", online(0U)), "event");
+    V11_CHECK(fillOutbox(*reporter, "tick", NULL, online(0U)) > 0U, "no event admitted");
     const std::string text(380U, 'x');
     for (uint32_t ms = 950U; ms <= 1000U; ms += 10U)
         V11_CHECK(reporter->telemetryRaw("note", text.c_str(), NULL, online(ms)), "note at " << ms);
@@ -1055,10 +1112,7 @@ int sleepHold()
         Sink sink;
         reporter->service(variables.registry, welcomedOnline(0U, 1U));
         drain(*reporter, sink);
-        for (unsigned i = 0U; i < NivaloReporter::OutboxCapacity; ++i)
-        {
-            V11_CHECK(reporter->publish("e", "1", "info", welcomedOnline(10U, 1U)), "event " << i);
-        }
+        V11_CHECK(fillOutbox(*reporter, "e", "1", welcomedOnline(10U, 1U)) > 0U, "no event admitted");
         V11_CHECK(reporter->telemetry("t", 1.0, "C", welcomedOnline(20U, 1U)), "the reading");
         reporter->sleepCalled(true, welcomedOnline(20U, 1U));
         V11_CHECK(reporter->sleepHeld(1U), "not held by a batch without room");
@@ -1150,6 +1204,56 @@ int undeliveredBeforeSleep()
     return checked;
 }
 
+int lastPassBeforeSleep()
+{
+    context() = "sleep: five events accepted while connected, the last pass before the sleep: all five go out";
+    int checked = 0;
+    Variables variables;
+    std::unique_ptr<NivaloReporter> reporter = makeReporter();
+    Sink sink;
+    reporter->service(variables.registry, welcomedOnline(0U, 1U));
+    drain(*reporter, sink);
+    sink.sent.clear();
+    reporter->sleepCalled(true, welcomedOnline(1000U, 1U));
+    for (int i = 0; i < 5; ++i)
+    {
+        const std::string data = std::to_string(i);
+        V11_CHECK(reporter->publish("door", data.c_str(), "info", welcomedOnline(1000U + (uint32_t)i, 1U)),
+                  "event " << i << " refused");
+    }
+    // A write that fails ends the pass, and keeps every message for the next.
+    sink.refuse = true;
+    reporter->deliver(1U, true, publishTo, &sink, true);
+    V11_CHECK(sink.sent.empty() && reporter->waiting(), "a refused write lost a message");
+    sink.refuse = false;
+    reporter->deliver(1U, true, publishTo, &sink, true);
+    bool inOrder = sink.sent.size() == 5U;
+    for (size_t i = 0U; inOrder && i < 5U; ++i)
+        inOrder = sink.sent[i].kind == NIVALO_UPLINK_EVENT &&
+                  sink.sent[i].payload.find("\"data\":" + std::to_string(i)) != std::string::npos;
+    V11_CHECK(inOrder && !reporter->waiting(), sink.sent.size() << " of 5 events out before the sleep");
+    checked++;
+
+    context() = "a reading while a sleep is asked for: in the outbox at once, not after five seconds";
+    drain(*reporter, sink);
+    sink.sent.clear();
+    NivaloReporterSession asked = welcomedOnline(1500U, 1U);
+    asked.sleepAsked = true;
+    V11_CHECK(reporter->telemetry("t", 21.5, "C", asked), "the reading");
+    V11_CHECK(reporter->waiting(), "the reading waits in the open batch");
+    reporter->deliver(1U, true, publishTo, &sink, true);
+    V11_CHECK(readingsOf(sink.sent).size() == 1U, readingsOf(sink.sent).size() << " readings out before the sleep");
+    checked++;
+
+    context() = "an ordinary pass: four at most";
+    sink.sent.clear();
+    for (int i = 0; i < 5; ++i) V11_CHECK(reporter->publish("door", "x", "info", welcomedOnline(2000U, 1U)), "refused");
+    reporter->deliver(1U, true, publishTo, &sink);
+    V11_CHECK(sink.sent.size() == NivaloReporter::DeliverPerCall, sink.sent.size() << " in one ordinary pass");
+    checked++;
+    return checked;
+}
+
 // A sketch on the other core that posts a reading every time the store frees a slot.
 struct Producer
 {
@@ -1214,12 +1318,14 @@ int main()
     checked += largeSnapshot();
     checked += failedWrite();
     checked += envelopeLimits();
+    checked += everyLength();
     checked += refusedReading();
     checked += refusedReadingKeepsLastTime();
     checked += noCopies();
     checked += twoThreads();
     checked += sleepHold();
     checked += undeliveredBeforeSleep();
+    checked += lastPassBeforeSleep();
     checked += drainEnds();
     return finish("reporter", checked);
 }

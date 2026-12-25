@@ -119,7 +119,8 @@ add_test(NAME nivalo_session_environment_tests COMMAND nivalo_session_environmen
 # build and as a developer build, on fakes of PubSubClient and the Wi-Fi clients.
 foreach(variant production developer)
     set(target nivalo_connection_endpoint_${variant}_tests)
-    add_executable(${target} test_connection_endpoint.cpp ../../src/NivaloConnection.cpp ../../src/NivaloReconnectPolicy.cpp)
+    add_executable(${target} test_connection_endpoint.cpp ../../src/NivaloConnection.cpp ../../src/NivaloReconnectPolicy.cpp
+        fakes/connection/connection_fakes.cpp)
     target_include_directories(${target} PRIVATE ../../src "${CMAKE_CURRENT_SOURCE_DIR}/fakes/connection"
                                                 "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
     target_compile_features(${target} PRIVATE cxx_std_11)
@@ -129,6 +130,24 @@ foreach(variant production developer)
     nivalo_warnings(${target})
     add_test(NAME ${target} COMMAND ${target})
 endforeach()
+
+# No MQTT try while the station has no address, and the pause started over once it is back, on the same fakes.
+add_executable(nivalo_connection_station_tests test_connection_station.cpp ../../src/NivaloConnection.cpp
+    ../../src/NivaloReconnectPolicy.cpp fakes/connection/connection_fakes.cpp)
+target_include_directories(nivalo_connection_station_tests PRIVATE ../../src "${CMAKE_CURRENT_SOURCE_DIR}/fakes/connection"
+                                                             "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
+target_compile_features(nivalo_connection_station_tests PRIVATE cxx_std_11)
+nivalo_warnings(nivalo_connection_station_tests)
+add_test(NAME nivalo_connection_station_tests COMMAND nivalo_connection_station_tests)
+
+# A lack of memory said at a broker connection's first failure, and never after a failed name lookup (#190).
+add_executable(nivalo_connection_memory_tests test_connection_memory.cpp ../../src/NivaloConnection.cpp
+    ../../src/NivaloReconnectPolicy.cpp fakes/connection/connection_fakes.cpp)
+target_include_directories(nivalo_connection_memory_tests PRIVATE ../../src "${CMAKE_CURRENT_SOURCE_DIR}/fakes/connection"
+                                                            "${CMAKE_CURRENT_SOURCE_DIR}/fakes")
+target_compile_features(nivalo_connection_memory_tests PRIVATE cxx_std_11)
+nivalo_warnings(nivalo_connection_memory_tests)
+add_test(NAME nivalo_connection_memory_tests COMMAND nivalo_connection_memory_tests)
 
 # The SUBACKs that mark a session subscribed (NivaloActivityClient.h): only a connection's first two.
 add_executable(nivalo_activity_client_tests test_activity_client.cpp)
@@ -164,6 +183,13 @@ target_include_directories(nivalo_provisioning_time_policy_tests PRIVATE ../../s
 target_compile_features(nivalo_provisioning_time_policy_tests PRIVATE cxx_std_11)
 nivalo_warnings(nivalo_provisioning_time_policy_tests)
 add_test(NAME nivalo_provisioning_time_policy_tests COMMAND nivalo_provisioning_time_policy_tests)
+
+# The saved Wi-Fi's tries in an outage, with and without somebody on the setup Wi-Fi (NivaloOutageRetry.h).
+add_executable(nivalo_outage_retry_tests test_outage_retry.cpp)
+target_include_directories(nivalo_outage_retry_tests PRIVATE ../../src)
+target_compile_features(nivalo_outage_retry_tests PRIVATE cxx_std_11)
+nivalo_warnings(nivalo_outage_retry_tests)
+add_test(NAME nivalo_outage_retry_tests COMMAND nivalo_outage_retry_tests)
 
 add_executable(nivalo_nivalolink_receive_sequence_tests test_nivalolink_receive_sequence.cpp)
 target_include_directories(nivalo_nivalolink_receive_sequence_tests PRIVATE ../../src)
@@ -236,6 +262,13 @@ endforeach()
 # The rule tests also run the spool on the flash model.
 target_sources(nivalo_v12_stored_log_tests PRIVATE ../../src/NivaloSpool.cpp)
 
+# The clock a board keeps through its own sleep (#171): several starts of one board on the readings log.
+add_executable(nivalo_kept_clock_tests test_kept_clock.cpp)
+target_link_libraries(nivalo_kept_clock_tests PRIVATE nivalo_v11)
+target_compile_definitions(nivalo_kept_clock_tests PRIVATE NIVALO_PROTOCOL_DIR="${NIVALO_PROTOCOL_DIR}")
+nivalo_warnings(nivalo_kept_clock_tests)
+add_test(NAME nivalo_kept_clock_tests COMMAND nivalo_kept_clock_tests)
+
 # An update's download, alone (#172): the tries, the waits, the deadline, one result.
 add_executable(nivalo_ota_download_tests test_ota_download.cpp ../../src/NivaloSpool.cpp)
 target_link_libraries(nivalo_ota_download_tests PRIVATE nivalo_v11)
@@ -295,6 +328,15 @@ target_compile_features(nivalo_service_tests PRIVATE cxx_std_11)
 target_link_libraries(nivalo_service_tests PRIVATE Threads::Threads)
 nivalo_warnings(nivalo_service_tests)
 add_test(NAME nivalo_service_tests COMMAND nivalo_service_tests)
+
+# The ring of records between two tasks (NivaloRecordRing.h), under the reporter's outbox and the queue in front of the
+# flash: records of every length whole and in order, full, wrapped, and on two real threads.
+add_executable(nivalo_record_ring_tests test_record_ring.cpp)
+target_include_directories(nivalo_record_ring_tests PRIVATE ../../src)
+target_compile_features(nivalo_record_ring_tests PRIVATE cxx_std_11)
+target_link_libraries(nivalo_record_ring_tests PRIVATE Threads::Threads)
+nivalo_warnings(nivalo_record_ring_tests)
+add_test(NAME nivalo_record_ring_tests COMMAND nivalo_record_ring_tests)
 
 # The starter API's function handlers and their handoff to the sketch's task (NivaloHandoff,
 # NivaloSketchFunctions) on the real executor, arguments and invocation: the final clock check

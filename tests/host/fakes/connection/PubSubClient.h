@@ -21,6 +21,13 @@
 #define MQTT_CONNECT_BAD_CREDENTIALS 4
 #define MQTT_CONNECT_UNAUTHORIZED 5
 
+// Called inside every CONNECT, when set: what happens while the transport connects (the heap's lowest free falls, say).
+inline void (*&fakeDuringConnect())()
+{
+    static void (*hook)() = nullptr;
+    return hook;
+}
+
 class PubSubClient
 {
 public:
@@ -49,6 +56,7 @@ public:
     bool connect(const char *, const char *username, const char *password, const char *, uint8_t, bool, const char *, bool)
     {
         connects.push_back(Connect{_host, _port, username, password});
+        if (fakeDuringConnect() != nullptr) fakeDuringConnect()();
         return false;
     }
     bool connected() { return false; }

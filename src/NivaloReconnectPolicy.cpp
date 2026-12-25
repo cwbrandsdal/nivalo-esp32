@@ -43,6 +43,13 @@ void NivaloReconnectPolicy::onSuccess(uint32_t now)
     _attemptImmediately = true;
 }
 
+void NivaloReconnectPolicy::restart(uint32_t now, uint32_t entropy)
+{
+    _nextAttemptAt = now + entropy % (InitialBackoffMs + 1U);
+    _backoffMs = InitialBackoffMs;
+    _attemptImmediately = false;
+}
+
 uint32_t NivaloReconnectPolicy::nextAttemptAt() const
 {
     return _nextAttemptAt;

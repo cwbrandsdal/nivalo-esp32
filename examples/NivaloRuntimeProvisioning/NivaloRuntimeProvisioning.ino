@@ -44,7 +44,9 @@ void setup()
   (void)nivaloBeginStockSerial();
 
 #ifdef LED_BUILTIN
+  // First the mode, then the level: the chip keeps an output through a restart or a crash.
   pinMode(LED_BUILTIN, OUTPUT);
+  digitalWrite(LED_BUILTIN, LOW);
 #endif
 
   NivaloFunctionMetadata setLedMetadata;

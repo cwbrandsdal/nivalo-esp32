@@ -1,5 +1,56 @@
 # Changelog
 
+## 2.0.1
+
+- **No hang while the Wi-Fi is down:** a board whose station has no address tries no MQTT connection and no name
+  lookup, which since Arduino-ESP32 4.0.0 blocked the board for about 14 s each time: readings still go to
+  flash, the setup page answers and the console goes on meanwhile. The wait before the next try doesn't grow then, so the first try
+  goes out once the address is there. An update's download try without an address fails at once, and the setup
+  flow doesn't ask the broker about a new identity without one. A station still joined after its lease ended counts
+  as having no address.
+- **Back soon after the router:** while the board is without its Wi-Fi it tries it every 30 s, no longer after waits
+  that grew to 5 minutes; they grow only while somebody is on the setup Wi-Fi, whose connection each try would
+  disturb. A board joined to its router but still without an address gets a minute for it before the next try
+  starts the join over. Once the board has an address again, MQTT's wait starts over: its next try goes within a
+  second, at a random moment, so that boards behind one router don't all arrive at once; so does the first try of a
+  start that waited for its Wi-Fi, as after a power cut.
+- **A Wi-Fi change keeps the old network until the new one works:** a new network entered on the setup page while
+  the board was trying its saved one is saved only once the board has an address on the new network with the new
+  password. A mistyped password left the old network saved before too, except when the saved network came back in
+  that moment: then the board saved the new details it had never joined with, and tried only those after a restart.
+- **Short wakes while the router is off:** a board that sleeps with `Nivalo.sleepFor()` and got no Wi-Fi at its last
+  wake goes back to sleep 10 s after a wake without a join, no longer a minute; every eighth such wake, and a wake
+  that joins, still has its minute, and the sketch measures at every wake as before. At 15-minute wakes and about
+  100 mA while the radio searches, a day without the router costs about 45 mAh instead of 160 (estimated, not measured
+  on a bench).
+- **Readings through a sleep:** a board that sleeps with `Nivalo.sleepFor()` keeps its time through the sleep on the
+  chip's slow clock. A start that ends in that sleep without network time (the router off, say) dates its stored
+  readings by that clock while it may be off by at most 5 minutes, which is about 95 minutes of sleep without network
+  time; before, they were all counted as lost. A reading so dated that lies ahead of the board's clock waits until the
+  clock is there. Nothing else uses that clock: messages, TLS and the sleep's timing still wait for network time. At
+  the first network time after it, the console says how far off it was.
+- **Readings kept while the board looks for the network:** the queue in front of the flash holds about 30 readings
+  instead of four, so the readings of a minute wait while a name lookup or a handshake that gets no answer holds the
+  library's task. Before, the fifth was refused (`Nivalo.telemetry()` answered `false`).
+- **Less memory:** the library's queue of messages keeps each one at its real length, about 5 KB instead of 11.5. A
+  sketch with `Nivalo.h` no longer carries the device's own telemetry batch (4.5 KB), and a board without the STM32
+  no longer carries its link (2.1 KB).
+- **Out of memory, said plainly:** a connection or a claim that fails for want of memory says so on the console, with
+  the numbers, at its first failure and also at log level error: "not enough free memory to connect: 47 KB free,
+  about 60 KB needed. Your sketch and its libraries must use less". TLS's own error decides when it has one (an
+  allocation code is memory, a refused certificate stays a refused certificate); a handshake that only timed out is
+  memory when the lowest free fell under 4 KB during the try, or was under 4 KB already with less than 60 KB free
+  before it. A broker name that isn't found is never taken for an earlier try's lack of memory.
+- **A reading the flash refuses is said:** a reading taken offline that the flash refused (a read that failed as the
+  store started) is counted on the console as lost, with the total since the start ("readings: 3 taken offline
+  couldn't be kept so far"); before, it went without a word.
+- **Before a sleep:** while a sleep is asked for, `Nivalo.telemetry()` puts each reading into the queue at once
+  instead of gathering it for up to 5 s, and `Nivalo.logToConsole()` refuses once the sleep has its go, like the
+  other five. The last pass before the sleep sends every message the queue holds, starting none after 10 s.
+- **`NivaloDevice` under a new identity:** a sketch that uses `NivaloDevice` directly and starts it again as another
+  device (after `shutdown()` and a new claim) no longer sends the earlier identity's open telemetry batch, or the
+  telemetry kept for it while offline, as the new device.
+
 ## 2.0.0
 
 Protocol v1.2, for anyone who writes sketches. The first release since 1.0.0 that you could take (1.1.0, the move
