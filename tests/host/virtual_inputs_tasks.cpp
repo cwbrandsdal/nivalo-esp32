@@ -2,12 +2,15 @@
 // inputs_tasks.txt, one task reads a BME280 at 0x76, another a second one at 0x77 on the same Wire, a third a DS18B20
 // and a fourth a DHT22, each through its own library, while setup() changes their fields back and forth as the board
 // channel's inputs do. Every reading must be one of the values set: one task's transaction run into another's, or a
-// model read while an input changes it, gives another (or worse).
+// model read while an input changes it, gives another (or worse). A fifth task probes an address nobody answers with
+// endTransmission(false) and goes on without a read, as a sketch looking for an optional sensor does: the others must
+// keep reading.
 #include <Adafruit_BME280.h>
 #include <Arduino.h>
 #include <DHT.h>
 #include <DallasTemperature.h>
 #include <OneWire.h>
+#include <Wire.h>
 
 #include "../../virtual/check/CheckInputs.h"
 
@@ -31,7 +34,7 @@ DHT air(5, DHT22);
 std::atomic<bool> stopping{false};
 std::atomic<int> running{0};
 std::atomic<int> wrong{0};
-std::atomic<uint32_t> reads[4];
+std::atomic<uint32_t> reads[5];
 char firstWrong[160];
 uint32_t number = 0U;
 
@@ -100,6 +103,19 @@ bool input(const char *line)
     fflush(stdout);
     _exit(code);
 }
+
+void absentTask(void *)
+{
+    while (!stopping)
+    {
+        Wire.beginTransmission(0x40);
+        Wire.write((uint8_t)0x00);
+        if (Wire.endTransmission(false) == 0U) end(1, "FAILED: 0x40 answered");
+        ++reads[4];
+        delay(1);
+    }
+    finished();
+}
 } // namespace
 
 void setup()
@@ -111,11 +127,12 @@ void setup()
     air.begin();
     // The first conversions in normal mode.
     delay(150);
-    running = 4;
+    running = 5;
     xTaskCreate(roomTask, "room", 8192, NULL, 1, NULL);
     xTaskCreate(hallTask, "hall", 8192, NULL, 1, NULL);
     xTaskCreate(probeTask, "probe", 8192, NULL, 1, NULL);
     xTaskCreate(airTask, "air", 8192, NULL, 1, NULL);
+    xTaskCreate(absentTask, "absent", 8192, NULL, 1, NULL);
     bool applied = true;
     const uint32_t started = millis();
     for (uint32_t round = 0U; millis() - started < RunMs; ++round)
@@ -137,14 +154,15 @@ void setup()
         snprintf(words, sizeof(words), "FAILED: %d wrong readings; the first: %s", wrong.load(), firstWrong);
         end(1, words);
     }
-    if (reads[0] < 100U || reads[1] < 100U || reads[2] < 10U || reads[3] < 2U)
+    if (reads[0] < 100U || reads[1] < 100U || reads[2] < 10U || reads[3] < 2U || reads[4] < 100U)
     {
-        snprintf(words, sizeof(words), "FAILED: too few readings: %u, %u, %u, %u", (unsigned)reads[0],
-                 (unsigned)reads[1], (unsigned)reads[2], (unsigned)reads[3]);
+        snprintf(words, sizeof(words), "FAILED: too few readings: %u, %u, %u, %u, %u probes", (unsigned)reads[0],
+                 (unsigned)reads[1], (unsigned)reads[2], (unsigned)reads[3], (unsigned)reads[4]);
         end(1, words);
     }
-    snprintf(words, sizeof(words), "inputs tasks: ok (%u inputs; readings %u, %u, %u, %u)", (unsigned)number,
-             (unsigned)reads[0], (unsigned)reads[1], (unsigned)reads[2], (unsigned)reads[3]);
+    snprintf(words, sizeof(words), "inputs tasks: ok (%u inputs; readings %u, %u, %u, %u; %u probes)",
+             (unsigned)number, (unsigned)reads[0], (unsigned)reads[1], (unsigned)reads[2], (unsigned)reads[3],
+             (unsigned)reads[4]);
     end(0, words);
 }
 

@@ -149,9 +149,11 @@ void show(Pin &pin)
     else if (pin.output)
     {
         pin.mode = pin.openDrain ? NIVALO_VIRTUAL_PIN_OUTPUT_OPEN_DRAIN : NIVALO_VIRTUAL_PIN_OUTPUT;
-        // An open-drain output with its latch HIGH releases the pad: its pull decides the level (nothing outside
-        // drives it), and the latch stays for a later mode change.
-        pin.value = pin.openDrain && pin.latch != 0U ? (pin.pull == 1U ? 1U : 0U) : pin.latch;
+        // An open-drain output with its latch HIGH releases the pad: what drives it from outside decides the level,
+        // else its pull, and the latch stays for a later mode change.
+        if (pin.openDrain && pin.latch != 0U)
+            pin.value = pin.outsideLevel >= 0 ? (uint32_t)pin.outsideLevel : (pin.pull == 1U ? 1U : 0U);
+        else pin.value = pin.latch;
     }
     else if (pin.analog)
     {

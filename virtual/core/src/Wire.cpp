@@ -18,9 +18,10 @@
 namespace
 {
 // A bus as Arduino-ESP32 4.0.0's TwoWire locks it in a device run, whose tasks are threads: from beginTransmission(),
-// or from requestFrom(), through the endTransmission() that stops, or through the requestFrom() after one that
-// doesn't (a repeated start). So two tasks' transactions never interleave. A task that begins again while it holds the
-// bus keeps it, where the board's would wait for itself. Check mode runs every task on one thread, and doesn't take it.
+// or from requestFrom(), through the endTransmission() that stops or fails, or through the requestFrom() after one
+// that doesn't (a repeated start). So two tasks' transactions never interleave. A task that begins again while it
+// holds the bus keeps it, where the board's would wait for itself. Check mode runs every task on one thread, and
+// doesn't take it.
 struct Bus
 {
     std::mutex guard;
@@ -139,8 +140,10 @@ uint8_t TwoWire::endTransmission(bool sendStop)
     if (!_transmitting) return 4U;
     _transmitting = false;
     const uint8_t result = _txOverflow ? 1U : (nivaloVirtualI2cWrite(_bus, _txAddress, _tx, _txLength) ? 0U : 2U);
-    // Without a stop the bus stays this task's for the read that follows.
-    if (sendStop) give(_bus);
+    // Without a stop the bus stays this task's for the read that follows. A write that failed gives it back: on the
+    // board endTransmission(false) sends nothing and answers 0, so the sketch always goes on to the requestFrom() that
+    // lets the bus go; here a sketch that stops at the error mustn't keep it from every other task.
+    if (sendStop || result != 0U) give(_bus);
     return result;
 }
 
