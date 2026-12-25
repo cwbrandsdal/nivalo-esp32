@@ -50,6 +50,12 @@
 - **`NivaloDevice` under a new identity:** a sketch that uses `NivaloDevice` directly and starts it again as another
   device (after `shutdown()` and a new claim) no longer sends the earlier identity's open telemetry batch, or the
   telemetry kept for it while offline, as the new device.
+- **Room for a wholly different sketch:** a board keeps up to 20 removed variables and functions, as many as a sketch
+  can have, no longer 16. A sketch that dropped more than 16 names of the one before it was refused, and the board
+  went on reporting the old sketch's functions and variables. The record holds the newest 16, as 2.0.0's does, and
+  the oldest of more go in a record beside it, so a board that goes back to a sketch built with 2.0.0 reads its record
+  as before (that sketch still meets 2.0.0's own limit of 16). A version on trial whose catalog the board refuses,
+  which only a name renamed twice by case only can cause now, goes back at once, with `self_check`.
 
 ## 2.0.0
 
