@@ -233,23 +233,9 @@ void NivaloConsole::service()
 
 void NivaloConsole::pump() { drain(false); }
 
-bool nivaloConsoleWaiting()
-{
-#if NIVALO_SERIAL_TWO_PORTS
-    return !queue.empty() || !uartQueue.empty();
-#else
-    return !queue.empty();
-#endif
-}
+bool nivaloConsoleWaiting() { return !queue.empty(); }
 
-uint32_t nivaloConsoleWritten()
-{
-#if NIVALO_SERIAL_TWO_PORTS
-    return queue.written() + uartQueue.written();
-#else
-    return queue.written();
-#endif
-}
+uint32_t nivaloConsoleWritten() { return queue.written(); }
 
 void NivaloConsole::replay()
 {

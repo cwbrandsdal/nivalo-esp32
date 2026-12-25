@@ -181,9 +181,14 @@ void NivaloDevice::serviceConnection()
 
 // A try can hold this task for seconds: while one is due and the console still has lines (the last try's, say), it
 // waits for them, a second at most, while the passes write them. A port that took none through a whole hold, as
-// one nobody reads, isn't waited for again until it takes a line.
+// one nobody reads, isn't waited for again until it takes a line. On trial nothing waits: the trial's minutes run.
 bool NivaloDevice::consoleHoldsTry(uint32_t nowMs, bool stationUp)
 {
+    if (_trialGuard.active())
+    {
+        _consoleHolding = false;
+        return false;
+    }
     const uint32_t written = nivaloConsoleWritten();
     if (_consoleUnread && written == _consoleWrittenMark)
     {

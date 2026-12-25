@@ -48,11 +48,21 @@ NivaloClass Nivalo{NivaloFacadeKey{}};
 
 namespace
 {
-// An update's download used 5,980 bytes at most, measured on the original ESP32. The frames of the longest chains (an
-// update, the claim's exchange and broker check, the setup page, USB requests), with TLS at the larger of that measure
-// and its own frames, come to at most 10.1 KB with an interrupt's frame: 16 KB leaves more than 6 KB above that. The
-// console reports what was never used once the session is online.
+// The service's task. On the original ESP32 16 KB: its deepest use measured on the board, over a whole connection and
+// an update, is 6,008 bytes. The longest chain its code allows, read from the disassembly of a sketch with settings,
+// functions with arguments, kept readings and a sleep, is 11,544 bytes, 12,056 with an interrupt's frame, which leaves
+// 4.2 KB. That reading follows every call of the SDK and the core's libraries, its interfaces and function pointers
+// (resolved by hand), recursion as deep as it can go (ArduinoJson's nesting limit, 10) and TLS below the core's
+// ssl_client at the larger of its measure and its own frames. Calls through function pointers inside ESP-IDF and its
+// libraries (Wi-Fi, lwIP, mbedTLS's I/O, log hooks) no such reading can follow; the board's figure stands beside it.
+// The console reports what was never used once the session is online.
+#if CONFIG_IDF_TARGET_ESP32
 const uint32_t ServiceStackBytes = 16U * 1024U;
+#else
+// The other chips keep 24 KB: none was bounded (the C3's and C6's frames are of another instruction set, and USB in
+// the chip adds paths of its own on all four), and none is as short of memory.
+const uint32_t ServiceStackBytes = 24U * 1024U;
+#endif
 // The Arduino loop task's priority. On the single-core C3 and C6 the two take turns of one tick (1 ms) while
 // both have work; on the ESP32 and S3 the unpinned service mostly runs on the other core.
 const UBaseType_t ServicePriority = 1U;
