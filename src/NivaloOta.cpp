@@ -7,16 +7,17 @@ void NivaloOtaManager::releasePins()
 #endif
 }
 
-NivaloOtaSession::NivaloOtaSession(NivaloLinkSpiTransport &link, NivaloOtaManager &ota, HTTPClient &http)
+NivaloOtaSession::NivaloOtaSession(NivaloLinkSpiTransport *link, NivaloOtaManager &ota, HTTPClient &http)
     : _link(link), _ota(ota), _http(http)
 {
-    _link.setPaused(true); _ota.releasePins();
+    if (_link != NULL) _link->setPaused(true);
+    _ota.releasePins();
 }
 
 NivaloOtaSession::~NivaloOtaSession()
 {
     closeDownload();
-    _link.setPaused(false);
+    if (_link != NULL) _link->setPaused(false);
     _ota.releasePins();
 }
 

@@ -1,6 +1,7 @@
 // Readings that survive an outage on the device (NivaloSpool.h).
 #include "NivaloSpool.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include <new>
@@ -11,7 +12,6 @@
 #include <esp_partition.h>
 #include <esp_random.h>
 #include <esp_timer.h>
-#include <stdio.h>
 #endif
 
 // --- the partition ----------------------------------------------------------------------------------------------
@@ -109,6 +109,8 @@ void NivaloSpool::begin(const char *deviceId, Say say, void *context)
 {
     if (deviceId == nullptr || !nivaloIsUuid(deviceId)) return;
     if (_begun && strcmp(deviceId, _deviceId) == 0) return;
+    _say = say;
+    _sayContext = context;
     // Another identity: nothing queued before is written for it (offer() tags each reading with the generation).
     _usable.store(false, std::memory_order_release);
     _generation.fetch_add(1U, std::memory_order_acq_rel);
@@ -218,38 +220,41 @@ bool NivaloSpool::offerAs(uint32_t generation, const char *name, const double *v
     if (_generation.load(std::memory_order_acquire) != generation) return false;
     const size_t nameLength = strlen(name);
     const size_t unitLength = unit != nullptr ? strlen(unit) : 0U;
-    char text[64];
+    char decimal[32];
+    const char *text = raw;
     size_t textLength = 0U;
     if (value != nullptr)
     {
-        if (!nivaloFormatDecimal(*value, text, sizeof(text))) return false;
-        textLength = strlen(text);
+        if (!nivaloFormatDecimal(*value, decimal, sizeof(decimal))) return false;
+        text = decimal;
+        textLength = strlen(decimal);
     }
     else
     {
         if (raw == nullptr) return false;
         textLength = strlen(raw);
-        // A raw text longer than a queue slot isn't kept while offline: the sketch is told.
-        if (textLength > sizeof(text)) return false;
-        memcpy(text, raw, textLength);
+        // A raw text longer than the queue takes isn't kept while offline: the sketch is told.
+        if (textLength > QueueTextBytes) return false;
     }
     if (nameLength == 0U || nameLength > 64U || unitLength > 32U) return false;
-    Slot *slot = _queue.reserve();
-    if (slot == nullptr) return false;
+    // Room first, at the reading's real length, so a full queue doesn't use up the name's thinning.
+    const size_t length = sizeof(QueuedHeader) + nameLength + unitLength + textLength;
+    uint8_t *record = _queue.reserve(length);
+    if (record == nullptr) return false;
     if (thinned(name, monotonicMs)) return false;
-    slot->generation = generation;
-    slot->dated = clockValid ? 1U : 0U;
-    slot->atMs = clockValid ? utcMs : monotonicMs;
-    slot->raw = value == nullptr ? 1U : 0U;
-    slot->nameLength = (uint8_t)nameLength;
-    slot->unitLength = (uint8_t)unitLength;
-    slot->textLength = (uint16_t)textLength;
-    memcpy(slot->name, name, nameLength);
-    slot->name[nameLength] = '\0';
-    if (unitLength > 0U) memcpy(slot->unit, unit, unitLength);
-    slot->unit[unitLength] = '\0';
-    memcpy(slot->text, text, textLength);
-    _queue.commit();
+    QueuedHeader header;
+    header.generation = generation;
+    header.dated = clockValid ? 1U : 0U;
+    header.atMs = clockValid ? utcMs : monotonicMs;
+    header.raw = value == nullptr ? 1U : 0U;
+    header.nameLength = (uint8_t)nameLength;
+    header.unitLength = (uint8_t)unitLength;
+    header.textLength = (uint16_t)textLength;
+    memcpy(record, &header, sizeof(header));
+    memcpy(record + sizeof(header), name, nameLength);
+    if (unitLength > 0U) memcpy(record + sizeof(header) + nameLength, unit, unitLength);
+    memcpy(record + sizeof(header) + nameLength + unitLength, text, textLength);
+    (void)_queue.commit(length);
     return true;
 }
 
@@ -259,20 +264,50 @@ void NivaloSpool::service(bool clockValid, int64_t utcMs, int64_t monotonicMs)
     // Every pass while the clock is valid: a reading taken after it stops being valid is dated by the last one.
     if (clockValid) _log->clock(utcMs, monotonicMs);
     const uint32_t generation = _generation.load(std::memory_order_acquire);
-    Slot slot;
-    for (int taken = 0; taken < 4 && _queue.take(slot); ++taken)
+    // At most what the queue held when this began: a sketch that queues as fast as this frees can't hold the pass.
+    const uint32_t end = _queue.postedCount();
+    size_t length = 0U;
+    uint32_t refused = 0U;
+    for (const uint8_t *record = _queue.front(&length); record != nullptr && _queue.takenCount() != end;
+         record = _queue.front(&length))
     {
+        QueuedHeader header;
+        memcpy(&header, record, sizeof(header));
         // Queued for an earlier identity: never written for this one.
-        if (slot.generation != generation) continue;
-        NivaloLogReading reading;
-        reading.dated = slot.dated != 0U;
-        reading.atMs = slot.atMs;
-        reading.name = slot.name;
-        reading.unit = slot.unitLength > 0U ? slot.unit : nullptr;
-        reading.text = slot.text;
-        reading.textLength = slot.textLength;
-        reading.raw = slot.raw != 0U;
-        (void)_log->capture(reading, monotonicMs);
+        if (length == sizeof(header) + header.nameLength + header.unitLength + header.textLength &&
+            header.generation == generation)
+        {
+            char name[65];
+            char unit[33];
+            memcpy(name, record + sizeof(header), header.nameLength);
+            name[header.nameLength] = '\0';
+            memcpy(unit, record + sizeof(header) + header.nameLength, header.unitLength);
+            unit[header.unitLength] = '\0';
+            NivaloLogReading reading;
+            reading.dated = header.dated != 0U;
+            reading.atMs = header.atMs;
+            reading.name = name;
+            reading.unit = header.unitLength > 0U ? unit : nullptr;
+            reading.text = reinterpret_cast<const char *>(record + sizeof(header) + header.nameLength + header.unitLength);
+            reading.textLength = header.textLength;
+            reading.raw = header.raw != 0U;
+            // Neither stored nor counted in the log (a read of the flash failed, say): lost, and said below. It
+            // isn't kept first, where a refusal that never ends would hold every reading behind it.
+            if (_log->capture(reading, monotonicMs) == NIVALO_LOG_REFUSED) refused++;
+        }
+        _queue.pop();
+    }
+    if (refused > 0U)
+    {
+        // The total since the start: the console drops a line equal to the one before.
+        _refusedTotal += refused;
+        if (_say != nullptr)
+        {
+            char line[80];
+            snprintf(line, sizeof(line), "readings: %lu taken offline couldn't be kept so far",
+                     (unsigned long)_refusedTotal);
+            _say(_sayContext, line);
+        }
     }
     _log->maintain(monotonicMs);
     const NivaloLogStatus status = _log->status();
@@ -281,7 +316,7 @@ void NivaloSpool::service(bool clockValid, int64_t utcMs, int64_t monotonicMs)
 
 void NivaloSpool::settle(bool clockValid, int64_t utcMs, int64_t monotonicMs)
 {
-    // service() takes the whole queue (four).
+    // service() takes the whole queue as it is now.
     service(clockValid, utcMs, monotonicMs);
     if (_log != nullptr && _begun) _log->settle(monotonicMs);
 }

@@ -12,11 +12,11 @@
 #include "NivaloChip.h"
 #include "NivaloOtaBegin.h"
 #include "NivaloStagedImage.h"
+#include "NivaloStation.h"
 #include "NivaloTrial.h"
 #include "NivaloUpdateCheck.h"
 
 #include <HTTPClient.h>
-#include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
@@ -233,7 +233,7 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOtaManifest &ma
     }
     // Without an address on the station the name lookup alone would block this task for about 14 s: the try fails
     // at once, as one without a connection, and the next comes after its wait.
-    if (!WiFi.isConnected())
+    if (!nivaloStationUp())
     {
         _log.line(NIVALO_LOG_WARNING, "OTA: Wi-Fi is down");
         *why = NIVALO_DOWNLOAD_FAILURE_CONNECTION;
@@ -244,7 +244,7 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOtaManifest &ma
     tls.setHandshakeTimeout(_tlsHandshakeTimeoutS);
     HTTPClient http;
     // Pauses the NivaloLink transport in bridge builds and restores it on every return path.
-    NivaloOtaSession session(_link.transport(), _otaPins, http);
+    NivaloOtaSession session(_link != NULL ? &_link->transport() : NULL, _otaPins, http);
     http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
     http.setReuse(false);
     http.setConnectTimeout(HttpConnectTimeoutMs);

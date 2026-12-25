@@ -164,6 +164,8 @@ public:
     bool addRaw(const char *name, const char *raw, const char *unit, bool *full = NULL);
     // {"samples":[...]}; NULL when empty.
     const char *payload(size_t *length);
+    // At most what payload() gives: the length once closed.
+    size_t closedLength() const { return _closed ? _length : _length + 4U; }
     // Drops the open sample if it has no metrics yet (beginSample() then an add that failed), so the
     // batch is as it was before beginSample().
     void dropEmptySample();

@@ -5,7 +5,9 @@
 // ESP.getFreeHeap() also counts the instruction RAM that takes only whole 32-bit words, which neither can use
 // (#172); PSRAM isn't counted either.
 
+#include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 struct NivaloMemory
 {
@@ -17,5 +19,76 @@ struct NivaloMemory
 };
 
 NivaloMemory nivaloMemory();
+
+// About what one TLS connection takes while it connects, on top of what it leaves: a broker connection on an
+// original ESP32 went from 76,488 bytes free to 16,036 at its lowest (#190).
+static const uint32_t NivaloTlsConnectBytes = 60U * 1024U;
+
+// The lowest free under this, reached during a connection, is memory run out: with 20 KB kept by the sketch, a broker
+// connection on an original ESP32 went down to 4,176 bytes and took twice as long (#190).
+static const uint32_t NivaloMemoryStarvedBytes = 4U * 1024U;
+
+// Whether memory ran out while something was done (start(), then ranOut()): the lowest free since the board's start
+// fell to under NivaloMemoryStarvedBytes in between, or is under it already and less than NivaloTlsConnectBytes was
+// free at start() (the lowest only falls: a second try that starves as the first did can't take it lower; with 40 KB
+// kept, a board's tries went to 508 bytes, then 204, then 204). A TLS handshake that can't get buffers for what
+// arrives doesn't say so: it waits until its time-out, -1. (What fails for want of one large piece says so in its own
+// error.) The heap's failed-allocation hook isn't used: it has one slot, which may be the sketch's.
+class NivaloMemoryWatch
+{
+public:
+    void start()
+    {
+        const NivaloMemory memory = nivaloMemory();
+        _freeBytes = memory.freeBytes;
+        _lowestBytes = memory.lowestBytes;
+    }
+    bool ranOut() const
+    {
+        const uint32_t lowest = nivaloMemory().lowestBytes;
+        return lowest < NivaloMemoryStarvedBytes && (lowest < _lowestBytes || _freeBytes < NivaloTlsConnectBytes);
+    }
+    // What was free at start().
+    uint32_t freeBytes() const { return _freeBytes; }
+
+private:
+    uint32_t _freeBytes = 0U;
+    uint32_t _lowestBytes = 0U;
+};
+
+// True when a TLS connection (WiFiClientSecure::lastError()) failed for want of memory. An exact error decides: an
+// allocation code of mbedTLS or PSA is memory, any other code below -1 is what it says (a refused certificate stays
+// one). Only a bare -1 (TCP, or a handshake's time-out) asks ranOut (NivaloMemoryWatch::ranOut()).
+inline bool nivaloTlsShortOfMemory(int tlsError, bool ranOut)
+{
+    switch (tlsError)
+    {
+    case -141:    // PSA_ERROR_INSUFFICIENT_MEMORY
+    case -0x7F00: // MBEDTLS_ERR_SSL_ALLOC_FAILED
+    case -0x3F80: // MBEDTLS_ERR_PK_ALLOC_FAILED
+    case -0x2880: // MBEDTLS_ERR_X509_ALLOC_FAILED
+    case -0x4D80: // MBEDTLS_ERR_ECP_ALLOC_FAILED
+    case -0x6180: // MBEDTLS_ERR_CIPHER_ALLOC_FAILED
+    case -0x5180: // MBEDTLS_ERR_MD_ALLOC_FAILED
+    case -0x1180: // MBEDTLS_ERR_PEM_ALLOC_FAILED
+    case -0x006A: // MBEDTLS_ERR_ASN1_ALLOC_FAILED
+    case -0x0010: // MBEDTLS_ERR_MPI_ALLOC_FAILED
+        return true;
+    case -1:
+        return ranOut;
+    default:
+        return false;
+    }
+}
+
+// The plain line for it, with the numbers: "not enough free memory to connect: 47 KB free, about 60 KB needed.
+// Your sketch and its libraries must use less".
+inline void nivaloDescribeMemoryShortage(char *out, size_t capacity, const char *doing, uint32_t freeBytes)
+{
+    snprintf(out, capacity,
+             "not enough free memory to %s: %lu KB free, about %lu KB needed. Your sketch and its libraries must "
+             "use less",
+             doing, (unsigned long)((freeBytes + 512U) / 1024U), (unsigned long)(NivaloTlsConnectBytes / 1024U));
+}
 
 #endif

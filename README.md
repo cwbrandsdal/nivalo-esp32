@@ -484,8 +484,8 @@ clean, erase it first (`pio run -e <environment> -t erase`).
   with the build profile (`nivaloApplyBuildProfile()`), and the console reports
   what they do. `begin()` returns at once. `true` means the task runs, even
   while the board is unclaimed or offline. A second `begin()` returns `true`
-  and starts nothing. `false` means that the service (about 31 KB), its task's
-  stack or, when variables are registered, the reporting queue (about 16 KB)
+  and starts nothing. `false` means that the service (about 32 KB), its task's
+  stack or, when variables are registered, the reporting queue (about 10 KB)
   did not fit in the heap. Nothing was started then, and `begin()` can be
   called again. Until `begin()` the starter API takes no memory and starts no
   task.
@@ -898,14 +898,15 @@ returns. `true` means queued (for `reportChanges()`, also: nothing changed).
 `false` means refused at once: an invalid name, unit or value, a message over
 the protocol's limits (checked whole, envelope included), no session (offline,
 or before `begin()`), or a full queue. Only a refused snapshot is retried. Up
-to four messages wait in RAM, and the service publishes them in order on its
-next pass while the session is online (with a valid clock). A message leaves
+to 32 messages wait in RAM, each at its real length in about 5 KB (the largest,
+a full batch or snapshot, takes 2.9 KB), and the service publishes them in
+order on its next pass while the session is online (with a valid clock). A message leaves
 the queue only once MQTT has taken it: a write that fails, or a session that
 drops, keeps it first in line for the next pass. A new device start (an
 identity) drops what an earlier one queued, and its first `reportChanges()`
 offers every variable again. Nothing is kept across a restart.
 
-The queue and the batch being built take about 16 KB of heap, in one block,
+The queue and the batch being built take about 10 KB of heap, in one block,
 made only when reporting is used: by `begin()` when variables are registered,
 otherwise by the first reporting call (one that can't get it returns `false`,
 and a later call tries again). Nothing else in reporting allocates. A sketch
@@ -1033,11 +1034,14 @@ wakes `seconds` after the call: 5 s to 7 days, and a value outside that is
 limited to it, with one console line. You may call it again: the latest value
 counts, the same value again keeps the time, and `sleepFor(0)` takes it back;
 a change that comes while the board is saying goodbye counts from the next
-start. Once the board has decided to go, `telemetry()`, `publish()`, `state()`
-and `reportChanges()` return false: nothing reported then would be sent. What
-you report before `sleepFor()` is sent first, so report first, then call it. A
+start. Once the board has decided to go, `telemetry()`, `telemetryRaw()`,
+`publish()`, `state()`, `logToConsole()` and `reportChanges()` return false:
+nothing reported then would be sent. While a sleep is asked for, a reading goes
+into the queue at once, not 5 s later, and the last pass before the sleep sends
+what the queue holds, starting no message after 10 s. What you report before
+`sleepFor()` is sent first, so report first, then call it. A
 sketch that reports on every pass anyway still sleeps: the sleep waits only
-for what was reported before the first call, and the queue of four messages
+for what was reported before the first call, and the full queue of messages
 refuses the rest, as it does for any sketch, but every reading taken meanwhile
 counts toward the plan.
 
@@ -1047,10 +1051,20 @@ flash go first, batch after batch while Nivalo confirms them, for at most a
 minute after the welcome; the rest waits for the next start. A board that
 can't reach Nivalo (no Wi-Fi, no network time, Nivalo away) still sleeps, a
 minute after the call, after its last message from Nivalo or after the end of
-a function or an update, so a router that is off doesn't empty a battery; what it measured is written to flash before it
+a function or an update, so a router that is off doesn't empty a battery. From
+the second wake in a row that got no Wi-Fi, a wake that hasn't joined 10 s after
+the same moment goes back to sleep (a join to a known network takes 1 to 3 s, a
+full scan about 3 s), with the console line `sleep: no Wi-Fi after 10 s, the
+4th time in a row; sleeping`. Every eighth such wake (the 9th, the 17th...)
+keeps its minute, so a network that takes longer than 10 s to join is joined
+again within at most eight wakes. The count lives in RTC memory beside the kept
+clock: a join sets it back to 0, and a power cut, a reset, a damaged value or a
+sleep the sketch starts itself counts as none, so the minute applies again. What
+it measured is written to flash before it
 goes, and so are readings still waiting to be sent. Events and states still
 waiting are not kept (only readings have a store): one console line says how
-many. A board without a claim, or with setup open, doesn't sleep. The virtual
+many. A board without a claim, or with setup open or its setup button held,
+doesn't sleep. The virtual
 board doesn't sleep either, and says so once.
 
 The SDK adds only the timer: a pin your sketch set as a wake source still wakes
@@ -1258,17 +1272,28 @@ Factory provisioning
 therefore leaves no partial identity when Wi-Fi, HTTPS, validation, or storage
 fails. Existing devices can enter setup mode by holding the configured button for
 three seconds; submitting a blank claim code changes Wi-Fi, keeping the prior
-identity, once the new network connects and the clock is valid. The identity
+identity, once the new network connects and the clock is valid. Connected means
+an address on the station configured for the new name and password, joined
+since the change began: a try of the old network that was running is ended
+first, and a radio that refuses the new details fails the change at once, so a
+mistyped password always leaves the old network saved. The identity
 itself is then checked by the device's own MQTT session (a separate probe with
 the same client ID would displace it). Calling `factoryReset()` explicitly
 removes both slots and re-enters setup.
 
 A commissioned unit that loses its saved WLAN for 20 seconds (at startup or
 later), or cannot get a valid clock, opens the setup access point for a Wi-Fi
-change and keeps the station running (AP+STA): the saved WLAN is retried after
-30 s, then with doubling waits up to 5 minutes (`wifiRetryBaseMs`,
-`wifiRetryMaximumMs`). Once it connects, the portal closes and the unit
-continues as at startup. Without a setup code the retries run without the
+change and keeps the station running (AP+STA): the saved WLAN is tried every
+30 s (`wifiRetryBaseMs`), each try with its 20 s window. While somebody is
+joined to the setup access point, each try's search would take the radio from
+them, so the next waits 30 s after the last one ends, then with doubling waits
+up to 5 minutes (`wifiRetryMaximumMs`); once they leave, the 30 s apply again.
+A station associated with the network but still without an address gets up to
+60 s from its association before its try ends or the next one starts: a router
+that has just come up has its Wi-Fi before it hands out addresses, and a new try
+would start the join over. Once it has an address on the saved network, the
+portal closes and the unit continues as at startup. An address of 0.0.0.0 (a
+lease that ended) counts as none here too. Without a setup code the retries run without the
 access point. The setup button opens the portal without these retries.
 The portal's web server listens only on the access point's address
 (`192.168.4.1`) and serves only clients from the access point's subnet, so the
@@ -2104,9 +2129,14 @@ every 30 s).
 
 Connection management is non-blocking between attempts: failed attempts use
 exponential backoff from 1 to 60 seconds plus up to 25% random jitter. While
-the station has no address nothing is tried, no name lookup either, and the
-back-off stays as it is, so the attempt that is due goes out as soon as the
-address is there; an update's download try without one fails at once. One
+the station has no address (it isn't joined, or its address is 0.0.0.0, as at
+once when a lease ends) nothing is tried, no name lookup either, and the
+back-off doesn't grow; when it has one again, the back-off starts over and the
+next attempt goes at a random moment within a second, so boards behind one
+router don't all arrive at once. A start that waited for its Wi-Fi (it opened
+the outage's setup Wi-Fi first, as after a power cut that took the router too)
+waits that moment before its first attempt as well; any other start tries at
+once. An update's download try without an address fails at once. One
 attempt blocks the loop, bounded by a 5 s TCP connect, a TLS handshake bound
 and a 5 s MQTT socket timeout, plus up to 15 s of DNS that the Arduino core does
 not let us shorten; an OTA request adds an 8 s response timeout. These are
@@ -2181,7 +2211,10 @@ that starts without a network. `telemetry()` returns true for it. While offline
 at most one reading per name is kept every 60 s; a thinned one returns false.
 `Nivalo.keepReadings(seconds)` changes that, and `Nivalo.keepReadings(0)` keeps
 none. Raw text over 64 bytes isn't kept while offline: `telemetry()` returns
-false for it.
+false for it. On their way to flash, readings wait in a queue of 1 KB, about 30
+of a short name, a number and a unit, while the library's task is held in a
+name lookup or a handshake that gets no answer; one that doesn't fit returns
+false.
 
 - **What Nivalo does with it:** a reading that arrives at most two minutes after
   it was taken, and isn't older than the newest live one of its name, counts as
@@ -2199,7 +2232,10 @@ false for it.
   without network time dates its readings by it, while it may be off by at most
   5 minutes: Nivalo allows the slow clock 5 % of the time since the last network
   time, so about 95 minutes of sleep and wakes. Beyond that they are counted as
-  lost, as before. A reading so dated that lies ahead of the board's clock (at
+  lost, as before. So are the readings of an outage's short wakes when no wake
+  had network time (a power cut in the outage) and the network needs more than
+  10 s to join: up to seven, until the next wake that keeps its minute. A
+  reading so dated that lies ahead of the board's clock (at
   most those 5 minutes) waits until the clock is there; one further ahead, from
   a network clock that was wrong once, goes as before. The kept clock dates
   readings and nothing else: Nivalo's
@@ -3016,8 +3052,15 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   with the download's connection; and before the restart after an update, every
   reading the sketch was told is kept (`NivaloClosing.h`, on the flash model);
 - `nivalo_connection_station_tests`: no MQTT connect while the station has no
-  address, at a start without one or after it went, the back-off as it was
-  meanwhile, and the try that is due in the first pass with an address;
+  address (also joined at 0.0.0.0), at a start without one or after it went,
+  the back-off unchanged meanwhile, and, once it is back, a try within a second
+  with the back-off started over; a start with an address tries at once, one
+  after an outage within a second, not at once;
+- `nivalo_outage_retry_tests`: the saved Wi-Fi's tries in an outage
+  (`NivaloOutageRetry.h`): every 30 s with nobody on the setup Wi-Fi, the
+  growing waits while somebody is, somebody coming or leaving in between, the
+  waits after a connection and after a second outage, and an association
+  without an address yet: no try ends or starts for 60 s after it, no longer;
 - `nivalo_v11_catalog_tests`: a port of the reference merge proven against
   `vectors/capability-merge.json`, then fed the firmware's own refresh packets
   across releases (unchanged, changed, removed, renamed, and 20 names replaced

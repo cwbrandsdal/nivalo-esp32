@@ -7,6 +7,7 @@
 #include <WiFiClientSecure.h>
 
 #include "NivaloActivityClient.h"
+#include "NivaloMemory.h"
 #include "NivaloReconnectPolicy.h"
 #include "NivaloSessionEnvironment.h"
 
@@ -60,10 +61,15 @@ public:
                    const char *username, const char *password,
                    const char *commandsFilter, const char *otaFilter, const char *availabilityTopic,
                    NivaloWillBuilder willBuilder, void *willContext, const char *xDownTopic = NULL);
-    // Keeps a connection up, or tries one when the retry policy says it is due. stationUp: the station has an
-    // address (WiFi.isConnected()). Without one nothing is tried, no name lookup either, and the policy waits as it
-    // is: its back-off doesn't grow, and a try that is due goes out in the first pass with an address.
+    // Keeps a connection up, or tries one when the retry policy says it is due. stationUp: the station can reach the
+    // network (nivaloStationUp()). Without that nothing is tried, no name lookup either, and the back-off doesn't
+    // grow. When the address comes back, the pause starts over (NivaloReconnectPolicy::restart()): the next try
+    // goes out within a second.
     void service(unsigned long now, bool stationUp = true);
+    // The station was without its network before the first service() (an outage at the start): that service counts as
+    // the address coming back, so the first try waits restart()'s random delay, as after any outage. Boards a power cut
+    // restarted together then don't all connect at once; a start without an outage still tries at once.
+    void afterOutage() { _stationUp = false; }
     // The last configure() was refused because of its broker endpoint.
     bool endpointRefused() const { return _endpointRefused; }
     bool connected();
@@ -99,8 +105,12 @@ public:
     // a PubSubClient state, or one of the NivaloConnection* codes below.
     uint32_t failures() const { return _failures; }
     int lastFailure() const { return _lastFailure; }
-    // The last failed connect's TLS error: an mbedTLS code (below -1) when TLS itself failed, else -1 or 0.
+    // The last failed connect's TLS error: an mbedTLS code (below -1) when TLS itself failed, else -1 or 0 (0 also
+    // when the broker's name wasn't found: TLS wasn't tried).
     int lastTlsError() const { return _lastTlsError; }
+    // The last failed connect ran out of memory in TLS (nivaloTlsShortOfMemory()), and what was free before it.
+    bool lastFailedForMemory() const { return _lastFailedForMemory; }
+    uint32_t freeBeforeLastTry() const { return _memoryWatch.freeBytes(); }
     // Plain words for a PubSubClient state or a NivaloConnection* code, for the serial console.
     static const char *describeState(int state);
     enum LocalFailure
@@ -113,7 +123,8 @@ public:
     };
 
 private:
-    void fail(uint32_t now, int reason);
+    // tried: the connect itself was tried, so the TLS client's error is this try's.
+    void fail(uint32_t now, int reason, bool tried = false);
 
     WiFiClient _plainClient;
     WiFiClientSecure _secureClient;
@@ -133,9 +144,13 @@ private:
     bool _justConnected = false;
     bool _endpointRefused = false;
     bool _held = false;
+    // The station had an address at the last service(); a start counts as one, so its first try goes at once.
+    bool _stationUp = true;
     uint32_t _failures = 0U;
     int _lastFailure = 0;
     int _lastTlsError = 0;
+    bool _lastFailedForMemory = false;
+    NivaloMemoryWatch _memoryWatch;
 };
 
 #endif
