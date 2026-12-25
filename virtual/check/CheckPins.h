@@ -1,7 +1,7 @@
 // The sensors on a pin of their own in check mode (checks/grammar.md, "Parts, fields and units"): a DS18B20 on the
 // virtual board's 1-Wire bus (OneWire.h) and a DHT22 answering the board's start signal with levels that
-// digitalRead() counts. Outside check mode nothing is on a pin: every 1-Wire reset goes unanswered, and one serial
-// line says so per pin.
+// digitalRead() counts. Outside check mode only a device run's wiring is (CheckInputs.h), on the board's clock: every
+// other 1-Wire reset goes unanswered, and one serial line says so per pin.
 #ifndef NIVALO_CHECK_PINS_H
 #define NIVALO_CHECK_PINS_H
 

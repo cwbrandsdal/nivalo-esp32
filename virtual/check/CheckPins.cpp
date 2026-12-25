@@ -4,6 +4,7 @@
 #include "CheckPins.h"
 
 #include "CheckChips.h"
+#include "CheckInputs.h"
 #include "CheckMode.h"
 
 #include <NivaloVirtualBoard.h>
@@ -237,7 +238,10 @@ private:
 // line was let go: a library that counts reads, as DHT sensor library's expectPulse does, measures the pulses without
 // the host's clock, and at the answer's end the time its reads took passes on the check's clock. The sketch has read
 // the measurement once it samples the data bits. As the AM2302 does, an answer carries the measurement made at the
-// answer before (at power on, the first time).
+// answer before (at power on, the first time). In a device run the answer goes by the reads alone from the first one,
+// as in a check, where the clock stands while the sketch reads: the host's putting the thread aside mid-answer
+// changes nothing. That first read counts as at most 100 us after the line was let go, inside the 80 us the sensor
+// holds it low.
 class Dht22
 {
 public:
@@ -267,7 +271,12 @@ public:
     int level(uint64_t now)
     {
         if (_answerAt == None) return 1;
-        const uint64_t elapsed = now - _answerAt;
+        uint64_t elapsed = now - _answerAt;
+        if (!nivaloCheckMode())
+        {
+            if (_reads == 0U) _firstRead = elapsed < 100U ? elapsed : 100U;
+            elapsed = _firstRead;
+        }
         const uint64_t at = elapsed + _reads++;
         if (at < 30U) return 1;
         if (at < 110U) return 0;
@@ -316,6 +325,7 @@ private:
     uint64_t _answerAt = None;
     uint64_t _measuredAt = 0U;
     uint64_t _reads = 0U;
+    uint64_t _firstRead = 0U; // a device run's: where the first read of this answer fell
     bool _told = false;    // the sketch sampled this answer's data bits
     bool _charged = false; // this answer's reads took their time on the check's clock
     uint8_t _frame[5] = {0U, 0U, 0U, 0U, 0U};
@@ -353,6 +363,7 @@ std::map<int, Watched> &watched()
 
 void nivaloCheckPinsAttach(const std::string &sensor, const std::string &part, int pin)
 {
+    NivaloSensorsGuard guard;
     OnPin &on = onPins()[pin];
     if (part == "ds18b20") on.ds18b20.reset(new Ds18b20(sensor, pin));
     else if (part == "dht22") on.dht22.reset(new Dht22(sensor));
@@ -361,6 +372,7 @@ void nivaloCheckPinsAttach(const std::string &sensor, const std::string &part, i
 
 void nivaloCheckPinsSet(const std::string &sensor, const std::string &field, double value, uint64_t now)
 {
+    NivaloSensorsGuard guard;
     const auto found = pinOf().find(sensor);
     if (found == pinOf().end()) return;
     OnPin &on = onPins()[found->second];
@@ -370,12 +382,15 @@ void nivaloCheckPinsSet(const std::string &sensor, const std::string &field, dou
 
 void nivaloCheckPinsShown(int pin, bool drivenLow, uint64_t now)
 {
+    NivaloSensorsGuard guard;
     const auto found = onPins().find(pin);
     if (found != onPins().end())
     {
         if (found->second.dht22) found->second.dht22->shown(drivenLow, now);
         return;
     }
+    // A pin with no sensor ends only a check.
+    if (!nivaloCheckMode()) return;
     Watched &line = watched()[pin];
     if (drivenLow)
     {
@@ -393,15 +408,17 @@ void nivaloCheckPinsShown(int pin, bool drivenLow, uint64_t now)
 
 bool nivaloCheckPinsLevel(int pin, int *level, uint64_t now)
 {
+    NivaloSensorsGuard guard;
     const auto found = onPins().find(pin);
     if (found != onPins().end())
     {
         *level = found->second.dht22 ? found->second.dht22->level(now) : 1;
         return true;
     }
+    if (!nivaloCheckMode()) return false;
     const auto line = watched().find(pin);
     bool high = false;
-    if (line == watched().end() || line->second.releasedAt == None || nivaloCheckDriven(pin, &high)) return false;
+    if (line == watched().end() || line->second.releasedAt == None || nivaloVirtualPinDriven(pin, &high)) return false;
     if (now > line->second.releasedAt + 2000U) line->second.releasedAt = None;
     else if (++line->second.reads >= 1000U) nivaloCheckCannot(nothingOn(pin));
     return false;
@@ -409,6 +426,7 @@ bool nivaloCheckPinsLevel(int pin, int *level, uint64_t now)
 
 void nivaloCheckPinsAnalog(int pin)
 {
+    NivaloSensorsGuard guard;
     for (const auto &each : pinOf())
     {
         if (each.second == pin)
@@ -419,7 +437,9 @@ void nivaloCheckPinsAnalog(int pin)
 
 bool nivaloVirtualOneWireReset(int pin)
 {
-    if (!nivaloCheckMode())
+    NivaloSensorsGuard guard;
+    const auto found = onPins().find(pin);
+    if (!nivaloCheckMode() && found == onPins().end())
     {
         static bool told[64] = {};
         if (pin >= 0 && pin < 64 && !told[pin])
@@ -431,21 +451,21 @@ bool nivaloVirtualOneWireReset(int pin)
         }
         return false;
     }
-    const auto found = onPins().find(pin);
     if (found == onPins().end())
     {
         nivaloCheckCannot(nothingOn(pin));
         return false;
     }
     if (!found->second.ds18b20) return false;
-    found->second.ds18b20->reset(nivaloCheckNow());
+    // The board's clock is the check's in check mode (NivaloVirtualBoard.h).
+    found->second.ds18b20->reset(nivaloVirtualMicros());
     return true;
 }
 
 int nivaloVirtualOneWireSlot(int pin, int bit)
 {
-    if (!nivaloCheckMode()) return bit & 1;
+    NivaloSensorsGuard guard;
     const auto found = onPins().find(pin);
     if (found == onPins().end() || !found->second.ds18b20) return bit & 1;
-    return found->second.ds18b20->slot(bit, nivaloCheckNow());
+    return found->second.ds18b20->slot(bit, nivaloVirtualMicros());
 }

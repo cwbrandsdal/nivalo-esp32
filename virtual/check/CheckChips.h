@@ -13,10 +13,12 @@
 
 namespace nivalo_check
 {
-// A sensor's fields, each from the part's start value (CheckFile.h), then the file's values from their moments on.
+// A sensor's fields, each from the part's start value (CheckFile.h), then the file's values (or a device run's inputs)
+// from their moments on: the newest HistoryMax of each field, the oldest going first.
 class Inputs
 {
 public:
+    static const size_t HistoryMax = 256U;
     explicit Inputs(const std::string &part);
     void set(const std::string &field, double value, uint64_t at);
     double at(const std::string &field, uint64_t t) const;
