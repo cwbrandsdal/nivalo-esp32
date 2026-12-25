@@ -158,7 +158,13 @@ void NivaloDevice::serviceConnection()
         return;
     }
     // Without an address on the station nothing is tried: the name lookup alone would block this task for about 14 s.
-    _connection.service(millis(), nivaloStationUp());
+    const uint32_t nowMs = millis();
+    const bool stationUp = nivaloStationUp();
+    if (consoleHoldsTry(nowMs, stationUp))
+    {
+        return;
+    }
+    _connection.service(nowMs, stationUp);
     if (!_connection.connected())
     {
         connectionEnded();
@@ -171,6 +177,38 @@ void NivaloDevice::serviceConnection()
         onConnected();
     }
     reportConnection();
+}
+
+// A try can hold this task for seconds: while one is due and the console still has lines (the last try's, say), it
+// waits for them, a second at most, while the passes write them. A port that took none through a whole hold, as
+// one nobody reads, isn't waited for again until it takes a line.
+bool NivaloDevice::consoleHoldsTry(uint32_t nowMs, bool stationUp)
+{
+    const uint32_t written = nivaloConsoleWritten();
+    if (_consoleUnread && written == _consoleWrittenMark)
+    {
+        return false;
+    }
+    _consoleUnread = false;
+    if (!nivaloConsoleWaiting() || !_connection.attemptDue(nowMs, stationUp))
+    {
+        _consoleHolding = false;
+        return false;
+    }
+    if (!_consoleHolding)
+    {
+        _consoleHolding = true;
+        _consoleHoldSinceMs = nowMs;
+        _consoleWrittenMark = written;
+        return true;
+    }
+    if (nowMs - _consoleHoldSinceMs < ConsoleHoldMs)
+    {
+        return true;
+    }
+    _consoleHolding = false;
+    _consoleUnread = written == _consoleWrittenMark;
+    return false;
 }
 
 void NivaloDevice::notePowerOutcome()

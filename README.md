@@ -1991,7 +1991,11 @@ environments). Messages are shown only for what actually happened.
   banner and the current phase again. A `sink` or another `output` is called
   only from `loop()`, never inside an operation, and gets each line whole; the
   SDK's own ports (`Serial`, and UART0 beside the chip's USB) are written like
-  `Serial`, also when named as the `output`.
+  `Serial`, also when named as the `output`. One thing waits for the lines: an
+  MQTT connection try, which can hold the board for seconds, waits up to a
+  second for the lines still queued, so the last try's lines come out before
+  the next try. A port that took no line through such a second (nobody reads
+  it) isn't waited for again until it takes one.
 - **The CLI has its port to itself.** Once a provisioning CLI request starts
   on a port (its first `{` is read), nothing more of the console's is written
   to that port until the board restarts. Restart the board to see its status

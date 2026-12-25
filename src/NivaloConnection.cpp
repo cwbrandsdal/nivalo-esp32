@@ -259,6 +259,12 @@ void NivaloConnection::drop()
 PubSubClient &NivaloConnection::client() { return _mqtt; }
 bool NivaloConnection::takeJustConnected() { bool value = _justConnected; _justConnected = false; return value; }
 unsigned long NivaloConnection::nextAttemptAt() const { return _retryPolicy.nextAttemptAt(); }
+bool NivaloConnection::attemptDue(unsigned long now, bool stationUp)
+{
+    // As service(): an address that just came back restarts the pause there first.
+    return stationUp && _stationUp && !_held && _willBuilder != NULL && _mqtt.state() != MQTT_CONNECTED &&
+           _retryPolicy.isAttemptDue(static_cast<uint32_t>(now));
+}
 unsigned long NivaloConnection::currentBackoffMs() const { return _retryPolicy.currentBackoffMs(); }
 
 bool NivaloConnection::sendPing()

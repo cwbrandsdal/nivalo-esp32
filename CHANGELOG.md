@@ -40,7 +40,9 @@
   about 60 KB needed. Your sketch and its libraries must use less". TLS's own error decides when it has one (an
   allocation code is memory, a refused certificate stays a refused certificate); a handshake that only timed out is
   memory when the lowest free fell under 4 KB during the try, or was under 4 KB already with less than 60 KB free
-  before it. A broker name that isn't found is never taken for an earlier try's lack of memory.
+  before it. A broker name that isn't found is never taken for an earlier try's lack of memory. The next try waits up
+  to a second for the console's lines, so the line comes out before it, not after; not again while the port takes no
+  line (nobody reads it).
 - **A reading the flash refuses is said:** a reading taken offline that the flash refused (a read that failed as the
   store started) is counted on the console as lost, with the total since the start ("readings: 3 taken offline
   couldn't be kept so far"); before, it went without a word.

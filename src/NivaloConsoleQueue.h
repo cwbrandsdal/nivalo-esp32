@@ -153,6 +153,7 @@ public:
                 const size_t textLength = line.textLength;
                 const size_t length = line.length;
                 pop();
+                _written++;
                 if (sink != NULL)
                 {
                     text[textLength] = '\0';
@@ -170,6 +171,7 @@ public:
             const size_t length = line.length;
             const size_t taken = serial.write(reinterpret_cast<const uint8_t *>(line.text), length);
             pop();
+            _written++;
             if (taken < length) cutShort(serialOutput);
         }
         if (_dropped > 0U && !ports().all)
@@ -195,6 +197,10 @@ public:
     // Advanced whenever the dropped-lines notice is queued: every console then queues its banner
     // and phase again.
     uint32_t generation() const { return _generation; }
+
+    // Lines waiting, and lines written so far (to the port, another output or a sink).
+    bool empty() const { return _count == 0U; }
+    uint32_t written() const { return _written; }
 
 private:
     // The text, its "\r\n" and a NUL, and where it goes.
@@ -280,6 +286,7 @@ private:
     NivaloLogSink _droppedSink = NULL;
     void *_droppedSinkContext = NULL;
     uint32_t _generation = 0U;
+    uint32_t _written = 0U;
     // Ports the console no longer writes to: the provisioning CLI's, and any that cut a line short.
     // Serial, the CLI's port and another output are all there can be.
     static const size_t SilencedCapacity = 4U;
