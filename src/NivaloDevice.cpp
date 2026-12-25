@@ -16,6 +16,8 @@ namespace
 static constexpr size_t UartMessageJsonCapacity = 2048;
 // A connect attempt while the station is down; reported in place of the MQTT reason.
 static constexpr int WifiDownReason = -100;
+// A TLS connection that failed for want of memory (nivaloTlsShortOfMemory()).
+static constexpr int MemoryShortReason = -101;
 } // namespace
 
 int64_t NivaloDevice::monotonicUs() const
@@ -206,7 +208,8 @@ void NivaloDevice::reportConnection()
     // Only reads: PubSubClient::connected() stops a transport it finds lost, so it is not called
     // here; the state it and service() left (state() is a plain read) is enough. The path through
     // serviceConnection() therefore does exactly what it does without the console.
-    if (!_log.enabled(NIVALO_LOG_WARNING) || _connection.client().state() == MQTT_CONNECTED)
+    // From ERROR on: the memory line is an error; state() leaves out every line below the level.
+    if (!_log.enabled(NIVALO_LOG_ERROR) || _connection.client().state() == MQTT_CONNECTED)
     {
         return;
     }
@@ -238,15 +241,28 @@ void NivaloDevice::reportConnection()
         return;
     }
     _mqttFailuresSeen = _connection.failures();
-    const int reason = wifiDown ? WifiDownReason : _connection.lastFailure();
-    const char *reasonText = wifiDown ? "Wi-Fi is down" : NivaloConnection::describeState(reason);
+    const bool memoryShort = !wifiDown && _connection.lastFailedForMemory();
+    const int reason = wifiDown ? WifiDownReason : memoryShort ? MemoryShortReason : _connection.lastFailure();
+    const char *reasonText = wifiDown      ? "Wi-Fi is down"
+                             : memoryShort ? "not enough free memory"
+                                           : NivaloConnection::describeState(reason);
     if (reason != _mqttReportedFailure)
     {
         _mqttReportedFailure = reason;
         _mqttReportedAtMaximum = false;
         const long waitMs = (long)(_connection.nextAttemptAt() - (unsigned long)(uint32_t)millis());
-        _log.state(NIVALO_LOG_WARNING, "MQTT: cannot connect to %s:%u (%s); retrying in %lu s", _mqttHost.c_str(),
-                   (unsigned)_mqttPort, reasonText, waitMs > 0L ? ((unsigned long)waitMs + 999UL) / 1000UL : 0UL);
+        const unsigned long waitS = waitMs > 0L ? ((unsigned long)waitMs + 999UL) / 1000UL : 0UL;
+        if (memoryShort)
+        {
+            char shortage[160];
+            nivaloDescribeMemoryShortage(shortage, sizeof(shortage), "connect", _connection.freeBeforeLastTry());
+            _log.state(NIVALO_LOG_ERROR, "MQTT: %s; retrying in %lu s", shortage, waitS);
+        }
+        else
+        {
+            _log.state(NIVALO_LOG_WARNING, "MQTT: cannot connect to %s:%u (%s); retrying in %lu s", _mqttHost.c_str(),
+                       (unsigned)_mqttPort, reasonText, waitS);
+        }
     }
     else if (!_mqttReportedAtMaximum && _connection.currentBackoffMs() >= NivaloReconnectPolicy::MaximumBackoffMs)
     {

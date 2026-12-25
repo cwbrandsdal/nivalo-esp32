@@ -484,8 +484,8 @@ clean, erase it first (`pio run -e <environment> -t erase`).
   with the build profile (`nivaloApplyBuildProfile()`), and the console reports
   what they do. `begin()` returns at once. `true` means the task runs, even
   while the board is unclaimed or offline. A second `begin()` returns `true`
-  and starts nothing. `false` means that the service (about 31 KB), its task's
-  stack or, when variables are registered, the reporting queue (about 16 KB)
+  and starts nothing. `false` means that the service (about 32 KB), its task's
+  stack or, when variables are registered, the reporting queue (about 10 KB)
   did not fit in the heap. Nothing was started then, and `begin()` can be
   called again. Until `begin()` the starter API takes no memory and starts no
   task.
@@ -898,14 +898,15 @@ returns. `true` means queued (for `reportChanges()`, also: nothing changed).
 `false` means refused at once: an invalid name, unit or value, a message over
 the protocol's limits (checked whole, envelope included), no session (offline,
 or before `begin()`), or a full queue. Only a refused snapshot is retried. Up
-to four messages wait in RAM, and the service publishes them in order on its
-next pass while the session is online (with a valid clock). A message leaves
+to 32 messages wait in RAM, each at its real length in about 5 KB (the largest,
+a full batch or snapshot, takes 2.9 KB), and the service publishes them in
+order on its next pass while the session is online (with a valid clock). A message leaves
 the queue only once MQTT has taken it: a write that fails, or a session that
 drops, keeps it first in line for the next pass. A new device start (an
 identity) drops what an earlier one queued, and its first `reportChanges()`
 offers every variable again. Nothing is kept across a restart.
 
-The queue and the batch being built take about 16 KB of heap, in one block,
+The queue and the batch being built take about 10 KB of heap, in one block,
 made only when reporting is used: by `begin()` when variables are registered,
 otherwise by the first reporting call (one that can't get it returns `false`,
 and a later call tries again). Nothing else in reporting allocates. A sketch
@@ -1033,11 +1034,14 @@ wakes `seconds` after the call: 5 s to 7 days, and a value outside that is
 limited to it, with one console line. You may call it again: the latest value
 counts, the same value again keeps the time, and `sleepFor(0)` takes it back;
 a change that comes while the board is saying goodbye counts from the next
-start. Once the board has decided to go, `telemetry()`, `publish()`, `state()`
-and `reportChanges()` return false: nothing reported then would be sent. What
-you report before `sleepFor()` is sent first, so report first, then call it. A
+start. Once the board has decided to go, `telemetry()`, `telemetryRaw()`,
+`publish()`, `state()`, `logToConsole()` and `reportChanges()` return false:
+nothing reported then would be sent. While a sleep is asked for, a reading goes
+into the queue at once, not 5 s later, and the last pass before the sleep sends
+what the queue holds, starting no message after 10 s. What you report before
+`sleepFor()` is sent first, so report first, then call it. A
 sketch that reports on every pass anyway still sleeps: the sleep waits only
-for what was reported before the first call, and the queue of four messages
+for what was reported before the first call, and the full queue of messages
 refuses the rest, as it does for any sketch, but every reading taken meanwhile
 counts toward the plan.
 
@@ -2207,7 +2211,10 @@ that starts without a network. `telemetry()` returns true for it. While offline
 at most one reading per name is kept every 60 s; a thinned one returns false.
 `Nivalo.keepReadings(seconds)` changes that, and `Nivalo.keepReadings(0)` keeps
 none. Raw text over 64 bytes isn't kept while offline: `telemetry()` returns
-false for it.
+false for it. On their way to flash, readings wait in a queue of 1 KB, about 30
+of a short name, a number and a unit, while the library's task is held in a
+name lookup or a handshake that gets no answer; one that doesn't fit returns
+false.
 
 - **What Nivalo does with it:** a reading that arrives at most two minutes after
   it was taken, and isn't older than the newest live one of its name, counts as

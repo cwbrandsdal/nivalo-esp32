@@ -438,8 +438,12 @@ private:
     void drainAcks();
     bool publishBatch();
     void bufferTelemetry(const char *envelope, size_t length);
+    // Another identity: the open batch and the telemetry kept for the previous one go, never sent as the new one.
+    void forgetTelemetry();
     void flushTelemetryBuffer();
     bool openSample();
+    // Makes the batch at the first reading. False (said once) when there isn't the memory for it.
+    bool makeBatch();
     bool sealCatalog();
     NivaloRefreshOutcome publishCatalog();
     // One try: the image at url into the update slot, checked against manifest; why and the HTTP status when not
@@ -514,7 +518,9 @@ private:
     volatile bool _completionQueued = false;
     volatile NivaloFunctionOutcome _completionOutcome = NIVALO_FUNCTION_UNKNOWN;
     NivaloConnection _connection;
-    NivaloLinkManager _link;
+    // Made by begin() when a board has the STM32 (NIVALO_HAS_SECONDARY_MCU); NULL without one, so a board
+    // without it doesn't carry its 2 KB (#190).
+    NivaloLinkManager *_link = NULL;
     NivaloOtaManager _otaPins;
     NivaloStatusPixel _statusPixel;
     NivaloPinMap _pins;
@@ -641,7 +647,10 @@ private:
     static constexpr size_t AckEnvelopeCapacity = NivaloAckEnvelopeCapacity;
     NivaloAckQueue _acks;
 
-    NivaloTelemetryBatch _batch;
+    // The batch of addTelemetry() and publishTelemetry(), made at the first reading: a sketch with
+    // Nivalo.h never uses it and doesn't carry its 4.5 KB (#190).
+    NivaloTelemetryBatch *_batch = NULL;
+    bool _batchRefusedLogged = false;
     bool _newSample = true;
     uint32_t _droppedBatches = 0U;
     uint8_t _telemetryBufferCapacity = 0U;

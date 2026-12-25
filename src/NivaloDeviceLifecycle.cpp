@@ -194,6 +194,8 @@ NivaloDevice::~NivaloDevice()
     // Before any member goes: no SNTP sample reaches a freed executor.
     nivaloForgetClockSampleObserver(this);
     delete _catalogSettings;
+    delete _batch;
+    delete _link;
 }
 
 boolean NivaloDevice::begin(HardwareSerial &hardSerial, unsigned long baud)
@@ -213,7 +215,17 @@ boolean NivaloDevice::begin(unsigned long baud)
     _baud = baud;
 
 #if NIVALO_HAS_SECONDARY_MCU
-    return _link.begin(_pins.link);
+    if (_link == NULL)
+    {
+        _link = new (std::nothrow) NivaloLinkManager();
+        if (_link == NULL)
+        {
+            _log.line(NIVALO_LOG_ERROR, "NivaloLink: not enough free memory for the link (%u bytes)",
+                      (unsigned)sizeof(NivaloLinkManager));
+            return false;
+        }
+    }
+    return _link->begin(_pins.link);
 #else
     return true;
 #endif
@@ -391,6 +403,11 @@ boolean NivaloDevice::beginMqtt(const NivaloMqttConfig &config)
     if (!_connection.reserve(MqttPacketBufferSize))
     {
         return startFailed(NIVALO_START_RETRY, "device: MQTT packet buffer could not be allocated (out of memory)");
+    }
+    // Another device than the one before (after shutdown() and a new claim): nothing of the earlier one goes as it.
+    if (_deviceId.length() > 0U && (config.deviceId == NULL || strcmp(_deviceId.c_str(), config.deviceId) != 0))
+    {
+        forgetTelemetry();
     }
     if (!copied(_deviceId, config.deviceId) || !copied(_clientId, config.clientId) ||
         !copied(_username, config.username) || !copied(_password, config.password) ||

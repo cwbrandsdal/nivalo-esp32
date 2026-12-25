@@ -70,6 +70,22 @@ bool validReading(const char *name, const double *value, const char *raw, const 
 }
 } // namespace
 
+bool NivaloUplinkRecord::read(const uint8_t *record, size_t length, NivaloUplinkRecord *out)
+{
+    if (record == nullptr || out == nullptr || length < HeaderBytes + 1U) return false;
+    out->kind = record[0];
+    memcpy(&out->generation, record + 1, sizeof(out->generation));
+    out->payload = reinterpret_cast<const char *>(record + HeaderBytes);
+    out->length = length - HeaderBytes - 1U;
+    return true;
+}
+
+void NivaloUplinkRecord::writeHeader(uint8_t *record, NivaloUplinkKind kind, uint32_t generation)
+{
+    record[0] = static_cast<uint8_t>(kind);
+    memcpy(record + 1, &generation, sizeof(generation));
+}
+
 void NivaloLogLines::post(const char *text)
 {
     if (text == NULL)
@@ -127,25 +143,25 @@ void NivaloReporter::follow(const NivaloReporterSession &session)
     _retryDelayMs = RetryFirstMs;
 }
 
-bool NivaloReporter::commit(NivaloUplinkRecord *record, NivaloUplinkKind kind, size_t length)
+bool NivaloReporter::commit(uint8_t *record, NivaloUplinkKind kind, size_t length)
 {
     // The whole message, envelope included, or nothing: never a message the service cannot send.
-    if (length == 0U || !nivaloUplinkFits(record->payload, length))
+    const char *payload = reinterpret_cast<const char *>(record + NivaloUplinkRecord::HeaderBytes);
+    if (length == 0U || !nivaloUplinkFits(payload, length))
     {
         return false;
     }
-    record->kind = kind;
-    record->generation = _generation;
-    record->length = static_cast<uint16_t>(length);
-    _outbox.commit();
+    NivaloUplinkRecord::writeHeader(record, kind, _generation);
+    (void)_outbox.commit(NivaloUplinkRecord::HeaderBytes + length + 1U);
     NIVALO_SERVICE_WAKE();
     return true;
 }
 
 bool NivaloReporter::postBatch()
 {
-    // Room first: the batch closes only when it can be posted, so a refused one still takes readings.
-    if (!_outbox.room(1U))
+    // Room first, for the batch as it will be once closed: the batch closes only when it can be posted, so a refused
+    // one still takes readings.
+    if (!_outbox.fits(NivaloUplinkRecord::HeaderBytes + _batch.closedLength() + 1U))
     {
         return false;
     }
@@ -154,13 +170,15 @@ bool NivaloReporter::postBatch()
     if (payload != NULL)
     {
         // Within the message limits by construction (PayloadCapacity and the batch limits;
-        // test_reporter checks the largest batch).
-        NivaloUplinkRecord *record = _outbox.reserve();
-        memcpy(record->payload, payload, length + 1U);
-        record->kind = NIVALO_UPLINK_TELEMETRY;
-        record->generation = _generation;
-        record->length = static_cast<uint16_t>(length);
-        _outbox.commit();
+        // test_reporter checks the largest batch), and no longer than the room just found.
+        uint8_t *record = _outbox.reserve(NivaloUplinkRecord::HeaderBytes + length + 1U);
+        if (record == nullptr)
+        {
+            return false;
+        }
+        memcpy(record + NivaloUplinkRecord::HeaderBytes, payload, length + 1U);
+        NivaloUplinkRecord::writeHeader(record, NIVALO_UPLINK_TELEMETRY, _generation);
+        (void)_outbox.commit(NivaloUplinkRecord::HeaderBytes + length + 1U);
         NIVALO_SERVICE_WAKE();
     }
     _batch.reset();
@@ -200,7 +218,7 @@ NivaloReporter::Snapshot NivaloReporter::snapshot(const NivaloSdkRegistry &varia
         return SNAPSHOT_UNCHANGED;
     }
     // Pending readings go first, as a message of their own.
-    if (_batch.readings() > 0U && (!_outbox.room(2U) || !postBatch()))
+    if (_batch.readings() > 0U && !postBatch())
     {
         return SNAPSHOT_REFUSED;
     }
@@ -208,10 +226,6 @@ NivaloReporter::Snapshot NivaloReporter::snapshot(const NivaloSdkRegistry &varia
     // Each value becomes the baseline once its message is posted; one not posted stays due.
     while (remaining > 0U)
     {
-        if (!_outbox.room(1U))
-        {
-            return SNAPSHOT_REFUSED;
-        }
         _batch.reset();
         bool inMessage[NIVALO_MAX_REGISTERED_VARIABLES] = {};
         size_t added = 0U;
@@ -238,7 +252,12 @@ NivaloReporter::Snapshot NivaloReporter::snapshot(const NivaloSdkRegistry &varia
             _batch.reset();
             return SNAPSHOT_TOO_LARGE;
         }
-        (void)postBatch();
+        if (!postBatch())
+        {
+            // No room for this message: its values stay due, and nothing of it is left in the batch.
+            _batch.reset();
+            return SNAPSHOT_REFUSED;
+        }
         for (size_t index = 0U; index < count; ++index)
         {
             if (inMessage[index])
@@ -360,8 +379,10 @@ bool NivaloReporter::addReading(const char *name, const double *value, const cha
                     _batchSinceMs = session.nowMs;
                 }
                 _sampleAtMs = session.utcMs;
-                // At the batch limits it goes now, or from service() once the outbox has room.
-                if (_batch.samples() >= NivaloV11::MaxSamples || _batch.readings() >= NivaloV11::MaxReadings)
+                // At the batch limits, or with a sleep asked for, it goes now, or from service() once the outbox has
+                // room.
+                if (session.sleepAsked || _batch.samples() >= NivaloV11::MaxSamples ||
+                    _batch.readings() >= NivaloV11::MaxReadings)
                 {
                     (void)postBatch();
                 }
@@ -400,12 +421,18 @@ bool NivaloReporter::postEvent(const char *name, const char *severity, const cha
     {
         return false;
     }
-    NivaloUplinkRecord *record = _outbox.reserve();
-    // A slot that is not committed stays free.
-    return record != NULL &&
+    // Room for the event at most as long as its parts can make it: a name, the severity and data as they are, raw
+    // text escaped (six bytes for a byte at most), and the JSON around them; never more than the largest payload.
+    const char *level = severity == NULL ? "info" : severity;
+    size_t bound = 48U + 6U * (name != NULL ? strlen(name) : 0U) + strlen(level) +
+                   (dataJson != NULL ? strlen(dataJson) : 0U) + 6U * (raw != NULL ? strlen(raw) : 0U);
+    bound = bound < NivaloTelemetryBatch::PayloadCapacity ? bound : NivaloTelemetryBatch::PayloadCapacity;
+    uint8_t *record = _outbox.reserve(NivaloUplinkRecord::HeaderBytes + bound + 1U);
+    // A record that is not committed leaves the outbox as it was.
+    return record != nullptr &&
            commit(record, NIVALO_UPLINK_EVENT,
-                  nivaloEventPayload(name, severity == NULL ? "info" : severity, dataJson, raw, record->payload,
-                                     sizeof(record->payload)));
+                  nivaloEventPayload(name, level, dataJson, raw,
+                                     reinterpret_cast<char *>(record + NivaloUplinkRecord::HeaderBytes), bound + 1U));
 }
 
 bool NivaloReporter::publish(const char *name, const char *data, const char *severity,
@@ -434,10 +461,14 @@ bool NivaloReporter::state(const char *name, const char *valueJson, const Nivalo
     {
         return false;
     }
-    NivaloUplinkRecord *record = _outbox.reserve();
-    return record != NULL &&
+    // As for an event: room for the name escaped, the value as it is and the JSON around them.
+    size_t bound = 32U + 6U * (name != NULL ? strlen(name) : 0U) + strlen(valueJson);
+    bound = bound < NivaloTelemetryBatch::PayloadCapacity ? bound : NivaloTelemetryBatch::PayloadCapacity;
+    uint8_t *record = _outbox.reserve(NivaloUplinkRecord::HeaderBytes + bound + 1U);
+    return record != nullptr &&
            commit(record, NIVALO_UPLINK_STATE,
-                  nivaloStatePayload(name, valueJson, record->payload, sizeof(record->payload)));
+                  nivaloStatePayload(name, valueJson, reinterpret_cast<char *>(record + NivaloUplinkRecord::HeaderBytes),
+                                     bound + 1U));
 }
 
 void NivaloReporter::service(const NivaloSdkRegistry &variables, const NivaloReporterSession &session)
@@ -505,10 +536,13 @@ NivaloReporter::Undelivered NivaloReporter::keepUndelivered(uint32_t generation,
     // What was posted when this began, and no more: a sketch that posts on the other core as fast as the store frees
     // the slots can't keep the board awake.
     const uint32_t end = _outbox.postedCount();
-    for (const NivaloUplinkRecord *record = _outbox.front(); record != NULL && _outbox.takenCount() != end;
-         record = _outbox.front())
+    size_t stored = 0U;
+    for (const uint8_t *bytes = _outbox.front(&stored); bytes != nullptr && _outbox.takenCount() != end;
+         bytes = _outbox.front(&stored))
     {
-        if (record->generation == generation)
+        NivaloUplinkRecord message;
+        const NivaloUplinkRecord *record = NivaloUplinkRecord::read(bytes, stored, &message) ? &message : nullptr;
+        if (record != nullptr && record->generation == generation)
         {
             if (record->kind != NIVALO_UPLINK_TELEMETRY)
             {
@@ -576,24 +610,28 @@ bool NivaloReporter::sleepHeld(uint32_t firstWelcome) const
     return static_cast<int32_t>(taken - _snapshotMark.load(std::memory_order_acquire)) < 0;
 }
 
-void NivaloReporter::deliver(uint32_t generation, bool connected, Publish publish, void *context)
+void NivaloReporter::deliver(uint32_t generation, bool connected, Publish publish, void *context, bool everything)
 {
-    for (uint32_t sent = 0U; sent < OutboxCapacity; ++sent)
+    // Everything is what was posted when this began: a sketch that posts as fast as this publishes can't hold it.
+    const uint32_t end = _outbox.postedCount();
+    for (uint32_t sent = 0U; everything ? _outbox.takenCount() != end : sent < DeliverPerCall; ++sent)
     {
-        const NivaloUplinkRecord *record = _outbox.front();
-        if (record == NULL)
+        size_t stored = 0U;
+        const uint8_t *bytes = _outbox.front(&stored);
+        if (bytes == nullptr)
         {
             return;
         }
-        if (record->generation != generation)
+        NivaloUplinkRecord record;
+        if (!NivaloUplinkRecord::read(bytes, stored, &record) || record.generation != generation)
         {
             // Admitted for another identity: never published.
             _outbox.pop();
             continue;
         }
-        // Only a confirmed publish frees the slot; anything else keeps it first, for the next call.
+        // Only a confirmed publish frees the record; anything else keeps it first, for the next call.
         if (!connected || publish == NULL ||
-            !publish(context, static_cast<NivaloUplinkKind>(record->kind), record->payload, record->length))
+            !publish(context, static_cast<NivaloUplinkKind>(record.kind), record.payload, record.length))
         {
             return;
         }
