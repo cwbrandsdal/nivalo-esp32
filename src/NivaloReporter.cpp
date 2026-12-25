@@ -362,6 +362,25 @@ bool NivaloReporter::addReading(const char *name, const double *value, const cha
         }
         return false;
     }
+    if (session.sleepAsked)
+    {
+        // With a sleep asked for, a reading goes into the outbox at once, as a message of its own after any older
+        // batch: taken only once its record is there. With no room nothing of it stays, so the sketch can offer it
+        // again and it is reported once.
+        if (_batch.readings() > 0U && !postBatch())
+        {
+            return false;
+        }
+        const bool added = _batch.beginSample(session.utcMs) &&
+                           (value != NULL ? _batch.addValue(name, *value, unit) : _batch.addRaw(name, raw, unit));
+        if (!added || !postBatch())
+        {
+            _batch.reset();
+            return false;
+        }
+        NIVALO_VIRTUAL_READING(name, value, raw, session.utcMs);
+        return true;
+    }
     for (int attempt = 0; attempt < 2; ++attempt)
     {
         const bool fresh = _batch.readings() == 0U;
@@ -379,10 +398,8 @@ bool NivaloReporter::addReading(const char *name, const double *value, const cha
                     _batchSinceMs = session.nowMs;
                 }
                 _sampleAtMs = session.utcMs;
-                // At the batch limits, or with a sleep asked for, it goes now, or from service() once the outbox has
-                // room.
-                if (session.sleepAsked || _batch.samples() >= NivaloV11::MaxSamples ||
-                    _batch.readings() >= NivaloV11::MaxReadings)
+                // At the batch limits it goes now, or from service() once the outbox has room.
+                if (_batch.samples() >= NivaloV11::MaxSamples || _batch.readings() >= NivaloV11::MaxReadings)
                 {
                     (void)postBatch();
                 }

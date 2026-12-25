@@ -44,8 +44,9 @@
 - **A reading the flash refuses is said:** a reading taken offline that the flash refused (a read that failed as the
   store started) is counted on the console as lost, with the total since the start ("readings: 3 taken offline
   couldn't be kept so far"); before, it went without a word.
-- **Before a sleep:** while a sleep is asked for, `Nivalo.telemetry()` puts each reading into the queue at once
-  instead of gathering it for up to 5 s, and `Nivalo.logToConsole()` refuses once the sleep has its go, like the
+- **Before a sleep:** while a sleep is asked for, `Nivalo.telemetry()` puts each reading into the queue at once, as a
+  message of its own, instead of gathering it for up to 5 s; with the queue full it returns false and keeps nothing of
+  that reading, so it can be offered again. `Nivalo.logToConsole()` refuses once the sleep has its go, like the
   other five. The last pass before the sleep sends every message the queue holds, starting none after 10 s.
 - **`NivaloDevice` under a new identity:** a sketch that uses `NivaloDevice` directly and starts it again as another
   device (after `shutdown()` and a new claim) no longer sends the earlier identity's open telemetry batch, or the

@@ -1037,7 +1037,9 @@ a change that comes while the board is saying goodbye counts from the next
 start. Once the board has decided to go, `telemetry()`, `telemetryRaw()`,
 `publish()`, `state()`, `logToConsole()` and `reportChanges()` return false:
 nothing reported then would be sent. While a sleep is asked for, a reading goes
-into the queue at once, not 5 s later, and the last pass before the sleep sends
+into the queue at once, as a message of its own, not 5 s later; with the queue
+full, `telemetry()` returns false and keeps nothing of it, so you can offer it
+again. The last pass before the sleep sends
 what the queue holds, starting no message after 10 s. What you report before
 `sleepFor()` is sent first, so report first, then call it. A
 sketch that reports on every pass anyway still sleeps: the sleep waits only

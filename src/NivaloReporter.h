@@ -114,8 +114,9 @@ struct NivaloReporterSession
     // Offline (not usable): a valid reading of telemetry() or a changed variable goes here instead of being refused.
     NivaloOfflineStore offline = nullptr;
     void *offlineContext = nullptr;
-    // The sketch asked for a sleep (Nivalo.sleepFor()): a reading goes into the outbox at once, not after
-    // FlushAfterMs, so the last pass before the sleep or the flash sees it.
+    // The sketch asked for a sleep (Nivalo.sleepFor()): a reading goes into the outbox at once, as a message of its
+    // own, not after FlushAfterMs, so the last pass before the sleep or the flash sees it. One with no room there is
+    // refused (telemetry() is false) and can be offered again.
     bool sleepAsked = false;
 };
 
