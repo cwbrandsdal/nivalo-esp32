@@ -602,9 +602,9 @@ shows how close the board came: `lowest free heap since boot` includes every
 handshake since the start. A value of a few KB means the next one may not
 fit.
 
-The service's own task has 16 KB of stack, from the heap. Its deepest use is an
-update's download, measured at 5,980 bytes on the original ESP32; the longest
-chains of its code, with TLS at that measure, come to about 7.6 KB.
+The service's own task has 16 KB of stack, from the heap. Its deepest use
+measured is an update's download, 5,980 bytes on the original ESP32; the
+longest chains its code allows come to at most 10.1 KB.
 
 ### Functions
 

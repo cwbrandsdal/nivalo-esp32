@@ -48,10 +48,10 @@ NivaloClass Nivalo{NivaloFacadeKey{}};
 
 namespace
 {
-// The deepest the service goes is TLS: an update's download measured 5,980 bytes on the original ESP32, and the
-// frames of the longest chains (the claim's exchange and broker check, the setup page, USB, an update) with TLS at
-// that measure come to about 7.6 KB with an interrupt's frame. 16 KB leaves more than 8 KB above that. The console
-// reports what was never used once the session is online.
+// An update's download used 5,980 bytes at most, measured on the original ESP32. The frames of the longest chains (an
+// update, the claim's exchange and broker check, the setup page, USB requests), with TLS at the larger of that measure
+// and its own frames, come to at most 10.1 KB with an interrupt's frame: 16 KB leaves more than 6 KB above that. The
+// console reports what was never used once the session is online.
 const uint32_t ServiceStackBytes = 16U * 1024U;
 // The Arduino loop task's priority. On the single-core C3 and C6 the two take turns of one tick (1 ms) while
 // both have work; on the ESP32 and S3 the unpinned service mostly runs on the other core.
