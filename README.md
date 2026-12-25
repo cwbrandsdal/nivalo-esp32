@@ -590,19 +590,26 @@ much free when the board connects. An update's download takes no more than
 the connection: it runs alone, after the connection was given back, and the
 board clears the slot before it asks for the first byte. So a sketch that
 comes online can be updated over the air. On an original ESP32, with a sketch
-of six variables and an update of 1,427 KB, free heap in bytes, for a sketch
-that keeps the amount in the first column:
+of six variables and an update of 1,428 KB, free heap in bytes for a sketch
+that keeps the amount in the first column, the lowest of two runs or more:
 
-| Kept by the sketch | On Wi-Fi, before the broker | Lowest while connecting | Online | Lowest during an update |
+| Kept by the sketch | On Wi-Fi, before the broker | Lowest while connecting | Online, after 15 s | Lowest during an update |
 | ---: | ---: | ---: | ---: | ---: |
-| 0 KB | 101,104 | 38,872 | 55,896 | not measured |
-| 20 KB | 79,528 | 18,776 | 29,644 | 12,240 |
-| 30 KB | 69,224 | 8,868 | 23,920 | 2,880 |
-| 40 KB | 57,856 | 296 | doesn't come online | |
+| 0 KB | 101,040 | 28,380 | 58,020 | 40,080 |
+| 20 KB | 79,496 | 16,928 | 36,112 | 16,392 |
+| 25 KB | 74,160 | 13,620 | 31,164 | 13,308 |
+| 30 KB | 69,220 | 8,456 | 26,148 | 8,316 |
+| 35 KB | 63,960 | 1,536 | 20,916 | 908 |
+| 40 KB | 57,984 | 412 | doesn't come online | |
+
+What else arrives on the network at the tightest moment moves that figure, by
+up to 10 KB from one run to the next. So on that chip a sketch can keep about
+25 KB and connect and take updates with room to spare; 30 KB leaves 8 KB, and
+35 KB is the edge.
 
 With 40 KB the handshake runs out of memory, and the console says so at the
 first such failure, also at log level error: `not enough free memory to
-connect: 57 KB free, about 60 KB needed. Your sketch and its libraries must
+connect: 51 KB free, about 60 KB needed. Your sketch and its libraries must
 use less`.
 
 An update whose download fails for want of memory says so with the numbers on
@@ -613,7 +620,7 @@ less`; it is tried again like one that found no connection. On any chip, the lin
 value of a few KB means the next one may not fit.
 
 On the original ESP32 the service's own task has 16 KB of stack, from the
-heap. Its deepest use measured there is 6,008 bytes, over a whole connection
+heap. Its deepest use measured there is 6,044 bytes, over a whole connection
 and an update; the longest chain its code allows comes to 12,200 bytes with an
 interrupt's frame. The other chips keep 24 KB: their chains weren't bounded,
 and none of them is as short of memory. So does a build with the STM32 bridge.

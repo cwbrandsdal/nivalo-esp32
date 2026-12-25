@@ -49,7 +49,7 @@ NivaloClass Nivalo{NivaloFacadeKey{}};
 namespace
 {
 // The service's task. On the original ESP32 without the STM32 bridge 16 KB: its deepest use measured on the board, over
-// a whole connection and an update, is 6,008 bytes. The longest chain its code allows, read from the disassembly of a
+// a whole connection and an update, is 6,044 bytes. The longest chain its code allows, read from the disassembly of a
 // sketch with settings, functions with arguments, kept readings and a sleep (no bridge), is 11,688 bytes, 12,200 with
 // an interrupt's frame, which leaves 4.1 KB. That reading follows every call of the SDK and the core's libraries, its
 // interfaces and function pointers (resolved by hand), recursion as deep as it can go (ArduinoJson's nesting limit, 10)

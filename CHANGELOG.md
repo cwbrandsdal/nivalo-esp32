@@ -35,7 +35,7 @@
 - **Less memory:** the library's queue of messages keeps each one at its real length, about 5 KB instead of 11.5. A
   sketch with `Nivalo.h` no longer carries the device's own telemetry batch (4.5 KB), and a board without the STM32
   no longer carries its link (2.1 KB). On the original ESP32 the library's task has 16 KB of stack instead of 24: its
-  deepest use measured, over a connection and an update, is 6,008 bytes, and the longest chain its code allows is
+  deepest use measured, over a connection and an update, is 6,044 bytes, and the longest chain its code allows is
   12,200 bytes; the other chips, and a build with the STM32 bridge, keep 24 KB. An update clears its slot before its
   download connects, no longer while that connection is open and what arrives waits in the heap, so the download
   takes no more memory than the connection to the broker: a sketch that comes online can be updated over the air.
