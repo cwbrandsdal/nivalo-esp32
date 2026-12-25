@@ -73,6 +73,15 @@
   why. A checks file's sensor and start lines wire the run's sensors, which answer on the board's own clock, also to
   several tasks at once. A restart applies the inputs again; a check takes none. On the virtual board an I²C
   transaction now holds its bus, as on the board.
+- **The virtual board's `digitalWrite` before `pinMode`:** as on the board since Arduino-ESP32 3, it changes nothing
+  on a pin `pinMode` hasn't made a GPIO (or one LEDC or the ADC has taken since), and one serial line gives the core's
+  words (`IO 4 is not set as GPIO. Execute pinMode(4, OUTPUT) first`). Before, it set the level as 2.0.17 did, so a
+  check on a virtual board passed a sketch whose output stays on through a restart on the board. `gpio_set_level()`
+  still works without a mode. A `pinMode` on a pin PWM holds gives its channel back, as on the board, so PWM after it
+  works again.
+- **The virtual board's RGB LED functions:** `rgbLedWrite()`, `rgbLedWriteOrdered()` and `neopixelWrite()` compile
+  there and light the LED while a colour isn't 0, as `digitalWrite(RGB_BUILTIN, HIGH)` does. Before, a sketch that set
+  the LED's colour didn't compile for a virtual board.
 
 ## 2.0.0
 

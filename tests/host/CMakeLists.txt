@@ -1053,6 +1053,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
     nivalo_virtual_program(nivalo_checks_bosch LIBRARY nivalo_virtual_esp32c3_production
                            SOURCES checks_bosch_sketch.cpp LINK nivalo_virtual_sensor_libraries)
     nivalo_virtual_program(nivalo_checks_call LIBRARY nivalo_virtual_esp32c3_production SOURCES checks_call_sketch.cpp)
+    nivalo_virtual_program(nivalo_checks_write_before_mode LIBRARY nivalo_virtual_esp32c3_production
+                           SOURCES checks_write_before_mode_sketch.cpp)
     # When things happen (checks_timing_sketch.cpp): setup() at 0, the file before the sketch at one moment, a busy
     # wait, a pin the file drives, a fade's interrupt, an exact value, a released open-drain pad; and the BME280's
     # filter.
@@ -1106,7 +1108,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
         set_tests_properties(nivalo_checks_examples PROPERTIES
             PASS_REGULAR_EXPRESSION "checks examples: ok" FAIL_REGULAR_EXPRESSION "FAILED")
         foreach(run fan fan_broken_1 fan_broken_2 fan_broken_3 temperature temperature_threshold temperature_pin
-                    temperature_never_read socket bosch call rounds no_sensor setup advance spin driven released
+                    temperature_never_read socket bosch call write_before_mode rounds no_sensor setup advance spin driven released
                     open_drain fade exact report_time filter long_word ina219 ina219_early ina219_address
                     si7021 si7021_heater sht31 sht31_heater bh1750 bh1750_early bh1750_onetime bh1750_typical ds18b20 ds18b20_early ds18b20_steps ds18b20_pin
                     dht22 dht22_early dht22_pin analog_sensor timer timer_limit timer_wait)

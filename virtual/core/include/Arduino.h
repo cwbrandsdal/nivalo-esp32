@@ -179,6 +179,27 @@ void pinMode(uint8_t pin, uint8_t mode);
 void digitalWrite(uint8_t pin, uint8_t val);
 int digitalRead(uint8_t pin);
 
+// The core's RGB LED driver (esp32-hal-rgb-led.h).
+#ifndef RGB_BRIGHTNESS
+#define RGB_BRIGHTNESS 64
+#endif
+#ifndef RGB_BUILTIN_LED_COLOR_ORDER
+#define RGB_BUILTIN_LED_COLOR_ORDER LED_COLOR_ORDER_GRB
+#endif
+typedef enum
+{
+    LED_COLOR_ORDER_RGB,
+    LED_COLOR_ORDER_BGR,
+    LED_COLOR_ORDER_BRG,
+    LED_COLOR_ORDER_RBG,
+    LED_COLOR_ORDER_GBR,
+    LED_COLOR_ORDER_GRB
+} rgb_led_color_order_t;
+void rgbLedWriteOrdered(uint8_t pin, rgb_led_color_order_t order, uint8_t red_val, uint8_t green_val, uint8_t blue_val);
+void rgbLedWrite(uint8_t pin, uint8_t red_val, uint8_t green_val, uint8_t blue_val);
+[[deprecated("Use rgbLedWrite() instead.")]]
+void neopixelWrite(uint8_t p, uint8_t r, uint8_t g, uint8_t b);
+
 void analogWrite(uint8_t pin, int value);
 void analogWriteResolution(uint8_t pin, uint8_t resolution);
 void analogWriteFrequency(uint8_t pin, uint32_t freq);

@@ -451,6 +451,24 @@
       {"done": true, "atMs": 1000}
     ]
   },
+  "write_before_mode": {
+    "program": "nivalo_checks_write_before_mode",
+    "checks": "checks_write_before_mode.txt",
+    "serial": ["[virtual board] digitalWrite(4): IO 4 is not set as GPIO. Execute pinMode(4, OUTPUT) first; ignored",
+               "[virtual board] digitalWrite(3): IO 3 is not set as GPIO. Execute pinMode(3, OUTPUT) first; ignored",
+               "[virtual board] digitalWrite(2): IO 2 is not set as GPIO. Execute pinMode(2, OUTPUT) first; ignored"],
+    "results": [
+      {"line": 2, "state": "passed", "atMs": 0},
+      {"line": 3, "state": "passed", "atMs": 0},
+      {"line": 4, "state": "passed", "atMs": 0},
+      {"line": 5, "state": "passed", "atMs": 0},
+      {"line": 6, "state": "passed", "atMs": 0},
+      {"line": 7, "state": "passed", "atMs": 0},
+      {"line": 8, "state": "passed", "atMs": 1000},
+      {"line": 9, "state": "passed", "atMs": 1000},
+      {"done": true, "atMs": 1000}
+    ]
+  },
   "timer_wait": {
     "program": "nivalo_checks_timer_3",
     "checks": "checks_timer_wait.txt",

@@ -1,0 +1,9 @@
+checks 1
+within 1s pin 4 is low
+within 1s pin 5 is high
+within 1s pin 7 is high
+within 1s pin 3 is low
+within 1s pin 2 is low
+within 1s pin 8 is high
+within 2s pin 4 is high
+within 2s pin 8 is low
