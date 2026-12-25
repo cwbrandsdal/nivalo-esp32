@@ -2410,14 +2410,18 @@ library compares the registered definitions with the catalog it reported last
 revision, any changed definition, rename or removal advances it and is stored
 before it is published. Removed names are kept as tombstones and re-sent as
 removes; a case-only rename always travels as its remove and upsert pair. There
-is room for 16 removed variables and functions, and 16 removed settings: when it
-is full the oldest go first (of them, first those that aren't a live name's case
-twin), never one the change at hand removes; their removes went out with every
-refresh since, and the server keeps them. A change that cannot be represented,
-one that by itself removes more than 16 variables and functions, or a live name
-with two retired case twins (renaming one name twice by case only), is refused:
-nothing is stored or published, the stored history stays, and the device logs
-it. A stored catalog that cannot be read is never treated as a
+is room for as many removed names as a sketch can have, 20 variables and
+functions and 16 settings, so a change to a wholly different sketch always fits:
+when it is full the oldest go first (of them, first those that aren't a live
+name's case twin), never one the change at hand removes; their removes went out
+with every refresh since, and the server keeps them. The record holds the newest
+16 removed variables and functions, as library 2.0.0's does, and the oldest of
+more in a record beside it, so a board that goes back to a sketch built with
+2.0.0 still reads its record and reports that sketch's catalog. A change that
+cannot be represented, a live name with two retired case twins (renaming one
+name twice by case only), is refused: nothing is stored or published, the stored
+history stays, and the device logs it. A version on trial whose catalog is
+refused isn't kept (see "Updates on trial (protocol v1.2)"). A stored catalog that cannot be read is never treated as a
 first enrollment or written over; the refresh is retried while connected, as is
 any refresh that did not complete. After every birth and on
 `requestDefinitions` the whole catalog is published in packets of at most 8
@@ -2834,7 +2838,9 @@ is busy (other commands wait, a redelivery is answered `running`) and writes
 nothing the previous version can't read: the stored catalog stays as it is and
 nothing of the new declarations is published until the version is kept, and an
 NVS partition that doesn't open cleanly at the start (which Arduino might
-erase) sends the board back at once instead. An image installed some other way that starts unconfirmed, with no
+erase) sends the board back at once instead. A version whose catalog the board
+refuses (see "Catalog" under "Application functions and variables") goes back
+at once too, with `self_check`. An image installed some other way that starts unconfirmed, with no
 claimed update, runs the same trial without a job to report; a claimed update
 the running image can't be matched to is never kept, and goes back. Setting a
 board up ends the trial: it restarts into the previous version with the new
@@ -3092,7 +3098,8 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   without an address yet: no try ends or starts for 60 s after it, no longer;
 - `nivalo_v11_catalog_tests`: a port of the reference merge proven against
   `vectors/capability-merge.json`, then fed the firmware's own refresh packets
-  across releases (unchanged, changed, removed, renamed);
+  across releases (unchanged, changed, removed, renamed, and 20 names replaced
+  by 20 others, twice);
 - `nivalo_v11_uplink_tests` and `nivalo_v11_uplink_reference_model`: every
   uplink the builders produce is replayed through the protocol's reference
   model (`tests/protocol_v1_1.py`) by `tests/validate_v11_uplinks.py`;
@@ -3104,7 +3111,10 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   seeded after a nonzero sequence (boot counter written last, deliveries below,
   at and above the floor), catalog bases of zero and above, a failed catalog
   write leaving a store no start admits, and a kept store that lost or rolled
-  back one of its floors;
+  back one of its floors. And the way back to 2.0.0: its catalog record code
+  (`v200_catalog.h`, generated from 2.0.0's source) reads what this version
+  stores with 20 removed names, also after a cut between the record and the
+  names beside it, and a record 2.0.0 stored reads as it is, without a write;
 - `nivalo_provisioning_store_tests`: the provisioning store (credential
   records, USB stage recovery and USB provisioning, slot selection, boot
   decision, commit, setup code) against a copy of the previous version

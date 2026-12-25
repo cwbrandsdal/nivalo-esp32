@@ -68,6 +68,14 @@ void NivaloTrialGuard::answer(uint32_t question, NivaloTrialAnswer answer)
     }
 }
 
+void NivaloTrialGuard::catalogRefused()
+{
+    if (_active)
+    {
+        _catalogRefused = true;
+    }
+}
+
 NivaloTrialGuard::Decision NivaloTrialGuard::decide(int64_t nowMs) const
 {
     if (!_active)
@@ -75,7 +83,7 @@ NivaloTrialGuard::Decision NivaloTrialGuard::decide(int64_t nowMs) const
         return WAIT;
     }
     // Before the deadline only.
-    if (_saidNo || nowMs >= DeadlineMs)
+    if (_saidNo || _catalogRefused || nowMs >= DeadlineMs)
     {
         return GO_BACK;
     }
@@ -86,12 +94,12 @@ NivaloTrialGuard::Decision NivaloTrialGuard::decide(int64_t nowMs) const
 
 bool NivaloTrialGuard::stillOpen(int64_t nowMs, bool linkUp) const
 {
-    return _active && !_saidNo && nowMs < DeadlineMs && linkUp && _connected && _welcomedNow;
+    return _active && !_saidNo && !_catalogRefused && nowMs < DeadlineMs && linkUp && _connected && _welcomedNow;
 }
 
 uint8_t NivaloTrialGuard::reason() const
 {
-    return _saidNo || _welcomedEver ? NIVALO_REASON_SELF_CHECK : NIVALO_REASON_NO_SERVER;
+    return _saidNo || _catalogRefused || _welcomedEver ? NIVALO_REASON_SELF_CHECK : NIVALO_REASON_NO_SERVER;
 }
 
 NivaloTrialGuard::Outcome NivaloTrialGuard::service(NivaloExecutor &executor, int64_t nowMs)

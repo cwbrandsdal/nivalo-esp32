@@ -37,6 +37,9 @@ const char PendingKey[] = "otaPending";
 const char FloorKey[] = "otaFloor";
 const char CatalogKey[] = "catalog";
 const char CatalogSettingsKey[] = "catalogSet";
+// The oldest of more than 16 retired names, beside the record (NivaloCatalog.h): one key for even revisions, one for odd.
+// No version before 2.0.1 reads them.
+const char *const CatalogOlderKeys[2] = {"catalogOld0", "catalogOld1"};
 const char CrashKey[] = "crash";
 const char *const SettingsKeys[2] = {"settings0", "settings1"};
 const char TrialReasonKey[] = "otaTrial";
@@ -292,6 +295,11 @@ bool NivaloDeviceStore::writeFloor(const char *productId, uint32_t floor)
 
 NivaloStoreRead NivaloDeviceStore::loadCatalog(NivaloCatalogState *state)
 {
+    return readCatalog(state, true);
+}
+
+NivaloStoreRead NivaloDeviceStore::readCatalog(NivaloCatalogState *state, bool withOlder)
+{
     uint8_t *blob = new (std::nothrow) uint8_t[NivaloCatalogBlobBytes];
     if (blob == NULL)
     {
@@ -302,6 +310,25 @@ NivaloStoreRead NivaloDeviceStore::loadCatalog(NivaloCatalogState *state)
     if (result == NIVALO_STORE_OK && !nivaloDecodeCatalog(blob, length, state))
     {
         result = NIVALO_STORE_CORRUPT;
+    }
+    // A full record may have its oldest retired names beside it; one with room left, or one from before v1.2, has none.
+    // Names beside it that can't be read now are never taken as none, which could lose a remove: read again. Ones that
+    // can't be decoded, or belong to another record, count as none: the oldest go (section 12.4).
+    if (result == NIVALO_STORE_OK && withOlder && state->retiredCount == NivaloCatalogRecordRetired &&
+        state->owner[0] != '\0')
+    {
+        const uint32_t recordCrc = nivaloCatalogRecordCrc(blob, length);
+        size_t olderLength = 0U;
+        const NivaloStoreRead older = readBlob(CatalogOlderKeys[nivaloCatalogOlderSlot(state->revision)], blob,
+                                               NivaloCatalogOlderBlobBytes, &olderLength);
+        if (older == NIVALO_STORE_UNREADABLE)
+        {
+            result = NIVALO_STORE_UNREADABLE;
+        }
+        else if (older == NIVALO_STORE_OK)
+        {
+            (void)nivaloAddOlderRetired(blob, olderLength, recordCrc, state);
+        }
     }
     delete[] blob;
     return result;
@@ -463,13 +490,25 @@ bool NivaloDeviceStore::clearCrash()
 
 bool NivaloDeviceStore::writeCatalog(const NivaloCatalogState &state)
 {
-    uint8_t *blob = new (std::nothrow) uint8_t[NivaloCatalogBlobBytes];
+    uint8_t *blob = new (std::nothrow) uint8_t[NivaloCatalogBlobBytes + NivaloCatalogOlderBlobBytes];
     if (blob == NULL)
     {
         return false;
     }
     const size_t length = nivaloEncodeCatalog(state, blob, NivaloCatalogBlobBytes);
-    const bool written = length > 0U && writeBlob(CatalogKey, blob, length);
+    bool written = length > 0U;
+    if (written && state.retiredCount > NivaloCatalogRecordRetired)
+    {
+        // The oldest retired names first, under the key of the new revision: the record stored now has its own under
+        // the other one (a new revision is the stored one's plus one), so a cut before the record leaves that record
+        // whole. The record, written last, decides.
+        uint8_t *older = blob + NivaloCatalogBlobBytes;
+        const size_t olderLength =
+            nivaloEncodeCatalogOlder(state, nivaloCatalogRecordCrc(blob, length), older, NivaloCatalogOlderBlobBytes);
+        written = olderLength > 0U &&
+                  writeBlob(CatalogOlderKeys[nivaloCatalogOlderSlot(state.revision)], older, olderLength);
+    }
+    written = written && writeBlob(CatalogKey, blob, length);
     delete[] blob;
     return written;
 }
@@ -562,7 +601,7 @@ bool NivaloDeviceStore::initializeIdentity(const char *deviceId)
         // pending update record (its format stays: a version that went back reads it); a catalog from before
         // v1.2, which names no identity and would count as the new one's, so it is named for the journal it
         // was written under; and a damaged catalog, or one whose identity can't be read, which no identity can
-        // use. The state is 2.4 KB: on the heap, not on the claim's stack.
+        // use. The state is 2.7 KB: on the heap, not on the claim's stack.
         if (!clearPending())
         {
             return false;
@@ -572,7 +611,8 @@ bool NivaloDeviceStore::initializeIdentity(const char *deviceId)
         {
             return false;
         }
-        const NivaloStoreRead catalogRead = loadCatalog(catalog);
+        // The record alone: its oldest retired names go with it below.
+        const NivaloStoreRead catalogRead = readCatalog(catalog, false);
         const bool earlierIdentity = journalRead == NIVALO_STORE_OK && nivaloIsUuid(journal.deviceId);
         bool cleared = catalogRead != NIVALO_STORE_UNREADABLE;
         if (cleared && catalogRead == NIVALO_STORE_OK && catalog->owner[0] == '\0' && earlierIdentity)
@@ -590,7 +630,8 @@ bool NivaloDeviceStore::initializeIdentity(const char *deviceId)
         // crash, its settings' names and settings, and its stored readings (which a start cut short starts over at the
         // next start too). The settings' names and the settings name their identity, so a cut before they are erased
         // leaves nothing usable.
-        if (!cleared || !writeJournal(nivaloFreshJournal(deviceId)) || !eraseKey(CatalogKey) || !eraseKey(CrashKey) ||
+        if (!cleared || !writeJournal(nivaloFreshJournal(deviceId)) || !eraseKey(CatalogKey) ||
+            !eraseKey(CatalogOlderKeys[0]) || !eraseKey(CatalogOlderKeys[1]) || !eraseKey(CrashKey) ||
             !eraseKey(CatalogSettingsKey) || !eraseKey(SettingsKeys[0]) || !eraseKey(SettingsKeys[1]) ||
             (nivaloStartOverReadings != NULL && !nivaloStartOverReadings(deviceId)))
         {

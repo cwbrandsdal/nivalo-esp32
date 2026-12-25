@@ -80,7 +80,8 @@ public:
     bool writeFloor(const char *productId, uint32_t floor);
 
     // Never write over a catalog that did not read OK or MISSING. With deviceId, a record of another
-    // identity reads as MISSING; one that names none (from before v1.2) as this identity's.
+    // identity reads as MISSING; one that names none (from before v1.2) as this identity's. With the oldest retired
+    // names beside the record, when it has any (NivaloCatalog.h); writeCatalog() writes them first, then the record.
     NivaloStoreRead loadCatalog(NivaloCatalogState *state);
     NivaloStoreRead loadCatalog(const char *deviceId, NivaloCatalogState *state);
     bool writeCatalog(const NivaloCatalogState &state);
@@ -145,6 +146,8 @@ private:
     // OK with *length bytes in data, MISSING, UNREADABLE, or CORRUPT when the stored blob is
     // empty or larger than capacity (no record of this format).
     NivaloStoreRead readBlob(const char *key, uint8_t *data, size_t capacity, size_t *length);
+    // The record, with the names beside it or without.
+    NivaloStoreRead readCatalog(NivaloCatalogState *state, bool withOlder);
 
     nvs_handle_t _handle = 0;
     bool _opened = false;

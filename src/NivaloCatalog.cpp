@@ -433,7 +433,7 @@ NivaloCatalogDecision nivaloPlanCatalog(const NivaloCatalogSource &source, const
     if (stored != NULL)
     {
         // The historical names still retired, oldest first, then the ones this change retires, within the room
-        // (makeRoomForRetired()). Up to 20 are live, so a change can retire more than there is room for: refused.
+        // (makeRoomForRetired()). Up to 20 are live and there is room for 20, so the present change always fits.
         const NivaloCatalogName *historical[NivaloCatalogMaxRetired] = {};
         bool keep[NivaloCatalogMaxRetired] = {};
         bool twin[NivaloCatalogMaxRetired] = {};
@@ -525,8 +525,10 @@ size_t nivaloEncodeCatalog(const NivaloCatalogState &state, uint8_t *output, siz
     {
         putName(state.live[i]);
     }
-    put(state.retiredCount);
-    for (size_t i = 0U; i < state.retiredCount; i++)
+    // The newest retired names: the ones before them are beside the record (nivaloEncodeCatalogOlder()).
+    const size_t older = state.retiredCount > NivaloCatalogRecordRetired ? state.retiredCount - NivaloCatalogRecordRetired : 0U;
+    put((uint8_t)(state.retiredCount - older));
+    for (size_t i = older; i < state.retiredCount; i++)
     {
         putName(state.retired[i]);
     }
@@ -605,11 +607,140 @@ bool nivaloDecodeCatalog(const uint8_t *data, size_t length, NivaloCatalogState 
         return true;
     };
     if (!readNames(decoded.live, &decoded.liveCount, NivaloCatalogMaxLive) ||
-        !readNames(decoded.retired, &decoded.retiredCount, NivaloCatalogMaxRetired) || position != end ||
+        !readNames(decoded.retired, &decoded.retiredCount, NivaloCatalogRecordRetired) || position != end ||
         decoded.revision == 0U || decoded.revision > NivaloCatalogMaxRevision)
     {
         return false;
     }
+    return true;
+}
+
+uint32_t nivaloCatalogRecordCrc(const uint8_t *record, size_t length)
+{
+    return record == NULL || length < 4U ? 0U
+                                         : (uint32_t)record[length - 4U] | ((uint32_t)record[length - 3U] << 8U) |
+                                               ((uint32_t)record[length - 2U] << 16U) | ((uint32_t)record[length - 1U] << 24U);
+}
+
+size_t nivaloEncodeCatalogOlder(const NivaloCatalogState &state, uint32_t recordCrc, uint8_t *output, size_t capacity)
+{
+    if (output == NULL || !nivaloIsUuid(state.owner) || state.retiredCount <= NivaloCatalogRecordRetired ||
+        state.retiredCount > NivaloCatalogMaxRetired)
+    {
+        return 0U;
+    }
+    size_t length = 0U;
+    bool failed = false;
+    auto put = [&](uint8_t value) {
+        if (length >= capacity)
+        {
+            failed = true;
+            return;
+        }
+        output[length++] = value;
+    };
+    put('N');
+    put('O');
+    put(1U);
+    for (size_t i = 0U; i < 36U; i++)
+    {
+        put((uint8_t)state.owner[i]);
+    }
+    for (int i = 0; i < 4; i++)
+    {
+        put((uint8_t)(state.revision >> (8 * i)));
+    }
+    for (int i = 0; i < 4; i++)
+    {
+        put((uint8_t)(recordCrc >> (8 * i)));
+    }
+    // The oldest, the ones the record leaves out, oldest first.
+    const size_t count = state.retiredCount - NivaloCatalogRecordRetired;
+    put((uint8_t)count);
+    for (size_t i = 0U; i < count; i++)
+    {
+        const size_t nameLength = strnlen(state.retired[i].name, 64U);
+        put(state.retired[i].kind);
+        put((uint8_t)nameLength);
+        for (size_t c = 0U; c < nameLength; c++)
+        {
+            put((uint8_t)state.retired[i].name[c]);
+        }
+    }
+    const uint32_t crc = nivaloCrc32(output, failed ? 0U : length);
+    for (int i = 0; i < 4; i++)
+    {
+        put((uint8_t)(crc >> (8 * i)));
+    }
+    return failed ? 0U : length;
+}
+
+bool nivaloAddOlderRetired(const uint8_t *data, size_t length, uint32_t recordCrc, NivaloCatalogState *state)
+{
+    const size_t fixed = 3U + 36U + 4U + 4U + 1U;
+    if (data == NULL || state == NULL || length < fixed + 4U || data[0] != 'N' || data[1] != 'O' || data[2] != 1U ||
+        nivaloCatalogRecordCrc(data, length) != nivaloCrc32(data, length - 4U))
+    {
+        return false;
+    }
+    // Only beside the record it was written with: a full one of the same identity, revision and CRC.
+    char owner[37] = {0};
+    memcpy(owner, data + 3U, 36U);
+    uint32_t revision = 0U;
+    uint32_t crc = 0U;
+    for (int i = 0; i < 4; i++)
+    {
+        revision |= (uint32_t)data[3U + 36U + i] << (8 * i);
+        crc |= (uint32_t)data[3U + 36U + 4U + i] << (8 * i);
+    }
+    const size_t count = data[fixed - 1U];
+    if (!nivaloIsUuid(owner) || strcmp(owner, state->owner) != 0 || revision != state->revision || crc != recordCrc ||
+        state->retiredCount != NivaloCatalogRecordRetired || count == 0U ||
+        count > NivaloCatalogMaxRetired - NivaloCatalogRecordRetired)
+    {
+        return false;
+    }
+    // Every name is checked before *state changes, then they go in front, into the state itself: one name at a time on
+    // the stack of the task that reads the catalog.
+    const size_t end = length - 4U;
+    size_t position = fixed;
+    char name[65];
+    for (size_t i = 0U; i < count; i++)
+    {
+        if (end - position < 2U)
+        {
+            return false;
+        }
+        const uint8_t kind = data[position++];
+        const size_t nameLength = data[position++];
+        if (kind > NIVALO_KIND_FUNCTION || nameLength == 0U || nameLength > 64U || end - position < nameLength)
+        {
+            return false;
+        }
+        memcpy(name, data + position, nameLength);
+        name[nameLength] = '\0';
+        position += nameLength;
+        if (!nivaloIsName(name))
+        {
+            return false;
+        }
+    }
+    if (position != end)
+    {
+        return false;
+    }
+    memmove(static_cast<void *>(state->retired + count), state->retired, state->retiredCount * sizeof(state->retired[0]));
+    position = fixed;
+    for (size_t i = 0U; i < count; i++)
+    {
+        NivaloCatalogName &entry = state->retired[i];
+        memset(static_cast<void *>(&entry), 0, sizeof(entry));
+        entry.kind = data[position++];
+        const size_t nameLength = data[position++];
+        memcpy(entry.name, data + position, nameLength);
+        position += nameLength;
+    }
+    state->retiredCount = (uint8_t)(state->retiredCount + count);
     return true;
 }
 

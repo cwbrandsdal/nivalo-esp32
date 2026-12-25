@@ -13,6 +13,7 @@
 #include "NivaloUplink.h"
 #include "NivaloVirtualSeed.h"
 #include "v11_test_support.h"
+#include "v200_catalog.h"
 
 #include <algorithm>
 #include <cstring>
@@ -898,6 +899,246 @@ int catalogRecordCases()
     return checked;
 }
 
+// --- The way back (#186): room for 20 retired names, in a record 2.0.0 still reads ---------------------------------
+
+// count variables named prefix1, prefix2, ...
+class Named : public NivaloCatalogSource
+{
+public:
+    Named(const std::string &prefix, int count)
+    {
+        for (int i = 1; i <= count; i++) names.push_back(prefix + std::to_string(i));
+    }
+    std::vector<std::string> names;
+    size_t capabilityCount() const override { return names.size(); }
+    NivaloCapabilityKind capabilityKind(size_t) const override { return NIVALO_KIND_VARIABLE; }
+    const char *capabilityName(size_t index) const override { return names[index].c_str(); }
+    void writeDefinition(size_t, NivaloJsonWriter &writer) const override
+    {
+        static const char Definition[] = "{\"dataType\":\"number\",\"historyEnabled\":true,\"sortOrder\":0}";
+        writer.raw(Definition, sizeof(Definition) - 1U);
+    }
+};
+
+template <typename State> std::string retiredOf(const State &state)
+{
+    std::string text;
+    for (size_t i = 0U; i < state.retiredCount; i++) text += std::string(text.empty() ? "" : ",") + state.retired[i].name;
+    return text;
+}
+
+// prefix<first>,...,prefix<last>
+std::string run(const std::string &prefix, int first, int last)
+{
+    std::string text;
+    for (int i = first; i <= last; i++) text += std::string(text.empty() ? "" : ",") + prefix + std::to_string(i);
+    return text;
+}
+
+// The store's catalog for source, planned against what it reads, as sealCatalog() does.
+NivaloCatalogDecision commitNamed(NivaloDeviceStore &store, const NivaloCatalogSource &source, uint32_t *revision)
+{
+    NivaloCatalogState stored;
+    NivaloCatalogState next;
+    bool storeFailed = false;
+    const NivaloStoreRead read = store.loadCatalog(DeviceId, &stored);
+    if (read != NIVALO_STORE_OK && read != NIVALO_STORE_MISSING) return NIVALO_CATALOG_NO_MEMORY;
+    const NivaloCatalogDecision decision =
+        store.commitCatalog(DeviceId, source, read == NIVALO_STORE_OK ? &stored : NULL, &next, &storeFailed);
+    *revision = next.revision;
+    return storeFailed ? NIVALO_CATALOG_INVALID : decision;
+}
+
+// What library 2.0.0 reads on the same board (v200_catalog.h): OK with revision and retired names, or what went wrong.
+std::string readBy200(uint32_t *revision = NULL, uint8_t *live = NULL)
+{
+    v200::NivaloDeviceStore old;
+    v200::NivaloCatalogState state;
+    if (!old.begin()) return "not opened";
+    const NivaloStoreRead read = old.loadCatalog(&state);
+    if (read != NIVALO_STORE_OK) return "read " + std::to_string((int)read);
+    if (revision != NULL) *revision = state.revision;
+    if (live != NULL) *live = state.liveCount;
+    return retiredOf(state);
+}
+
+int wayBackCases()
+{
+    int checked = 0;
+    const Named a("a", 20), b("b", 20), c("c", 20);
+
+    context() = "a wholly different sketch, twice: 20 retired names, of which 2.0.0 reads the newest 16";
+    {
+        nvs().reset();
+        NivaloDeviceStore store;
+        V11_CHECK(store.initializeIdentity(DeviceId), "claim");
+        uint32_t revision = 0U;
+        V11_CHECK(commitNamed(store, a, &revision) == NIVALO_CATALOG_CHANGED && revision == 1U, "a");
+        V11_CHECK(commitNamed(store, b, &revision) == NIVALO_CATALOG_CHANGED && revision == 2U, "b");
+        NivaloCatalogState stored;
+        V11_CHECK(store.loadCatalog(DeviceId, &stored) == NIVALO_STORE_OK && retiredOf(stored) == run("a", 1, 20),
+                  retiredOf(stored));
+        uint32_t seenRevision = 0U;
+        uint8_t seenLive = 0U;
+        std::string seen = readBy200(&seenRevision, &seenLive);
+        V11_CHECK(seen == run("a", 5, 20) && seenRevision == 2U && seenLive == 20U, "2.0.0 read " << seen);
+        V11_CHECK(nvs().entries["nivalo-dev/catalog"].bytes.size() <= v200::NivaloCatalogBlobBytes, "the record outgrew 2.0.0's");
+        V11_CHECK(commitNamed(store, c, &revision) == NIVALO_CATALOG_CHANGED && revision == 3U, "c");
+        V11_CHECK(store.loadCatalog(DeviceId, &stored) == NIVALO_STORE_OK && retiredOf(stored) == run("b", 1, 20),
+                  retiredOf(stored));
+        seen = readBy200(&seenRevision);
+        V11_CHECK(seen == run("b", 5, 20) && seenRevision == 3U, "2.0.0 read " << seen);
+        // Started again with the same sketch: the same revision, nothing written.
+        nvs().writes.clear();
+        V11_CHECK(commitNamed(store, c, &revision) == NIVALO_CATALOG_UNCHANGED && revision == 3U && nvs().writes.empty(),
+                  "an unchanged sketch wrote");
+        checked++;
+    }
+
+    context() = "a record 2.0.0 stored, with 16 retired names, reads as it is and costs no write";
+    {
+        nvs().reset();
+        NivaloDeviceStore store;
+        V11_CHECK(store.initializeIdentity(DeviceId), "claim");
+        // 2.0.0's own record: x1-x16 and keep, then keep alone (16 retired), written by its encoder.
+        Named before("x", 16);
+        before.names.push_back("keep");
+        Named kept("keep", 0);
+        kept.names.push_back("keep");
+        NivaloCatalogState first, second;
+        V11_CHECK(nivaloPlanCatalog(before, NULL, &first) == NIVALO_CATALOG_CHANGED &&
+                      nivaloPlanCatalog(kept, &first, &second) == NIVALO_CATALOG_CHANGED && second.retiredCount == 16U,
+                  "planned");
+        v200::NivaloCatalogState old;
+        std::memcpy(old.owner, DeviceId, 36U);
+        old.revision = second.revision;
+        std::memcpy(old.digest, second.digest, sizeof(old.digest));
+        old.liveCount = second.liveCount;
+        for (size_t i = 0U; i < second.liveCount; i++)
+        {
+            old.live[i].kind = second.live[i].kind;
+            std::memcpy(old.live[i].name, second.live[i].name, sizeof(old.live[i].name));
+        }
+        old.retiredCount = second.retiredCount;
+        for (size_t i = 0U; i < second.retiredCount; i++)
+        {
+            old.retired[i].kind = second.retired[i].kind;
+            std::memcpy(old.retired[i].name, second.retired[i].name, sizeof(old.retired[i].name));
+        }
+        std::vector<uint8_t> blob(v200::NivaloCatalogBlobBytes);
+        const size_t length = v200::nivaloEncodeCatalog(old, blob.data(), blob.size());
+        blob.resize(length);
+        FakeNvs::Entry entry;
+        entry.isBlob = true;
+        entry.bytes = blob;
+        nvs().entries["nivalo-dev/catalog"] = entry;
+        nvs().writes.clear();
+        uint32_t revision = 0U;
+        NivaloCatalogState stored;
+        V11_CHECK(store.loadCatalog(DeviceId, &stored) == NIVALO_STORE_OK && retiredOf(stored) == run("x", 1, 16),
+                  retiredOf(stored));
+        V11_CHECK(commitNamed(store, kept, &revision) == NIVALO_CATALOG_UNCHANGED && revision == 2U && nvs().writes.empty() &&
+                      nvs().entries["nivalo-dev/catalog"].bytes == blob,
+                  "2.0.0's record was written over");
+        // The next change that retires one more keeps all 17: x1 beside the record, the rest in it.
+        Named other("other", 1);
+        V11_CHECK(commitNamed(store, other, &revision) == NIVALO_CATALOG_CHANGED && revision == 3U, "other");
+        V11_CHECK(store.loadCatalog(DeviceId, &stored) == NIVALO_STORE_OK && retiredOf(stored) == run("x", 1, 16) + ",keep",
+                  retiredOf(stored));
+        V11_CHECK(readBy200() == run("x", 2, 16) + ",keep", "2.0.0 read " << readBy200());
+        checked++;
+    }
+
+    context() = "a cut between the names beside and the record leaves the stored record whole";
+    {
+        nvs().reset();
+        NivaloDeviceStore store;
+        V11_CHECK(store.initializeIdentity(DeviceId), "claim");
+        uint32_t revision = 0U;
+        V11_CHECK(commitNamed(store, a, &revision) == NIVALO_CATALOG_CHANGED &&
+                      commitNamed(store, b, &revision) == NIVALO_CATALOG_CHANGED && revision == 2U,
+                  "a, b");
+        // c's names beside are written, its record isn't.
+        nvs().writeErrors["nivalo-dev/catalog"] = ESP_FAIL;
+        V11_CHECK(commitNamed(store, c, &revision) == NIVALO_CATALOG_INVALID, "a record that wasn't written was taken");
+        nvs().writeErrors.clear();
+        NivaloCatalogState stored;
+        V11_CHECK(store.loadCatalog(DeviceId, &stored) == NIVALO_STORE_OK && stored.revision == 2U &&
+                      retiredOf(stored) == run("a", 1, 20),
+                  "revision " << stored.revision << ": " << retiredOf(stored));
+        V11_CHECK(readBy200() == run("a", 5, 20), "2.0.0 read " << readBy200());
+        // c's names beside can't be written: nor is its record, which would have lost four names of its own change.
+        nvs().writeErrors["nivalo-dev/catalogOld1"] = ESP_FAIL;
+        V11_CHECK(commitNamed(store, c, &revision) == NIVALO_CATALOG_INVALID, "a record without its names beside was taken");
+        nvs().writeErrors.clear();
+        V11_CHECK(store.loadCatalog(DeviceId, &stored) == NIVALO_STORE_OK && stored.revision == 2U &&
+                      retiredOf(stored) == run("a", 1, 20),
+                  "revision " << stored.revision << ": " << retiredOf(stored));
+        V11_CHECK(commitNamed(store, c, &revision) == NIVALO_CATALOG_CHANGED && revision == 3U &&
+                      store.loadCatalog(DeviceId, &stored) == NIVALO_STORE_OK && retiredOf(stored) == run("b", 1, 20),
+                  retiredOf(stored));
+        checked++;
+    }
+
+    context() = "names beside that don't belong to the record count as none; ones that can't be read now are read again";
+    {
+        nvs().reset();
+        NivaloDeviceStore store;
+        V11_CHECK(store.initializeIdentity(DeviceId), "claim");
+        uint32_t revision = 0U;
+        V11_CHECK(commitNamed(store, a, &revision) == NIVALO_CATALOG_CHANGED &&
+                      commitNamed(store, b, &revision) == NIVALO_CATALOG_CHANGED &&
+                      commitNamed(store, c, &revision) == NIVALO_CATALOG_CHANGED && revision == 3U,
+                  "a, b, c");
+        const std::string Odd = "nivalo-dev/catalogOld1";
+        const FakeNvs::Entry beside = nvs().entries[Odd];
+        V11_CHECK(beside.isBlob && beside.bytes.size() > 10U && nvs().entries.count("nivalo-dev/catalogOld0") == 1U,
+                  "no names beside the record");
+        if (beside.bytes.size() <= 10U) return checked;
+        NivaloCatalogState stored;
+        nvs().unreadable.insert(Odd);
+        V11_CHECK(store.loadCatalog(DeviceId, &stored) == NIVALO_STORE_UNREADABLE, "names that can't be read taken as none");
+        nvs().unreadable.clear();
+        nvs().entries[Odd].bytes[10] ^= 0x01U;
+        V11_CHECK(store.loadCatalog(DeviceId, &stored) == NIVALO_STORE_OK && retiredOf(stored) == run("b", 5, 20),
+                  "damaged: " << retiredOf(stored));
+        // Another revision's (b's, under the other key).
+        nvs().entries[Odd] = nvs().entries["nivalo-dev/catalogOld0"];
+        V11_CHECK(store.loadCatalog(DeviceId, &stored) == NIVALO_STORE_OK && retiredOf(stored) == run("b", 5, 20),
+                  "another revision's: " << retiredOf(stored));
+        // Another record at this revision, as an earlier version that doesn't know them writes it.
+        nvs().entries[Odd] = beside;
+        V11_CHECK(store.loadCatalog(DeviceId, &stored) == NIVALO_STORE_OK && retiredOf(stored) == run("b", 1, 20), "restored");
+        stored.retiredCount = 16U;
+        std::memmove(static_cast<void *>(stored.retired), stored.retired + 4, 16U * sizeof(stored.retired[0]));
+        stored.digest[0] ^= 0x01U;
+        V11_CHECK(store.writeCatalog(stored) && nvs().entries[Odd].bytes == beside.bytes, "rewritten");
+        V11_CHECK(store.loadCatalog(DeviceId, &stored) == NIVALO_STORE_OK && retiredOf(stored) == run("b", 5, 20),
+                  "another record's: " << retiredOf(stored));
+        checked++;
+    }
+
+    context() = "a claim erases the names beside the record";
+    {
+        nvs().reset();
+        NivaloDeviceStore store;
+        V11_CHECK(store.initializeIdentity(DeviceId), "claim");
+        uint32_t revision = 0U;
+        V11_CHECK(commitNamed(store, a, &revision) == NIVALO_CATALOG_CHANGED &&
+                      commitNamed(store, b, &revision) == NIVALO_CATALOG_CHANGED &&
+                      commitNamed(store, c, &revision) == NIVALO_CATALOG_CHANGED,
+                  "a, b, c");
+        V11_CHECK(nvs().entries.count("nivalo-dev/catalogOld0") == 1U && nvs().entries.count("nivalo-dev/catalogOld1") == 1U,
+                  "both keys");
+        V11_CHECK(store.initializeIdentity(OtherDeviceId), "claim for another identity");
+        V11_CHECK(nvs().entries.count("nivalo-dev/catalog") == 0U && nvs().entries.count("nivalo-dev/catalogOld0") == 0U &&
+                      nvs().entries.count("nivalo-dev/catalogOld1") == 0U,
+                  "the earlier identity's names beside the record outlived the claim");
+        checked++;
+    }
+    return checked;
+}
+
 // The core's crash dump, as the claim sees it: whether one is there, and when it was erased.
 bool rawDump = false;
 size_t rawDumpErasedAt = 0U;
@@ -1004,5 +1245,6 @@ int main()
     checked += seedCases();
     checked += catalogRecordCases();
     checked += claimOrderCases();
+    checked += wayBackCases();
     return finish("protocol state store", checked);
 }
