@@ -9,6 +9,7 @@
 //   (checks_open_drain.txt): the file's level on the released pad wins over the pull until it is released.
 #include <Nivalo.h>
 #include <Wire.h>
+#include <driver/gpio.h>
 
 #if !defined(TIMING)
 #error "Select TIMING"
@@ -58,10 +59,11 @@ void setup()
 #elif TIMING == 6
     Nivalo.begin();
 #elif TIMING == 7
-    // Each latch is written first, so each pin starts as it should (the latch applies when the pin becomes an output).
-    digitalWrite(5, HIGH);
+    // Each latch is set first, so each pin starts as it should (the latch applies when the pin becomes an output). Before
+    // pinMode(), digitalWrite() changes nothing, as on the board; gpio_set_level() sets the latch.
+    gpio_set_level((gpio_num_t)5, 1);
     pinMode(5, OUTPUT_OPEN_DRAIN | PULLUP);
-    digitalWrite(4, HIGH);
+    gpio_set_level((gpio_num_t)4, 1);
     pinMode(4, OUTPUT);
     delay(10);
 #endif

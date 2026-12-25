@@ -73,8 +73,8 @@ LedcTimer timers[LedcGroups][SOC_LEDC_TIMER_NUM];
 LedcChannel ledc[LedcChannels];
 LedcPin ledcPins[SOC_GPIO_PIN_COUNT];
 // The core's peripheral manager, for digitalWrite: a pin is the GPIO's once pinMode has configured it, and no longer
-// once LEDC takes it (ledcAttach and analogWrite clear its bus first, ledcDetach leaves it with none). ESP-IDF's
-// gpio_* don't ask.
+// once LEDC or the ADC takes it (ledcAttach and analogWrite clear its bus first, ledcDetach leaves it with none; an
+// analogRead or analogReadMilliVolts that samples it makes it the ADC's). ESP-IDF's gpio_* don't ask.
 std::atomic<bool> gpioPins[SOC_GPIO_PIN_COUNT];
 // ledcLock is taken before the board's, never after.
 std::mutex ledcLock;
@@ -298,6 +298,12 @@ void pinMode(uint8_t pin, uint8_t mode)
     // The kit's RGB LED: its data GPIO, as the HAL does.
     if (pin == RGB_BUILTIN) pin = PIN_RGB_LED;
 #endif
+    // As the core's: a pin that isn't the GPIO's has its bus cleared first, so one LEDC holds gives its channel back
+    // and a later ledcAttach or analogWrite attaches it again.
+    {
+        std::lock_guard<std::mutex> guard(ledcLock);
+        (void)detachLocked(pin);
+    }
     // As the HAL's gpio_config: bit 0 enables the input, bit 1 the output; then open drain and the pulls. ANALOG
     // (and any mode from 0x20) disables both.
     unsigned flags = 0U;
@@ -332,7 +338,8 @@ void digitalWrite(uint8_t pin, uint8_t val)
 #if defined(RGB_BUILTIN)
     if (pin == RGB_BUILTIN)
     {
-        nivaloVirtualLedWrite(PIN_RGB_LED, val != 0U);
+        const uint8_t level = val != 0U ? RGB_BRIGHTNESS : 0U;
+        rgbLedWrite(RGB_BUILTIN, level, level, level);
         return;
     }
 #endif
@@ -354,6 +361,30 @@ void digitalWrite(uint8_t pin, uint8_t val)
     nivaloVirtualPinWrite(pin, val ? 1U : 0U);
 }
 
+// The core's RGB LED driver (RMT): the LED on the pin shows on while any colour isn't 0; the colour isn't kept.
+void rgbLedWriteOrdered(uint8_t pin, rgb_led_color_order_t, uint8_t red_val, uint8_t green_val, uint8_t blue_val)
+{
+#if defined(RGB_BUILTIN)
+    if (pin == RGB_BUILTIN) pin = PIN_RGB_LED;
+#endif
+    if (!nivaloVirtualPinCanOutput(pin))
+    {
+        nivaloVirtualPinRefused(pin, "rgbLedWrite", "this GPIO can't be driven");
+        return;
+    }
+    nivaloVirtualLedWrite(pin, red_val != 0U || green_val != 0U || blue_val != 0U);
+}
+
+void rgbLedWrite(uint8_t pin, uint8_t red_val, uint8_t green_val, uint8_t blue_val)
+{
+    rgbLedWriteOrdered(pin, RGB_BUILTIN_LED_COLOR_ORDER, red_val, green_val, blue_val);
+}
+
+void neopixelWrite(uint8_t pin, uint8_t red_val, uint8_t green_val, uint8_t blue_val)
+{
+    rgbLedWrite(pin, red_val, green_val, blue_val);
+}
+
 int digitalRead(uint8_t pin)
 {
     if (!nivaloVirtualPinExists(pin))
@@ -371,6 +402,7 @@ uint32_t analogReadMilliVolts(uint8_t pin)
         nivaloVirtualPinRefused(pin, "analogReadMilliVolts", "this GPIO has no ADC channel");
         return 0U;
     }
+    gpioPins[pin].store(false);
     if (nivaloCheckMode()) nivaloCheckPinsAnalog(pin);
     return nivaloVirtualAnalogMillivolts(pin);
 }
@@ -382,6 +414,7 @@ uint16_t analogRead(uint8_t pin)
         nivaloVirtualPinRefused(pin, "analogRead", "this GPIO has no ADC channel");
         return 0U;
     }
+    gpioPins[pin].store(false);
     if (nivaloCheckMode()) nivaloCheckPinsAnalog(pin);
     // The voltage from outside (a checks file, an input), ideally converted (round(mV x (2^bits - 1) / 3300));
     // otherwise a fixed reading, mid-scale at the returned resolution (2048 at 12 bits).
