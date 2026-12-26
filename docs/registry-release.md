@@ -11,8 +11,10 @@ is published to the PlatformIO Registry or the Arduino Library Manager
    banner's `NIVALO_LIBRARY_VERSION` (`src/NivaloConsole.h`), and write its
    section in `CHANGELOG.md`. The release check refuses versions that differ.
 2. Merge it. The release commit is its commit on `main`.
-3. Tag that commit `v<version>` outside any workflow and push the tag. Never
-   move or reuse a tag.
+3. Scan the whole history: `gitleaks git .` must be clean (`.gitleaks.toml`
+   allows only the tests' exact made-up values). Then tag that commit
+   `v<version>` outside any workflow and push the tag. Never move or reuse a
+   tag.
 4. The tag push runs `Registry release` (`.github/workflows/registry-release.yml`)
    in validation mode. It checks that the tag names the version, runs the host
    tests and the Python checks, and builds every example environment. Then it
@@ -59,10 +61,9 @@ confirmation `PUBLISH v<version>`, approved in the protected
 `registry-publication` environment. It publishes the archive the validation
 packed, after checking its SHA-256 and that the tag still names the commit,
 with the token `NIVALO_DEVICE_PLATFORMIO_AUTH_TOKEN` as the owner
-`NIVALO_DEVICE_PLATFORMIO_OWNER`. Before it, scan the whole history:
-`gitleaks git .` must be clean (`.gitleaks.toml` allows only the tests' exact
-made-up values). A published version is never overwritten; a bad one is
-deprecated and followed by a new patch version.
+`NIVALO_DEVICE_PLATFORMIO_OWNER`. The tag passed the history scan of step 3. A
+published version is never overwritten; a bad one is deprecated and followed by
+a new patch version.
 
 Arduino Library Manager submission is a separate step of the owner's. On a
 public repository the release workflow runs Arduino Lint's strict submission

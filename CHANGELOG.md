@@ -7,8 +7,10 @@ version that builds it.
 
 **With an ESP32 there is nothing to do.** A sketch written for 2.0.1 builds and runs as it is: what the board sends and
 accepts, its updates over the air, `Nivalo.h` and `NivaloDevice.h` are as they were, and a board updated to 2.1.0 can go
-back to 2.0.1 and forward again. Only a sketch that uses `SPI` without including `<SPI.h>` itself has to include it now:
-`NivaloDevice.h` no longer does.
+back to 2.0.1 and forward again (over the air each step needs a higher security version, as always). A sketch that uses
+`SPI` or `HTTPClient` includes `<SPI.h>` or `<HTTPClient.h>` itself now: `NivaloDevice.h` no longer does. Fill
+`NivaloDeviceConfig` by its members' names, as the README does: in a list by position the members after `mqtt` have
+moved.
 
 **With the STM32 bridge,** a build that sets `NIVALO_HAS_SECONDARY_MCU` to anything but 0, or includes `NivaloBridge.h`,
 stops with that sentence; tag `stm32-bridge` (library 1.0.0 on Arduino-ESP32 2.0.17) builds it. Gone with it:
