@@ -1,11 +1,9 @@
 // SPI isn't available on the virtual board. A sketch's own include of this header is refused at its line, before the
-// include guard, so one that includes it after the SDK has is refused too, while its board build still uses SPI. A
+// include guard, so one that includes it after a library has is refused too, while its board build still uses SPI. A
 // library's header may include it (Adafruit BusIO's does, for sensors it also drives over I2C): it gets the
 // declarations, and in check mode any use of SPI ends the check, saying so (virtual/check/CheckMode.h); otherwise
-// the serial view says once that nothing is on the bus. The SDK's bridge includes it with
-// NIVALO_VIRTUAL_SDK_INTERNAL_SPI for its own file, and its header, which sketches see through NivaloDevice.h, with
-// NIVALO_VIRTUAL_SDK_HIDDEN_SPI, which declares nothing.
-#if !defined(NIVALO_VIRTUAL_SDK_HIDDEN_SPI)
+// the serial view says once that nothing is on the bus. The virtual board's own definitions (Peripherals.cpp) include
+// it with NIVALO_VIRTUAL_SDK_INTERNAL_SPI.
 #if !defined(NIVALO_VIRTUAL_SDK_INTERNAL_SPI) && __INCLUDE_LEVEL__ <= 1
 #error "SPI isn't available on the virtual device; the board build still uses it"
 #endif
@@ -70,5 +68,4 @@ public:
 
 extern SPIClass SPI;
 
-#endif
 #endif

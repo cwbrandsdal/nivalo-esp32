@@ -1,19 +1,18 @@
 # Nivalo ESP32
 
-ESP32 Arduino/PlatformIO library for Nivalo devices. It implements Nivalo cloud
-MQTT **v1.1** (`nivalo-protocol` `specs/cloud-mqtt-v1.1.md`); protocol v1 is
-gone, with no dual-read.
+An Arduino and PlatformIO library that brings an ESP32 board to Nivalo: it
+claims the board, keeps it online, and runs the sketch's functions, variables,
+readings, events and updates over the air. A sketch uses the starter API,
+`Nivalo.h`, with one global `Nivalo` object (Starter API), or runs the device
+itself with the full API, `NivaloDevice.h`.
 
-The factory board packs, from which the platform composes a USB install image
-around a signed OTA application, are documented in
-[`docs/board-packs.md`](docs/board-packs.md).
+It speaks Nivalo's cloud MQTT protocol, v1.1 and v1.2 (`nivalo-protocol`
+`specs/cloud-mqtt-v1.1.md`; MQTT session). The factory board packs, from which
+the platform composes a USB install image around a signed OTA application, are
+documented in [`docs/board-packs.md`](docs/board-packs.md).
 
-Release 1.0.0 is the facade release. A standalone sketch uses the starter API,
-`Nivalo.h` (Starter API): one global `Nivalo` object that claims the board,
-keeps it online and runs its functions, variables, readings, events and update
-hooks. `NivaloDevice.h` remains the full API, for sketches that run the device
-themselves and for ESP32 devices that bridge to a secondary MCU. Secondary MCU
-support is enabled at build time with `NIVALO_HAS_SECONDARY_MCU=1`.
+The STM32 bridge left the library in 2.1.0. Tag `stm32-bridge` keeps the last
+version that builds it.
 
 ## Layout
 
@@ -50,11 +49,10 @@ src/
   NivaloSerialPorts.h  which serial streams the SDK serves (UART0, the chip's own USB)
   NivaloBuildProfile.*  the build profile as provisioning and MQTT settings
   NivaloChip.*        the chip and the layout the device runs on, measured once per boot
-  NivaloLink*, NivaloOta.*, NivaloStatusPixel.*  bridge transport, pins, status LED
+  NivaloStatusPixel.*  status LED
 examples/
   Esp32Only/           Hello (src/main.cpp, the default) on the reference kits, and the
                        advanced sketch (src/advanced/) with its release targets
-  Esp32Stm32Bridge/
   NivaloRuntimeProvisioning/
 templates/
   platformio/          starter template for the reference kits (Build profile)
@@ -480,8 +478,7 @@ clean, erase it first (`pio run -e <environment> -t erase`).
   USB CDC on boot, `Serial0` (UART0) as well; with `NIVALO_SDK_USB_CDC` (the
   ESP32-S2) it starts the S2's own USB too (Setup over USB). It also starts one FreeRTOS
   task, `nivalo`, with 16 KB of stack on the original ESP32 and 24 KB on the
-  other chips and with the STM32 bridge, at priority 1 like the Arduino loop
-  task, on either core. The task runs `NivaloProvisioning` and `NivaloDevice`
+  other chips, at priority 1 like the Arduino loop task, on either core. The task runs `NivaloProvisioning` and `NivaloDevice`
   with the build profile (`nivaloApplyBuildProfile()`), and the console reports
   what they do. `begin()` returns at once. `true` means the task runs, even
   while the board is unclaimed or offline. A second `begin()` returns `true`
@@ -623,7 +620,7 @@ On the original ESP32 the service's own task has 16 KB of stack, from the
 heap. Its deepest use measured there is 6,044 bytes, over a whole connection
 and an update; the longest chain its code allows comes to 12,200 bytes with an
 interrupt's frame. The other chips keep 24 KB: their chains weren't bounded,
-and none of them is as short of memory. So does a build with the STM32 bridge.
+and none of them is as short of memory.
 
 ### Functions
 
@@ -842,9 +839,7 @@ void setup() {
 The update itself (download, verification, the pending record, the fresh clock
 check and the single activation) runs on the service task, as before. The
 sketch's own timers keep running throughout. The template's board profiles
-leave the SDK's status LED and status pixel off. On a standalone board the
-update touches no pin: only a secondary MCU's programming pins are ever
-configured, and only in bridge builds.
+leave the SDK's status LED and status pixel off. The update touches no pin.
 
 ### Reporting
 
@@ -1135,7 +1130,7 @@ Copy-Item .\include\nivalo_config.example.h .\include\nivalo_config.h
 `include/nivalo_config.h` is ignored by git because it contains device credentials.
 
 A sketch that needs more than the starter API constructs `NivaloDeviceConfig`
-and calls `device.begin(config)`. It combines MQTT, pin-map, optional secondary UART, watchdog, NTP, and buffering
+and calls `device.begin(config)`. It combines MQTT, watchdog, NTP, console, status pixel and buffering
 settings. `begin` returns `false` when the device cannot run a session, for
 example when its boot counter is missing (re-claim the device).
 
@@ -2904,35 +2899,6 @@ This is application-level downgrade protection. Physical flash access, NVS
 erase and bootloader bypass are outside it; secure boot, flash encryption and
 hardware rollback are later ESP-IDF work.
 
-## Secondary MCU bridge
-
-Bridge builds (`NIVALO_HAS_SECONDARY_MCU=1`) keep compiling and forward the
-MCU's telemetry and events over NivaloLink and UART as v1.1 uplinks. They do not
-advertise MCU execution or STM32 OTA in v1.1: the birth lists only `esp32`,
-commands run only on registered ESP32 functions, and MCU definitions and
-command status frames are not reported. STM32 SWD programming was removed from
-the command path (it remains in history at `4e0368d`,
-`src/NivaloDeviceOta.cpp`). The DAP fork now returns every transfer failure
-instead of passing it off as success or hanging in its error handler (issue
-#31, `third_party/adafruit-dap-nivalo/README.md`); an STM32 OTA handler that
-comes back must act on those results and use `programPrepare()`,
-`programFlash()` and `verifyFlash()`, which return them.
-
-NivaloLink invalid SPI frames are aggregated into at most one
-`esp32.nivalolink.frame_invalid` event per minute after the initial report.
-After forwarding a command, the bridge waits for the secondary MCU's
-`DATA_READY` signal before polling for response frames. Bridge builds send a
-payload-bounded, identifier-free NivaloLink HELLO at link startup and every 30
-seconds.
-
-`NivaloPinMap` replaces fixed SWD and NivaloLink SPI constants. Defaults preserve
-the original board wiring, while products can supply their own map before begin.
-Bridge builds use the repository-local maintained Adafruit DAP fork under
-`third_party/adafruit-dap-nivalo/`. It vendors official tag `1.8.3` with commit,
-license, and per-file hash provenance, adds STM32 ID `0x421` and transfer error
-reporting in maintained source, and uses explicit local dependency paths—never
-a build-time patch.
-
 ## Virtual board
 
 A sketch and this SDK compiled for Linux x86-64, so Nivalo Build can run the sketch as a **virtual device**
@@ -3005,8 +2971,7 @@ The SDK itself changes only under `NIVALO_VIRTUAL_BOARD`, and board builds are u
 - the reporter's word to check mode about each reading it takes (`NivaloServiceWake.h`);
 - the service task's idle wait, which blocks until there's work instead of ticking at 1 kHz, and the wake-ups that end
   it (`NivaloServiceWake.h`: an outbox record, a handler's result, a log line);
-- the bridge's `SPI.h` include (declared for the bridge's own file only), and the setup access point's
-  `WebServer.h` and `DNSServer.h`;
+- the setup access point's `WebServer.h` and `DNSServer.h`;
 - a fixed-layout status pixel;
 - no chip target in the birth;
 - protocol v1.1: no `x` in the birth and no poll, unless a local run against a platform that answers polls
@@ -3295,8 +3260,7 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
 - the virtual board ("Virtual board", Linux only): `nivalo_virtual_hello` builds the SDK and Hello for the
   ESP32-C3 chip target (production); `nivalo_virtual_preset_mismatch` and `nivalo_virtual_preset_header_first`
   check that a preset of another chip fails with the SDK's own message, whatever the include order;
-  `nivalo_virtual_spi_after_sdk` and `nivalo_virtual_spi_hidden` that `SPI.h` stays refused after the SDK's headers
-  and `SPI` isn't declared through them; `nivalo_virtual_storage` that the store keeps exactly the writes that
+  `nivalo_virtual_spi_refused` that a sketch's own `SPI.h` is refused; `nivalo_virtual_storage` that the store keeps exactly the writes that
   succeeded (a failed one never becomes durable through another handle), decides freshness at start, refuses other
   partitions and erases its file on `nvs_flash_erase()`; `nivalo_virtual_provisioning_lost_boot` and `_both` that
   a second `begin()` on a store that lost its boot counter, or that and its journal, ends as state lost instead of
@@ -3380,31 +3344,6 @@ tests replay `nivalo-protocol`'s `fixtures/v1.1` against them:
   when full without overwriting, gives each record whole, once and in order
   across the counter wrap, `discard()` drops only what was posted before it,
   and between two threads 200,000 records arrive whole and in order.
-- `nivalo_dap_transfer_tests`: the maintained DAP fork's STM32 driver against
-  a fake debugger and a model of an STM32F4's debug port, memory access port,
-  SRAM, system reset and flash controller that can fail any word transfer.
-  Block reads return exactly the target's bytes, a final partial word
-  included, without writing past the buffer or using an unaligned word
-  access; a faulted, short or mismatched reply, a failed register access or
-  an unaligned block fails the call while the error handler returns; a block
-  write of a partial word is refused and writes nothing; a blank or zero flash
-  size or an unknown device fails `select()`, and nothing is erased (mass
-  erase included) or programmed without a successful one; programming writes
-  an odd-length image whole, at an address or at the offset `program_start()`
-  returns, refuses an unaligned or out-of-flash write with the controller
-  still locked, and reports a failed control register, word or lock write;
-  verification and the checked CRC fail when a read fails; a flash that stays
-  busy times out after 40 s of sleeping polls; `deselect()` starts the new
-  image from its reset (also after a failed transfer, a write data error or
-  a failed `select()`), never resumes the core where it stopped when a status
-  read or the vector catch write fails or the reset request fails or is
-  ignored, keeps it halted and reports it when the reset isn't confirmed,
-  leaves a target alone once a later connect or `select()` (by another
-  programmer or the same one, also from inside its error handler) supersedes
-  it, and says so, and ends the selection, as any later connect or `select()`
-  on the shared port does; and after a failed write (a write data error too),
-  both reconnecting (with the reset) and retrying without a reset program and
-  verify the known-good image. Built with AddressSanitizer where the compiler has it; MSVC skips it.
 
 The execution tests also cover asynchronous completion tokens, correctly
 rounded argument numbers, the order of arming, the final clock reading and the
@@ -3455,7 +3394,7 @@ test needs Python with `jsonschema==4.25.1` and `rfc3339-validator==0.1.4`, and 
 CI is one Linux job for pull requests and pushes to `main`: the host CTest
 suite against the pinned protocol commit (`.github/nivalo-protocol-ref`, which
 the registry release tests against too), the claim and
-DAP provenance checks, the Python tooling tests, Arduino Lint (specification),
+provenance checks, the Python tooling tests, Arduino Lint (specification),
 and cached PlatformIO builds of the advanced sketch's ESP32-S3 staging build
 (`esp32-s3-devkitc-1-staging`) and of the chip
 targets from one render of the starter template
@@ -3486,9 +3425,7 @@ objects, and the cache stays within GitHub's 10 GB. The host tests run beside th
 builds, once the caches are restored and at a lower priority, with their tests side by
 side; the board builds, and the pack checks' builds, run three at a time, each in a
 project folder of its own (`.github/ci/`).
-The bridge example
-(`examples/Esp32Stm32Bridge`) doesn't build with this core, and CI doesn't build it. Every other example environment
-(the staging and NodeMCU builds), the Arduino-sketch build and the clean-cache
+Every other example environment (the staging and NodeMCU builds), the Arduino-sketch build and the clean-cache
 registry archive builds,
 including the archived starter template built from GitHub at its stamped release
 commit, run in the `Registry release` workflow (see `docs/registry-release.md`).
@@ -3507,10 +3444,8 @@ builds against one immutable ESP32 commit, avoiding a circular CI dependency.
 ## Registry metadata
 
 `library.json` (PlatformIO) and `library.properties` (Arduino Library Manager)
-describe release 2.0.1 and its dependencies; the boot banner's
-`NIVALO_LIBRARY_VERSION` (`src/NivaloConsole.h`) must match them. They are ready
-for a later reviewed publication workflow; this repository change does not
-publish externally, and until then a release is taken from GitHub at its commit
-(PlatformIO Dependency). See
-`docs/registry-release.md` for immutable tag rules, dry-run packaging, named
-Actions credentials, Arduino readiness gates, and rollback/deprecation steps.
+describe the release and its dependencies; the boot banner's
+`NIVALO_LIBRARY_VERSION` (`src/NivaloConsole.h`) must match them. Nothing is
+published to a registry: a release is taken from GitHub at its commit
+(PlatformIO Dependency). `docs/registry-release.md` says how a release is made
+and checked.

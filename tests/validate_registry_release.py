@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import importlib.util
-import json
 import os
 import shutil
 import subprocess
@@ -25,36 +24,35 @@ RELEASE_COMMIT = subprocess.run(
     ["git", "-C", str(ROOT), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
 ).stdout.strip()
 # Files in the working directory that are not the commit's: an ignored build output and an
-# untracked source, in the device template and in the DAP source. None may enter an archive.
+# untracked source. Neither may enter an archive.
 STRAYS = (
     ROOT / "templates/platformio/src/build/local.cpp",
     ROOT / "src/stray_untracked.cpp",
-    ROOT / "third_party/adafruit-dap-nivalo/source/build/stray.cpp",
 )
 
 
-def expect_rejected(package: str, tag: str) -> None:
+def expect_rejected(tag: str) -> None:
     try:
-        release.validate(package, tag)
+        release.validate(tag)
     except ValueError:
         return
-    raise AssertionError(f"release unexpectedly accepted {package} {tag}")
+    raise AssertionError(f"release unexpectedly accepted {tag}")
 
 
 def expect_stage_rejected(stage: Path) -> None:
     try:
-        release.ensure_device_stage(stage, "nivalo-ci", RELEASE_COMMIT)
+        release.ensure_device_stage(stage, RELEASE_COMMIT)
     except ValueError:
         return
     raise AssertionError("unsafe device stage unexpectedly passed structural validation")
 
 
-def stage_fails(package: str, tag: str, output: Path, dap_owner: str | None, expected: type[BaseException]) -> str:
+def stage_fails(tag: str, output: Path, expected: type[BaseException]) -> str:
     try:
-        release.stage_package(package, tag, output, RELEASE_COMMIT, dap_owner=dap_owner)
+        release.stage_package(tag, output, RELEASE_COMMIT)
     except expected as error:
         return str(error)
-    raise AssertionError(f"staging {package} {tag} into {output} unexpectedly succeeded")
+    raise AssertionError(f"staging {tag} into {output} unexpectedly succeeded")
 
 
 def snapshot(stage: Path) -> dict[str, bytes]:
@@ -67,17 +65,14 @@ def assert_no_temporaries(output: Path) -> None:
 
 
 def main() -> None:
-    device_identity = release.release_identity("device")
-    dap_identity = release.release_identity("dap")
-    assert release.validate("device", device_identity["tag"]) == device_identity["version"]
-    assert release.validate("dap", dap_identity["tag"]) == dap_identity["version"]
-    expect_rejected("device", f"{device_identity['tag']}.unexpected")
-    expect_rejected("dap", f"{dap_identity['tag']}.unexpected")
+    identity = release.release_identity()
+    assert release.validate(identity["tag"]) == identity["version"]
+    expect_rejected(f"{identity['tag']}.unexpected")
 
     with tempfile.TemporaryDirectory() as temporary:
         output = Path(temporary)
         try:
-            release.stage_package("device", device_identity["tag"], output / "unpinned", "main", dap_owner="nivalo-ci")
+            release.stage_package(identity["tag"], output / "unpinned", "main")
         except ValueError:
             pass
         else:
@@ -98,30 +93,22 @@ def main() -> None:
                 created.append((stray, False))
                 with handle:
                     handle.write("#error stray file in a release\n")
-            device = release.stage_package(
-                "device", device_identity["tag"], output, RELEASE_COMMIT, dap_owner="nivalo-ci"
-            )
-            dap = release.stage_package("dap", dap_identity["tag"], output, RELEASE_COMMIT)
+            device = release.stage_package(identity["tag"], output, RELEASE_COMMIT)
         finally:
             for path, directory in reversed(created):
                 path.rmdir() if directory else path.unlink()
-        for staged in (
-            device / "templates/platformio/src/build",
-            device / "src/stray_untracked.cpp",
-            dap / "build",
-        ):
+        for staged in (device / "templates/platformio/src/build", device / "src/stray_untracked.cpp"):
             assert not staged.exists(), f"a file outside the release commit was staged: {staged}"
 
         # The stage carries the script's marker, which never enters an archive.
-        assert (device / release.STAGE_MARKER).read_bytes() == release.stage_marker("device")
+        assert (device / release.STAGE_MARKER).read_bytes() == release.stage_marker()
         assert device / release.STAGE_MARKER not in pack_registry_archive.archive_members(device)
 
         # A replacement is built fresh beside the stage and swapped in. A failure at any point (an
         # invalid tag, a commit without the template, a late structural check) leaves the previous
         # stage exactly as it was, and nothing else behind.
-        before = {package: snapshot(output / package) for package in ("device", "dap")}
-        for package, identity, owner in (("device", device_identity, "nivalo-ci"), ("dap", dap_identity, None)):
-            stage_fails(package, f"{identity['tag']}.unexpected", output, owner, ValueError)
+        before = snapshot(device)
+        stage_fails(f"{identity['tag']}.unexpected", output, ValueError)
         export_tree, ensure_device_stage = release.export_tree, release.ensure_device_stage
 
         def export_without_template(commit: str, destination: Path) -> Path:
@@ -135,35 +122,34 @@ def main() -> None:
         for name, replacement in (("export_tree", export_without_template), ("ensure_device_stage", late_failure)):
             setattr(release, name, replacement)
             try:
-                stage_fails("device", device_identity["tag"], output, "nivalo-ci", Exception)
+                stage_fails(identity["tag"], output, Exception)
             finally:
                 release.export_tree, release.ensure_device_stage = export_tree, ensure_device_stage
-        assert {package: snapshot(output / package) for package in ("device", "dap")} == before
+        assert snapshot(device) == before
         assert_no_temporaries(output)
         # A successful replacement swaps the new stage in and removes the previous one.
-        device = release.stage_package("device", device_identity["tag"], output, RELEASE_COMMIT, dap_owner="nivalo-ci")
-        assert snapshot(device) == before["device"]
+        device = release.stage_package(identity["tag"], output, RELEASE_COMMIT)
+        assert snapshot(device) == before
         assert_no_temporaries(output)
 
-        # Only a real directory this script staged for the same package is ever replaced.
+        # Only a real directory this script staged is ever replaced: not one without its marker, nor a file, nor
+        # one whose marker is another's.
         foreign = output / "foreign"
         (foreign / "device").mkdir(parents=True)
         (foreign / "device/keep.txt").write_text("not a stage\n", encoding="utf-8")
-        (foreign / "dap").write_text("a file\n", encoding="utf-8")
-        other = output / "other-package"
+        file_output = output / "file"
+        file_output.mkdir()
+        (file_output / "device").write_text("a file\n", encoding="utf-8")
+        other = output / "other-marker"
         (other / "device").mkdir(parents=True)
-        (other / "device" / release.STAGE_MARKER).write_bytes(release.stage_marker("dap"))
-        for stage_output, package, identity, owner in (
-            (foreign, "device", device_identity, "nivalo-ci"),
-            (foreign, "dap", dap_identity, None),
-            (other, "device", device_identity, "nivalo-ci"),
-        ):
-            message = stage_fails(package, identity["tag"], stage_output, owner, ValueError)
+        (other / "device" / release.STAGE_MARKER).write_bytes(b"nivalo registry stage v1: another\n")
+        for stage_output in (foreign, file_output, other):
+            message = stage_fails(identity["tag"], stage_output, ValueError)
             assert "is not a" in message and "this script staged" in message, message
         assert (foreign / "device/keep.txt").read_text(encoding="utf-8") == "not a stage\n"
-        assert (foreign / "dap").read_text(encoding="utf-8") == "a file\n"
-        assert_no_temporaries(foreign)
-        assert_no_temporaries(other)
+        assert (file_output / "device").read_text(encoding="utf-8") == "a file\n"
+        for stage_output in (foreign, file_output, other):
+            assert_no_temporaries(stage_output)
 
         # A symlinked output or destination is refused, and what it points at is left alone.
         real = output / "real"
@@ -181,26 +167,26 @@ def main() -> None:
                 raise
             print("note: this Windows account can't create symlinks; the symlink cases run in CI")
         else:
-            assert "symlink" in stage_fails("device", device_identity["tag"], linked_output, "nivalo-ci", ValueError)
-            assert "is not a" in stage_fails("device", device_identity["tag"], linked_destination, "nivalo-ci", ValueError)
+            assert "symlink" in stage_fails(identity["tag"], linked_output, ValueError)
+            assert "is not a" in stage_fails(identity["tag"], linked_destination, ValueError)
             # The command line refuses a linked --output too: it must not resolve the link first.
             cli = subprocess.run(
-                [sys.executable, str(ROOT / "scripts/prepare_registry_release.py"), "--package", "dap",
-                 "--tag", dap_identity["tag"], "--release-commit", RELEASE_COMMIT, "--output", str(linked_output)],
+                [sys.executable, str(ROOT / "scripts/prepare_registry_release.py"),
+                 "--tag", identity["tag"], "--release-commit", RELEASE_COMMIT, "--output", str(linked_output)],
                 capture_output=True, text=True,
             )
             assert cli.returncode != 0 and "symlink" in cli.stderr, cli.stderr
             # Nor an --output with "..", which after a link names another directory than abspath() would.
             dotted = subprocess.run(
-                [sys.executable, str(ROOT / "scripts/prepare_registry_release.py"), "--package", "dap",
-                 "--tag", dap_identity["tag"], "--release-commit", RELEASE_COMMIT,
+                [sys.executable, str(ROOT / "scripts/prepare_registry_release.py"),
+                 "--tag", identity["tag"], "--release-commit", RELEASE_COMMIT,
                  "--output", str(linked_output / ".." / "out")],
                 capture_output=True, text=True,
             )
             assert dotted.returncode != 0 and "'..'" in dotted.stderr, dotted.stderr
             assert not (output / "out").exists()
             assert sorted(path.name for path in real.iterdir()) == ["keep.txt"]
-            assert snapshot(device) == before["device"]
+            assert snapshot(device) == before
             assert_no_temporaries(linked_destination)
         finally:
             for link in (linked_output, linked_destination / "device"):
@@ -214,9 +200,9 @@ def main() -> None:
             junction = junction_output / "device"
             subprocess.run(["cmd", "/c", "mklink", "/J", str(junction), str(device)], check=True, capture_output=True)
             try:
-                assert "is not a" in stage_fails("device", device_identity["tag"], junction_output, "nivalo-ci", ValueError)
+                assert "is not a" in stage_fails(identity["tag"], junction_output, ValueError)
                 assert os.path.isjunction(junction)
-                assert snapshot(device) == before["device"]
+                assert snapshot(device) == before
                 assert_no_temporaries(junction_output)
             finally:
                 if os.path.isjunction(junction):
@@ -225,19 +211,6 @@ def main() -> None:
         assert (device / "LICENSE").is_file()
         assert (device / "src/NivaloDevice.h").is_file()
         assert not (device / "tests").exists()
-        assert not (device / "third_party").exists()
-
-        bridge_path = device / "examples/Esp32Stm32Bridge/platformio.ini"
-        bridge = bridge_path.read_text(encoding="utf-8")
-        dependency = release.dap_registry_dependency("nivalo-ci")
-        assert dependency == f"nivalo-ci/Nivalo Adafruit DAP@{dap_identity['version']}"
-
-        bridge_path.write_text(
-            bridge.replace(dependency, "nivalo-ci/Nivalo Adafruit DAP@1.8.3-nivalo.1"),
-            encoding="utf-8",
-        )
-        expect_stage_rejected(device)
-        bridge_path.write_text(bridge, encoding="utf-8")
 
         assert (device / "templates/platformio/src/main.cpp").is_file()
         assert (device / "scripts/render_template.py").is_file()
@@ -262,7 +235,7 @@ def main() -> None:
             template_path.write_text(tampered, encoding="utf-8")
             expect_stage_rejected(device)
         template_path.write_text(template, encoding="utf-8")
-        release.ensure_device_stage(device, "nivalo-ci", RELEASE_COMMIT)
+        release.ensure_device_stage(device, RELEASE_COMMIT)
 
         # The archived renderer keeps the archive's commit and refuses any other SDK.
         render = device / "scripts/render_template.py"
@@ -286,12 +259,6 @@ def main() -> None:
         standalone_path.unlink()
         expect_stage_rejected(device)
         standalone_path.write_bytes(standalone)
-        (device / "examples/Esp32Stm32Bridge/platformio.ini").unlink()
-        expect_stage_rejected(device)
-
-        dap_manifest = json.loads((dap / "library.json").read_text(encoding="utf-8"))
-        assert dap_manifest["name"] == "Nivalo Adafruit DAP"
-        assert (dap / "license.txt").is_file()
         assert not any(path.is_symlink() for path in output.rglob("*"))
 
     print("validated fail-closed registry metadata, tags, and staging")

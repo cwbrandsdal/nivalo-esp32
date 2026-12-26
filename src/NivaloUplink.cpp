@@ -228,7 +228,6 @@ size_t nivaloBuildEnvelope(const char *deviceId, const char *messageId, int64_t 
         writer.string(firmware->hardware);
         writer.key("targets");
         writer.beginArray();
-        // The STM32 bridge does not advertise MCU execution or OTA in v1.1.
         writer.string("esp32");
         writer.endArray();
         // Last, and only when known, so a birth without them is unchanged.

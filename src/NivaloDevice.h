@@ -20,11 +20,8 @@
 #include "NivaloExecutor.h"
 #include "NivaloHandoff.h"
 #include "NivaloInvocation.h"
-#include "NivaloLinkManager.h"
 #include "NivaloLayout.h"
-#include "NivaloLinkSpiTransport.h"
 #include "NivaloClosing.h"
-#include "NivaloOta.h"
 #include "NivaloOtaDownload.h"
 #include "NivaloOtaPolicy.h"
 #include "NivaloSdkRegistry.h"
@@ -40,21 +37,9 @@
 #include "NivaloUplink.h"
 #include "NivaloWire.h"
 
-#ifndef NIVALO_HAS_SECONDARY_MCU
-#define NIVALO_HAS_SECONDARY_MCU 0
+#if defined(NIVALO_HAS_SECONDARY_MCU) && NIVALO_HAS_SECONDARY_MCU
+#error "The STM32 bridge left the library in 2.1.0. Tag stm32-bridge keeps the last version that builds it."
 #endif
-
-typedef enum
-{
-	NIVALO_STATUS_INVALID = -1,
-	NIVALO_STATUS_SUCCESS = 0,
-	NIVALO_STATUS_OUT_OF_MEMORY,
-	NIVALO_STATUS_TIMEOUT,
-	NIVALO_STATUS_UNEXPECTED_PARAM,
-	NIVALO_STATUS_UNEXPECTED_RESPONSE,
-	NIVALO_STATUS_NO_RESPONSE,
-	NIVALO_STATUS_DEREGISTERED
-} nivalo_status_t;
 
 typedef enum
 {
@@ -104,18 +89,9 @@ struct NivaloMqttConfig
     uint8_t telemetryBufferCapacity = 0;
 };
 
-struct NivaloPinMap
-{
-    NivaloLinkPinMap link;
-    NivaloOtaPinMap ota;
-};
-
 struct NivaloDeviceConfig
 {
     NivaloMqttConfig mqtt;
-    NivaloPinMap pins;
-    HardwareSerial *secondarySerial = NULL;
-    unsigned long secondaryBaud = 115200;
     bool watchdogEnabled = true;
     // At least NIVALO_MIN_WATCHDOG_SECONDS: one MQTT connect or OTA request blocks the loop for
     // an estimated 35 s besides its TLS handshake (DNS 15 s, TCP 5 s, MQTT/HTTP response 5-8 s,
@@ -150,8 +126,6 @@ public:
     // Stops SNTP samples reaching this device before anything is freed.
     ~NivaloDevice();
 
-    boolean begin(unsigned long baud = 115200);
-    boolean begin(HardwareSerial &hardSerial, unsigned long baud = 115200);
     boolean begin(const NivaloDeviceConfig &config);
     boolean beginMqtt(const NivaloMqttConfig &config);
     // Why the last begin()/beginMqtt() failed; the reason itself is on the serial console.
@@ -459,12 +433,6 @@ private:
     void reportOtaAck(const NivaloAck &ack);
     void reportOtaOutcome();
 
-    // UART bridge input (secondary MCU over UART).
-    void serviceUart();
-    void drainNivaloLink();
-    void handleNivaloLinkFrame(const NivaloLinkReceivedFrame &frame);
-    void publishNivaloLinkHeartbeat(const char *payload);
-
     String _deviceId;
     String _clientId;
     String _username;
@@ -520,12 +488,7 @@ private:
     volatile bool _completionQueued = false;
     volatile NivaloFunctionOutcome _completionOutcome = NIVALO_FUNCTION_UNKNOWN;
     NivaloConnection _connection;
-    // Made by begin() when a board has the STM32 (NIVALO_HAS_SECONDARY_MCU); NULL without one, so a board
-    // without it doesn't carry its 2 KB (#190).
-    NivaloLinkManager *_link = NULL;
-    NivaloOtaManager _otaPins;
     NivaloStatusPixel _statusPixel;
-    NivaloPinMap _pins;
 
     // v1.2 (section 18): the birth's x, the poll and the welcome. The virtual board speaks v1.1 for now, unless a
     // local run against a platform that answers polls builds it with NIVALO_VIRTUAL_V12=1.
@@ -704,21 +667,6 @@ private:
     // The TLS handshake bound the watchdog leaves room for (nivaloTlsHandshakeTimeoutS()): the
     // broker's connection and every OTA download.
     uint32_t _tlsHandshakeTimeoutS = NivaloTlsHandshakeTimeoutS;
-    HardwareSerial *_hardSerial;
-    unsigned long _baud;
-
-    nivalo_status_t init(unsigned long baud = 115200);
-
-    // UART Functions
-    size_t hwPrint(const char *s);
-    size_t hwWrite(const char c);
-    int readAvailable(char *inString);
-    char readChar(void);
-    byte readByte(void);
-    int hwAvailable(void);
-    void beginSerial(unsigned long baud);
-    void setTimeout(unsigned long timeout);
-    bool find(char *target);
 };
 
 #endif

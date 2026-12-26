@@ -30,7 +30,7 @@
 
 // The library release (library.json and library.properties), shown in the boot banner. The release
 // validator (scripts/prepare_registry_release.py) refuses a release where they differ.
-#define NIVALO_LIBRARY_VERSION "2.0.1"
+#define NIVALO_LIBRARY_VERSION "2.1.0"
 
 struct NivaloLogConfig
 {
