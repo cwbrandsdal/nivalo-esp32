@@ -95,6 +95,26 @@ public:
 private:
     bool _ended = false;
 };
+
+// The download's HTTP client, ended once: by close(), or on any return.
+class OpenDownload
+{
+public:
+    explicit OpenDownload(HTTPClient &http) : _http(http) {}
+    OpenDownload(const OpenDownload &) = delete;
+    OpenDownload &operator=(const OpenDownload &) = delete;
+    ~OpenDownload() { close(); }
+    void close()
+    {
+        if (_closed) return;
+        _http.end();
+        _closed = true;
+    }
+
+private:
+    HTTPClient &_http;
+    bool _closed = false;
+};
 } // namespace
 
 // Serial console lines only: nothing below changes what the device decides or does, and with
@@ -313,8 +333,7 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOtaManifest &ma
     tls.setCACert(_apiCaCertificate != NULL ? _apiCaCertificate : NivaloConnection::defaultCaCertificate());
     tls.setHandshakeTimeout(_tlsHandshakeTimeoutS);
     HTTPClient http;
-    // Pauses the NivaloLink transport in bridge builds and restores it on every return path.
-    NivaloOtaSession session(_link != NULL ? &_link->transport() : NULL, _otaPins, http);
+    OpenDownload download(http);
     http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
     http.setReuse(false);
     http.setConnectTimeout(HttpConnectTimeoutMs);
@@ -448,7 +467,7 @@ NivaloDownloadOutcome NivaloDevice::downloadFirmware(const NivaloOtaManifest &ma
         cause = NIVALO_DOWNLOAD_FAILURE_SLOT;
     }
     delete[] chunk;
-    session.closeDownload();
+    download.close();
 
     char digestHex[65] = {0};
     if (ok)

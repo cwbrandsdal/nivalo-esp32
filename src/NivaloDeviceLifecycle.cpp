@@ -183,8 +183,6 @@ static bool isLocalBrokerHost(const char *host)
 
 NivaloDevice::NivaloDevice() : _platform(*this), _executor(_platform)
 {
-    _hardSerial = NULL;
-    _baud = 0;
     _mqttPort = 8883;
     _mqttTransport = NIVALO_MQTT_TRANSPORT_TLS;
 }
@@ -195,40 +193,6 @@ NivaloDevice::~NivaloDevice()
     nivaloForgetClockSampleObserver(this);
     delete _catalogSettings;
     delete _batch;
-    delete _link;
-}
-
-boolean NivaloDevice::begin(HardwareSerial &hardSerial, unsigned long baud)
-{
-    _hardSerial = &hardSerial;
-    boolean ok = begin(baud);
-    _hardSerial = &hardSerial;
-    (void)init(baud);
-    return ok;
-}
-
-boolean NivaloDevice::begin(unsigned long baud)
-{
-    _statusPixel.begin();
-    _otaPins.configure(_pins.ota);
-    _otaPins.releasePins();
-    _baud = baud;
-
-#if NIVALO_HAS_SECONDARY_MCU
-    if (_link == NULL)
-    {
-        _link = new (std::nothrow) NivaloLinkManager();
-        if (_link == NULL)
-        {
-            _log.line(NIVALO_LOG_ERROR, "NivaloLink: not enough free memory for the link (%u bytes)",
-                      (unsigned)sizeof(NivaloLinkManager));
-            return false;
-        }
-    }
-    return _link->begin(_pins.link);
-#else
-    return true;
-#endif
 }
 
 boolean NivaloDevice::startFailed(NivaloStartResult result, const char *format, ...)
@@ -266,8 +230,6 @@ boolean NivaloDevice::begin(const NivaloDeviceConfig &config)
         return startFailed(NIVALO_START_PERMANENT,
                            "device: watchdogTimeoutSeconds must be at least 50 (one connect can block about 35 s besides its TLS handshake)");
     }
-    _pins = config.pins;
-    _hardSerial = config.secondarySerial;
     _statusPixel.setEnabled(config.statusPixel);
     _watchdogEnabled = config.watchdogEnabled;
     _tlsHandshakeTimeoutS = nivaloTlsHandshakeTimeoutS(config.watchdogEnabled ? config.watchdogTimeoutSeconds : 0U);
@@ -277,14 +239,8 @@ boolean NivaloDevice::begin(const NivaloDeviceConfig &config)
         // The starter API's service task is watched already (Nivalo.cpp); ESP-IDF logs a second subscription as an error.
         if (esp_task_wdt_status(NULL) != ESP_OK) esp_task_wdt_add(NULL);
     }
-    bool deviceReady = config.secondarySerial != NULL
-                           ? begin(*config.secondarySerial, config.secondaryBaud)
-                           : begin(config.secondaryBaud);
-    if (!deviceReady)
-    {
-        startFailed(NIVALO_START_RETRY, "device: the secondary MCU link could not start");
-    }
-    else if (beginMqtt(config.mqtt))
+    _statusPixel.begin();
+    if (beginMqtt(config.mqtt))
     {
         return true;
     }

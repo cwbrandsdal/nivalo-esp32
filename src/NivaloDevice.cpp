@@ -13,7 +13,6 @@
 
 namespace
 {
-static constexpr size_t UartMessageJsonCapacity = 2048;
 // A connect attempt while the station is down; reported in place of the MQTT reason.
 static constexpr int WifiDownReason = -100;
 // A TLS connection that failed for want of memory (nivaloTlsShortOfMemory()).
@@ -93,10 +92,6 @@ void NivaloDevice::loop()
     serviceDownload();
     serviceHeartbeat();
     serviceCatalogRetry();
-#if NIVALO_HAS_SECONDARY_MCU
-    drainNivaloLink();
-#endif
-    serviceUart();
     // Stored readings last, after everything live (section 19.2 step 5).
     serviceStored();
 }
@@ -805,66 +800,4 @@ void NivaloDevice::shutdown(int64_t backByMs)
     }
     // No session from here on, even before the next loop() pass.
     _sessionMonitor.markLost();
-}
-
-void NivaloDevice::serviceUart()
-{
-    while (hwAvailable() > 0)
-    {
-        String uartLine = _hardSerial->readStringUntil('\n');
-        uartLine.trim();
-        if (uartLine.length() == 0)
-        {
-            continue;
-        }
-
-        DynamicJsonDocument doc(UartMessageJsonCapacity);
-        DeserializationError err = deserializeJson(doc, uartLine);
-        if (err != DeserializationError::Ok)
-        {
-            _log.line(NIVALO_LOG_WARNING, "UART: JSON parse failed: %s", err.c_str());
-            continue;
-        }
-        const String commandName = doc["command"].as<String>();
-        if (commandName == "publish")
-        {
-            String output;
-            serializeJson(doc, output);
-            const char *eventName = doc["payload"]["eventName"] | "stm32.publish";
-            const char *eventData = doc["payload"]["eventData"] | output.c_str();
-            publishEvent(eventName, eventData);
-        }
-        else if (commandName == "variable" || commandName == "telemetry")
-        {
-            JsonVariant payload = doc["payload"];
-            JsonVariant payloadValue = payload["value"];
-            const char *name = payload["name"] | "";
-            if (strlen(name) == 0)
-            {
-                name = payload["variable"] | "";
-            }
-            const char *unit = payload["unit"] | "";
-            String value;
-            if (strlen(name) == 0 || payloadValue.isNull())
-            {
-                _log.line(NIVALO_LOG_WARNING, "UART: telemetry rejected: name or value missing");
-                continue;
-            }
-            if (payloadValue.is<const char *>())
-            {
-                value = payloadValue.as<const char *>();
-            }
-            else
-            {
-                serializeJson(payloadValue, value);
-            }
-            publishTelemetry(name, value.c_str(), strlen(unit) == 0 ? NULL : unit);
-        }
-        else
-        {
-            // Secondary MCU definitions are not reported in protocol v1.1 (source "mcu" is reserved
-            // for the later bridge profile).
-            _log.line(NIVALO_LOG_WARNING, "UART: unhandled command: %s", commandName.substring(0, 48).c_str());
-        }
-    }
 }

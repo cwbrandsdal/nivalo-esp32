@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build clean PlatformIO consumers from the exact registry archives."""
+"""Build clean PlatformIO consumers from the exact registry archive."""
 
 from __future__ import annotations
 
@@ -176,17 +176,14 @@ def fresh_platformio_environment(core_dir: Path | None) -> dict[str, str] | None
     return environment
 
 
-def build_archives(
-    device_archive: Path, dap_archive: Path, fresh_core_dir: Path | None = None
-) -> None:
+def build_archive(device_archive: Path, fresh_core_dir: Path | None = None) -> None:
     pio = shutil.which("pio") or shutil.which("platformio")
     if not pio:
         raise RuntimeError("PlatformIO CLI is not available")
 
     device_archive = device_archive.resolve()
-    dap_archive = dap_archive.resolve()
-    if not device_archive.is_file() or not dap_archive.is_file():
-        raise FileNotFoundError("both device and DAP archives are required")
+    if not device_archive.is_file():
+        raise FileNotFoundError(f"the archive {device_archive} is missing")
 
     environment = fresh_platformio_environment(fresh_core_dir)
     if environment is not None:
@@ -203,13 +200,7 @@ def build_archives(
     with tempfile.TemporaryDirectory(prefix="nivalo-registry-consumer-") as temporary:
         root = Path(temporary)
         extracted = root / "device-package"
-        extracted_dap = root / "dap-package"
         extract_archive(device_archive, extracted)
-        extract_archive(dap_archive, extracted_dap)
-        dap_manifest = json.loads(
-            (extracted_dap / "library.json").read_text(encoding="utf-8")
-        )
-        print(f"extracted the DAP package {dap_manifest['name']}@{dap_manifest['version']}")
 
         standalone = root / "standalone-consumer"
         shutil.copytree(extracted / "examples/Esp32Only", standalone)
@@ -239,16 +230,15 @@ def build_archives(
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--device", type=Path, required=True)
-    parser.add_argument("--dap", type=Path, required=True)
+    parser.add_argument("archive", type=Path)
     parser.add_argument(
         "--fresh-core-dir",
         type=Path,
         help="require and use an empty PlatformIO core/cache directory",
     )
     args = parser.parse_args()
-    build_archives(args.device, args.dap, fresh_core_dir=args.fresh_core_dir)
-    print("verified standalone and archived template (three kits) builds from exact registry archives")
+    build_archive(args.archive, fresh_core_dir=args.fresh_core_dir)
+    print("verified the standalone and archived template builds from the exact registry archive")
 
 
 if __name__ == "__main__":

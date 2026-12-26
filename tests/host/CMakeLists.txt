@@ -191,21 +191,6 @@ target_compile_features(nivalo_outage_retry_tests PRIVATE cxx_std_11)
 nivalo_warnings(nivalo_outage_retry_tests)
 add_test(NAME nivalo_outage_retry_tests COMMAND nivalo_outage_retry_tests)
 
-add_executable(nivalo_nivalolink_receive_sequence_tests test_nivalolink_receive_sequence.cpp)
-target_include_directories(nivalo_nivalolink_receive_sequence_tests PRIVATE ../../src)
-target_compile_features(nivalo_nivalolink_receive_sequence_tests PRIVATE cxx_std_11)
-nivalo_warnings(nivalo_nivalolink_receive_sequence_tests)
-add_test(NAME nivalo_nivalolink_receive_sequence_tests COMMAND nivalo_nivalolink_receive_sequence_tests)
-
-add_executable(nivalo_nivalolink_command_poll_policy_tests
-    test_nivalolink_command_poll_policy.cpp
-    ../../src/NivaloLinkCommandPollPolicy.cpp
-)
-target_include_directories(nivalo_nivalolink_command_poll_policy_tests PRIVATE ../../src)
-target_compile_features(nivalo_nivalolink_command_poll_policy_tests PRIVATE cxx_std_11)
-nivalo_warnings(nivalo_nivalolink_command_poll_policy_tests)
-add_test(NAME nivalo_nivalolink_command_poll_policy_tests COMMAND nivalo_nivalolink_command_poll_policy_tests)
-
 # --- Protocol v1.1 -----------------------------------------------------------------------------
 # The firmware's own protocol units, compiled for the host against the same libraries.
 add_library(nivalo_v11 STATIC
@@ -592,27 +577,6 @@ target_compile_features(nivalo_staged_image_tests PRIVATE cxx_std_11)
 nivalo_warnings(nivalo_staged_image_tests)
 add_test(NAME nivalo_staged_image_tests COMMAND nivalo_staged_image_tests)
 
-# The Adafruit DAP fork's STM32 driver (third_party/adafruit-dap-nivalo) against a fake debugger (#31): a
-# failed or short transfer comes back as a failure, never as bytes the target didn't send, and every flash
-# wait ends. AddressSanitizer catches a copy past the debugger's reply buffer. The driver is GCC code (format
-# attributes, packed bit-fields), as the ESP32 toolchain builds it, so MSVC skips it.
-if(NOT MSVC)
-    set(NIVALO_DAP_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/adafruit-dap-nivalo/source")
-    add_executable(nivalo_dap_transfer_tests test_dap_transfer.cpp
-        "${NIVALO_DAP_SOURCE}/Adafruit_DAP.cpp" "${NIVALO_DAP_SOURCE}/Adafruit_DAP_STM32.cpp")
-    target_include_directories(nivalo_dap_transfer_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/fakes/dap"
-                                                                 "${NIVALO_DAP_SOURCE}")
-    target_compile_definitions(nivalo_dap_transfer_tests PRIVATE ARDUINO=10817)
-    target_compile_features(nivalo_dap_transfer_tests PRIVATE cxx_std_11)
-    nivalo_warnings(nivalo_dap_transfer_tests)
-    if(NOT MINGW)
-        target_compile_options(nivalo_dap_transfer_tests PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
-        target_link_options(nivalo_dap_transfer_tests PRIVATE -fsanitize=address,undefined)
-    endif()
-    add_test(NAME nivalo_dap_transfer_tests COMMAND nivalo_dap_transfer_tests)
-    # A flash wait that never ends hangs the test; fail it instead.
-    set_tests_properties(nivalo_dap_transfer_tests PROPERTIES TIMEOUT 120)
-endif()
 target_compile_definitions(nivalo_portable_identity_portable_tests PRIVATE NIVALO_PORTABLE_TARGET=1 EXPECT_BOARD_PROFILE="esp32s3")
 target_compile_definitions(nivalo_portable_identity_unprofiled_tests PRIVATE EXPECT_BOARD_PROFILE="")
 target_compile_definitions(nivalo_portable_identity_preset_tests PRIVATE NIVALO_PORTABLE_TARGET=1
@@ -853,30 +817,25 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
         COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}" --target nivalo_virtual_preset_mismatch_sketch)
     set_tests_properties(nivalo_virtual_preset_mismatch PROPERTIES
         PASS_REGULAR_EXPRESSION "NIVALO_PRESET_FEATHERESP32 is the Feather ESP32's wiring, but this build is for another chip")
-    # The same with the board profiles included first, and SPI.h included after the SDK (which includes it for its
-    # bridge): neither verdict depends on the order of a sketch's includes.
+    # The same with the board profiles included first: the verdict doesn't depend on the order of a sketch's includes.
     nivalo_virtual_program(nivalo_virtual_preset_header_first LIBRARY nivalo_virtual_esp32c3_production
                            SOURCES virtual_preset_header_first.cpp PRESET NIVALO_PRESET_FEATHERESP32)
-    nivalo_virtual_program(nivalo_virtual_spi_after_sdk LIBRARY nivalo_virtual_esp32c3_production
-                           SOURCES virtual_spi_after_sdk.cpp)
-    nivalo_virtual_program(nivalo_virtual_spi_hidden LIBRARY nivalo_virtual_esp32c3_production
-                           SOURCES virtual_spi_hidden.cpp)
+    # A sketch's own SPI.h is refused.
+    nivalo_virtual_program(nivalo_virtual_spi_refused LIBRARY nivalo_virtual_esp32c3_production
+                           SOURCES virtual_spi_refused.cpp)
     # Settings as a sketch writes them compile (designated options, onSettings, reports); one of a type Nivalo.setting()
     # doesn't take fails in the SDK's words.
     nivalo_virtual_program(nivalo_virtual_settings LIBRARY nivalo_virtual_esp32c3_production SOURCES virtual_settings.cpp)
     nivalo_virtual_program(nivalo_virtual_setting_type LIBRARY nivalo_virtual_esp32c3_production
                            SOURCES virtual_setting_type.cpp)
-    foreach(refused nivalo_virtual_preset_header_first nivalo_virtual_spi_after_sdk nivalo_virtual_spi_hidden
-                    nivalo_virtual_setting_type)
+    foreach(refused nivalo_virtual_preset_header_first nivalo_virtual_spi_refused nivalo_virtual_setting_type)
         set_target_properties(${refused} ${refused}_sketch PROPERTIES EXCLUDE_FROM_ALL ON)
         add_test(NAME ${refused} COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}" --target ${refused}_sketch)
     endforeach()
     set_tests_properties(nivalo_virtual_preset_header_first PROPERTIES
         PASS_REGULAR_EXPRESSION "NIVALO_PRESET_FEATHERESP32 is the Feather ESP32's wiring, but this build is for another chip")
-    set_tests_properties(nivalo_virtual_spi_after_sdk PROPERTIES
+    set_tests_properties(nivalo_virtual_spi_refused PROPERTIES
         PASS_REGULAR_EXPRESSION "SPI isn't available on the virtual device")
-    # GCC quotes the name with ' or with typographic quotes, by locale.
-    set_tests_properties(nivalo_virtual_spi_hidden PROPERTIES PASS_REGULAR_EXPRESSION "SPI[^ ]* was not declared")
     set_tests_properties(nivalo_virtual_setting_type PROPERTIES
         PASS_REGULAR_EXPRESSION "takes a variable of the sketch's own of type float, double, int, long, bool or String")
     # A claimed board that restarts without a network has the values it kept on the line after Nivalo.begin(): the
@@ -891,9 +850,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
         PASS_REGULAR_EXPRESSION "settings offline: ok"
         FAIL_REGULAR_EXPRESSION "FAILED"
         TIMEOUT 20)
-    # These five build a target of this build tree, so they take turns when ctest runs tests side by side.
-    set_tests_properties(nivalo_virtual_preset_mismatch nivalo_virtual_preset_header_first nivalo_virtual_spi_after_sdk
-        nivalo_virtual_spi_hidden nivalo_virtual_setting_type PROPERTIES RESOURCE_LOCK nivalo_build_tree)
+    # These four build a target of this build tree, so they take turns when ctest runs tests side by side.
+    set_tests_properties(nivalo_virtual_preset_mismatch nivalo_virtual_preset_header_first nivalo_virtual_spi_refused
+        nivalo_virtual_setting_type PROPERTIES RESOURCE_LOCK nivalo_build_tree)
 
     # The virtual provisioning never re-seeds a store that held this device's history: after enrolment the boot
     # counter is lost, or the boot counter and the journal, and a second begin() must end as state lost.
